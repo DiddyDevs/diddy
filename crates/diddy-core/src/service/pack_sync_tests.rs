@@ -72,7 +72,7 @@ async fn the_packs_of_a_room_its_spaces_and_the_favourites_show() {
         homeserver.set(room, ROOM_EMOTES, "", ALICE, pack(name));
     }
     homeserver.set(FAVOURITE, ROOM_EMOTES, "other", ALICE, pack("not enabled"));
-    let client = sign_in(&core, &server, &events).await;
+    let client = sign_in(&homeserver, &core, &server, &events).await;
 
     // Sync brings what the SDK asks for, and that is not the packs.
     let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
@@ -111,28 +111,33 @@ async fn packs_are_remembered_until_the_server_says_otherwise() {
     let (homeserver, server, dir, core, events) = start().await;
     homeserver.set(ROOM, ROOM_EMOTES, "", ALICE, pack("room"));
     homeserver.set(SPACE, ROOM_EMOTES, "", ALICE, pack("space"));
-    sign_in(&core, &server, &events).await;
+    sign_in(&homeserver, &core, &server, &events).await;
     until_shown(&core, &events, &["room", "space"]).await;
-    let restart = async |core: Core| {
+    // The server changes in between, or the old core could ask it once more.
+    let quit = async |core: Core| {
         let quit = tokio::task::spawn_blocking(move || quit(core));
         quit.await.unwrap();
+    };
+    let start = async || {
         let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
         assert!(core.restore().await.unwrap());
         (core, Events(events))
     };
 
     // The server says nothing about packs.
+    quit(core).await;
     homeserver.lock().refuses = true;
     homeserver.lock().asked.clear();
-    let (core, _events) = restart(core).await;
+    let (core, _events) = start().await;
     assert_eq!(shown(&core).await, ["room", "space"]);
     until("a request", async || !homeserver.lock().asked.is_empty()).await;
     assert_eq!(shown(&core).await, ["room", "space"]);
 
     // A pack that was removed meanwhile goes away.
+    quit(core).await;
     homeserver.lock().refuses = false;
     homeserver.set(ROOM, ROOM_EMOTES, "", ALICE, json!({}));
-    let (core, events) = restart(core).await;
+    let (core, events) = start().await;
     assert_eq!(shown(&core).await, ["room", "space"]);
     until_shown(&core, &events, &["space"]).await;
 

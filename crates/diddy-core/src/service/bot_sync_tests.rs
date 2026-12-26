@@ -42,7 +42,7 @@ async fn a_bot_shows_in_the_menu_the_timeline_and_the_member_list() {
     let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;
     homeserver.set(ROOM, BOT_EVENT, BOT, BOT, json!({"v": 1}));
     homeserver.set(ROOM, COMMANDS_EVENT, BOT, BOT, list("play"));
-    let client = sign_in(&core, &server, &events).await;
+    let client = sign_in(&homeserver, &core, &server, &events).await;
     let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
 
     // Sync brings what the SDK asks for, and that is not the bot.
@@ -91,7 +91,7 @@ async fn a_bot_shows_in_the_menu_the_timeline_and_the_member_list() {
 async fn a_server_that_refuses_is_not_asked_at_every_key() {
     let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;
     homeserver.lock().refuses = true;
-    sign_in(&core, &server, &events).await;
+    sign_in(&homeserver, &core, &server, &events).await;
     for _ in 0..10 {
         assert_eq!(commands(&core).await, [""; 0]);
     }

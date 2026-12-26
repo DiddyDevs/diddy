@@ -152,14 +152,17 @@ impl Homeserver {
                     } else if events.is_empty() {
                         continue;
                     }
+                    // Later on only what has changed.
+                    let mut state = state_of(room);
+                    state.retain(|event| seen.is_none() || events.contains(event));
                     let mut update = json!({
                         "timeline": events,
                         "limited": seen.is_none() || rooms.gap,
                         "joined_count": 2,
+                        "required_state": state,
                     });
                     if seen.is_none() {
                         update["initial"] = json!(true);
-                        update["required_state"] = json!(state_of(room));
                     }
                     updates[room] = update;
                 }
@@ -253,8 +256,15 @@ impl Events {
     }
 }
 
-/// Signs Alice in and waits until all rooms have come.
-pub(super) async fn sign_in(core: &Core, server: &MockServer, events: &Events) -> Client {
+/// Signs Alice in and waits until the core has taken over the first response of
+/// sync. That one leaves events out, so handling it late has the core ask the
+/// server once more, in the middle of a test that counts.
+pub(super) async fn sign_in(
+    homeserver: &Homeserver,
+    core: &Core,
+    server: &MockServer,
+    events: &Events,
+) -> Client {
     core.login(LoginRequest {
         homeserver: server.uri(),
         username: "alice".to_owned(),
@@ -262,11 +272,23 @@ pub(super) async fn sign_in(core: &Core, server: &MockServer, events: &Events) -
     })
     .await
     .unwrap();
-    events
-        .wait("the rooms", |event| match event {
-            CoreEvent::Rooms(rooms) => (!rooms.is_empty()).then_some(()),
-            _ => None,
-        })
-        .await;
+    let rooms = async |what: &str, name: Option<&str>| {
+        events
+            .wait(what, |event| match event {
+                CoreEvent::Rooms(rooms) => rooms
+                    .iter()
+                    .any(|room| name.is_none_or(|name| room.name == name))
+                    .then_some(()),
+                _ => None,
+            })
+            .await;
+    };
+    // This list may come from what is stored, before any response is handled.
+    rooms("the rooms", None).await;
+    // The one after a second response does not.
+    let renamed = homeserver.lock().state[0].0.clone();
+    let name = json!({"name": "renamed"});
+    homeserver.send(&renamed, "m.room.name", "", ALICE, name);
+    rooms("the new name", Some("renamed")).await;
     core.client().await.unwrap()
 }
