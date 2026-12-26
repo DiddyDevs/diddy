@@ -93,6 +93,7 @@ mod options_rooms;
 mod pack_sync_tests;
 pub(crate) mod packs;
 mod room_intro;
+mod space_survey;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 mod pins;
@@ -297,6 +298,8 @@ struct Inner {
     /// Pages of `/hierarchy` the space browser has opened; see
     /// [`Core::load_space_children`].
     space_listings: SpaceListings,
+    /// See [`crate::space_survey`].
+    space_survey: tokio::sync::Mutex<space_survey::Surveyed>,
     notification_rules: NotificationRules,
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
@@ -525,6 +528,7 @@ impl Core {
                 message_trust: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
+                space_survey: Default::default(),
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
@@ -1020,6 +1024,10 @@ impl Core {
 
     pub(crate) fn encryption_runtime(&self) -> &EncryptionRuntime {
         &self.inner.encryption
+    }
+
+    pub(crate) fn space_survey(&self) -> &tokio::sync::Mutex<space_survey::Surveyed> {
+        &self.inner.space_survey
     }
 
     pub(crate) fn space_listings(&self) -> &SpaceListings {

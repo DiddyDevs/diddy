@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use matrix_sdk::ruma::api::client::membership::joined_rooms;
 use matrix_sdk::ruma::api::client::space::{SpaceHierarchyRoomsChunk, get_hierarchy};
 use matrix_sdk::ruma::{RoomId, UInt};
-use matrix_sdk::{Client, RoomState};
+use matrix_sdk::{Client, Room, RoomState};
 use tracing::warn;
 
 use crate::profile::{OPTIONS_ROOM_NAME, is_options_room};
@@ -86,6 +86,14 @@ fn diddy_rooms_in(
         .collect()
 }
 
+fn as_listed(room: &Room) -> Listed {
+    Listed {
+        room_id: room.room_id().to_string(),
+        name: room.name(),
+        topic: room.topic(),
+    }
+}
+
 /// Adds `more` to `found`, each room once: the first space that lists a
 /// room keeps it.
 pub(crate) fn merge(found: &mut Vec<DiddyRoom>, more: Vec<DiddyRoom>) {
@@ -134,9 +142,11 @@ fn listed(chunks: &[SpaceHierarchyRoomsChunk]) -> (Vec<Listed>, HashMap<String, 
     (rooms, via)
 }
 
-async fn space_chunks(client: &Client, space_id: &RoomId) -> Vec<SpaceHierarchyRoomsChunk> {
+/// The pages of `/hierarchy`, and whether none of them failed.
+async fn space_chunks(client: &Client, space_id: &RoomId) -> (Vec<SpaceHierarchyRoomsChunk>, bool) {
     let mut chunks = Vec::new();
     let mut from = None;
+    let mut ok = true;
     for _ in 0..MAX_PAGES {
         let mut request = get_hierarchy::v1::Request::new(space_id.to_owned());
         request.limit = Some(UInt::from(PAGE_SIZE));
@@ -148,6 +158,7 @@ async fn space_chunks(client: &Client, space_id: &RoomId) -> Vec<SpaceHierarchyR
             }
             Err(err) => {
                 warn!("looking for Diddy rooms in {space_id} failed: {err:#}");
+                ok = false;
                 break;
             }
         }
@@ -155,7 +166,39 @@ async fn space_chunks(client: &Client, space_id: &RoomId) -> Vec<SpaceHierarchyR
             break;
         }
     }
-    chunks
+    (chunks, ok)
+}
+
+/// The rooms below `space` the server has to tell of. Those the user is in
+/// are in the store.
+async fn listed_below(core: &Core, client: &Client, space: &Room, name: &str) -> Vec<DiddyRoom> {
+    let space_id = space.room_id();
+    let mut surveyed = core.space_survey().lock().await;
+    let joined = |_: &str, state: Option<RoomState>| state == Some(RoomState::Joined);
+    let wanted = |id: &str| !is_joined(client, id);
+    let Some(asked) = surveyed.question(client, space, joined, wanted).await else {
+        return Vec::new();
+    };
+    let (chunks, ok) = space_chunks(client, space_id).await;
+    let (rooms, via) = listed(&chunks);
+    if ok {
+        let answer = rooms.iter().map(|room| {
+            (
+                room.room_id.as_str(),
+                room.name.as_deref(),
+                room.topic.as_deref(),
+            )
+        });
+        surveyed.answered(client, space_id, &asked, answer).await;
+    }
+    diddy_rooms_in(space_id.as_str(), name, &rooms, &via)
+}
+
+fn is_joined(client: &Client, room_id: &str) -> bool {
+    RoomId::parse(room_id)
+        .ok()
+        .and_then(|id| client.get_room(&id))
+        .is_some_and(|room| room.state() == RoomState::Joined)
 }
 
 impl Core {
@@ -166,28 +209,37 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let mut found = Vec::new();
-            for space in client
+            let spaces: Vec<Room> = client
                 .joined_rooms()
                 .into_iter()
                 .filter(|room| room.is_space())
-            {
-                let chunks = space_chunks(&client, space.room_id()).await;
-                let (rooms, via) = listed(&chunks);
+                .collect();
+            for space in &spaces {
                 let name = space.name().unwrap_or_default();
+                merge(&mut found, listed_below(&core, &client, space, &name).await);
+                let children: Vec<Listed> = crate::room_state::space_children(space)
+                    .await
+                    .iter()
+                    .filter_map(|child| RoomId::parse(&child.id).ok())
+                    .filter_map(|id| client.get_room(&id))
+                    .filter(|room| room.state() == RoomState::Joined)
+                    .map(|room| as_listed(&room))
+                    .collect();
                 merge(
                     &mut found,
-                    diddy_rooms_in(space.room_id().as_str(), &name, &rooms, &via),
+                    diddy_rooms_in(space.room_id().as_str(), &name, &children, &HashMap::new()),
                 );
             }
+            core.space_survey()
+                .lock()
+                .await
+                .save(&client, &spaces)
+                .await;
             let outside: Vec<Listed> = client
                 .joined_rooms()
                 .iter()
                 .filter(|room| !room.is_space())
-                .map(|room| Listed {
-                    room_id: room.room_id().to_string(),
-                    name: room.name(),
-                    topic: room.topic(),
-                })
+                .map(as_listed)
                 .collect();
             merge(
                 &mut found,
@@ -196,10 +248,7 @@ impl Core {
             // A join may have completed while we were paging through the
             // other spaces. Recheck before making one account-wide request.
             for room in &mut found {
-                room.joined = RoomId::parse(&room.room_id)
-                    .ok()
-                    .and_then(|id| client.get_room(&id))
-                    .is_some_and(|room| room.state() == RoomState::Joined);
+                room.joined = is_joined(&client, &room.room_id);
             }
             if found.iter().any(|room| !room.joined) {
                 let ids = match client.send(joined_rooms::v3::Request::new()).await {
