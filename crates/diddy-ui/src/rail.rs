@@ -513,6 +513,8 @@ pub fn empty_list(
     }
 }
 
+/// The rooms that make the badge of a rail entry. Home has the direct chats
+/// besides its rooms, but not the favourites of a space: those count there.
 pub fn rooms_of<'a>(
     selection: &RailSelection,
     rooms: &'a [RoomSummary],
@@ -523,7 +525,7 @@ pub fn rooms_of<'a>(
             let known = known_spaces(spaces);
             rooms
                 .iter()
-                .filter(|room| is_home_room(room, &known))
+                .filter(|room| is_listed_dm(room) || is_home_room(room, &known))
                 .collect()
         }
         RailSelection::Space(id) => SpaceIndex::new(rooms, spaces).rooms_below(id),
@@ -577,17 +579,7 @@ pub fn unread_for(
     rooms: &[RoomSummary],
     spaces: &[SpaceSummary],
 ) -> Unread {
-    if *selection != RailSelection::Home {
-        return Unread::of_listed(&rooms_of(selection, rooms, spaces));
-    }
-    let known = known_spaces(spaces);
-    let mut unread = Unread::default();
-    for room in rooms {
-        if is_listed_dm(room) || is_home_room(room, &known) {
-            unread.add(room);
-        }
-    }
-    unread
+    Unread::of_listed(&rooms_of(selection, rooms, spaces))
 }
 
 /// The number on an unread badge: capped at "99+", so a busy room's pill
@@ -1600,6 +1592,19 @@ mod tests {
                 highlights: 1
             }
         );
+    }
+
+    #[test]
+    fn home_counts_its_direct_chats_among_the_unread_rooms() {
+        let (mut rooms, spaces) = fixture();
+        // !loose, !dm and !dm-in-space.
+        assert_eq!(unread_rooms(&RailSelection::Home, &rooms, &spaces), 3);
+        rooms[1].is_closed = true;
+        rooms[5].notification_level = NotificationLevel::Mute;
+        assert_eq!(unread_rooms(&RailSelection::Home, &rooms, &spaces), 1);
+        // !a and !c.
+        let top = RailSelection::Space("!top".into());
+        assert_eq!(unread_rooms(&top, &rooms, &spaces), 2);
     }
 
     #[test]
