@@ -1,6 +1,6 @@
-use chrono::{Datelike, Days, NaiveTime, TimeZone};
+use chrono::{Datelike, Days, NaiveDateTime, NaiveTime, TimeZone, Timelike};
 
-use crate::send_later_model::{datetime_of, local, to_ms};
+use crate::send_later_model::{datetime_of, local, picked_ms, to_ms};
 use crate::timeline_model::clock_label_with;
 
 /// 2014-01-01 UTC: no Matrix room is older. The earliest moment offered
@@ -33,6 +33,14 @@ pub fn earliest(created_ms: Option<u64>, now: u64) -> u64 {
 /// `value` within what the dialog offers: from [`earliest`] to `now`.
 pub fn clamp_choice(value: u64, created_ms: Option<u64>, now: u64) -> u64 {
     value.clamp(earliest(created_ms, now), now)
+}
+
+/// The moment a click in the pickers chose: the start of the minute they show.
+/// The dialog opens in the middle of one, whose earlier messages would be
+/// skipped otherwise.
+pub fn picked_minute<Tz: TimeZone>(picked: NaiveDateTime, tz: &Tz) -> Option<u64> {
+    let minute = picked.with_second(0)?.with_nanosecond(0)?;
+    picked_ms(minute, tz)
 }
 
 /// The presets and the moments they choose: the start of today and of
@@ -134,6 +142,13 @@ mod tests {
         assert_eq!(clamp_choice(0, None, now), MATRIX_EPOCH_MS);
         // A creation time ahead of the clock does not invert the range.
         assert_eq!(earliest(Some(now + 5), now), now);
+    }
+
+    #[test]
+    fn a_picked_time_starts_with_its_minute() {
+        let opened = at(&Utc, 11, 18, 5) + 33_120;
+        let shown = local(opened, &Utc).unwrap();
+        assert_eq!(picked_minute(shown, &Utc), Some(at(&Utc, 11, 18, 5)));
     }
 
     #[test]

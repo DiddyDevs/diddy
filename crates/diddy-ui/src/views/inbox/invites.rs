@@ -6,18 +6,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::{InviteDetails, InviteSummary};
+use diddy_core::InviteSummary;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ElementId, Entity, FontWeight, Hsla, SharedString, Window, anchored, deferred,
-    div, point, px,
+    AnyElement, ElementId, Entity, FontWeight, Hsla, SharedString, Window, anchored, deferred, div,
+    point, px,
 };
 
 use crate::components::{Alert, Avatar, Button, EmptyState, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
-    InviteGroup, SPAM_REPORT_REASON, SPAM_WARNING, bulk_confirmation, invite_badges, invite_from,
-    invite_reason, invites_in, senders, senders_to_block, spam_count_title,
+    InviteGroup, SPAM_REPORT_REASON, SPAM_WARNING, SortedInvites, bulk_confirmation, invite_badges,
+    invite_from, invite_reason, senders, senders_to_block, spam_count_title,
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -30,9 +30,8 @@ use crate::inbox_model::BulkAction as Bulk;
 pub struct InvitesView {
     state: Entity<AppState>,
     filter: InviteGroup,
-    details: Vec<InviteDetails>,
-    /// The invites the details were asked for, to ask again when they change.
-    details_for: Vec<String>,
+    /// The pending invites by tab, kept up with the state's.
+    invites: SortedInvites,
     /// The account's ignore list, once known; "Block All" skips those.
     ignored: Option<Vec<String>>,
     /// Invites being accepted or declined.
@@ -62,8 +61,7 @@ impl InvitesView {
         let mut view = Self {
             state,
             filter: InviteGroup::Primary,
-            details: Vec::new(),
-            details_for: Vec::new(),
+            invites: SortedInvites::default(),
             ignored: None,
             busy: HashSet::new(),
             errors: HashMap::new(),
@@ -78,33 +76,21 @@ impl InvitesView {
         view
     }
 
-    /// Asks for the details again when the invites changed.
+    /// Takes over changed invites and asks for the details of new ones.
     fn load_details(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self
-            .state
-            .read(cx)
-            .invites
-            .iter()
-            .map(|invite| invite.room_id.clone())
-            .collect();
-        if ids == self.details_for {
+        let Some(rooms) = self.invites.set_invites(&self.state.read(cx).invites) else {
             return;
-        }
-        self.details_for = ids.clone();
+        };
         let request = self.state.read(cx).core().invite_details();
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| {
-                // An answer for invites that changed meanwhile is dropped;
-                // the newer request brings its own.
-                if this.details_for != ids {
-                    return;
+            this.update(cx, |this, cx| match result {
+                Ok(details) => {
+                    if this.invites.set_details(&rooms, details) {
+                        cx.notify();
+                    }
                 }
-                match result {
-                    Ok(details) => this.details = details,
-                    Err(err) => tracing::warn!("loading the invite details failed: {err:#}"),
-                }
-                cx.notify();
+                Err(err) => tracing::warn!("loading the invite details failed: {err:#}"),
             })
             .ok();
         })
@@ -186,9 +172,8 @@ impl InvitesView {
     }
 
     /// The rooms of the open tab's invites and their senders not blocked yet.
-    fn bulk_targets(&self, cx: &App) -> (Vec<String>, Vec<String>) {
-        let state = self.state.read(cx);
-        let invites = invites_in(self.filter, &state.invites, &self.details);
+    fn bulk_targets(&self) -> (Vec<String>, Vec<String>) {
+        let invites = self.invites.in_group(self.filter);
         let rooms: Vec<String> = invites
             .iter()
             .map(|invite| invite.room_id.clone())
@@ -222,7 +207,7 @@ impl InvitesView {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let bulk = self.confirm_bulk?;
-        let (rooms, blocked) = self.bulk_targets(cx);
+        let (rooms, blocked) = self.bulk_targets();
         let count = if bulk == Bulk::Block {
             blocked.len()
         } else {
@@ -259,7 +244,7 @@ impl InvitesView {
             cx.notify();
             return;
         }
-        let (rooms, blocked) = self.bulk_targets(cx);
+        let (rooms, blocked) = self.bulk_targets();
         self.bulk = Some(bulk);
         self.bulk_error = None;
         let core = self.state.read(cx).core().clone();
@@ -295,15 +280,10 @@ impl InvitesView {
         cx.notify();
     }
 
-    fn render_filters(
-        &self,
-        invites: &[InviteSummary],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> gpui::Div {
+    fn render_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         let chips = InviteGroup::ALL.map(|group| {
             let selected = self.filter == group;
-            let count = invites_in(group, invites, &self.details).len();
+            let count = self.invites.count(group);
             let tone = if group == InviteGroup::Spam {
                 Tone::Critical
             } else {
@@ -311,8 +291,10 @@ impl InvitesView {
             };
             let badge = (count > 0).then(|| {
                 let (fill, text) = if selected {
+                    // The fill of a chip can be see-through: as a text it
+                    // would vanish.
                     let (fill, text) = tone.colors(theme);
-                    (text, fill)
+                    (text, theme.card.blend(fill))
                 } else {
                     (theme.secondary, theme.foreground)
                 };
@@ -337,7 +319,7 @@ impl InvitesView {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let details = self.details.iter().find(|d| d.room_id == invite.room_id);
+        let details = self.invites.details(&invite.room_id);
         let busy = self.busy.contains(&invite.room_id) || self.bulk.is_some();
         let id = |what: &str| ElementId::Name(format!("{what}-{}", invite.room_id).into());
         let badges: Vec<AnyElement> = invite_badges(invite, details)
@@ -488,6 +470,7 @@ impl InvitesView {
     fn render_group(
         &self,
         invites: &[&InviteSummary],
+        public: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -497,13 +480,25 @@ impl InvitesView {
             .clone()
             .map(|error| note(Tone::Critical, theme).child(error));
         let body: AnyElement = if invites.is_empty() {
-            let (title, text) = group.empty_text();
+            let (title, text) = group.empty_text(public);
             let glyph = match group {
-                InviteGroup::Primary => Icon::CheckTwice,
-                InviteGroup::Public => Icon::Mail,
+                InviteGroup::Primary if public == 0 => Icon::CheckTwice,
+                InviteGroup::Primary | InviteGroup::Public => Icon::Mail,
                 InviteGroup::Spam => Icon::Warning,
             };
-            EmptyState::new(glyph, title).text(text).into_any_element()
+            let empty = EmptyState::new(glyph, title).text(text);
+            if group == InviteGroup::Primary && public > 0 {
+                empty.action(
+                    Button::new("invites-show-public", diddy_i18n::t!("Show Public Invites"))
+                        .soft()
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.set_filter(InviteGroup::Public, cx)),
+                        ),
+                )
+            } else {
+                empty
+            }
+            .into_any_element()
         } else if group == InviteGroup::Spam {
             self.render_spam(invites, theme, cx)
         } else {
@@ -641,8 +636,8 @@ fn count_badge(count: usize, fill: Hsla, text: Hsla) -> AnyElement {
 impl Render for InvitesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let invites = self.state.read(cx).invites.clone();
-        let shown = invites_in(self.filter, &invites, &self.details);
+        let shown = self.invites.in_group(self.filter);
+        let public = self.invites.count(InviteGroup::Public);
         let decline_all = (self.filter == InviteGroup::Public && !shown.is_empty()).then(|| {
             self.render_bulk_button(
                 "invites-decline-all",
@@ -653,13 +648,13 @@ impl Render for InvitesView {
             )
         });
         let filters = self
-            .render_filters(&invites, &theme, cx)
+            .render_filters(&theme, cx)
             .child(div().flex_1())
             .children(decline_all);
         let column = page_column()
             .gap(px(16.))
             .child(filters)
-            .child(self.render_group(&shown, &theme, cx));
+            .child(self.render_group(&shown, public, &theme, cx));
         v_flex()
             .flex_1()
             .min_w_0()

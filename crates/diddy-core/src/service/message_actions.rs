@@ -19,7 +19,7 @@ use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType;
 use matrix_sdk::ruma::api::client::room::get_room_event;
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
-use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
+use matrix_sdk::ruma::events::{MessageLikeEventType, StateEventType};
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
@@ -27,7 +27,7 @@ use matrix_sdk_ui::timeline::{
 use tracing::{debug, warn};
 
 use super::{Core, CoreEvent, CoreFuture};
-use crate::message_actions::{EventSource, MessageSource, RoomPermissions, pins_after_change};
+use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
 use crate::outgoing::{Outgoing, text_content};
 use crate::quotes::{self, Loaded};
 use crate::timeline::{NameCache, TimelineUpdate};
@@ -158,10 +158,11 @@ impl Core {
         room_id: String,
         thread_root: Option<String>,
         in_reply_to: String,
-        message: Outgoing,
+        mut message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut message.mentions).await;
             let timeline = core
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
@@ -179,10 +180,11 @@ impl Core {
         room_id: String,
         thread_root: Option<String>,
         event_id: String,
-        message: Outgoing,
+        mut message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut message.mentions).await;
             let timeline = core
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
@@ -310,75 +312,19 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            let me = room.own_user_id();
-            let levels = room.power_levels().await.map_err(crate::tasks::error)?;
-            Ok(RoomPermissions {
-                can_redact_own: levels.user_can_redact_own_event(me),
-                can_redact_other: levels.user_can_redact_event_of_other(me),
-                can_send_message: levels.user_can_send_message(
-                    me,
-                    matrix_sdk::ruma::events::MessageLikeEventType::RoomMessage,
-                ),
-                can_notify_room: levels.user_can_trigger_room_notification(me),
-                can_pin: levels.user_can_send_state(
-                    me,
-                    matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,
-                ),
-            })
-        })
-    }
-
-    /// The ids of the room's pinned events, oldest pin first. Read from the
-    /// local state, or from the server if the state has none yet.
-    pub fn pinned_events(&self, room_id: String) -> CoreFuture<Vec<String>> {
-        let core = self.clone();
-        self.run(async move {
-            let room = core.known_room(&room_id).await?;
-            let ids = match room.pinned_event_ids() {
-                Some(ids) => ids,
-                None => room
-                    .load_pinned_events()
-                    .await
-                    .map_err(crate::tasks::error)?
-                    .unwrap_or_default(),
-            };
-            Ok(ids.into_iter().map(|id| id.to_string()).collect())
+            Ok(permissions_in(&room).await)
         })
     }
 
     /// Pins a message (`pin`) or unpins it by sending an updated
-    /// `m.room.pinned_events`. Resolves to the room's pinned event ids after
-    /// the change, oldest pin first.
-    ///
-    /// The pins are read from the server, not from the local state: that only
-    /// learns of our own change with the next sync, so reading it right after
-    /// would show the old pins, and a second change before that sync would
-    /// undo the first.
-    pub fn set_pinned(
-        &self,
-        room_id: String,
-        event_id: String,
-        pin: bool,
-    ) -> CoreFuture<Vec<String>> {
+    /// `m.room.pinned_events`. The pins after that come as [`CoreEvent::Pins`].
+    pub fn set_pinned(&self, room_id: String, event_id: String, pin: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let room = core.known_room(&room_id).await?;
-            let event_id = EventId::parse(&event_id)?;
-            let current = room
-                .load_pinned_events()
+            let pins = core.inner.timelines.pins(room.room_id());
+            core.change_pins(&room, &pins, &EventId::parse(&event_id)?, pin)
                 .await
-                .map_err(crate::tasks::error)?
-                .unwrap_or_default();
-            let pinned = match pins_after_change(&current, &event_id, pin) {
-                Some(next) => {
-                    room.send_state_event(RoomPinnedEventsEventContent::new(next.clone()))
-                        .await
-                        .map_err(crate::tasks::error)?;
-                    next
-                }
-                None => current,
-            };
-            Ok(pinned.into_iter().map(|id| id.to_string()).collect())
         })
     }
 
@@ -490,10 +436,11 @@ impl Core {
         &self,
         room_id: String,
         root_event_id: String,
-        message: Outgoing,
+        mut message: Outgoing,
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut message.mentions).await;
             let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
             if !timeline.is_threaded() {
                 bail!("not a thread timeline");
@@ -638,6 +585,28 @@ impl Core {
     }
 }
 
+/// What the power levels of `room` allow us. Like the composer, a room without
+/// any is taken for one with the defaults, where everybody may write.
+async fn permissions_in(room: &Room) -> RoomPermissions {
+    let me = room.own_user_id();
+    let levels = room.power_levels_or_default().await;
+    let can_send = |kind| levels.user_can_send_message(me, kind);
+    RoomPermissions {
+        can_redact_own: levels.user_can_redact_own_event(me),
+        can_redact_other: levels.user_can_redact_event_of_other(me),
+        can_send_message: can_send(MessageLikeEventType::RoomMessage),
+        can_react: can_send(MessageLikeEventType::Reaction),
+        // Polls have a type from before they were in the specification, which
+        // most still use. Rooms that say anything about them say the same twice.
+        can_vote: can_send(MessageLikeEventType::UnstablePollResponse)
+            && can_send(MessageLikeEventType::PollResponse),
+        can_end_poll: can_send(MessageLikeEventType::UnstablePollEnd)
+            && can_send(MessageLikeEventType::PollEnd),
+        can_notify_room: levels.user_can_trigger_room_notification(me),
+        can_pin: levels.user_can_send_state(me, StateEventType::RoomPinnedEvents),
+    }
+}
+
 /// The event as the server holds it: still encrypted for an encrypted event.
 async fn server_json(room: &Room, event_id: &EventId) -> Option<String> {
     let request = get_room_event::v3::Request::new(room.room_id().to_owned(), event_id.to_owned());
@@ -723,5 +692,38 @@ mod tests {
         slot.fill(ticket, || 1);
         assert_eq!(slot.request("b").1, Some(1));
         assert_eq!(slot.get(&"b"), None);
+    }
+
+    /// A room that says nothing about rights lets everybody write, and one for
+    /// announcements may still let everybody react.
+    #[tokio::test]
+    async fn what_a_room_accepts_follows_its_power_levels() {
+        use crate::trust::server_tests::{ROOM, sync_room};
+
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let state = |kind: &str, content: serde_json::Value| {
+            serde_json::json!({
+                "type": kind,
+                "state_key": "",
+                "event_id": format!("${kind}"),
+                "sender": "@alice:example.org",
+                "origin_server_ts": 1,
+                "content": content,
+            })
+        };
+        let created = state("m.room.create", serde_json::json!({ "room_version": "10" }));
+        sync_room(&server, &client, "1", &[created]).await;
+        let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
+        let open = permissions_in(&room).await;
+        assert!(open.can_send_message && open.can_react && open.can_vote && open.can_end_poll);
+        assert!(!open.can_redact_other && !open.can_pin);
+
+        let levels = serde_json::json!({ "events_default": 50, "events": { "m.reaction": 0 } });
+        let levels = state("m.room.power_levels", levels);
+        sync_room(&server, &client, "2", &[levels]).await;
+        let news = permissions_in(&room).await;
+        assert!(!news.can_send_message && !news.can_vote && !news.can_end_poll);
+        assert!(news.can_react);
     }
 }

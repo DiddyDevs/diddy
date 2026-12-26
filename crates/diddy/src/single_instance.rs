@@ -3,10 +3,15 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use diddy_core::profile_lock::{self, Claim};
 
 /// How long a second start waits for the running Diddy.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a start waits for a Diddy that has the profile and does not
+/// answer: one that is just starting, or just closing.
+const BUSY_WAIT: Duration = Duration::from_secs(10);
 /// The running Diddy's answer.
 const ACK: &str = "ok";
 
@@ -66,18 +71,37 @@ pub enum Start {
     First(TcpListener, String),
     /// Another Diddy got the arguments and shows its window.
     Handed,
+    /// Another Diddy has the profile and does not answer: this one must not
+    /// open its stores.
+    Busy,
 }
 
 /// Hands `args` to a Diddy already running on the profile in `dir`, or
 /// claims the profile for this one.
 pub fn claim(dir: &Path, args: &[String]) -> std::io::Result<Start> {
+    claim_within(dir, args, BUSY_WAIT)
+}
+
+fn claim_within(dir: &Path, args: &[String], wait: Duration) -> std::io::Result<Start> {
     let file = dir.join("instance");
-    if let Some(endpoint) = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|raw| Endpoint::parse(&raw))
-        && hand_over(&endpoint, args).is_ok()
-    {
-        return Ok(Start::Handed);
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(endpoint) = std::fs::read_to_string(&file)
+            .ok()
+            .and_then(|raw| Endpoint::parse(&raw))
+            && hand_over(&endpoint, args).is_ok()
+        {
+            return Ok(Start::Handed);
+        }
+        // Two starts at once both find nobody to hand over to; the lock on the
+        // profile lets one of them through.
+        if profile_lock::claim(dir) != Claim::Taken {
+            break;
+        }
+        if Instant::now() >= deadline {
+            return Ok(Start::Busy);
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let endpoint = Endpoint {
@@ -250,6 +274,21 @@ mod tests {
         let args = vec!["--hello".to_owned()];
         assert!(matches!(claim(dir.path(), &args).unwrap(), Start::Handed));
         assert_eq!(starts.recv_timeout(TIMEOUT).unwrap(), args);
+    }
+
+    #[test]
+    fn a_profile_another_process_has_is_not_taken_from_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // A Diddy that holds the profile and has not written its file yet.
+        let other = std::fs::File::create(dir.path().join("profile.lock")).unwrap();
+        other.try_lock().unwrap();
+        let start = claim_within(dir.path(), &[], Duration::from_millis(100)).unwrap();
+        assert!(matches!(start, Start::Busy));
+        assert!(!dir.path().join("instance").exists());
+        // Once it has ended, the next start gets the profile.
+        drop(other);
+        let start = claim_within(dir.path(), &[], Duration::ZERO).unwrap();
+        assert!(matches!(start, Start::First(..)));
     }
 
     #[test]

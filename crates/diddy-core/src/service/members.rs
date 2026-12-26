@@ -19,7 +19,8 @@ use tracing::warn;
 
 use super::membership::power_level;
 use super::{Core, CoreEvent};
-use crate::bot_announcements::{Record, RoomBots};
+use crate::asked_state::Record;
+use crate::bot_announcements::{Announcement, RoomBots};
 use crate::membership::{MemberSummary, Membership, RoomMembers, shown_name};
 use crate::room_settings::{has_state_type, local_role_tags, role_tags, watch_role_tags};
 use crate::senders::parse_tags;
@@ -221,7 +222,7 @@ impl Core {
 pub(super) struct MemberUpdates {
     room: Receiver<RoomUpdate>,
     roles: watch::Receiver<Value>,
-    bots: watch::Receiver<Record>,
+    bots: watch::Receiver<Record<Announcement>>,
     /// The bots last read.
     known_bots: RoomBots,
 }
@@ -241,7 +242,7 @@ impl MemberUpdates {
     }
 
     pub(super) fn bots(&mut self) -> RoomBots {
-        self.known_bots = self.bots.borrow_and_update().bots().clone();
+        self.known_bots = self.bots.borrow_and_update().known().clone();
         self.known_bots.clone()
     }
 
@@ -251,7 +252,7 @@ impl MemberUpdates {
                 result = self.roles.changed() => return result.is_ok(),
                 result = self.bots.changed() => match result {
                     // Only a request that went out or came back.
-                    Ok(()) if *self.bots.borrow_and_update().bots() == self.known_bots => continue,
+                    Ok(()) if *self.bots.borrow_and_update().known() == self.known_bots => continue,
                     result => return result.is_ok(),
                 },
                 result = self.room.recv() => match result {
@@ -267,7 +268,7 @@ impl MemberUpdates {
     }
 }
 
-/// The joined and invited members, and with `all` also those who left, were
+/// The members who joined, are invited or asked to join, and with `all` also those who left, were
 /// kicked or were banned; with the room's power tags and bots.
 async fn load_members(
     room: &Room,
@@ -278,10 +279,11 @@ async fn load_members(
     let memberships = if all {
         RoomMemberships::JOIN
             | RoomMemberships::INVITE
+            | RoomMemberships::KNOCK
             | RoomMemberships::LEAVE
             | RoomMemberships::BAN
     } else {
-        RoomMemberships::ACTIVE
+        RoomMemberships::ACTIVE | RoomMemberships::KNOCK
     };
     // The first form asks the server, because sync only sends the members
     // needed to show recent messages. Read power levels alongside the member

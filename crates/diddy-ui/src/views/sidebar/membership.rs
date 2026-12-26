@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use diddy_core::LeftRoomSummary;
+use diddy_core::{AskFirst, LeftRoomSummary, RoomAddress};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Bounds, ClipboardItem, ElementId, Entity, FontWeight, MouseButton, Pixels, Point,
@@ -476,17 +476,30 @@ impl Sidebar {
             )
     }
 
-    fn rejoin(&mut self, room_id: String, cx: &mut Context<Self>) {
+    fn rejoin(&mut self, room: LeftRoomSummary, cx: &mut Context<Self>) {
+        let address = RoomAddress {
+            target: room.room_id,
+            via: Vec::new(),
+        };
         let ticket = self.state.update(cx, |state, _| state.ask_for_room());
-        let request = self.state.read(cx).core().join_room(room_id);
+        let request = self.state.read(cx).core().join_room_at(address.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| match result {
+            this.update_in(cx, |this, window, cx| match result {
                 Ok(room_id) => this
                     .state
                     .update(cx, |state, cx| state.reveal_asked_room(ticket, room_id, cx)),
                 Err(err) => this.membership.dialogs.update(cx, |dialogs, cx| {
-                    dialogs.show_error(diddy_i18n::t!("Could not rejoin"), format!("{err:#}"), cx)
+                    match err.downcast_ref::<AskFirst>() {
+                        Some(ask) => {
+                            dialogs.open_ask(address, Some(room.name), ask.asked, window, cx)
+                        }
+                        None => dialogs.show_error(
+                            diddy_i18n::t!("Could not rejoin"),
+                            format!("{err:#}"),
+                            cx,
+                        ),
+                    }
                 }),
             })
             .ok();
@@ -530,7 +543,7 @@ impl Sidebar {
     fn render_left_room(&self, room: &LeftRoomSummary, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let for_menu = room.clone();
-        let room_id = room.room_id.clone();
+        let left = room.clone();
         let hover = theme.list_hover;
         h_flex()
             .id(ElementId::Name(format!("left-{}", room.room_id).into()))
@@ -564,7 +577,7 @@ impl Sidebar {
                         diddy_i18n::t!("Rejoin"),
                     )
                     .soft()
-                    .on_click(cx.listener(move |this, _, _, cx| this.rejoin(room_id.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.rejoin(left.clone(), cx))),
                 )
             })
             .into_any_element()
@@ -625,14 +638,14 @@ impl Sidebar {
                 )
             }
             Menu::LeftRoom(room) => {
-                let rejoin_id = room.room_id.clone();
+                let left = room.clone();
                 context
                     .item(
                         diddy_i18n::t!("Rejoin"),
                         None,
                         room.banned,
                         move |_, _, cx| {
-                            view.update(cx, |this, cx| this.rejoin(rejoin_id.clone(), cx))
+                            view.update(cx, |this, cx| this.rejoin(left.clone(), cx))
                                 .ok();
                         },
                     )

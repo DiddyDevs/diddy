@@ -168,10 +168,19 @@ pub struct MemberNotice {
     pub by: Option<(&'static str, String)>,
     pub reason: Option<String>,
     pub at_ms: Option<u64>,
-    /// The action the notice offers (Unban, Cancel Invite), if allowed.
-    pub action: Option<ModerationAction>,
-    /// Green for invites, red for the rest.
+    /// What the notice offers (Unban, Cancel Invite, Let In), if allowed.
+    pub actions: Vec<NoticeAction>,
+    /// Green for invites and people who ask for one, red for the rest.
     pub positive: bool,
+}
+
+/// A button on a [`MemberNotice`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoticeAction {
+    pub action: ModerationAction,
+    pub label: &'static str,
+    /// The one that stands out.
+    pub primary: bool,
 }
 
 /// Everything the profile card needs to know to moderate a member of a room.
@@ -240,6 +249,16 @@ impl MemberModeration {
         self.standing == MemberStanding::Invited && self.may(self.levels.kick) && self.outranks()
     }
 
+    /// Whether the user may answer a request to join with an invite.
+    pub fn may_let_in(&self) -> bool {
+        self.standing == MemberStanding::Knocked && self.may(self.levels.invite)
+    }
+
+    /// Whether the user may refuse a request to join, which is a kick.
+    pub fn may_turn_down(&self) -> bool {
+        self.standing == MemberStanding::Knocked && self.may(self.levels.kick) && self.outranks()
+    }
+
     /// The moderation entries of the card's options menu, in the previous
     /// client's order. Inviting is offered for every room by the card itself.
     pub fn menu_actions(&self) -> Vec<ModerationAction> {
@@ -290,26 +309,65 @@ impl MemberModeration {
         self.senders.levels()
     }
 
-    /// The notice for a banned, kicked or invited member. Leaving by oneself
+    /// The notice for somebody who was banned, kicked or invited, or who asks
+    /// to join. Leaving by oneself
     /// gets none.
     pub fn notice(&self) -> Option<MemberNotice> {
         let change = self.change.clone().unwrap_or_default();
         let by = |label| change.by.clone().map(|by| (label, by));
-        let (title, by, action, positive) = match self.standing {
+        let offer = |allowed: bool, action, label, primary| {
+            allowed.then_some(NoticeAction {
+                action,
+                label,
+                primary,
+            })
+        };
+        let unban = ModerationAction::Unban;
+        let disinvite = ModerationAction::Disinvite;
+        let (title, by, actions, positive) = match self.standing {
             MemberStanding::Banned => (
                 t!("Banned User"),
                 by(t!("Banned by:")),
-                self.may_unban().then_some(ModerationAction::Unban),
+                [
+                    offer(self.may_unban(), unban, button_label(unban), true),
+                    None,
+                ],
                 false,
             ),
             MemberStanding::Left if change.by.as_ref().is_some_and(|by| *by != self.user_id) => {
-                (t!("Kicked User"), by(t!("Kicked by:")), None, false)
+                (t!("Kicked User"), by(t!("Kicked by:")), [None, None], false)
             }
             MemberStanding::Invited => (
                 t!("Invited User"),
                 by(t!("Invited by:")),
-                self.may_cancel_invite()
-                    .then_some(ModerationAction::Disinvite),
+                [
+                    offer(
+                        self.may_cancel_invite(),
+                        disinvite,
+                        button_label(disinvite),
+                        false,
+                    ),
+                    None,
+                ],
+                true,
+            ),
+            MemberStanding::Knocked => (
+                t!("Asks to Join"),
+                None,
+                [
+                    offer(
+                        self.may_let_in(),
+                        ModerationAction::Invite,
+                        t!("Let In"),
+                        true,
+                    ),
+                    offer(
+                        self.may_turn_down(),
+                        ModerationAction::Kick,
+                        t!("Turn Down"),
+                        false,
+                    ),
+                ],
                 true,
             ),
             _ => return None,
@@ -319,7 +377,7 @@ impl MemberModeration {
             by,
             reason: change.reason.filter(|reason| !reason.trim().is_empty()),
             at_ms: change.at_ms,
-            action,
+            actions: actions.into_iter().flatten().collect(),
             positive,
         })
     }
@@ -442,6 +500,37 @@ mod tests {
         assert!(PowerChange::Apply.confirmation().is_none());
     }
 
+    fn offered(notice: &MemberNotice) -> Vec<ModerationAction> {
+        notice.actions.iter().map(|offer| offer.action).collect()
+    }
+
+    #[test]
+    fn a_request_to_join_can_be_answered() {
+        let of = |own_power| {
+            let mut asks = member(own_power, 0, MemberStanding::Knocked);
+            asks.change = Some(MembershipChange {
+                by: Some("@bob:x".into()),
+                reason: Some("I like gardens".into()),
+                at_ms: Some(1),
+            });
+            asks.notice().unwrap()
+        };
+        let notice = of(50);
+        assert_eq!(notice.title, "Asks to Join");
+        assert_eq!(notice.by, None, "they asked themselves");
+        assert_eq!(notice.reason.as_deref(), Some("I like gardens"));
+        assert_eq!(
+            offered(&notice),
+            [ModerationAction::Invite, ModerationAction::Kick]
+        );
+        // Everybody may invite by default, but not kick.
+        assert_eq!(offered(&of(0)), [ModerationAction::Invite]);
+        let mut strict = member(0, 0, MemberStanding::Knocked);
+        strict.levels.invite = 50;
+        assert_eq!(offered(&strict.notice().unwrap()), []);
+        assert!(!member(100, 0, MemberStanding::Left).may_let_in());
+    }
+
     #[test]
     fn notices() {
         let mut banned = member(100, 0, MemberStanding::Banned);
@@ -454,7 +543,7 @@ mod tests {
         assert_eq!(notice.title, "Banned User");
         assert_eq!(notice.by, Some(("Banned by:", "@mod:x".to_owned())));
         assert_eq!(notice.reason.as_deref(), Some("spam"));
-        assert_eq!(notice.action, Some(ModerationAction::Unban));
+        assert_eq!(offered(&notice), [ModerationAction::Unban]);
 
         let mut left = member(0, 0, MemberStanding::Left);
         left.change = Some(MembershipChange {
@@ -465,11 +554,11 @@ mod tests {
         left.change.as_mut().unwrap().by = Some("@mod:x".into());
         let kicked = left.notice().unwrap();
         assert_eq!(kicked.title, "Kicked User");
-        assert_eq!(kicked.action, None);
+        assert_eq!(offered(&kicked), []);
 
         let invited = member(0, 0, MemberStanding::Invited).notice().unwrap();
         assert!(invited.positive);
-        assert_eq!(invited.action, None, "members cannot cancel invites");
+        assert_eq!(offered(&invited), [], "members cannot cancel invites");
         assert_eq!(member(0, 0, MemberStanding::Joined).notice(), None);
     }
 

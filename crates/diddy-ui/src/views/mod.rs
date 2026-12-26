@@ -77,7 +77,7 @@ pub use call::{
 pub(crate) use call::{join_call, press_microphone};
 pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
-pub use quick_search::ToggleQuickSearch;
+pub use quick_search::{FindMessages, ToggleQuickSearch};
 pub use root::DiddyRoot;
 pub use security::{SecurityCenter, VerifySession};
 pub use settings::{OpenDevicesSettings, OpenProfileSettings, OpenSettings};

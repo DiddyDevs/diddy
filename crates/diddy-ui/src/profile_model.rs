@@ -1,7 +1,9 @@
 //! Pure logic behind profiles in the UI: the colour of a name, the presence a
 //! profile card shows and what saving the profile editor changes.
 
-use diddy_core::profile::{Gradient, MAX_LINKS, MAX_SHOWN_BADGES, NameStyle, safe_color};
+use diddy_core::profile::{
+    About, Activity, Gradient, MAX_LINKS, MAX_SHOWN_BADGES, NameStyle, safe_color, typed_interests,
+};
 use diddy_core::profile_decor::Decorations;
 use diddy_core::profile_layout::{CardLayoutSettings, card_layout};
 use diddy_core::{
@@ -172,6 +174,10 @@ pub struct ProfileForm {
     pub color: String,
     pub bio: String,
     pub pronouns: String,
+    pub facts: FactsForm,
+    /// Separated with commas.
+    pub interests: String,
+    pub activity: ActivityForm,
     /// One URL per row of the editor.
     pub links: Vec<String>,
     /// Ids of the badges shown next to the name, in order.
@@ -185,6 +191,61 @@ pub struct ProfileForm {
     pub share_version: bool,
     /// The chosen or imported nameplate, profile effect and frame.
     pub decor: Decorations,
+}
+
+/// The facts of the About tab; the pronouns are with the name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FactsForm {
+    pub location: String,
+    pub age: String,
+    pub education: String,
+    pub work: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActivityForm {
+    /// One of [`Activity::KINDS`].
+    pub kind: &'static str,
+    pub text: String,
+    pub detail: String,
+}
+
+impl Default for ActivityForm {
+    fn default() -> Self {
+        Self {
+            kind: "custom",
+            text: String::new(),
+            detail: String::new(),
+        }
+    }
+}
+
+impl ActivityForm {
+    fn from_diddy(diddy: Option<&DiddyProfile>) -> Self {
+        let Some(activity) = diddy.and_then(|d| d.activity.as_ref()) else {
+            return Self::default();
+        };
+        Self {
+            kind: Activity::KINDS
+                .into_iter()
+                .find(|kind| *kind == activity.kind)
+                .unwrap_or("custom"),
+            text: activity.text.clone(),
+            detail: activity.detail.clone().unwrap_or_default(),
+        }
+    }
+
+    fn typed(&self) -> Option<Activity> {
+        Activity::typed(self.kind, &self.text, &self.detail)
+    }
+}
+
+/// What the kinds of [`Activity::KINDS`] are called in the editor.
+pub fn activity_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "custom" => diddy_i18n::t!("Other"),
+        kind => diddy_core::profile_layout::activity_label(kind),
+    }
 }
 
 pub const NAME_EFFECTS: [(&str, &str); 4] = [
@@ -316,14 +377,14 @@ impl ProfileForm {
     /// The fields as the editor shows the stored profile.
     pub fn from_profile(profile: &UserProfile) -> Self {
         let diddy = profile.diddy.as_ref();
-        Self {
+        let mut form = Self {
             name: one_line(profile.display_name.as_deref().unwrap_or_default()),
             color: profile.name_color().unwrap_or_default().to_owned(),
             bio: one_line(diddy.and_then(|d| d.bio.as_deref()).unwrap_or_default()),
-            pronouns: diddy
-                .and_then(|d| d.about.as_ref())
-                .and_then(|a| a.pronouns.clone())
-                .unwrap_or_default(),
+            pronouns: String::new(),
+            facts: FactsForm::default(),
+            interests: String::new(),
+            activity: ActivityForm::default(),
             links: diddy
                 .map(|d| d.links.iter().map(|link| link.url.clone()).collect())
                 .unwrap_or_default(),
@@ -335,6 +396,50 @@ impl ProfileForm {
             header: HeaderForm::from_profile(diddy),
             share_version: diddy.is_some_and(|p| p.client_version.is_some()),
             decor: Decorations::from_profile(diddy),
+        };
+        form.fill_about(diddy);
+        form
+    }
+
+    /// The fields for the pronouns, facts, interests and activity.
+    fn fill_about(&mut self, diddy: Option<&DiddyProfile>) {
+        let about = diddy.and_then(|d| d.about.clone()).unwrap_or_default();
+        self.pronouns = about.pronouns.unwrap_or_default();
+        self.facts = FactsForm {
+            location: about.location.unwrap_or_default(),
+            age: about.age.unwrap_or_default(),
+            education: about.education.unwrap_or_default(),
+            work: about.work.unwrap_or_default(),
+        };
+        self.interests = diddy.map(|d| d.interests.join(", ")).unwrap_or_default();
+        self.activity = ActivityForm::from_diddy(diddy);
+    }
+
+    /// The pronouns and facts as they would be stored.
+    fn about(&self) -> About {
+        let typed = |text: &String| Some(text.clone());
+        About {
+            pronouns: typed(&self.pronouns),
+            location: typed(&self.facts.location),
+            age: typed(&self.facts.age),
+            education: typed(&self.facts.education),
+            work: typed(&self.facts.work),
+        }
+        .cleaned()
+    }
+
+    /// Puts the facts, interests and activity that differ from `initial` into
+    /// the profile. Interests with a comma in them, which the field would
+    /// split, stay as they are until someone edits the field.
+    fn apply_about(&self, initial: &Self, diddy: &mut DiddyProfile) {
+        if self.about() != initial.about() {
+            diddy.set_about(&self.about());
+        }
+        if typed_interests(&self.interests) != typed_interests(&initial.interests) {
+            diddy.interests = typed_interests(&self.interests);
+        }
+        if self.activity.typed() != initial.activity.typed() {
+            diddy.activity = self.activity.typed();
         }
     }
 }
@@ -404,9 +509,13 @@ pub fn profile_update(
     if form.bio.trim() != initial.bio.trim() {
         diddy.set_bio(&form.bio);
     }
-    if form.pronouns.trim() != initial.pronouns.trim() {
-        diddy.set_pronouns(&form.pronouns);
+    if form.activity.typed().is_none() && !form.activity.detail.trim().is_empty() {
+        return Err(diddy_i18n::t!(
+            "Enter what you are doing, or clear the details of the activity."
+        )
+        .into());
     }
+    form.apply_about(&initial, &mut diddy);
     if filled(&form.links) != filled(&initial.links) {
         diddy.links = links_of(&form.links, &before.links)?;
     }
@@ -475,7 +584,7 @@ pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile 
         diddy.set_name_color((!color.is_empty()).then_some(color));
     }
     diddy.set_bio(&form.bio);
-    diddy.set_pronouns(&form.pronouns);
+    form.apply_about(&initial, &mut diddy);
     // A half-typed address is left out until it is one.
     diddy.links = form
         .links
@@ -570,11 +679,7 @@ impl ProfileForm {
         self.header = HeaderForm::from_profile(Some(profile));
         self.color = profile.name_color().unwrap_or_default().to_owned();
         self.bio = one_line(profile.bio.as_deref().unwrap_or_default());
-        self.pronouns = profile
-            .about
-            .as_ref()
-            .and_then(|about| about.pronouns.clone())
-            .unwrap_or_default();
+        self.fill_about(Some(profile));
         self.links = profile.links.iter().map(|link| link.url.clone()).collect();
         self.shown_badges = profile.shown_badges.clone();
         self.style = StyleForm::from_diddy(Some(profile));
@@ -582,8 +687,8 @@ impl ProfileForm {
         self.decor = Decorations::from_profile(Some(profile));
     }
 
-    /// "Reset to default": no colour, name style, card layout, bio, pronouns,
-    /// links or shown badges.
+    /// "Reset to default": no colour, name style, card layout, bio, facts,
+    /// interests, activity, links or shown badges.
     pub fn reset_customisation(&mut self) {
         self.apply_import(&DiddyProfile::default());
     }
@@ -593,7 +698,9 @@ impl ProfileForm {
         self.color.trim().is_empty()
             && self.header == HeaderForm::default()
             && self.bio.trim().is_empty()
-            && self.pronouns.trim().is_empty()
+            && self.about() == About::default()
+            && typed_interests(&self.interests).is_empty()
+            && self.activity.typed().is_none()
             && filled(&self.links).is_empty()
             && self.shown_badges.is_empty()
             && self.style == StyleForm::default()
@@ -800,6 +907,97 @@ mod tests {
         assert_eq!(diddy.links[0].kind, "web");
         assert_eq!(diddy.status, Some(ProfileStatus::Dnd));
         assert!(update.display_name.is_none());
+    }
+
+    /// A profile with every part of the About tab, as the previous client
+    /// writes it.
+    fn about_profile() -> UserProfile {
+        let mut profile = stored();
+        profile.diddy = DiddyProfile::from_json(&serde_json::json!({
+            "v": 1,
+            "bio": "Hello",
+            "about": { "pronouns": "they/them", "location": "Berlin", "age": "27" },
+            "interests": ["music", "rock, pop"],
+            "activity": { "kind": "game", "text": "Chess", "detail": "Blitz" }
+        }));
+        profile
+    }
+
+    #[test]
+    fn facts_interests_and_activity_are_edited_one_by_one() {
+        let stored = about_profile();
+        let form = ProfileForm::from_profile(&stored);
+        assert!(matches!(
+            profile_update(&stored, &form, Presence::Online),
+            Ok(None)
+        ));
+        assert_eq!(form.facts.location, "Berlin");
+        assert_eq!(form.interests, "music, rock, pop");
+        assert_eq!(form.activity.kind, "game");
+
+        let mut moved = form.clone();
+        moved.facts.location = "Hamburg".into();
+        moved.facts.work = "Gardener".into();
+        let diddy = update_of(&stored, &moved).diddy.unwrap();
+        let about = diddy.about.clone().unwrap();
+        assert_eq!(about.location.as_deref(), Some("Hamburg"));
+        assert_eq!(about.work.as_deref(), Some("Gardener"));
+        assert_eq!(about.pronouns.as_deref(), Some("they/them"));
+        assert_eq!(about.age.as_deref(), Some("27"));
+        // Not touched, so not split at its comma.
+        assert_eq!(diddy.interests, ["music", "rock, pop"]);
+        assert_eq!(diddy.activity, stored.diddy.as_ref().unwrap().activity);
+        let preview = preview_profile(&stored, &moved).diddy.unwrap();
+        assert_eq!(preview.about, diddy.about);
+
+        let mut empty = form.clone();
+        empty.interests = " , ".into();
+        empty.activity = ActivityForm::default();
+        empty.facts = FactsForm::default();
+        let diddy = update_of(&stored, &empty).diddy.unwrap();
+        assert!(diddy.interests.is_empty() && diddy.activity.is_none());
+        assert_eq!(diddy.about.unwrap().facts(), [("Pronouns", "they/them")]);
+    }
+
+    #[test]
+    fn details_without_an_activity_are_refused() {
+        let stored = stored();
+        let mut form = ProfileForm::from_profile(&stored);
+        form.activity.kind = "music";
+        assert!(matches!(
+            profile_update(&stored, &form, Presence::Online),
+            Ok(None)
+        ));
+        form.activity.detail = "Live".into();
+        assert!(profile_update(&stored, &form, Presence::Online).is_err());
+        form.activity.text = "Legacy".into();
+        let activity = update_of(&stored, &form).diddy.unwrap().activity.unwrap();
+        assert_eq!(
+            (
+                activity.kind.as_str(),
+                activity.text.as_str(),
+                activity.detail.as_deref()
+            ),
+            ("music", "Legacy", Some("Live"))
+        );
+    }
+
+    #[test]
+    fn the_about_fields_travel_with_an_export_and_are_reset() {
+        let stored = about_profile();
+        let form = ProfileForm::from_profile(&stored);
+        let imported = import_profile(&export_profile(&stored, &form)).unwrap();
+        let mut other = ProfileForm::from_profile(&UserProfile::default());
+        assert!(other.is_default());
+        other.apply_import(&imported);
+        assert_eq!(
+            (&other.facts, &other.activity),
+            (&form.facts, &form.activity)
+        );
+        assert!(!other.is_default());
+        other.reset_customisation();
+        assert!(other.is_default());
+        assert_eq!(other.interests, "");
     }
 
     #[test]

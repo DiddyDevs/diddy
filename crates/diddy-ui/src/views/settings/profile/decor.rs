@@ -439,12 +439,15 @@ impl SettingsView {
         if self.profile.importing.is_some() {
             return;
         }
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Import").into()),
-        });
+        let picked = crate::choose_files(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Import").into()),
+            },
+        );
         let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
             let path = match picked.await {

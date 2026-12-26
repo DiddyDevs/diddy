@@ -19,10 +19,11 @@ use crate::components::{
     Tooltip, focus, h_flex, icon, skeleton, skeleton_circle, v_flex,
 };
 use crate::icons::Icon;
+use crate::members_page_model::count_label;
 use crate::membership_model::{
     MemberList, MemberQuery, MemberRow, MemberSearchIndex, compact_count, filter_title,
     member_badge, member_result_label, member_rows_indexed, member_subtitle, member_tag,
-    no_members_label,
+    no_members_label, waiting_requests,
 };
 use crate::native::FieldKind;
 use crate::phone_model::{drawer_width, is_phone};
@@ -542,6 +543,43 @@ impl MemberPanel {
         })
     }
 
+    /// The line that says people ask to join, and shows them.
+    fn render_requests(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let waiting = waiting_requests(self.members.as_deref()?, self.filter)?;
+        let line = h_flex()
+            .id("member-requests")
+            .w_full()
+            .min_h(fs(36.))
+            .px(px(12.))
+            .py(px(6.))
+            .gap(px(8.))
+            .rounded(radius::CONTROL)
+            .bg(theme.success_container)
+            .text_color(theme.success_on_container)
+            .text_size(fs(font_size::CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .child(icon(Icon::UserPlus, px(16.)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(count_label(Membership::Knocked, waiting)),
+            )
+            .child(icon(Icon::ChevronRight, px(14.)));
+        let line = focus::control(line, theme)
+            .cursor_pointer()
+            .hover(|el| el.opacity(0.85))
+            .on_click(cx.listener(|this, _, _, cx| this.set_filter(Membership::Knocked, cx)));
+        Some(
+            div()
+                .flex_none()
+                .px(px(8.))
+                .pt(px(8.))
+                .child(line)
+                .into_any_element(),
+        )
+    }
+
     /// What is there instead of the list.
     fn render_empty(&self, query: &str, cx: &mut Context<Self>) -> AnyElement {
         if query.is_empty() {
@@ -875,6 +913,7 @@ impl Render for MemberPanel {
         });
         let search = self.render_search(&theme, cx);
         let filter_chip = self.render_filter_chip(&theme, cx);
+        let requests = self.render_requests(&theme, cx);
 
         v_flex()
             .w(drawer_width(
@@ -940,6 +979,7 @@ impl Render for MemberPanel {
             )
             .child(search)
             .children(filter_chip)
+            .children(requests)
             .children(self.error.clone().map(|error| {
                 v_flex()
                     .px(px(16.))

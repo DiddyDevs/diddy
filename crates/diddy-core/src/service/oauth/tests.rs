@@ -297,6 +297,8 @@ struct ServerState {
     refreshed_with: Vec<String>,
     /// Sync requests so far. All of them fail: the mock has no sync.
     syncs: usize,
+    /// Every presence the user was set to, in order.
+    presences: Vec<String>,
     hold_whoami: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
     /// What every media download gets; the last byte only once released.
     media: Option<(Vec<u8>, mpsc::Receiver<()>)>,
@@ -362,6 +364,10 @@ impl MockServer {
     /// How often a sync was asked for.
     pub(in crate::service) fn sync_requests(&self) -> usize {
         self.state().syncs
+    }
+
+    pub(in crate::service) fn presences(&self) -> Vec<String> {
+        self.state().presences.clone()
     }
 
     fn expire_access_token(&self) {
@@ -543,6 +549,15 @@ fn answer(
             }
             if path.ends_with("/account/whoami") {
                 return ("200 OK", json!({"user_id": "@alice:localhost"}));
+            }
+            if path.contains("/presence/") {
+                let set: Value = serde_json::from_slice(body).unwrap_or_default();
+                if let Some(presence) = set["presence"].as_str() {
+                    state.presences.push(presence.to_owned());
+                    return ("200 OK", json!({}));
+                }
+                let shown = state.presences.last().map_or("offline", String::as_str);
+                return ("200 OK", json!({"presence": shown}));
             }
             (
                 "404 Not Found",

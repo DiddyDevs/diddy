@@ -127,6 +127,9 @@ const BODY_MIN_HEIGHT: f32 = 360.;
 
 pub(crate) const LAST_STEP: usize = STEPS.len() - 1;
 
+/// "Join a Diddy server", which lists the Diddy rooms.
+pub(crate) const JOIN_SERVER: usize = 1;
+
 /// "Make it yours", which has the small profile editor.
 pub(crate) const MAKE_IT_YOURS: usize = 2;
 
@@ -287,9 +290,12 @@ impl OnboardingGuide {
         guide
     }
 
-    /// Looks for Diddy rooms in the joined spaces.
+    /// Looks for Diddy rooms in the joined spaces, for the guide to show: it
+    /// asks the server, so not for a guide that is done or closed.
     fn scan(&mut self, cx: &mut Context<Self>) {
-        if self.user_id.is_none() {
+        if self.user_id.is_none()
+            || !guide_visible(self.onboarding.as_ref(), self.closed_for_session)
+        {
             return;
         }
         if self.scanning {
@@ -377,7 +383,6 @@ impl OnboardingGuide {
         if user_id.is_none() {
             return;
         }
-        self.scan(cx);
         let read = self.state.read(cx).core().onboarding();
         cx.spawn_in(window, async move |this, cx| {
             let Ok(onboarding) = read.await else {
@@ -391,6 +396,7 @@ impl OnboardingGuide {
                 let show = shows_guide(Some(&onboarding));
                 cx.set_global(GuideAhead(show));
                 this.onboarding = Some(onboarding);
+                this.scan(cx);
                 if show {
                     this.ready_at = Some(Instant::now());
                     // The wait for the verification state ends by itself.
@@ -419,6 +425,10 @@ impl OnboardingGuide {
 
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
         self.step = step.min(LAST_STEP);
+        // Sync may have brought more rooms since the last look.
+        if self.step == JOIN_SERVER {
+            self.scan(cx);
+        }
         if self.step == MAKE_IT_YOURS {
             self.load_mine(cx);
         }
@@ -657,7 +667,7 @@ impl Render for OnboardingGuide {
         }
         let theme = cx.theme().clone();
         let step = self.step;
-        let content = if step == 1 && !self.found.is_empty() {
+        let content = if step == JOIN_SERVER && !self.found.is_empty() {
             let rooms = self.found.clone();
             self.join_panel(&rooms, &theme)
         } else if step == MAKE_IT_YOURS && shows_editor(&self.found) {

@@ -14,11 +14,14 @@ mod dialogs;
 mod modules;
 mod phone;
 
+pub(super) use modules::activity_icon;
+
 use std::rc::Rc;
 use std::sync::Arc;
 use web_time::{Duration, Instant};
 
 use crate::theme::img;
+use diddy_core::moderation::ModerationAction;
 use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
@@ -532,8 +535,8 @@ pub struct ProfileCard {
     blocking: bool,
     /// A power level change is being sent.
     power_busy: bool,
-    /// The action of the notice (Unban, Cancel Invite) is running.
-    notice_busy: bool,
+    /// The action of the notice (Unban, Cancel Invite, Let In) that is running.
+    notice_busy: Option<ModerationAction>,
     error: Option<SharedString>,
     /// The large profile window, opened from the avatar.
     large: bool,
@@ -604,7 +607,7 @@ impl ProfileCard {
             ignored: None,
             blocking: false,
             power_busy: false,
-            notice_busy: false,
+            notice_busy: None,
             error: None,
             large: false,
             tab: None,

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use diddy_core::membership::CREATOR_POWER;
 use diddy_core::senders::{creator_tag, power_tag};
-use diddy_core::{MemberSort, MemberSummary, Membership, PowerTag, Presence};
+use diddy_core::{MemberSort, MemberSummary, Membership, PowerTag, Presence, RoomMembers};
 
 use crate::state::Page;
 
@@ -13,6 +13,7 @@ fn filter_label(filter: Membership) -> &'static str {
     match filter {
         Membership::Joined => diddy_i18n::t!("Joined"),
         Membership::Invited => diddy_i18n::t!("Invited"),
+        Membership::Knocked => diddy_i18n::t!("Asked to Join"),
         Membership::Left => diddy_i18n::t!("Left"),
         Membership::Kicked => diddy_i18n::t!("Kicked"),
         Membership::Banned => diddy_i18n::t!("Banned"),
@@ -95,6 +96,31 @@ impl MemberSearchIndex {
     }
 }
 
+/// The part of `user_id` that a search for `typed` looks at. Without a `:`
+/// nobody means the server, and on a big one its name would match everybody.
+pub fn searched_id<'a>(user_id: &'a str, typed: &str) -> &'a str {
+    let id = match user_id.strip_prefix('@') {
+        Some(rest) if !typed.starts_with('@') => rest,
+        _ => user_id,
+    };
+    if typed.contains(':') {
+        return id;
+    }
+    id.split_once(':').map_or(id, |(name, _)| name)
+}
+
+/// How many people wait for an answer to their request to join, for the line
+/// above the list: only for those who may let them in, and not while the list
+/// shows them already.
+pub fn waiting_requests(list: &RoomMembers, filter: Membership) -> Option<usize> {
+    let waiting = list
+        .members
+        .iter()
+        .filter(|member| member.membership == Membership::Knocked)
+        .count();
+    (list.can_invite && filter != Membership::Knocked && waiting > 0).then_some(waiting)
+}
+
 pub fn member_rows(
     members: &[MemberSummary],
     tags: &BTreeMap<i64, PowerTag>,
@@ -120,10 +146,12 @@ pub fn member_rows_indexed(
         }
         if !needle.is_empty() {
             let matched = match index.keys.get(ix) {
-                Some((name, user_id)) => name.contains(&needle) || user_id.contains(&needle),
+                Some((name, user_id)) => {
+                    name.contains(&needle) || searched_id(user_id, &needle).contains(&needle)
+                }
                 None => {
                     member.name().to_lowercase().contains(&needle)
-                        || member.user_id.to_lowercase().contains(&needle)
+                        || searched_id(&member.user_id.to_lowercase(), &needle).contains(&needle)
                 }
             };
             if !matched {
@@ -323,6 +351,22 @@ mod tests {
     }
 
     #[test]
+    fn requests_to_join_are_counted_for_those_who_can_answer() {
+        let mut list = RoomMembers {
+            members: members(),
+            can_invite: true,
+            ..Default::default()
+        };
+        assert_eq!(waiting_requests(&list, Membership::Joined), None);
+        list.members.push(member("Kim", 0, Membership::Knocked));
+        list.members.push(member("Lou", 0, Membership::Knocked));
+        assert_eq!(waiting_requests(&list, Membership::Joined), Some(2));
+        assert_eq!(waiting_requests(&list, Membership::Knocked), None);
+        list.can_invite = false;
+        assert_eq!(waiting_requests(&list, Membership::Joined), None);
+    }
+
+    #[test]
     fn grouped_by_power_tag_then_by_name() {
         let members = members();
         let list = member_rows(&members, &no_tags(), &query(""), UNKNOWN);
@@ -430,6 +474,25 @@ mod tests {
         assert_eq!(list(Membership::Invited, ""), ["Admin — 1", "Ivy"]);
         assert!(list(Membership::Invited, "bob").is_empty());
         assert!(list(Membership::Banned, "").is_empty());
+    }
+
+    #[test]
+    fn the_server_only_counts_when_it_is_typed() {
+        let id = "@alice:matrix.org";
+        assert_eq!(searched_id(id, "mat"), "alice");
+        assert_eq!(searched_id(id, "@ali"), "@alice");
+        assert_eq!(searched_id(id, "alice:mat"), "alice:matrix.org");
+        assert_eq!(searched_id(id, "@alice:mat"), id);
+        assert_eq!(searched_id(id, ":matrix.org"), "alice:matrix.org");
+        assert_eq!(searched_id("odd", "o"), "odd");
+
+        let members = members();
+        let found = |search: &str| {
+            let list = member_rows(&members, &no_tags(), &query(search), UNKNOWN);
+            names(&members, &list).len()
+        };
+        assert_eq!(found("example"), 0);
+        assert!(found(":example.org") > 0);
     }
 
     #[test]

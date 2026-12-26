@@ -1,6 +1,6 @@
 use diddy_core::{CallParticipant, CallSessionView, CallStatus, UserRef, VideoSource};
 use gpui::prelude::*;
-use gpui::{AnyElement, FontWeight, Window, canvas, div, px};
+use gpui::{AnyElement, App, FontWeight, Window, canvas, div, px};
 
 use super::clock::CallClock;
 use super::layout::{self, GAP, Side};
@@ -52,10 +52,9 @@ impl CallView {
         cx.notify();
     }
 
-    fn silenced(&self, member_id: &str, sound: Sound) -> bool {
-        self.volumes
-            .get(&(member_id.to_owned(), sound))
-            .is_some_and(|volume| volume.is_silent())
+    fn silenced(user_id: &str, sound: Sound, cx: &App) -> bool {
+        let volumes = &crate::settings::get(cx).call_volumes;
+        volumes.of(user_id, sound).is_silent()
     }
 
     fn tiles(
@@ -81,7 +80,7 @@ impl CallView {
                 speaking: participant.speaking,
                 muted: participant.mic_muted,
                 deafened: participant.is_local && session.deafened,
-                silenced: self.silenced(&participant.member_id, Sound::Voice),
+                silenced: Self::silenced(&participant.user_id, Sound::Voice, cx),
                 hand_raised: participant.hand_raised,
                 reaction: participant.reaction.clone(),
                 image,
@@ -122,7 +121,7 @@ impl CallView {
             let image = video.and_then(|v| self.frame(&v.member_id, v.source, &v.slot, window));
             tiles.push(Tile {
                 share: true,
-                silenced: self.silenced(&share.member_id, Sound::Stream),
+                silenced: Self::silenced(&share.user_id, Sound::Stream, cx),
                 image,
                 slot: video.map(|v| v.slot.clone()),
                 offer: (!share.watched).then(|| call_state::share_offer(&person.name)),

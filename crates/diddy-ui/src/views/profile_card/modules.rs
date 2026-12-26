@@ -39,7 +39,7 @@ pub(super) fn link_icon(kind: &str) -> Icon {
     }
 }
 
-pub(super) fn activity_icon(kind: &str) -> Icon {
+pub(in crate::views) fn activity_icon(kind: &str) -> Icon {
     match kind {
         "music" => Icon::Headphone,
         "game" => Icon::Ball,

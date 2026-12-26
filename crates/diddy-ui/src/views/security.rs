@@ -527,17 +527,15 @@ impl SecurityCenter {
             return;
         };
         let content = format!("{key}\n");
-        let directory = diddy_core::default_download_dir();
-        let prompt = cx.prompt_for_new_path(&directory, Some(KEY_FILE_NAME));
+        let prompt = crate::choose_place(cx, KEY_FILE_NAME);
         self.saved = None;
         cx.spawn_in(window, async move |this, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(path))) => {
                     let target = path.clone();
-                    cx.background_spawn(async move {
-                        use std::io::Write as _;
-                        diddy_core::private_file::create(&target)?.write_all(content.as_bytes())
-                    })
+                    cx.background_spawn(
+                        async move { diddy_core::chosen_files::write(&target, content) },
+                    )
                     .await
                     .map(|()| saved_message(&path.display().to_string()))
                     .map_err(|err| save_failure(&err.to_string()))

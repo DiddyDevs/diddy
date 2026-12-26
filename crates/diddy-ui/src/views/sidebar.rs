@@ -433,14 +433,22 @@ impl Sidebar {
                         diddy_i18n::t!("Mentions and new messages that notify you show up here."),
                     ),
                 ),
-            Some(kind) => v_flex()
-                .id("room-list")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(8.))
-                .child(self.render_empty_state(kind, cx))
-                .children(self.render_left_rooms(cx)),
+            Some(kind) => {
+                // The only way to a first room may be an invite.
+                let invites = self.state.read(cx).invites.len();
+                let theme = cx.theme().clone();
+                v_flex()
+                    .id("room-list")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(px(8.))
+                    .children(
+                        (invites > 0).then(|| self.render_invites_row(invites, false, &theme, cx)),
+                    )
+                    .child(self.render_empty_state(kind, cx))
+                    .children(self.render_left_rooms(cx))
+            }
             None => {
                 let rows = list(
                     self.list.clone(),

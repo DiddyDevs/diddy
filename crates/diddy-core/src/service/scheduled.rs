@@ -129,8 +129,10 @@ pub struct ScheduleRequest {
 }
 
 /// Where the message waits and why.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduleOutcome {
+    /// Names the message for [`Core::cancel_scheduled`].
+    pub key: String,
     pub route: Route,
     pub reason: RouteReason,
 }
@@ -446,7 +448,9 @@ impl Core {
             if room.state() != RoomState::Joined {
                 bail!(diddy_i18n::t!("You are not in this room."));
             }
-            let content = message_content(request.message.clone(), request.reply.as_ref())?;
+            let mut message = request.message.clone();
+            core.link_rooms(&mut message.mentions).await;
+            let content = message_content(message, request.reply.as_ref())?;
             let encrypted = room.encryption_state().is_encrypted();
             let delay_ms = request.send_at_ms - now;
             let support = core.server_support(&client).await;
@@ -486,8 +490,9 @@ impl Core {
                     }
                 }
             }
+            let key = new_id();
             let record = ScheduledMessage {
-                id: new_id(),
+                id: key.clone(),
                 room_id: request.room_id,
                 send_at_ms: request.send_at_ms,
                 created_at_ms: now_ms(),
@@ -526,7 +531,7 @@ impl Core {
                 }
             }
             core.inner.scheduled.wake.notify_one();
-            Ok(ScheduleOutcome { route, reason })
+            Ok(ScheduleOutcome { key, route, reason })
         })
     }
 

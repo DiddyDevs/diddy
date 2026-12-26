@@ -164,6 +164,12 @@ pub struct RoomPermissions {
     pub can_redact_own: bool,
     pub can_redact_other: bool,
     pub can_send_message: bool,
+    /// Many rooms in which only a few may write let everybody react.
+    pub can_react: bool,
+    /// May vote in a poll.
+    pub can_vote: bool,
+    /// May send the end of a poll that is theirs to end.
+    pub can_end_poll: bool,
     /// May use `@room`: the power level for room notifications.
     pub can_notify_room: bool,
     /// May change `m.room.pinned_events`, so "Pin Message" is offered.
@@ -306,7 +312,7 @@ pub(crate) fn raw_quote_text(
 }
 
 /// Tags that end a line of text.
-const LINE_TAGS: [&str; 17] = [
+const LINE_TAGS: [&str; 19] = [
     "br",
     "p",
     "div",
@@ -324,6 +330,8 @@ const LINE_TAGS: [&str; 17] = [
     "h4",
     "h5",
     "h6",
+    "details",
+    "summary",
 ];
 
 /// Message HTML as plain text: tags dropped, entities decoded, line breaks and
@@ -769,6 +777,14 @@ mod tests {
     }
 
     #[test]
+    fn quote_text_keeps_a_summary_apart() {
+        let html = "<details><summary>The log</summary>pump on</details>after";
+        let quoted = quote_text("fallback", Some(html));
+        let lines: Vec<_> = quoted.lines().filter(|line| !line.is_empty()).collect();
+        assert_eq!(lines, ["The log", "pump on", "after"]);
+    }
+
+    #[test]
     fn quote_text_without_html_uses_the_body() {
         assert_eq!(quote_text("Hallo **fett**", None), "Hallo **fett**");
         assert_eq!(quote_text("> <@a:b> x\n\nanswer", None), "answer");
@@ -853,10 +869,7 @@ mod tests {
     fn delete_follows_power_levels() {
         let member = RoomPermissions {
             can_redact_own: true,
-            can_redact_other: false,
-            can_send_message: true,
-            can_notify_room: false,
-            can_pin: false,
+            ..RoomPermissions::default()
         };
         let moderator = RoomPermissions {
             can_redact_other: true,

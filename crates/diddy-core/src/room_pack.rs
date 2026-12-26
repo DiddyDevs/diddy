@@ -1,14 +1,12 @@
 //! Room and space image packs and the account's favourite packs (MSC2545).
-//! Read the current event from the server before editing it. Sliding sync
-//! does not include custom state in the room store, so remember discovered
-//! packs in the account's store for the emoji and sticker boards as well.
+//! Read the current event from the server before editing it. How the emoji and
+//! sticker boards know of the packs is in `service/packs.rs`.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use matrix_sdk::ruma::RoomId;
-use matrix_sdk::ruma::api::client::state::{get_state_event_for_key, get_state_events};
+use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::{Client, Room, RoomState};
@@ -16,6 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::account_lists::fetch;
+use crate::service::packs::{Contents, is_pack};
 use crate::service::{Core, CoreFuture};
 use crate::stickers::{EMOTE_ROOMS, PackUsage, ROOM_EMOTES, StickerInfo, global_pack_refs};
 use crate::user_pack::{
@@ -23,7 +22,6 @@ use crate::user_pack::{
 };
 
 static WRITES: Mutex<()> = Mutex::const_new(());
-type Contents = BTreeMap<String, Value>;
 
 #[derive(Clone, Debug)]
 pub struct RoomPack {
@@ -47,6 +45,9 @@ pub struct GlobalPack {
 
 pub enum PackChange {
     Create,
+    /// Gives it another name. Its key stays, and with it the favourites.
+    Rename(String),
+    Delete,
     Add {
         shortcode: String,
         path: PathBuf,
@@ -72,7 +73,7 @@ fn pack_name(key: &str, content: &Value, room: &str) -> String {
 fn editable_packs(contents: &Contents, room: &str) -> Vec<RoomPack> {
     let mut packs: Vec<_> = contents
         .iter()
-        .filter(|(_, c)| c["pack"].is_object() || c["images"].is_object())
+        .filter(|(_, content)| is_pack(content))
         .map(|(key, content)| RoomPack {
             key: key.clone(),
             name: pack_name(key, content, room),
@@ -106,11 +107,36 @@ fn changed_pack(
             );
             Ok(json!({"pack":{"display_name":key}, "images":{}}))
         }
+        PackChange::Rename(name) => {
+            let name = name.trim();
+            ensure!(
+                !name.is_empty() && name.len() <= 255 && !name.chars().any(char::is_control),
+                diddy_i18n::t!("Choose a pack name of up to 255 bytes.")
+            );
+            ensure!(
+                is_pack(current),
+                diddy_i18n::t!("The pack no longer exists.")
+            );
+            let mut next = current.clone();
+            if !next["pack"].is_object() {
+                next["pack"] = json!({});
+            }
+            next["pack"]["display_name"] = json!(name);
+            Ok(next)
+        }
+        // State cannot be taken back. Every client takes an empty pack for none.
+        PackChange::Delete => {
+            ensure!(
+                is_pack(current),
+                diddy_i18n::t!("The pack no longer exists.")
+            );
+            Ok(json!({}))
+        }
         PackChange::Add {
             shortcode, usage, ..
         } => {
             ensure!(
-                current["pack"].is_object() || current["images"].is_object(),
+                is_pack(current),
                 diddy_i18n::t!("The pack no longer exists.")
             );
             let (uri, info) = upload.context(diddy_i18n::t!("The upload failed."))?;
@@ -194,33 +220,6 @@ async fn can_edit(room: &Room) -> bool {
         .user_can_send_state(room.own_user_id(), StateEventType::from(ROOM_EMOTES))
 }
 
-fn cache_key(room: &Room) -> String {
-    format!("diddy.room-packs.{}", room.room_id())
-}
-
-pub(crate) async fn cached_packs(room: &Room) -> Contents {
-    room.client()
-        .state_store()
-        .get_custom_value(cache_key(room).as_bytes())
-        .await
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-async fn remember(room: &Room, packs: &Contents) {
-    if let Ok(bytes) = serde_json::to_vec(packs)
-        && let Err(err) = room
-            .client()
-            .state_store()
-            .set_custom_value_no_read(cache_key(room).as_bytes(), bytes)
-            .await
-    {
-        tracing::warn!("Failed to cache the room packs: {err:#}");
-    }
-}
-
 pub(crate) async fn fetch_pack(room: &Room, key: &str) -> Result<Value> {
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
@@ -241,21 +240,7 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = joined_room(&client, &room_id)?;
-            let response = client
-                .send(get_state_events::v3::Request::new(
-                    room.room_id().to_owned(),
-                ))
-                .await
-                .map_err(crate::tasks::error)?;
-            let mut packs = Contents::new();
-            for raw in response.room_state {
-                if raw.get_field::<String>("type")?.as_deref() == Some(ROOM_EMOTES)
-                    && let Some(key) = raw.get_field::<String>("state_key")?
-                {
-                    packs.insert(key, raw.get_field("content")?.unwrap_or_default());
-                }
-            }
-            remember(&room, &packs).await;
+            let packs = core.load_packs(&room).await?;
             Ok(RoomPacks {
                 can_edit: can_edit(&room).await,
                 packs: editable_packs(&packs, &crate::room_state::room_name(&room).await),
@@ -283,7 +268,7 @@ impl Core {
                 } => {
                     let before = fetch_pack(&room, &key).await?;
                     ensure!(
-                        before["pack"].is_object() || before["images"].is_object(),
+                        is_pack(&before),
                         diddy_i18n::t!("The pack no longer exists.")
                     );
                     ensure!(
@@ -303,12 +288,11 @@ impl Core {
             let _guard = WRITES.lock().await;
             let current = fetch_pack(&room, &key).await?;
             let next = changed_pack(&current, &key, &change, upload.as_ref())?;
-            room.send_state_event_raw(ROOM_EMOTES, &key, next.clone())
+            let sent = room
+                .send_state_event_raw(ROOM_EMOTES, &key, next.clone())
                 .await
                 .map_err(crate::tasks::error)?;
-            let mut packs = cached_packs(&room).await;
-            packs.insert(key, next);
-            remember(&room, &packs).await;
+            core.pack_sent(&room, key, &sent.event_id, next).await;
             Ok(())
         })
     }
@@ -318,14 +302,20 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
+            let favourites = global_pack_refs(&fetch(&client, EMOTE_ROOMS).await?);
+            let rooms: Vec<_> = (favourites.iter())
+                .filter_map(|(room_id, _)| joined_room(&client, room_id).ok())
+                .collect();
+            let known = core.known_packs(&client, rooms).await;
             let mut result = Vec::new();
-            for (room_id, state_key) in global_pack_refs(&fetch(&client, EMOTE_ROOMS).await?) {
+            for (room_id, state_key) in favourites {
                 let name = match joined_room(&client, &room_id) {
                     Ok(room) => {
-                        let contents = cached_packs(&room).await;
+                        let packs = known.get(room.room_id());
+                        let content = packs.and_then(|packs| packs.get(&state_key));
                         pack_name(
                             &state_key,
-                            contents.get(&state_key).unwrap_or(&Value::Null),
+                            content.unwrap_or(&Value::Null),
                             &crate::room_state::room_name(&room).await,
                         )
                     }
@@ -398,6 +388,40 @@ mod tests {
             ["Animals", "Zoo"]
         );
         assert!(changed_pack(&contents["Zoo"], "Zoo", &PackChange::Create, None).is_err());
+    }
+
+    #[test]
+    fn a_new_name_keeps_the_rest_of_the_pack() {
+        let rename = |pack: &Value, name: &str| {
+            changed_pack(pack, "cats", &PackChange::Rename(name.into()), None)
+        };
+        let start = json!({
+            "pack": {"display_name": "Cats", "attribution": "me"},
+            "images": {"cat": {"url": "mxc://s/c"}},
+        });
+        let mut renamed = rename(&start, " Big cats ").unwrap();
+        assert_eq!(pack_name("cats", &renamed, "Room"), "Big cats");
+        renamed["pack"]["display_name"] = json!("Cats");
+        assert_eq!(renamed, start);
+        // A pack that has only its images so far.
+        let bare = json!({"images": {}});
+        let renamed = rename(&bare, "Birds").unwrap();
+        assert_eq!(pack_name("cats", &renamed, "Room"), "Birds");
+        for name in ["", "  ", "two\nlines", &"x".repeat(256)] {
+            assert!(rename(&start, name).is_err(), "{name:?}");
+        }
+        assert!(rename(&json!({}), "Birds").is_err());
+    }
+
+    #[test]
+    fn a_deleted_pack_is_gone_and_its_name_is_free_again() {
+        let start = json!({"pack": {"display_name": "Cats"}, "images": {}});
+        let change = |pack: &Value, change| changed_pack(pack, "Cats", &change, None);
+        let deleted = change(&start, PackChange::Delete).unwrap();
+        let contents = Contents::from([("Cats".to_owned(), deleted.clone())]);
+        assert!(editable_packs(&contents, "Room").is_empty());
+        assert!(change(&deleted, PackChange::Delete).is_err());
+        assert_eq!(change(&deleted, PackChange::Create).unwrap(), start);
     }
 
     #[test]

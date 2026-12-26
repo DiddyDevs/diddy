@@ -94,22 +94,10 @@ pub fn concerns(beds: &[Bed], file: &str) -> bool {
 }
 
 pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
-    let mut beds = beds(root)?;
-    if let Some(only) = only {
-        for bed in &mut beds {
-            bed.bugs.retain(|bug| bug.name == only);
-        }
-        beds.retain(|bed| !bed.bugs.is_empty());
-        ensure!(!beds.is_empty(), "No {LIST} has a bug called {only}.");
-    }
+    let all = beds(root)?;
+    let beds = chosen(&all, only)?;
     let copy = root.join("target").join("planted");
-    copy_sources(root, &copy)?;
-    for (file, bugs) in by_file(&beds) {
-        let source = fs::read_to_string(root.join(&file))
-            .with_context(|| format!("cannot read {}", file.display()))?;
-        let planted = plant(&source, &bugs).with_context(|| file.display().to_string())?;
-        write_if_changed(&copy.join(&file), planted.as_bytes())?;
-    }
+    copy_with_bugs(root, &copy, &all)?;
     // Both build in the same directory, for the dependencies. With the same version Cargo would
     // take our crates in the copy for the ones in the workspace and mix up what it built of them.
     let target = target_dir::find(root)?;
@@ -342,6 +330,19 @@ fn bed(file: &Path, bugs: Vec<Bug>) -> Result<Bed> {
     })
 }
 
+/// The bugs to try out: those of every list, or the one called `only`.
+fn chosen(beds: &[Bed], only: Option<&str>) -> Result<Vec<Bed>> {
+    let mut beds = beds.to_vec();
+    if let Some(only) = only {
+        for bed in &mut beds {
+            bed.bugs.retain(|bug| bug.name == only);
+        }
+        beds.retain(|bed| !bed.bugs.is_empty());
+        ensure!(!beds.is_empty(), "No {LIST} has a bug called {only}.");
+    }
+    Ok(beds)
+}
+
 /// The bugs by the file they go into.
 pub fn by_file(beds: &[Bed]) -> BTreeMap<PathBuf, Vec<&Bug>> {
     let mut files: BTreeMap<PathBuf, Vec<&Bug>> = BTreeMap::new();
@@ -414,20 +415,33 @@ fn sources(root: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-/// Copies the workspace. What is the same already stays untouched, so that Cargo builds again
-/// only what changed.
-fn copy_sources(root: &Path, copy: &Path) -> Result<()> {
+/// Copies the workspace and puts the bugs of `beds` into the copy, which have to be all of them,
+/// also to try out one: they sleep, and Cargo builds nothing again for the next one.
+fn copy_with_bugs(root: &Path, copy: &Path, beds: &[Bed]) -> Result<()> {
+    let files = by_file(beds);
+    copy_sources(root, copy, |file| files.contains_key(file))?;
+    for (file, bugs) in &files {
+        let source = fs::read_to_string(root.join(file))
+            .with_context(|| format!("cannot read {}", file.display()))?;
+        let planted = plant(&source, bugs).with_context(|| file.display().to_string())?;
+        write_if_changed(&copy.join(file), planted.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Copies the workspace without the files that are `planted`. What is the same already stays
+/// untouched, so that Cargo builds again only what changed.
+fn copy_sources(root: &Path, copy: &Path, planted: impl Fn(&Path) -> bool) -> Result<()> {
     if copy.exists() {
         // A file that is gone from the sources must not stay in the copy.
         for file in ["crates", "vendor"] {
             remove_stale(&root.join(file), &copy.join(file))?;
         }
     }
-    let planted: Vec<_> = by_file(&beds(root)?).into_keys().collect();
     let version = files::workspace_version(&fs::read_to_string(root.join("Cargo.toml"))?)?;
     for file in sources(root)? {
         // Those get their bugs, and are written once with them.
-        if !planted.contains(&file) {
+        if !planted(&file) {
             let mut content = fs::read(root.join(&file))?;
             if is_shared(&file) && file.starts_with("crates") && file.ends_with("Cargo.toml") {
                 let manifest = String::from_utf8(content)?;
@@ -603,6 +617,44 @@ mod tests {
                 "{source}"
             );
         }
+    }
+
+    #[test]
+    fn one_bug_is_tried_out_in_a_copy_with_every_file() {
+        let root = std::env::temp_dir().join(format!("diddy-one-bug-{}", std::process::id()));
+        let write = |file: &str, content: &str| {
+            write_if_changed(&root.join(file), content.as_bytes()).unwrap();
+        };
+        write("Cargo.toml", "[workspace.package]\nversion = \"1.0.0\"\n");
+        write("crates/a/src/lib.rs", "mod life;\nmod other;\n");
+        write("crates/a/src/life.rs", "x < 3");
+        write("crates/a/src/other.rs", "y < 3");
+        write("crates/a/src/plain.rs", "z");
+        let git = Command::new("git").arg("init").current_dir(&root).output();
+        assert!(git.unwrap().status.success());
+
+        let list = |module: &str, name: &str, find: &str| {
+            let bug = Bug {
+                file: format!("{module}.rs"),
+                ..bug(name, find, "true")
+            };
+            let file = format!("crates/a/src/{module}/bugs.toml");
+            bed(Path::new(&file), vec![bug]).unwrap()
+        };
+        let all = [list("life", "a", "x < 3"), list("other", "b", "y < 3")];
+        let one = chosen(&all, Some("b")).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].bugs[0].name, "b");
+        assert_eq!(chosen(&all, None).unwrap().len(), 2);
+        assert!(chosen(&all, Some("c")).is_err());
+
+        let copy = root.join("target/planted");
+        copy_with_bugs(&root, &copy, &all).unwrap();
+        let read = |file: &str| fs::read_to_string(copy.join("crates/a/src").join(file)).unwrap();
+        assert!(read("life.rs").contains(r#""a""#));
+        assert!(read("other.rs").contains(r#""b""#));
+        assert_eq!(read("plain.rs"), "z");
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

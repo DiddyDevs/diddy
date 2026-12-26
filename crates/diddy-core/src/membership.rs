@@ -82,6 +82,8 @@ impl MemberRole {
 pub enum Membership {
     Joined,
     Invited,
+    /// Asked to join, and nobody has answered yet.
+    Knocked,
     /// Left on their own.
     Left,
     /// Removed by somebody else.
@@ -91,9 +93,10 @@ pub enum Membership {
 
 impl Membership {
     /// The member list's filter menu, in order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Joined,
         Self::Invited,
+        Self::Knocked,
         Self::Left,
         Self::Kicked,
         Self::Banned,
@@ -103,6 +106,7 @@ impl Membership {
         match self {
             Self::Joined => tc!("membership", "Joined"),
             Self::Invited => tc!("membership", "Invited"),
+            Self::Knocked => tc!("membership", "Asked to Join"),
             Self::Left => tc!("membership", "Left"),
             Self::Kicked => tc!("membership", "Kicked"),
             Self::Banned => tc!("membership", "Banned"),
@@ -110,11 +114,12 @@ impl Membership {
     }
 
     /// From a member event: a leave sent by somebody else than the member is
-    /// a kick. `None` for knocks, which the member list does not show.
+    /// a kick. `None` for a membership this version does not know.
     pub fn from_event(state: &MembershipState, sender: &str, member: &str) -> Option<Self> {
         match state {
             MembershipState::Join => Some(Self::Joined),
             MembershipState::Invite => Some(Self::Invited),
+            MembershipState::Knock => Some(Self::Knocked),
             MembershipState::Leave if sender == member => Some(Self::Left),
             MembershipState::Leave => Some(Self::Kicked),
             MembershipState::Ban => Some(Self::Banned),
@@ -336,6 +341,27 @@ pub fn leave_warning(facts: &LeaveFacts) -> Option<LeaveWarning> {
     }
 }
 
+/// Joining was refused, but the room lets people ask for an invite:
+/// [`Core::ask_to_join`](crate::Core::ask_to_join). The UI finds it with
+/// `downcast_ref` on the error of a join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AskFirst {
+    /// The user has asked already and waits for an answer.
+    pub asked: bool,
+}
+
+impl std::fmt::Display for AskFirst {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(if self.asked {
+            t!("You have asked to join this room. You get an invite once somebody lets you in.")
+        } else {
+            t!("This room is invite-only, but you can ask to join it.")
+        })
+    }
+}
+
+impl std::error::Error for AskFirst {}
+
 /// Why the server did not let us join.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum JoinRefusal {
@@ -343,6 +369,8 @@ pub(crate) enum JoinRefusal {
     Forbidden,
     /// The server knows nobody who could let us in.
     NoKnownServers,
+    /// The homeserver got no answer from the server that has the room.
+    ServerGone,
     RateLimited,
     UnsupportedVersion,
     /// A restricted room whose condition we do not meet.
@@ -351,13 +379,27 @@ pub(crate) enum JoinRefusal {
 }
 
 impl JoinRefusal {
-    pub(crate) fn classify(kind: Option<&ErrorKind>, description: &str) -> Self {
+    pub(crate) fn of(err: &matrix_sdk::Error) -> Self {
+        let status = err
+            .as_client_api_error()
+            .map(|error| error.status_code.as_u16());
+        Self::classify(err.client_api_error_kind(), status, &err.to_string())
+    }
+
+    pub(crate) fn classify(
+        kind: Option<&ErrorKind>,
+        status: Option<u16>,
+        description: &str,
+    ) -> Self {
         // Synapse reports this as `M_UNKNOWN` or `M_NOT_FOUND`.
         if description
             .to_ascii_lowercase()
             .contains("no known servers")
         {
             return Self::NoKnownServers;
+        }
+        if matches!(status, Some(502 | 504)) {
+            return Self::ServerGone;
         }
         match kind {
             Some(ErrorKind::NotFound) => Self::NotFound,
@@ -373,6 +415,16 @@ impl JoinRefusal {
         }
     }
 
+    /// Whether the room's join rule may be why, so it is worth asking for.
+    pub(crate) fn may_be_the_rule(&self) -> bool {
+        matches!(self, Self::Forbidden | Self::NotInAllowedSpace)
+    }
+
+    /// Whether asking to join is the way in.
+    pub(crate) fn may_ask(&self, access: Option<JoinAccess>) -> bool {
+        self.may_be_the_rule() && access == Some(JoinAccess::Knock)
+    }
+
     /// `access` is the room's join rule, when the server would tell.
     pub(crate) fn message(&self, access: Option<JoinAccess>) -> String {
         match self {
@@ -381,12 +433,13 @@ impl JoinRefusal {
                 Some(JoinAccess::InviteOnly) => {
                     t!("This room is invite-only. Ask a member to invite you.").into()
                 }
-                Some(JoinAccess::Knock) => t!("This room is invite-only. Asking to join it is not supported yet, so ask a member to invite you.").into(),
+                Some(JoinAccess::Knock) => AskFirst { asked: false }.to_string(),
                 Some(JoinAccess::Restricted) => Self::NotInAllowedSpace.message(access),
                 Some(JoinAccess::Public) => t!("You are not allowed to join this room. You may have been banned from it.").into(),
                 None => t!("You are not allowed to join this room. It may be invite-only, or you may have been banned.").into(),
             },
             Self::NoKnownServers => t!("No server could be found that knows this room. Use a matrix.to link that includes `via` servers.").into(),
+            Self::ServerGone => t!("The server of this room does not answer. Check the address, or try again later.").into(),
             Self::RateLimited => t!("The server asks you to slow down. Try again in a moment.").into(),
             Self::UnsupportedVersion => {
                 t!("Your homeserver does not support this room's version.").into()
@@ -534,7 +587,7 @@ mod tests {
         assert_eq!(of(MembershipState::Leave, alice), Some(Membership::Left));
         assert_eq!(of(MembershipState::Leave, admin), Some(Membership::Kicked));
         assert_eq!(of(MembershipState::Ban, admin), Some(Membership::Banned));
-        assert_eq!(of(MembershipState::Knock, alice), None);
+        assert_eq!(of(MembershipState::Knock, alice), Some(Membership::Knocked));
     }
 
     #[test]
@@ -648,7 +701,7 @@ mod tests {
     #[test]
     fn join_refusals_are_classified() {
         use JoinRefusal::*;
-        let classify = |kind: ErrorKind| JoinRefusal::classify(Some(&kind), "boom");
+        let classify = |kind: ErrorKind| JoinRefusal::classify(Some(&kind), None, "boom");
         assert_eq!(classify(ErrorKind::NotFound), NotFound);
         assert_eq!(classify(ErrorKind::Forbidden), Forbidden);
         assert_eq!(
@@ -660,11 +713,19 @@ mod tests {
             UnsupportedVersion
         );
         assert_eq!(
-            JoinRefusal::classify(Some(&ErrorKind::Unknown), "No known servers"),
+            JoinRefusal::classify(Some(&ErrorKind::Unknown), Some(502), "No known servers"),
             NoKnownServers
         );
         assert_eq!(
-            JoinRefusal::classify(None, "timed out"),
+            JoinRefusal::classify(
+                Some(&ErrorKind::Unknown),
+                Some(502),
+                "Failed to fetch alias"
+            ),
+            ServerGone
+        );
+        assert_eq!(
+            JoinRefusal::classify(None, None, "timed out"),
             Other("timed out".into())
         );
     }
@@ -696,6 +757,24 @@ mod tests {
                 .message(None)
                 .ends_with("timed out")
         );
+    }
+
+    #[test]
+    fn asking_is_offered_where_the_rule_allows_it() {
+        let knock = Some(JoinAccess::Knock);
+        assert!(JoinRefusal::Forbidden.may_ask(knock));
+        // A room that members of a space join freely and others ask for.
+        assert!(JoinRefusal::NotInAllowedSpace.may_ask(knock));
+        assert!(!JoinRefusal::Forbidden.may_ask(Some(JoinAccess::InviteOnly)));
+        assert!(!JoinRefusal::Forbidden.may_ask(None));
+        assert!(!JoinRefusal::RateLimited.may_ask(knock));
+        let error = anyhow::Error::from(AskFirst { asked: false });
+        assert_eq!(
+            error.downcast_ref::<AskFirst>(),
+            Some(&AskFirst { asked: false })
+        );
+        assert!(error.to_string().contains("ask to join"));
+        assert!(AskFirst { asked: true }.to_string().contains("invite"));
     }
 
     #[test]

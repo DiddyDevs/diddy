@@ -19,6 +19,29 @@ use crate::profile::is_options_room;
 use crate::room_address::{RoomAddress, route_to};
 use crate::service::{Core, CoreFuture};
 
+/// How somebody who is not in a room of a space gets into it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChildEntry {
+    /// It is open, at least to members of the space.
+    #[default]
+    Join,
+    /// They may ask for an invite: [`Core::ask_to_join`].
+    Ask,
+    /// Somebody has to invite them.
+    InviteOnly,
+}
+
+impl ChildEntry {
+    fn from_rule(rule: Option<&JoinRuleSummary>) -> Self {
+        match rule {
+            Some(JoinRuleSummary::Knock) => Self::Ask,
+            Some(JoinRuleSummary::Invite | JoinRuleSummary::Private) => Self::InviteOnly,
+            // Restricted rooms are open to members of the space.
+            _ => Self::Join,
+        }
+    }
+}
+
 /// A room or sub-space listed in a space.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SpaceChild {
@@ -33,8 +56,7 @@ pub struct SpaceChild {
     pub is_space: bool,
     /// The admins of the space recommend it.
     pub suggested: bool,
-    /// Joining takes an invite.
-    pub invite_only: bool,
+    pub entry: ChildEntry,
     /// What [`Core::join_room_at`] takes to join it.
     pub address: RoomAddress,
 }
@@ -103,11 +125,7 @@ fn space_child(room: &SpaceRoom) -> SpaceChild {
         member_count: room.num_joined_members,
         is_space: room.room_type == Some(RoomType::Space),
         suggested: room.suggested,
-        // Restricted rooms are open to members of the space.
-        invite_only: matches!(
-            room.join_rule,
-            Some(JoinRuleSummary::Invite | JoinRuleSummary::Knock | JoinRuleSummary::Private)
-        ),
+        entry: ChildEntry::from_rule(room.join_rule.as_ref()),
         address: route_to(&room.room_id, alias.as_deref(), &room.via),
         alias,
     }
@@ -276,7 +294,7 @@ mod tests {
         assert_eq!(child.member_count, 4);
         assert!(child.is_space);
         assert!(child.suggested);
-        assert!(!child.invite_only);
+        assert_eq!(child.entry, ChildEntry::Join);
         assert_eq!(child.address.target, "!abc:origin.org");
         // The servers of the `m.space.child` event come first.
         assert_eq!(child.address.via, ["via.org", "origin.org"]);
@@ -343,17 +361,17 @@ mod tests {
     }
 
     #[test]
-    fn invite_only_children_say_so() {
+    fn children_say_how_to_get_in() {
         let mut sdk = room();
-        for (rule, invite_only) in [
-            (Some(JoinRuleSummary::Invite), true),
-            (Some(JoinRuleSummary::Knock), true),
-            (Some(JoinRuleSummary::Private), true),
-            (Some(JoinRuleSummary::Public), false),
-            (None, false),
+        for (rule, entry) in [
+            (Some(JoinRuleSummary::Invite), ChildEntry::InviteOnly),
+            (Some(JoinRuleSummary::Knock), ChildEntry::Ask),
+            (Some(JoinRuleSummary::Private), ChildEntry::InviteOnly),
+            (Some(JoinRuleSummary::Public), ChildEntry::Join),
+            (None, ChildEntry::Join),
         ] {
             sdk.join_rule = rule;
-            assert_eq!(space_child(&sdk).invite_only, invite_only);
+            assert_eq!(space_child(&sdk).entry, entry);
         }
     }
 }

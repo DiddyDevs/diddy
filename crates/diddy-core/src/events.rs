@@ -91,6 +91,8 @@ pub struct RoomSummary {
     pub is_closed: bool,
     /// The last message, if one is known.
     pub latest: Option<Box<LatestMessage>>,
+    /// The room's main address, `#name:example.org`.
+    pub alias: Option<String>,
 }
 
 impl RoomSummary {
@@ -116,6 +118,11 @@ impl RoomSummary {
 
     pub fn is_muted(&self) -> bool {
         self.notification_level == NotificationLevel::Mute
+    }
+
+    /// Whether a mention names the room by `id_or_alias`.
+    pub fn goes_by(&self, id_or_alias: &str) -> bool {
+        self.id == id_or_alias || self.alias.as_deref() == Some(id_or_alias)
     }
 }
 
@@ -205,6 +212,12 @@ pub enum CoreEvent {
         room_id: String,
         senders: crate::RoomSenders,
     },
+    /// The ids of the pinned messages of an open room, oldest pin first. Sent
+    /// after `Core::open_room` and whenever they change, by whomever.
+    Pins {
+        room_id: String,
+        ids: Vec<String>,
+    },
     /// Display names of the other users currently typing in an open room.
     Typing {
         room_id: String,
@@ -274,9 +287,18 @@ pub enum CoreEvent {
     /// The order of the space rail and its folders (`in.cinny.spaces`), as
     /// stored; sent after signing in and whenever it changes.
     SpaceOrder(Vec<crate::space_order::RailItem>),
+    /// The homeserver did not accept something of ours that shows no failure
+    /// in the timeline; it is undone there.
+    Refused {
+        what: crate::Refused,
+        /// Why, in words.
+        reason: String,
+    },
     /// Sync brought a new list of the soundboard's sounds
     /// (`app.diddy.soundboard`).
     SoundboardChanged,
+    /// What [`crate::Core::sticker_packs`] says may be something else now.
+    StickerPacksChanged,
     /// Sync brought new shared settings (`app.diddy.settings`).
     SyncedSettingsChanged,
     /// A user's profile was loaded or changed (name, avatar, Diddy extras,
@@ -289,3 +311,21 @@ pub enum CoreEvent {
     },
 }
 use crate::presence::Presence;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_room_is_known_by_its_id_and_its_address() {
+        let room = RoomSummary {
+            id: "!lounge:example.org".into(),
+            alias: Some("#lounge:example.org".into()),
+            ..RoomSummary::default()
+        };
+        assert!(room.goes_by("!lounge:example.org"));
+        assert!(room.goes_by("#lounge:example.org"));
+        assert!(!room.goes_by("#garden:example.org"));
+        assert!(!RoomSummary::default().goes_by("#lounge:example.org"));
+    }
+}

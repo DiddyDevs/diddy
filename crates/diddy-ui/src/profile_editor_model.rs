@@ -3,8 +3,8 @@
 //! them hold unsaved changes, one or two columns for the width the page has,
 //! and which preview fits a tab.
 
-use diddy_core::profile::{MAX_BIO_CHARS, MAX_SHOWN_BADGES};
-use diddy_core::profile_layout::{CardLayout, CardLayoutSettings};
+use diddy_core::profile::{MAX_BIO_CHARS, MAX_INTERESTS, MAX_SHOWN_BADGES};
+use diddy_core::profile_layout::{CardLayout, CardLayoutSettings, CardModule, visible_modules};
 use diddy_core::{Presence, UserProfile};
 
 use crate::profile_model::{ProfileForm, profile_update};
@@ -67,6 +67,9 @@ impl EditorTab {
             }
             EditorTab::About => {
                 base.bio.clone_from(&form.bio);
+                base.facts = form.facts.clone();
+                base.interests.clone_from(&form.interests);
+                base.activity = form.activity.clone();
                 base.links.clone_from(&form.links);
                 base.shown_badges.clone_from(&form.shown_badges);
             }
@@ -222,6 +225,19 @@ pub fn bio_count(bio: &str) -> (String, bool) {
     (format!("{used}/{MAX_BIO_CHARS}"), used > MAX_BIO_CHARS)
 }
 
+/// The counter under the interests: how many of how many, and whether some do
+/// not fit.
+pub fn interest_count(list: &str) -> (String, bool) {
+    let mut seen: Vec<&str> = Vec::new();
+    for interest in list.split(',').map(str::trim) {
+        if !interest.is_empty() && !seen.contains(&interest) {
+            seen.push(interest);
+        }
+    }
+    let used = seen.len();
+    (format!("{used}/{MAX_INTERESTS}"), used > MAX_INTERESTS)
+}
+
 /// The line on the badges card: how many are shown first of how many may be.
 pub fn badge_summary(shown: usize) -> String {
     match shown {
@@ -254,6 +270,22 @@ pub fn module_hint(layout: CardLayout) -> Option<&'static str> {
             "In the tab layout the modules are grouped into tabs; the order applies inside a tab."
         )),
         CardLayout::Standard | CardLayout::Expanded => None,
+    }
+}
+
+/// The line under the fields of a module that the card does not show as it is
+/// set up, which would look like the fields do nothing.
+pub fn module_note(settings: &CardLayoutSettings, module: CardModule) -> Option<&'static str> {
+    if settings.hidden.contains(&module) {
+        Some(diddy_i18n::t!(
+            "Hidden on your profile. The Layout tab shows it again."
+        ))
+    } else if !visible_modules(settings, settings.layout).contains(&module) {
+        Some(diddy_i18n::t!(
+            "With the layout of your card only the big profile shows this."
+        ))
+    } else {
+        None
     }
 }
 
@@ -356,7 +388,7 @@ mod tests {
     fn each_field_marks_its_own_tab() {
         let stored = stored();
         type Change = fn(&mut ProfileForm);
-        let cases: [(Change, EditorTab); 12] = [
+        let cases: [(Change, EditorTab); 15] = [
             (|f| f.header.accent = "#7aa2f7".into(), EditorTab::Card),
             (|f| f.share_version = true, EditorTab::Privacy),
             (|f| f.name = "Alicia".into(), EditorTab::Identity),
@@ -374,6 +406,9 @@ mod tests {
             ),
             (|f| f.avatar = PictureEdit::Remove, EditorTab::Avatar),
             (|f| f.bio = "Bye".into(), EditorTab::About),
+            (|f| f.facts.age = "27".into(), EditorTab::About),
+            (|f| f.interests = "music".into(), EditorTab::About),
+            (|f| f.activity.text = "Chess".into(), EditorTab::About),
             (
                 |f| f.links = vec!["https://github.com/alice".into()],
                 EditorTab::About,
@@ -484,6 +519,16 @@ mod tests {
     }
 
     #[test]
+    fn the_interest_counter_counts_each_once() {
+        assert_eq!(
+            interest_count(" music, games,, music "),
+            ("2/12".into(), false)
+        );
+        let many: Vec<String> = (0..13).map(|n| n.to_string()).collect();
+        assert_eq!(interest_count(&many.join(",")), ("13/12".into(), true));
+    }
+
+    #[test]
     fn the_badge_line_says_how_many_are_shown() {
         assert!(badge_summary(0).starts_with("Pick up to 4"));
         assert_eq!(badge_summary(2), "2 of 4 shown next to your name.");
@@ -494,6 +539,19 @@ mod tests {
         assert!(link_removable("https://github.com/alice"));
         assert!(!link_removable(""));
         assert!(!link_removable("  "));
+    }
+
+    #[test]
+    fn a_module_that_does_not_show_says_why() {
+        let mut settings = CardLayoutSettings::default();
+        assert_eq!(module_note(&settings, CardModule::About), None);
+        let elsewhere = module_note(&settings, CardModule::Interests).unwrap();
+        assert!(elsewhere.contains("big profile"));
+        settings.layout = CardLayout::Expanded;
+        assert_eq!(module_note(&settings, CardModule::Interests), None);
+        settings.hidden = vec![CardModule::Interests];
+        let hidden = module_note(&settings, CardModule::Interests).unwrap();
+        assert!(hidden.starts_with("Hidden"));
     }
 
     #[test]

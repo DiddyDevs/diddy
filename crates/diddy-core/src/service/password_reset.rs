@@ -76,7 +76,8 @@ impl Core {
             let (client, client_secret, send_attempt) = match resend {
                 Some(resend) => resend,
                 None => {
-                    let client = Client::builder()
+                    let client = core
+                        .client_builder()
                         .server_name_or_homeserver_url(&homeserver)
                         .build()
                         .await

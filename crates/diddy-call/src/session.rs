@@ -36,7 +36,7 @@ use crate::reactions::{self, Reactions};
 use crate::screen::{self, ScreenCapture};
 use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
-use crate::soundboard;
+use crate::soundboard::{self, ClipPlaying};
 use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, MediaDevice, MicProblem,
     ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
@@ -62,6 +62,9 @@ pub(crate) const SLOT_ID: &str = "m.call#room";
 /// How often the microphone and the speakers are checked on: whether they
 /// still work, and whether the system still lets us use the microphone.
 const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// How long a call that ended by itself may take to leave the room: two requests, each with the
+/// timeouts and the retry the backend gives it.
+const LEAVE_WITHIN: Duration = Duration::from_secs(45);
 const APPLICATION: &str = "m.call";
 
 #[derive(Clone, Debug, Default)]
@@ -75,6 +78,9 @@ pub struct JoinOptions {
     /// We are starting the call, so tell the room (MSC4075). Off when joining
     /// or answering one. The SDK stays quiet anyway if somebody is already in.
     pub announce: bool,
+    /// What we start is a video call. The camera itself starts off, see
+    /// [`CallHandle::set_camera`].
+    pub video: bool,
     /// Device names from [`list_audio_devices`]; `None` is the system default.
     pub input_device: Option<String>,
     pub output_device: Option<String>,
@@ -86,6 +92,9 @@ pub struct JoinOptions {
     /// What runs on the microphone (echo cancellation, noise suppression,
     /// automatic gain).
     pub voice: VoiceSettings,
+    /// How loud people play for us, by user ID and whether it is the sound of
+    /// their screen share; at full volume who is not in it.
+    pub volumes: HashMap<(String, bool), f32>,
     /// Send what the computer plays along with a screen share.
     pub share_system_sound: bool,
     /// Exchange media keys only with devices cross-signed by their owner, and
@@ -99,6 +108,7 @@ enum Command {
     SetMuted(bool),
     SetDeafened(bool),
     SetVoice(VoiceSettings),
+    SetVolumes(HashMap<(String, bool), f32>),
     /// A member's voice (`screen_share` false) or screen share volume, for us.
     SetVolume {
         member: String,
@@ -136,8 +146,9 @@ enum Command {
     PlayClip {
         samples: Vec<f32>,
         local_gain: f32,
-        reply: oneshot::Sender<Result<()>>,
+        reply: oneshot::Sender<Result<ClipPlaying>>,
     },
+    StopClip,
     /// Raise (`true`) or lower our hand.
     Hand {
         raised: bool,
@@ -185,8 +196,14 @@ impl CallHandle {
         self.send(Command::SetVoice(voice))
     }
 
+    /// Replaces [`JoinOptions::volumes`].
+    pub fn set_volumes(&self, volumes: HashMap<(String, bool), f32>) -> Result<()> {
+        self.send(Command::SetVolumes(volumes))
+    }
+
     /// Plays `member`'s voice, or with `screen_share` their screen share, at
-    /// `volume` (0 to 1) on this device only. Nothing is sent.
+    /// `volume` (0 to 1) on this device only, whatever is set for the person.
+    /// Nothing is sent.
     pub fn set_participant_volume(
         &self,
         member: String,
@@ -258,7 +275,7 @@ impl CallHandle {
 
     /// Plays a soundboard clip into the call, mixed into the microphone,
     /// and to us on the call's speakers.
-    pub async fn play_clip(&self, clip: ClipAudio) -> Result<()> {
+    pub async fn play_clip(&self, clip: ClipAudio) -> Result<ClipPlaying> {
         let samples =
             soundboard::prepare_clip(&clip.samples, clip.channels, clip.sample_rate, clip.volume);
         let local_gain = f32::from(clip.local_volume.min(100)) / 100.0;
@@ -268,6 +285,11 @@ impl CallHandle {
             reply,
         })
         .await
+    }
+
+    /// Ends the soundboard clip that is playing, for everybody.
+    pub fn stop_clip(&self) -> Result<()> {
+        self.send(Command::StopClip)
     }
 
     /// Raises or lowers our hand. The roster shows it once the SDK took it.
@@ -294,10 +316,10 @@ impl CallHandle {
             .map_err(|_| anyhow::Error::new(CallFailure::CallEnded))
     }
 
-    async fn request(
+    async fn request<T>(
         &self,
-        command: impl FnOnce(oneshot::Sender<Result<()>>) -> Command,
-    ) -> Result<()> {
+        command: impl FnOnce(oneshot::Sender<Result<T>>) -> Command,
+    ) -> Result<T> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(command(reply))
@@ -418,7 +440,7 @@ pub async fn join(
             slot_id: SLOT_ID.to_owned(),
             application: APPLICATION.to_owned(),
             format,
-            kind: model::call_kind(options.direct, options.announce),
+            kind: model::call_kind(options.direct, options.announce, options.video),
             ..CALL_OPTIONS.clone()
         },
     )
@@ -519,6 +541,7 @@ pub async fn join(
         playback,
         speaker_watchdog: Watchdog::new(Instant::now()),
         volumes: HashMap::new(),
+        people_volumes: options.volumes,
         shares: ShareWatch::default(),
         share_requests: HashMap::new(),
         remote: HashMap::new(),
@@ -708,6 +731,8 @@ struct Actor {
     /// Volumes set for us only, by (member, screen share); reapplied when the
     /// speakers change.
     volumes: HashMap<(String, bool), f32>,
+    /// The same by (user, screen share), for all their devices.
+    people_volumes: HashMap<(String, bool), f32>,
     /// The screen shares we chose to watch.
     shares: ShareWatch,
     /// What we last asked the server about each member's share.
@@ -825,12 +850,13 @@ impl Actor {
                         None => std::future::pending().await,
                     }
                 } => {
-                    let reason = result.unwrap_or_else(|err| err.to_string());
+                    let (reason, failure) =
+                        result.unwrap_or_else(|err| (err.to_string(), None));
                     warn!("sharing the system sound stopped: {reason}");
                     if let Some(sound) = self.system_sound.take() {
                         sound.finish(self.call.as_ref()).await;
                     }
-                    self.system_sound_error = Some((reason, None));
+                    self.system_sound_error = Some((reason, failure));
                     self.publish();
                 }
                 result = async {
@@ -1012,6 +1038,10 @@ impl Actor {
                 }
                 self.publish();
             }
+            Command::SetVolumes(volumes) => {
+                self.people_volumes = volumes;
+                self.apply_volumes();
+            }
             Command::SetVolume {
                 member,
                 screen_share,
@@ -1082,6 +1112,9 @@ impl Actor {
                         reply,
                     });
                 }
+            }
+            Command::StopClip => {
+                let _ = self.mic_commands.try_send(MicCommand::StopClip);
             }
             Command::Hand { raised, reply } => {
                 let _ = reply.send(self.set_hand(raised).await);
@@ -1164,15 +1197,33 @@ impl Actor {
     }
 
     fn apply_volumes(&self) {
-        let Some(playback) = &self.playback else {
+        for (member, kind) in self.remote.keys() {
+            self.apply_volume(member, *kind);
+        }
+    }
+
+    /// Before the first sound of a stream too, so that nobody who is muted or
+    /// quiet is loud for a moment.
+    fn apply_volume(&self, member: &str, kind: MediaStreamKind) {
+        let screen_share = match kind {
+            MediaStreamKind::Microphone => false,
+            MediaStreamKind::ScreenShareAudio => true,
+            _ => return,
+        };
+        let (Some(playback), Some(call)) = (&self.playback, &self.call) else {
             return;
         };
-        for ((member, screen_share), volume) in &self.volumes {
-            if *screen_share {
-                playback.set_gain(&pcm::screen_share_queue(member), *volume);
-            } else {
-                playback.set_gain(member, *volume);
-            }
+        let user = || {
+            let mut participants = call.participants().into_iter();
+            let user_id = participants.find(|p| p.member_id == member)?.user_id;
+            self.people_volumes.get(&(user_id, screen_share)).copied()
+        };
+        let volume = self.volumes.get(&(member.to_owned(), screen_share));
+        let volume = volume.copied().or_else(user).unwrap_or(1.);
+        if screen_share {
+            playback.set_gain(&pcm::screen_share_queue(member), volume);
+        } else {
+            playback.set_gain(member, volume);
         }
     }
 
@@ -1456,6 +1507,7 @@ impl Actor {
                     return;
                 };
                 let mix: PlaybackMix = playback.mix();
+                self.apply_volume(member, kind);
                 // A shared sound plays beside the same person's voice.
                 let queue = if kind == MediaStreamKind::ScreenShareAudio {
                     pcm::screen_share_queue(member)
@@ -1680,8 +1732,8 @@ impl Actor {
             // Why it ended, unless we are the ones leaving.
             if let RtcStatus::Ended { reason: end } = call.status() {
                 reason = model::end_reason(&end);
-            }
-            if let Err(err) = call.leave().await {
+                tokio::spawn(let_go_once_left(call));
+            } else if let Err(err) = call.leave().await {
                 debug!("leaving the call reported: {err}");
             }
         }
@@ -1698,6 +1750,27 @@ impl Actor {
             let _ = done.send(());
         }
         // Closing the channel marks the handle as no longer running.
+    }
+}
+
+/// Drops a call that ended by itself (declined, unanswered, or the other person hung up) once it
+/// has left the room.
+///
+/// The SDK says that it ended before it sends the leave, and sends it from a task that dies with
+/// the call. Dropped at once, the delayed leave (the homeserver's, for a client that is gone)
+/// stayed armed, and half a minute later took us out of the next call in the same room.
+async fn let_go_once_left(call: LiveKitCall) {
+    // Until that task has the lock of the call, which it keeps for the whole leave. Asking for the
+    // members needs the same lock.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    if tokio::time::timeout(LEAVE_WITHIN, call.member_count())
+        .await
+        .is_err()
+    {
+        warn!("the call that ended has not left the room in time");
+    }
+    if let Err(err) = call.leave().await {
+        debug!("letting go of the call reported: {err}");
     }
 }
 

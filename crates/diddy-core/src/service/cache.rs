@@ -74,6 +74,7 @@ impl Core {
                 return Ok(());
             }
             let _guard = ClearingGuard(&core.inner.clearing_cache);
+            let _session = core.inner.session_change.lock().await;
             core.clear_cache_inner().await
         })
     }

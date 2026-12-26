@@ -4,8 +4,9 @@ use diddy_i18n::{t, tc};
 use std::collections::HashMap;
 use web_time::{Duration, Instant};
 
-use serde_json::{Map, Number, Value};
+use serde_json::{Map, Value};
 
+use crate::chosen_files;
 use crate::presence::Presence;
 
 /// State event (key = user id) or message-mode event carrying a profile.
@@ -31,7 +32,9 @@ const MAX_KEY_LENGTH: usize = 300;
 const MAX_FUTURE_MS: u64 = 24 * 60 * 60 * 1000;
 /// At most this many badges are shown next to the name.
 pub const MAX_SHOWN_BADGES: usize = 4;
-const MAX_INTERESTS: usize = 12;
+/// Most interests on a card.
+pub const MAX_INTERESTS: usize = 12;
+const MAX_INTEREST_CHARS: usize = 24;
 pub const MAX_LINKS: usize = 8;
 /// Longest bio and pronouns the format keeps.
 pub const MAX_BIO_CHARS: usize = 160;
@@ -283,6 +286,12 @@ pub struct About {
 }
 
 impl About {
+    /// The facts as they are stored: one line each, cut to its length, and
+    /// `None` for an empty one.
+    pub fn cleaned(&self) -> Self {
+        parse_about(&Value::Object(about_json(self))).unwrap_or_default()
+    }
+
     pub fn facts(&self) -> Vec<(&'static str, &str)> {
         [
             (diddy_i18n::t_mark!("Pronouns"), &self.pronouns),
@@ -329,6 +338,21 @@ pub struct Activity {
     pub kind: String,
     pub text: String,
     pub detail: Option<String>,
+}
+
+impl Activity {
+    pub const KINDS: [&str; 5] = ["music", "game", "working", "learning", "custom"];
+
+    /// An activity as typed. `None` without a text, which nothing would show.
+    pub fn typed(kind: &str, text: &str, detail: &str) -> Option<Self> {
+        parse_activity(&serde_json::json!({ "kind": kind, "text": text, "detail": detail }))
+    }
+}
+
+/// The interests in a list typed with commas: each once, cut to its length,
+/// and no more than fit on a card.
+pub fn typed_interests(list: &str) -> Vec<String> {
+    parse_interests(list.split(',').map(Value::from).collect::<Vec<_>>().iter())
 }
 
 /// `status` of the profile: the Diddy availability other Diddy clients show.
@@ -430,14 +454,7 @@ impl DiddyProfile {
         out.bio = raw.get("bio").and_then(|v| safe_text(v, MAX_BIO_CHARS));
         out.about = raw.get("about").and_then(parse_about);
         if let Some(items) = raw.get("interests").and_then(Value::as_array) {
-            for item in items.iter().take(MAX_INTERESTS * 2) {
-                if let Some(text) = clean_text(item, 24)
-                    && !out.interests.contains(&text)
-                    && out.interests.len() < MAX_INTERESTS
-                {
-                    out.interests.push(text);
-                }
-            }
+            out.interests = parse_interests(items.iter().take(MAX_INTERESTS * 2));
         }
         if let Some(items) = raw.get("links").and_then(Value::as_array) {
             for item in items.iter().take(MAX_LINKS * 2) {
@@ -493,16 +510,7 @@ impl DiddyProfile {
             out.insert("bio".into(), Value::from(bio.clone()));
         }
         if let Some(about) = &self.about {
-            let facts: Map<String, Value> = [
-                ("pronouns", &about.pronouns),
-                ("location", &about.location),
-                ("age", &about.age),
-                ("education", &about.education),
-                ("work", &about.work),
-            ]
-            .into_iter()
-            .filter_map(|(k, v)| v.clone().map(|v| (k.to_owned(), Value::from(v))))
-            .collect();
+            let facts = about_json(about);
             if !facts.is_empty() {
                 out.insert("about".into(), Value::Object(facts));
             }
@@ -530,7 +538,9 @@ impl DiddyProfile {
         if let Some(version) = &self.client_version {
             out.insert("clientVersion".into(), Value::from(version.clone()));
         }
-        Value::Object(out)
+        let mut out = Value::Object(out);
+        whole_numbers(&mut out);
+        out
     }
 
     /// The colour the name is drawn in, if the user chose one.
@@ -570,13 +580,18 @@ impl DiddyProfile {
         self.bio = safe_text(&Value::from(bio), MAX_BIO_CHARS);
     }
 
+    /// Sets the facts; empty ones are cleared.
+    pub fn set_about(&mut self, about: &About) {
+        self.about = Some(about.cleaned()).filter(|about| *about != About::default());
+    }
+
     /// Sets (or clears) the pronouns, keeping the other facts.
     pub fn set_pronouns(&mut self, pronouns: &str) {
-        let about = self.about.get_or_insert_with(About::default);
-        about.pronouns = clean_text(&Value::from(pronouns), MAX_PRONOUNS_CHARS);
-        if *about == About::default() {
-            self.about = None;
-        }
+        let about = self.about.take().unwrap_or_default();
+        self.set_about(&About {
+            pronouns: Some(pronouns.to_owned()),
+            ..about
+        });
     }
 
     /// Stamps the version of this client, like every Diddy client does.
@@ -626,13 +641,21 @@ fn parse_name_style(raw: &Value) -> Option<NameStyle> {
     (!out.is_empty()).then_some(out)
 }
 
-fn parse_image_pos(raw: &Value) -> Option<ImagePos> {
+/// The exact zoom of an [`ImagePos`], see [`whole_numbers`].
+const ZOOM_PERCENT: &str = "zoomPercent";
+
+pub(crate) fn parse_image_pos(raw: &Value) -> Option<ImagePos> {
     let raw = raw.as_object()?;
     let num = |key: &str| raw.get(key)?.as_f64().filter(|n| n.is_finite());
+    let zoom = num("zoom")?;
+    // Another client may have changed `zoom` and left the exact one behind.
+    let exact = num(ZOOM_PERCENT)
+        .map(|percent| percent / 100.)
+        .filter(|exact| exact.round() == zoom);
     Some(ImagePos {
         x: num("x")?.clamp(0., 100.),
         y: num("y")?.clamp(0., 100.),
-        zoom: num("zoom")?.clamp(1., 3.),
+        zoom: exact.unwrap_or(zoom).clamp(1., 3.),
     })
 }
 
@@ -669,9 +692,32 @@ fn parse_about(raw: &Value) -> Option<About> {
     (out != About::default()).then_some(out)
 }
 
+fn about_json(about: &About) -> Map<String, Value> {
+    [
+        ("pronouns", &about.pronouns),
+        ("location", &about.location),
+        ("age", &about.age),
+        ("education", &about.education),
+        ("work", &about.work),
+    ]
+    .into_iter()
+    .filter_map(|(k, v)| v.clone().map(|v| (k.to_owned(), Value::from(v))))
+    .collect()
+}
+
+fn parse_interests<'a>(items: impl Iterator<Item = &'a Value>) -> Vec<String> {
+    let mut interests: Vec<String> = Vec::new();
+    for text in items.filter_map(|item| clean_text(item, MAX_INTEREST_CHARS)) {
+        if interests.len() < MAX_INTERESTS && !interests.contains(&text) {
+            interests.push(text);
+        }
+    }
+    interests
+}
+
 fn parse_activity(raw: &Value) -> Option<Activity> {
     let kind = raw.get("kind")?.as_str()?;
-    if !["music", "game", "working", "learning", "custom"].contains(&kind) {
+    if !Activity::KINDS.contains(&kind) {
         return None;
     }
     Some(Activity {
@@ -681,13 +727,46 @@ fn parse_activity(raw: &Value) -> Option<Activity> {
     })
 }
 
-/// Integral angles are written as integers, like JavaScript's `JSON.stringify`.
-fn number(n: f64) -> Value {
-    if n.fract() == 0. && n.abs() < 1e15 {
-        Value::from(n as i64)
-    } else {
-        Number::from_f64(n).map_or(Value::Null, Value::Number)
+/// The largest whole number an event may hold.
+const MAX_EVENT_NUMBER: f64 = 9_007_199_254_740_991.;
+
+/// Rounds every number in what becomes an event: the events of a room may
+/// hold only whole ones, and a homeserver refuses the whole event over a
+/// `1.5`, or a `2.0`.
+///
+/// A picture's zoom is too coarse for that, so the exact one goes next to it,
+/// in percent. The previous client reads only `zoom`.
+fn whole_numbers(value: &mut Value) {
+    match value {
+        Value::Number(number) => {
+            if !number.is_i64()
+                && !number.is_u64()
+                && let Some(n) = number.as_f64()
+            {
+                *value = Value::from(n.round().clamp(-MAX_EVENT_NUMBER, MAX_EVENT_NUMBER) as i64);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(whole_numbers),
+        Value::Object(map) => {
+            let zoom = map.get("zoom").and_then(Value::as_f64);
+            if let Some(zoom) = zoom.filter(|zoom| zoom.fract() != 0.) {
+                map.insert(ZOOM_PERCENT.into(), Value::from(zoom * 100.));
+            }
+            map.values_mut().for_each(whole_numbers);
+        }
+        _ => {}
     }
+}
+
+/// A picture's visible part as it is stored, for [`parse_image_pos`].
+pub(crate) fn image_pos_json(pos: ImagePos) -> Value {
+    let mut out = serde_json::json!({
+        "x": pos.x.clamp(0., 100.),
+        "y": pos.y.clamp(0., 100.),
+        "zoom": pos.zoom.clamp(1., 3.),
+    });
+    whole_numbers(&mut out);
+    out
 }
 
 fn name_style_json(style: &NameStyle) -> Value {
@@ -703,7 +782,7 @@ fn name_style_json(style: &NameStyle) -> Value {
         value.insert("from".into(), Value::from(gradient.from.clone()));
         value.insert("to".into(), Value::from(gradient.to.clone()));
         if let Some(angle) = gradient.angle {
-            value.insert("angle".into(), number(angle));
+            value.insert("angle".into(), Value::from(angle));
         }
         out.insert("gradient".into(), Value::Object(value));
     }
@@ -732,13 +811,10 @@ fn card_json(card: &CardStyle) -> Value {
         }
     }
     if let Some(angle) = card.angle {
-        out.insert("angle".into(), number(angle));
+        out.insert("angle".into(), Value::from(angle));
     }
     if let (Some(pos), Some(_)) = (&card.banner_pos, &card.banner_mxc) {
-        out.insert(
-            "bannerPos".into(),
-            serde_json::json!({ "x": number(pos.x), "y": number(pos.y), "zoom": number(pos.zoom) }),
-        );
+        out.insert("bannerPos".into(), image_pos_json(*pos));
     }
     Value::Object(out)
 }
@@ -854,13 +930,13 @@ impl ImageUpload {
         let failed =
             |err: std::io::Error| diddy_i18n::t!("Could not read the file: {{error}}", error = err);
         // Checked first so that picking a video does not load it into memory.
-        if std::fs::metadata(path).map_err(failed)?.len() > MAX_IMAGE_BYTES as u64 {
+        if chosen_files::metadata(path).map_err(failed)?.len > MAX_IMAGE_BYTES as u64 {
             return Err(diddy_i18n::t!(
                 "This file is too large; the limit is {{max}} MB.",
                 max = MAX_IMAGE_BYTES / (1024 * 1024)
             ));
         }
-        Self::from_bytes(std::fs::read(path).map_err(failed)?)
+        Self::from_bytes(chosen_files::read(path).map_err(failed)?)
     }
 }
 
@@ -1571,7 +1647,63 @@ mod tests {
     fn writing_back_keeps_everything_the_old_client_wrote() {
         let sample = old_client_sample();
         let written = DiddyProfile::from_json(&sample).unwrap().to_json();
-        assert_eq!(written, sample);
+        let mut expected = sample;
+        expected["card"]["bannerPos"] = json!({ "x": 50, "y": 20, "zoom": 2, "zoomPercent": 150 });
+        assert_eq!(written, expected);
+    }
+
+    /// Synapse refuses the event otherwise: "Bad JSON value: float".
+    #[test]
+    fn only_whole_numbers_are_written() {
+        let profile = DiddyProfile::from_json(&json!({
+            "v": 1,
+            "nameStyle": { "gradient": { "from": "#112233", "to": "#445566", "angle": 12.5 } },
+            "card": {
+                "from": "#112233", "angle": 90.0, "bannerMxc": "mxc://example.org/a",
+                "bannerPos": { "x": 12.3, "y": 0.0, "zoom": 2.0 },
+            },
+            "nameplate": {
+                "imageMxc": "mxc://example.org/b",
+                "imagePos": { "x": 33.33, "y": 66.67, "zoom": 1.25 },
+            },
+            "effect": { "layers": [{ "mxc": "mxc://example.org/c", "start": 0.0, "w": 1e300 }] },
+        }))
+        .unwrap();
+        let written = profile.to_json();
+        assert_eq!(
+            written,
+            json!({
+                "v": 1,
+                "nameStyle": { "gradient": { "from": "#112233", "to": "#445566", "angle": 13 } },
+                "card": {
+                    "from": "#112233", "angle": 90, "bannerMxc": "mxc://example.org/a",
+                    "bannerPos": { "x": 12, "y": 0, "zoom": 2 },
+                },
+                "nameplate": {
+                    "imageMxc": "mxc://example.org/b",
+                    "imagePos": { "x": 33, "y": 67, "zoom": 1, "zoomPercent": 125 },
+                },
+                "effect": { "layers": [
+                    { "mxc": "mxc://example.org/c", "start": 0, "w": 9_007_199_254_740_991_i64 },
+                ] },
+            })
+        );
+        // What is written once stays as it is.
+        let read = DiddyProfile::from_json(&written).unwrap();
+        assert_eq!(read.to_json(), written);
+    }
+
+    #[test]
+    fn the_exact_zoom_survives_whole_numbers() {
+        let zoom = |pos: Value| parse_image_pos(&pos).unwrap().zoom;
+        for exact in [1., 1.01, 1.25, 1.5, 2., 2.49, 2.5, 3.] {
+            let mut pos = json!({ "x": 50, "y": 50, "zoom": exact });
+            whole_numbers(&mut pos);
+            assert_eq!(zoom(pos), exact);
+        }
+        // The previous client changed the zoom and kept what it does not know.
+        let changed = json!({ "x": 50, "y": 50, "zoom": 3, "zoomPercent": 150 });
+        assert_eq!(zoom(changed), 3.);
     }
 
     #[test]
@@ -2044,6 +2176,38 @@ mod tests {
         ] {
             assert_eq!(Link::from_url(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn typed_facts_interests_and_activities_are_stored_like_received_ones() {
+        let mut profile = DiddyProfile::default();
+        profile.set_about(&About {
+            location: Some(" Berlin\nMitte ".into()),
+            age: Some("123456789".into()),
+            work: Some("  ".into()),
+            ..About::default()
+        });
+        profile.interests = typed_interests("music, , games,music,\u{202e}");
+        profile.activity = Activity::typed("game", " Chess ", "");
+        assert_eq!(
+            profile.to_json(),
+            json!({
+                "v": 1,
+                "about": { "location": "Berlin Mitte", "age": "12345678" },
+                "interests": ["music", "games"],
+                "activity": { "kind": "game", "text": "Chess" }
+            })
+        );
+        assert_eq!(
+            DiddyProfile::from_json(&profile.to_json()),
+            Some(profile.clone())
+        );
+        let many: Vec<String> = (0..40).map(|n| n.to_string()).collect();
+        assert_eq!(typed_interests(&many.join(",")).len(), MAX_INTERESTS);
+        assert_eq!(Activity::typed("game", " ", "Blitz"), None);
+        assert_eq!(Activity::typed("flying", "Kite", ""), None);
+        profile.set_about(&About::default());
+        assert_eq!(profile.about, None);
     }
 
     #[test]

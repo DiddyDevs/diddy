@@ -195,7 +195,7 @@ impl ScreenCapture {
                 tracing::info!("screen share started");
                 Ok(capture)
             }
-            Ok(Err(message)) => anyhow::bail!(message),
+            Ok(Err(failure)) => anyhow::bail!(failure),
             Err(_) => anyhow::bail!("the capture thread stopped unexpectedly"),
         }
     }

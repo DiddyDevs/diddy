@@ -338,12 +338,15 @@ fn client() -> Result<&'static reqwest::Client> {
 
 async fn get(url: &str) -> Result<reqwest::Response> {
     let url = Url::parse(url)?;
-    ensure!(allowed(&url), "Only https://myinstants.com links are read.");
+    ensure!(
+        allowed(&url),
+        diddy_i18n::t!("Only https://myinstants.com links are read.")
+    );
     client()?
         .get(url)
         .send()
         .await
-        .context("Could not reach MyInstants")
+        .context(diddy_i18n::t!("Could not reach MyInstants"))
 }
 
 async fn read_at_most(response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
@@ -353,7 +356,7 @@ async fn read_at_most(response: reqwest::Response, limit: usize) -> Result<Vec<u
     while let Some(chunk) = stream.try_next().await? {
         ensure!(
             body.len() + chunk.len() <= limit,
-            "The file on MyInstants is too large."
+            diddy_i18n::t!("The file on MyInstants is too large.")
         );
         body.extend_from_slice(&chunk);
     }
@@ -362,7 +365,10 @@ async fn read_at_most(response: reqwest::Response, limit: usize) -> Result<Vec<u
 
 fn check_status(response: &reqwest::Response) -> Result<()> {
     if !response.status().is_success() {
-        bail!("MyInstants answered {}.", response.status());
+        bail!(diddy_i18n::t!(
+            "MyInstants answered {{status}}.",
+            status = response.status()
+        ));
     }
     Ok(())
 }
@@ -391,14 +397,17 @@ impl Core {
     pub fn myinstants_instant(&self, url: String) -> CoreFuture<Sound> {
         self.run(async move {
             let html = page_html(get(&url).await?).await?;
-            parse_instant(&html, &url).context("No sound found on that page.")
+            parse_instant(&html, &url).context(diddy_i18n::t!("No sound found on that page."))
         })
     }
 
     /// The sound file at `path`.
     pub fn myinstants_download(&self, path: String) -> CoreFuture<Vec<u8>> {
         self.run(async move {
-            ensure!(is_sound_path(&path), "Not a MyInstants sound.");
+            ensure!(
+                is_sound_path(&path),
+                diddy_i18n::t!("Not a MyInstants sound.")
+            );
             let response = get(&format!("{ORIGIN}{path}")).await?;
             check_status(&response)?;
             let audio = response
@@ -406,7 +415,7 @@ impl Core {
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .is_some_and(|kind| kind.starts_with("audio/"));
-            ensure!(audio, "Not an audio file.");
+            ensure!(audio, diddy_i18n::t!("Not an audio file."));
             read_at_most(response, MAX_AUDIO_BYTES).await
         })
     }
@@ -606,5 +615,7 @@ mod tests {
 
 #[cfg(target_family = "wasm")]
 fn client() -> Result<&'static reqwest::Client> {
-    anyhow::bail!("Direct third-party requests require the desktop app")
+    anyhow::bail!(diddy_i18n::t!(
+        "Direct third-party requests require the desktop app"
+    ))
 }

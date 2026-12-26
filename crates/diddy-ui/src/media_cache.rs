@@ -383,8 +383,7 @@ pub fn save(media: &MediaContent, cx: &mut App) {
         return;
     }
     let name = safe_file_name(&media.filename);
-    let directory = diddy_core::default_download_dir();
-    let prompt = cx.prompt_for_new_path(&directory, Some(&name));
+    let prompt = crate::choose_place(cx, &name);
     // Downloaded only once the user has picked a place, so cancelling is free.
     let core = AppState::global(cx).read(cx).core().clone();
     set_save_state(&source, SaveState::Saving, cx);

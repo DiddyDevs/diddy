@@ -1,0 +1,37 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "auto-join-new-room-counts-as-known"
+file = "space_join/look.rs"
+find = "children.iter().all(|child| self.known.contains(&child.id))"
+plant = "true"
+rule = "every room added is joined, however deep"
+
+[[bug]]
+name = "auto-join-keeps-what-the-server-had-not-got-yet"
+file = "space_join/look.rs"
+find = "now.saturating_sub(child.sent) >= SETTLING_MS"
+plant = "true"
+rule = "every room added is joined, however deep"
+
+[[bug]]
+name = "auto-join-trusts-a-tree-it-does-not-see"
+file = "space_join/look.rs"
+find = "if self.unsure { UNSURE_MS } else { SURE_MS }"
+plant = "SURE_MS"
+rule = "every room added is joined, however deep"
+
+# How it was: every look was a request.
+[[bug]]
+name = "auto-join-always-asks"
+file = "space_join/look.rs"
+find = "now.abs_diff(self.at) < good_for"
+plant = "false && now < good_for"
+rule = "the server is only asked when there may be news"
+
+[[bug]]
+name = "auto-join-joins-again-what-was-left"
+file = "space_join.rs"
+find = "!seen.contains(room.room_id.as_str())"
+plant = "seen.is_empty() || !room.room_id.is_empty()"
+rule = "a room the user left stays left"

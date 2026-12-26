@@ -12,6 +12,8 @@ mod audio_model;
 mod avatar_film_model;
 pub mod avatar_motion_model;
 pub mod background_model;
+#[cfg(target_family = "wasm")]
+mod browser_drop;
 mod call_people_model;
 mod call_state;
 mod call_volume_model;
@@ -105,6 +107,7 @@ mod recency;
 mod register_form_model;
 mod retention_model;
 pub mod rich_text;
+mod room_files_model;
 pub mod room_list_rows;
 mod room_loading_model;
 mod room_preview;
@@ -117,7 +120,9 @@ pub mod settings;
 mod settings_sync;
 mod soundboard_hotkeys;
 mod soundboard_hotkeys_model;
+mod soundboard_player;
 mod soundboard_sync;
+mod space_access_model;
 mod space_auto_join;
 pub mod space_model;
 pub mod space_order;
@@ -133,6 +138,7 @@ mod test_control;
 pub mod theme;
 mod theme_choice_model;
 mod theme_data;
+mod thread_composer_model;
 pub mod timeline_model;
 mod toast_model;
 mod track_player;
@@ -205,6 +211,9 @@ pub fn init(
             });
         }
     });
+    cx.on_action(|_: &views::FindMessages, cx| {
+        in_rooms(cx, |root, window, cx| root.find_messages(window, cx))
+    });
     cx.on_action(|_: &views::NextRoom, cx| step_room(Step::Next, cx));
     cx.on_action(|_: &views::PreviousRoom, cx| step_room(Step::Previous, cx));
     cx.on_action(|_: &views::NextUnreadRoom, cx| step_room(Step::NextUnread, cx));
@@ -248,6 +257,7 @@ pub fn init(
     agent_voice::init(cx);
     plugin_page::init(cx);
     plugin_calls::init(cx);
+    soundboard_player::init(cx);
     soundboard_hotkeys::init(cx);
     soundboard_sync::init(cx);
     settings_sync::init(cx);
@@ -266,13 +276,14 @@ fn system_key(event: global_hotkey::GlobalHotKeyEvent, cx: &mut gpui::App) {
 /// The app's own shortcuts. GPUI's `secondary-` modifier only parses with an
 /// explicit OS, so the platform modifier is spelled out here.
 fn key_bindings() -> Vec<gpui::KeyBinding> {
-    let quick_search = if cfg!(target_os = "macos") {
-        "cmd-k"
+    let (quick_search, find) = if cfg!(target_os = "macos") {
+        ("cmd-k", "cmd-f")
     } else {
-        "ctrl-k"
+        ("ctrl-k", "ctrl-f")
     };
     vec![
         gpui::KeyBinding::new(quick_search, views::ToggleQuickSearch, None),
+        gpui::KeyBinding::new(find, views::FindMessages, None),
         gpui::KeyBinding::new("alt-down", views::NextRoom, None),
         gpui::KeyBinding::new("alt-up", views::PreviousRoom, None),
         gpui::KeyBinding::new("alt-shift-down", views::NextUnreadRoom, None),
@@ -287,18 +298,40 @@ fn main_window(cx: &App) -> Option<gpui::WindowHandle<views::DiddyRoot>> {
         .and_then(|window| window.downcast::<views::DiddyRoot>())
 }
 
+/// Closes the settings and whatever else lies over the rooms: a call or a
+/// notification opens one.
+pub(crate) fn uncover_rooms(cx: &mut App) {
+    // The window is busy with the click until it returns.
+    cx.defer(|cx| {
+        if let Some(window) = main_window(cx) {
+            window
+                .update(cx, |root, _, cx| root.close_what_covers_rooms(cx))
+                .ok();
+        }
+    });
+}
+
 /// Opens another room of the list, unless the settings, a page or a dialog is
 /// over it.
 fn step_room(step: Step, cx: &mut App) {
+    in_rooms(cx, move |_, _, cx| views::step_room(step, cx));
+}
+
+/// Does what a shortcut for the rooms asks for, unless the settings or a
+/// dialog are over them.
+fn in_rooms(
+    cx: &mut App,
+    run: impl FnOnce(&mut views::DiddyRoot, &mut gpui::Window, &mut gpui::Context<views::DiddyRoot>)
+    + 'static,
+) {
     if let Some(window) = main_window(cx) {
         // The window is busy with this key event until it returns.
         cx.defer(move |cx| {
-            let shown = window.update(cx, |root, window, cx| {
-                root.shows_rooms(cx) && !components::focus::in_dialog(window)
+            let _ = window.update(cx, |root, window, cx| {
+                if root.shows_rooms(cx) && !components::focus::in_dialog(window) {
+                    run(root, window, cx);
+                }
             });
-            if shown.unwrap_or(false) {
-                views::step_room(step, cx);
-            }
         });
     }
 }
@@ -333,6 +366,8 @@ pub fn open_main_window(cx: &mut App) {
     cx.open_window(options, |window, cx| {
         theme::follow_system_appearance(window);
         window.on_next_frame(|_, cx| startup_stats::first_frame_drawn(cx));
+        #[cfg(target_family = "wasm")]
+        browser_drop::listen(window.window_handle(), cx);
         cx.new(|cx| {
             window_bounds::remember(window, cx);
             views::DiddyRoot::new(window, cx)
@@ -414,6 +449,7 @@ pub(crate) fn apply_settings_to_core(
     core.set_update_repository(&settings.update_repository);
     core.set_show_options_rooms(settings.developer_tools);
     core.set_call_voice_settings(settings.voice());
+    core.set_call_volumes(settings.call_volumes.gains());
     core.set_call_share_system_sound(settings.share_system_sound);
     core.set_call_share_smooth(settings.share_smooth);
     core.set_call_verified_devices_only(settings.call_verified_devices_only);
@@ -441,6 +477,49 @@ pub struct PhotoLibrary(
 );
 impl gpui::Global for PhotoLibrary {}
 
+/// Opens the dialog for files, in the browser client the one of the browser.
+/// What was chosen there is read with [`diddy_core::chosen_files`].
+pub(crate) fn choose_files(
+    cx: &App,
+    options: gpui::PathPromptOptions,
+) -> impl Future<Output = std::result::Result<PickedFiles, futures_util::future::Aborted>> + use<> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = cx;
+        let chosen = diddy_core::chosen_files::choose(options.multiple);
+        async move { Ok(chosen.await) }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let chosen = cx.prompt_for_paths(options);
+        async move { chosen.await.map_err(|_| futures_util::future::Aborted) }
+    }
+}
+
+/// Asks where to save a file. The browser client does not ask: the browser puts
+/// it with its downloads, or asks itself. Write it with
+/// [`diddy_core::chosen_files::write`].
+pub(crate) fn choose_place(
+    cx: &App,
+    name: &str,
+) -> impl Future<
+    Output = std::result::Result<
+        anyhow::Result<Option<std::path::PathBuf>>,
+        futures_util::future::Aborted,
+    >,
+> + use<> {
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = cx;
+        std::future::ready(Ok(Ok(Some(name.into()))))
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+        let place = cx.prompt_for_new_path(&diddy_core::default_download_dir(), Some(name));
+        async move { place.await.map_err(|_| futures_util::future::Aborted) }
+    }
+}
+
 /// Lets the user choose one picture: from the photo library where there is one, else from the
 /// files. Answers as GPUI's dialog for files does.
 pub(crate) fn choose_picture(
@@ -450,17 +529,20 @@ pub(crate) fn choose_picture(
         .try_global::<PhotoLibrary>()
         .map(|library| (library.0)(false));
     let file = photo.is_none().then(|| {
-        cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        })
+        choose_files(
+            cx,
+            gpui::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Choose picture").into()),
+            },
+        )
     });
     async move {
         match (photo, file) {
             (Some(photo), _) => Ok(photo.await),
-            (None, Some(file)) => file.await.map_err(|_| futures_util::future::Aborted),
+            (None, Some(file)) => file.await,
             (None, None) => Err(futures_util::future::Aborted),
         }
     }
@@ -500,14 +582,16 @@ mod tests {
     fn key_bindings_parse() {
         // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
         let bindings = key_bindings();
-        assert_eq!(bindings.len(), 5);
-        let keystroke = &bindings[0].keystrokes()[0];
-        assert_eq!(keystroke.key(), "k");
-        let modifiers = keystroke.modifiers();
-        if cfg!(target_os = "macos") {
-            assert!(modifiers.platform && !modifiers.control);
-        } else {
-            assert!(modifiers.control && !modifiers.platform);
+        assert_eq!(bindings.len(), 6);
+        for (binding, key) in bindings.iter().zip(["k", "f"]) {
+            let keystroke = &binding.keystrokes()[0];
+            assert_eq!(keystroke.key(), key);
+            let modifiers = keystroke.modifiers();
+            if cfg!(target_os = "macos") {
+                assert!(modifiers.platform && !modifiers.control);
+            } else {
+                assert!(modifiers.control && !modifiers.platform);
+            }
         }
     }
 }

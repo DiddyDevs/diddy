@@ -159,13 +159,13 @@ impl StateContent {
             S::RevokedInvite { actor, target } => {
                 two(t!("{{actor}} revoked {{target}}'s invite"), actor, target)
             }
-            S::Knocked { name } => one(t!("{{name}} request to join room"), name),
+            S::Knocked { name } => one(t!("{{name}} asked to join the room"), name),
             S::AcceptedKnock { actor, target } => two(
                 t!("{{actor}} accepted {{target}}'s join request"),
                 actor,
                 target,
             ),
-            S::RetractedKnock { name } => one(t!("{{name}} revoked joined request"), name),
+            S::RetractedKnock { name } => one(t!("{{name}} took back their request to join"), name),
             S::DeniedKnock { actor, target } => two(
                 t!("{{actor}} rejected {{target}}'s join request"),
                 actor,
@@ -394,7 +394,10 @@ mod tests {
             plain(MembershipChange::InvitationRevoked),
             "Ava revoked Leo's invite"
         );
-        assert_eq!(plain(MembershipChange::Knocked), "Leo request to join room");
+        assert_eq!(
+            plain(MembershipChange::Knocked),
+            "Leo asked to join the room"
+        );
         assert_eq!(
             plain(MembershipChange::KnockAccepted),
             "Ava accepted Leo's join request"
@@ -405,7 +408,7 @@ mod tests {
         );
         assert_eq!(
             plain(MembershipChange::KnockRetracted),
-            "Leo revoked joined request"
+            "Leo took back their request to join"
         );
         assert_eq!(
             membership(None, "Ava", "Leo").to_plain(),

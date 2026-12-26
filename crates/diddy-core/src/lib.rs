@@ -9,11 +9,13 @@ pub mod account_data;
 mod account_lists;
 pub mod accounts;
 pub mod agent_voice;
+mod asked_state;
 mod bot_announcements;
 pub mod bot_card;
 pub mod bot_commands;
 mod call;
 mod call_permissions;
+pub mod call_volumes;
 pub mod child_order;
 pub mod closed_dms;
 pub mod companion;
@@ -48,6 +50,7 @@ pub mod latest_message;
 pub mod link_preview;
 pub mod log_file;
 pub mod log_redact;
+pub mod matrix_id;
 pub mod media;
 pub mod media_fetch;
 pub mod media_message;
@@ -66,9 +69,11 @@ pub mod notify_modes;
 pub mod oauth;
 pub mod onboarding;
 pub mod options_rooms;
+mod other_servers;
 pub mod outgoing;
 pub mod password_reset;
 pub mod paths;
+mod pins;
 pub mod planned;
 pub mod plugin_host;
 pub mod polls;
@@ -77,6 +82,7 @@ pub mod private_file;
 pub mod profile;
 pub mod profile_decor;
 pub mod profile_layout;
+pub mod profile_lock;
 mod quotes;
 pub mod retention;
 pub mod room_access;
@@ -94,6 +100,7 @@ mod running_calls;
 pub mod saved_messages;
 pub mod scheduled;
 pub mod search;
+mod send_refused;
 mod send_retry;
 pub mod senders;
 pub mod server_acl;
@@ -106,9 +113,11 @@ pub mod settings_sync;
 mod shared_rooms;
 pub mod slash_commands;
 pub mod soundboard_sync;
+pub mod space_access;
 pub mod space_hierarchy;
 pub mod space_join;
 pub mod space_order;
+mod space_survey;
 mod spaces;
 pub mod state_text;
 pub mod stickers;
@@ -157,6 +166,7 @@ pub use invite_details::InviteDetails;
 pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use latest_message::LatestMessage;
 pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
+pub use matrix_id::leading_matrix_id;
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
@@ -164,8 +174,8 @@ pub use media_message::{
 };
 pub use member_moderation::{MemberModeration, MemberNotice, MemberStanding, PowerChange};
 pub use membership::{
-    CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole, MemberSort,
-    MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
+    AskFirst, CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
+    MemberSort, MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
 };
 pub use message_actions::{
     MessageRelations, ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, ThreadReply,
@@ -197,7 +207,7 @@ pub use room_notifications::{
 };
 pub use room_permissions::{
     NewRole, PendingPermissions, Permission, PermissionGroup, PermissionItem, ROLE_COLORS, Role,
-    RoomRoles, check_new_role, permission_groups,
+    RoleRemoval, RoomRoles, check_edited_role, check_new_role, permission_groups,
 };
 pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,
@@ -209,6 +219,7 @@ pub use scheduled::{
     ScheduledRow,
 };
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
+pub use send_refused::Refused;
 pub use senders::{PowerTag, RoomSenders};
 pub use service::{
     BackgroundAccount, CacheSizes, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
@@ -219,7 +230,8 @@ pub use service::{
     UsernameAvailability, email_problem, normalize_registration_username, rooms_to_prepare,
 };
 pub use service::{DeviceAccountAction, device_account_url};
-pub use space_hierarchy::{SpaceChild, SpaceChildren};
+pub use space_access::{AllowedMembers, JoinRuleSupport};
+pub use space_hierarchy::{ChildEntry, SpaceChild, SpaceChildren};
 pub use space_join::{JoinAll, JoinOutcome};
 pub use stickers::{StickerInfo, StickerPack, StickerRef};
 pub use threads::{
@@ -259,4 +271,5 @@ pub fn device_display_name() -> &'static str {
 
 #[cfg(target_family = "wasm")]
 pub mod browser_storage;
+pub mod chosen_files;
 mod tasks;

@@ -109,7 +109,11 @@ fn room_entries(timeline: &TimelineView, room: Option<&str>) -> Vec<ViewerEntry>
 }
 
 /// The files of the messages a timeline shows, oldest first.
-pub fn viewer_entries(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<ViewerEntry> {
+pub fn viewer_entries(
+    items: &[TimelineItem],
+    filter: &TimelineFilter,
+    permissions: RoomPermissions,
+) -> Vec<ViewerEntry> {
     items
         .iter()
         .enumerate()
@@ -127,7 +131,7 @@ pub fn viewer_entries(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<Vi
                     timestamp_ms: event.timestamp_ms,
                 },
                 key: picture_key(event, media),
-                reply_to: Available::for_event(event, RoomPermissions::default(), false)
+                reply_to: Available::for_event(event, permissions, false)
                     .reply
                     .then(|| event.event_id.clone())
                     .flatten(),

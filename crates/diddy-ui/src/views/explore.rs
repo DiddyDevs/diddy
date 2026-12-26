@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use diddy_core::{PublicRoom, RoomAddress, SessionState};
+use diddy_core::{AskFirst, PublicRoom, RoomAddress, SessionState};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, Focusable, FontWeight, Pixels, Point, ScrollHandle,
@@ -17,6 +17,7 @@ use super::page_kit::{
     Tone, card, chip, error_state, page_body, page_column, page_header, pill, search_field,
     section_title,
 };
+use super::room_dialogs::RoomDialogs;
 use crate::components::bounce::bounce;
 use crate::components::focus;
 use crate::components::{
@@ -113,6 +114,8 @@ pub struct ExploreView {
     /// The request behind the join whose room is to be shown, see [`AppState::ask_for_room`].
     shown_ticket: Option<Ticket>,
     join_errors: HashMap<String, String>,
+    /// Shows the question to ask for an invite.
+    dialogs: Entity<RoomDialogs>,
     /// Where the "Page Limit" menu is open.
     limit_menu: Option<Point<Pixels>>,
     scroll: ScrollHandle,
@@ -123,7 +126,7 @@ pub struct ExploreView {
 }
 
 impl ExploreView {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(dialogs: Entity<RoomDialogs>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, state, window, cx| {
             if state.read(cx).page != Some(Page::Explore) {
@@ -168,6 +171,7 @@ impl ExploreView {
             joins: Joins::default(),
             shown_ticket: None,
             join_errors: HashMap::new(),
+            dialogs,
             limit_menu: None,
             scroll: ScrollHandle::new(),
             grid_width: Rc::new(Cell::new(900.)),
@@ -322,15 +326,22 @@ impl ExploreView {
         if !self.joins.ask(&key, open) {
             return;
         }
-        let request = self.state.read(cx).core().join_room_at(address);
+        let request = self.state.read(cx).core().join_room_at(address.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(room_id) => this.joins.answered(&key, Some(room_id)),
                     Err(err) => {
                         this.joins.answered(&key, None);
-                        this.join_errors.insert(key, format!("{err:#}"));
+                        match err.downcast_ref::<AskFirst>() {
+                            Some(ask) => this.dialogs.update(cx, |dialogs, cx| {
+                                dialogs.open_ask(address, None, ask.asked, window, cx)
+                            }),
+                            None => {
+                                this.join_errors.insert(key, format!("{err:#}"));
+                            }
+                        }
                     }
                 }
                 this.open_joined(cx);

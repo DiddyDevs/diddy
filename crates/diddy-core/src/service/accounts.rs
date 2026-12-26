@@ -104,6 +104,13 @@ impl Core {
     ) -> CoreFuture<SwitchedAccount> {
         let core = self.clone();
         self.run(async move {
+            // Waits for a restore under way: an account left before it is
+            // signed in would go on syncing with nobody to stop it.
+            let _session = core.inner.session_change.lock().await;
+            // A second switch, asked of the account the first one has left.
+            if !core.is_on_screen() {
+                bail!(diddy_i18n::t!("The account could not be opened."));
+            }
             let current = core.account_id();
             if id == current {
                 bail!(diddy_i18n::t!("This account is already open."));
@@ -146,7 +153,7 @@ impl Core {
                 if let Err(err) = core.apply_on_screen(false).await {
                     warn!("setting the presence of the account left failed: {err:#}");
                 }
-                core.stop_session().await.is_some()
+                core.close_session().await
             };
 
             let paths = core.inner.paths.clone();
@@ -263,11 +270,12 @@ impl Core {
     pub fn shut_down(&self) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            let _session = core.inner.session_change.lock().await;
             core.inner.registration.lock().await.take();
             if let Err(err) = core.oauth_cancel().await {
                 warn!("cancelling the browser login failed: {err:#}");
             }
-            core.stop_session().await;
+            core.close_session().await;
             Ok(())
         })
     }

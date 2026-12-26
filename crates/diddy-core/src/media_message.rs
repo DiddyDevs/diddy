@@ -7,7 +7,7 @@
 use diddy_i18n::t;
 use std::collections::VecDeque;
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use anyhow::{Context, Result, bail};
@@ -781,6 +781,34 @@ pub enum AttachmentSource {
     Bytes { filename: String, bytes: Vec<u8> },
 }
 
+impl AttachmentSource {
+    /// A file from a dialog. On the disk it is read when it is sent; in the
+    /// browser there is nothing to read it from later.
+    pub fn chosen(path: &Path, name: &str) -> std::io::Result<Self> {
+        #[cfg(target_family = "wasm")]
+        {
+            let bytes = crate::chosen_files::take(path)?;
+            Ok(Self::Bytes {
+                filename: name.to_owned(),
+                bytes,
+            })
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let _ = name;
+            Ok(Self::Path(path.to_owned()))
+        }
+    }
+
+    /// The contents, `None` if they cannot be read.
+    pub fn read(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Path(path) => std::fs::read(path).ok(),
+            Self::Bytes { bytes, .. } => Some(bytes),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AttachmentRequest {
     pub source: AttachmentSource,
@@ -1086,10 +1114,11 @@ impl Core {
     fn send_prepared(
         &self,
         room_id: String,
-        (request, prepared): (Outgoing, Prepared),
+        (mut request, prepared): (Outgoing, Prepared),
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut request.mentions).await;
             let room_id = RoomId::parse(&room_id)?;
             let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
             let (timeline, _) = core.timeline_for(&room_id).await?;

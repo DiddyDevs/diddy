@@ -315,14 +315,16 @@ impl PendingRegistration {
         let username = normalize_registration_username(&username)?;
         let store = LoginStore::create(&core.inner.paths.stores_dir())?;
         let passphrase = session::random_string(32);
-        let client = Client::builder().server_name_or_homeserver_url(homeserver);
+        let client = core
+            .client_builder()
+            .server_name_or_homeserver_url(homeserver);
         #[cfg(not(target_family = "wasm"))]
         let client = client.sqlite_store_with_config_and_cache_path(
             super::store_config(store.path(), &passphrase),
             None::<std::path::PathBuf>,
         );
         #[cfg(target_family = "wasm")]
-        let client = client.indexeddb_store(&store.path().to_string_lossy(), Some(&passphrase));
+        let client = super::browser_store(client, store.path(), &passphrase);
         let client = core
             .with_sender_trust(client)
             .handle_refresh_tokens()
@@ -641,9 +643,12 @@ impl Core {
         homeserver: String,
         username: String,
     ) -> CoreFuture<Option<UsernameAvailability>> {
+        let core = self.clone();
         self.run(async move {
             let username = normalize_registration_username(&username)?;
-            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            let builder = core
+                .client_builder()
+                .server_name_or_homeserver_url(&homeserver);
             let client = super::homeserver::build(builder, &homeserver).await?;
             Ok(availability(&client, &username).await)
         })
@@ -656,8 +661,11 @@ impl Core {
     /// flows it would accept. `None` when the server does not list any (it
     /// registers in the browser, or could not be asked).
     pub fn registration_form(&self, homeserver: String) -> CoreFuture<Option<RegistrationForm>> {
+        let core = self.clone();
         self.run(async move {
-            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            let builder = core
+                .client_builder()
+                .server_name_or_homeserver_url(&homeserver);
             let client = super::homeserver::build(builder, &homeserver).await?;
             let Err(err) = client.send(register::v3::Request::new()).await else {
                 return Ok(None);

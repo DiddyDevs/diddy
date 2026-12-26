@@ -33,7 +33,9 @@ actions!(
     diddy,
     [
         /// Opens the quick switcher, or closes it if it is open.
-        ToggleQuickSearch
+        ToggleQuickSearch,
+        /// Opens the message search for what is on screen.
+        FindMessages
     ]
 );
 

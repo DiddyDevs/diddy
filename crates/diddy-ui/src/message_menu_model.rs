@@ -193,6 +193,7 @@ mod tests {
     fn a_phone_groups_the_same_rows_and_offers_six_reactions() {
         let available = Available {
             react: true,
+            vote: true,
             reply: true,
             thread: true,
             copy: true,
@@ -222,6 +223,7 @@ mod tests {
     fn everything() -> Available {
         Available {
             react: true,
+            vote: true,
             reply: true,
             thread: true,
             edit: true,

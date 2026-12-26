@@ -5,12 +5,11 @@ use std::io::Cursor;
 use anyhow::{Context as _, Result};
 use matrix_sdk::Client;
 use matrix_sdk::Room;
-use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
+use matrix_sdk::ruma::events::GlobalAccountDataEventType;
 use matrix_sdk::ruma::events::relation::Reply;
 use matrix_sdk::ruma::events::room::ImageInfo;
 use matrix_sdk::ruma::events::room::message::Relation;
 use matrix_sdk::ruma::events::sticker::StickerEventContent;
-use matrix_sdk::ruma::events::{GlobalAccountDataEventType, StateEventType};
 use matrix_sdk::ruma::{EventId, OwnedMxcUri, RoomId, UInt};
 use serde_json::Value;
 
@@ -394,45 +393,6 @@ pub(crate) fn complete_info(info: &StickerInfo, bytes: &[u8]) -> StickerInfo {
     }
 }
 
-/// Pack events of one room; the ones a predicate keeps.
-async fn room_pack_events(room: &Room, keep: impl Fn(&str) -> bool) -> Result<Vec<RoomPackEvent>> {
-    let (events, room_name, stored) = tokio::join!(
-        room.get_state_events(StateEventType::from(ROOM_EMOTES)),
-        crate::room_state::room_name(room),
-        crate::room_pack::cached_packs(room),
-    );
-    let events = events.map_err(crate::tasks::error)?;
-    let room_name = Some(room_name);
-    let mut packs: Vec<_> = events
-        .into_iter()
-        .filter_map(|event| {
-            let value: Value = match &event {
-                RawAnySyncOrStrippedState::Sync(raw) => raw.deserialize_as_unchecked().ok()?,
-                RawAnySyncOrStrippedState::Stripped(raw) => raw.deserialize_as_unchecked().ok()?,
-            };
-            let state_key = value.get("state_key")?.as_str()?.to_owned();
-            (keep(&state_key) && !stored.contains_key(&state_key)).then(|| RoomPackEvent {
-                room_id: room.room_id().to_string(),
-                room_name: room_name.clone(),
-                state_key,
-                content: value.get("content").cloned().unwrap_or(Value::Null),
-            })
-        })
-        .collect();
-    packs.extend(
-        stored
-            .into_iter()
-            .filter(|(key, _)| keep(key))
-            .map(|(state_key, content)| RoomPackEvent {
-                room_id: room.room_id().to_string(),
-                room_name: room_name.clone(),
-                state_key,
-                content,
-            }),
-    );
-    Ok(packs)
-}
-
 async fn account_data(client: &Client, event_type: &str) -> Result<Option<Value>> {
     let raw = client
         .account()
@@ -469,7 +429,11 @@ async fn space_children(client: &Client) -> Vec<(String, Vec<String>)> {
         .await
 }
 
-async fn load_sources(client: &Client, room_id: Option<&str>) -> Result<PackSources> {
+fn find_room(client: &Client, id: &str) -> Option<Room> {
+    client.get_room(&RoomId::parse(id).ok()?)
+}
+
+async fn load_sources(core: &Core, client: &Client, room_id: Option<&str>) -> Result<PackSources> {
     use futures_util::stream::{self, StreamExt as _};
 
     let user_id = client.user_id().context("not signed in")?.to_string();
@@ -486,7 +450,7 @@ async fn load_sources(client: &Client, room_id: Option<&str>) -> Result<PackSour
     );
     let user_pack = user_pack?;
 
-    let global_rooms: Vec<(usize, Room, HashSet<String>)> = match emote_rooms? {
+    let global_rooms: Vec<(Room, HashSet<String>)> = match emote_rooms? {
         Some(content) => {
             let refs = global_pack_refs(&content);
             let mut by_room: Vec<(String, HashSet<String>)> = Vec::new();
@@ -500,90 +464,72 @@ async fn load_sources(client: &Client, room_id: Option<&str>) -> Result<PackSour
             }
             by_room
                 .into_iter()
-                .enumerate()
-                .filter_map(|(ix, (room, keys))| {
-                    let room = RoomId::parse(&room)
-                        .ok()
-                        .and_then(|id| client.get_room(&id))?;
-                    Some((ix, room, keys))
-                })
+                .filter_map(|(room, keys)| Some((find_room(client, &room)?, keys)))
                 .collect()
         }
         None => Vec::new(),
     };
 
-    let target_rooms: Vec<(usize, Room)> = match (room_id, children) {
+    let target_rooms: Vec<Room> = match (room_id, children) {
         (Some(room_id), Some(children)) => pack_rooms(room_id, &children)
-            .into_iter()
-            .enumerate()
-            .filter_map(|(ix, id)| {
-                let room = RoomId::parse(id.as_str())
-                    .ok()
-                    .and_then(|id| client.get_room(&id))?;
-                Some((ix, room))
-            })
+            .iter()
+            .filter_map(|id| find_room(client, id))
             .collect(),
         _ => Vec::new(),
     };
 
-    let (global_results, room_results) = tokio::join!(
-        async {
-            let mut entries: Vec<(usize, Vec<RoomPackEvent>)> = stream::iter(global_rooms)
-                .map(|(ix, room, keys)| async move {
-                    let events = room_pack_events(&room, |key| keys.contains(key)).await?;
-                    Ok::<_, anyhow::Error>((ix, events))
-                })
-                .buffer_unordered(PACK_READ_CONCURRENCY)
-                .collect::<Vec<_>>()
-                .await
-                .into_iter()
-                .collect::<Result<Vec<_>>>()?;
-            entries.sort_by_key(|(ix, _)| *ix);
-            Ok::<_, anyhow::Error>(
-                entries
-                    .into_iter()
-                    .flat_map(|(_, ev)| ev)
-                    .collect::<Vec<_>>(),
-            )
-        },
-        async {
-            let mut entries: Vec<(usize, Vec<RoomPackEvent>)> = stream::iter(target_rooms)
-                .map(|(ix, room)| async move {
-                    let events = room_pack_events(&room, |_| true).await?;
-                    Ok::<_, anyhow::Error>((ix, events))
-                })
-                .buffer_unordered(PACK_READ_CONCURRENCY)
-                .collect::<Vec<_>>()
-                .await
-                .into_iter()
-                .collect::<Result<Vec<_>>>()?;
-            entries.sort_by_key(|(ix, _)| *ix);
-            Ok::<_, anyhow::Error>(
-                entries
-                    .into_iter()
-                    .flat_map(|(_, ev)| ev)
-                    .collect::<Vec<_>>(),
-            )
-        },
-    );
-
+    let rooms: HashMap<_, _> = (global_rooms.iter().map(|(room, _)| room))
+        .chain(&target_rooms)
+        .map(|room| (room.room_id().to_owned(), room.clone()))
+        .collect();
+    let known = core.known_packs(client, rooms.values().cloned()).await;
+    let with_packs: Vec<_> = (rooms.into_values())
+        .filter(|room| known.get(room.room_id()).is_some_and(|it| !it.is_empty()))
+        .collect();
+    let names: HashMap<_, _> = stream::iter(with_packs)
+        .map(|room| async move {
+            let name = crate::room_state::room_name(&room).await;
+            (room.room_id().to_owned(), name)
+        })
+        .buffer_unordered(PACK_READ_CONCURRENCY)
+        .collect()
+        .await;
+    let packs = |room: &Room| -> Vec<RoomPackEvent> {
+        let id = room.room_id();
+        let packs = known.get(id).into_iter().flatten();
+        packs
+            .map(|(state_key, content)| RoomPackEvent {
+                room_id: id.to_string(),
+                room_name: names.get(id).cloned(),
+                state_key: state_key.clone(),
+                content: content.clone(),
+            })
+            .collect()
+    };
+    let global = global_rooms.iter().flat_map(|(room, keys)| {
+        let mut packs = packs(room);
+        packs.retain(|pack| keys.contains(&pack.state_key));
+        packs
+    });
     Ok(PackSources {
         user_id,
         user_pack,
-        global: global_results?,
-        rooms: room_results?,
+        global: global.collect(),
+        rooms: target_rooms.iter().flat_map(packs).collect(),
     })
 }
 
 impl Core {
     /// Sticker and custom emoji packs usable in `room_id` (#55): the user's,
     /// the global ones and those of the room and its spaces. Without a room,
-    /// only the user's and the global packs.
+    /// only the user's and the global packs. Those that are known come at once;
+    /// a [`crate::CoreEvent::StickerPacksChanged`] follows if the server had to
+    /// be asked.
     pub fn sticker_packs(&self, room_id: Option<String>) -> CoreFuture<Vec<StickerPack>> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let sources = load_sources(&client, room_id.as_deref()).await?;
+            let sources = load_sources(&core, &client, room_id.as_deref()).await?;
             Ok(merge_packs(&sources))
         })
     }

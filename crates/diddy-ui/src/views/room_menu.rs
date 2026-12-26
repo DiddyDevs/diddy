@@ -14,7 +14,7 @@ use super::room_settings::{RoomSettingsDialog, RoomSettingsEvent};
 use crate::components::{Button, ContextMenu, Modal, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::rail::Unread;
-use crate::search_model::SearchScope;
+use crate::search_model::{SearchScope, find_label};
 use crate::state::{AppState, Page};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
@@ -555,6 +555,10 @@ fn group_items(
                         menu
                     }
                 }
+                // The key searches the open room.
+                RoomEntry::SearchMessages if key_searches(room_id, cx) => {
+                    menu.shortcut(find_label(cfg!(target_os = "macos")))
+                }
                 RoomEntry::Favourite => menu.filled(facts.is_favourite),
                 RoomEntry::Invite => menu.accent(),
                 RoomEntry::Leave => menu.danger(),
@@ -563,6 +567,12 @@ fn group_items(
         }
     }
     menu
+}
+
+/// Whether the shortcut for the message search is about `room_id`.
+fn key_searches(room_id: &str, cx: &App) -> bool {
+    let state = AppState::global(cx).read(cx);
+    !state.phone && state.page.is_none() && state.selected_room.as_deref() == Some(room_id)
 }
 
 /// The modes as rows under "Notifications": a phone has no room beside a menu.

@@ -39,6 +39,7 @@ pub enum CallFailure {
     RoomStateUnreadable(String),
     PublishMicrophone,
     PublishScreenShare,
+    ScreenCaptureUnavailable,
     SoundboardDeafened,
     ClipEmpty,
     ClipPlaying,
@@ -53,6 +54,7 @@ pub enum CallFailure {
     CameraPermission,
     CameraPlatform,
     AudioDeviceGone,
+    SystemSoundStopped,
     SystemSoundUnsupported,
     SystemSoundNeedsMacos,
     NoSoundServer,
@@ -112,6 +114,9 @@ impl fmt::Display for CallFailure {
             }
             Self::PublishMicrophone => "could not publish the microphone",
             Self::PublishScreenShare => "could not publish the screen share",
+            Self::ScreenCaptureUnavailable => {
+                "Screen capture is not available here (missing permission or display server support)."
+            }
             Self::SoundboardDeafened => "Undeafen to use the soundboard.",
             Self::ClipEmpty => "The clip has no audio.",
             Self::ClipPlaying => "A soundboard clip is already playing.",
@@ -128,6 +133,7 @@ impl fmt::Display for CallFailure {
             }
             Self::CameraPlatform => "Camera capture is unavailable on this platform.",
             Self::AudioDeviceGone => "The selected audio device is no longer available.",
+            Self::SystemSoundStopped => "The sound capture stopped.",
             Self::SystemSoundUnsupported => {
                 "Sharing the system sound is not available on this system."
             }

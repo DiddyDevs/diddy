@@ -726,6 +726,7 @@ impl Core {
     /// cache: no copy of it is held in memory, and a file played before is
     /// not downloaded again. Written under another name first, so a
     /// half-written file is never taken for a finished one.
+    #[cfg(not(target_family = "wasm"))]
     pub fn save_media(&self, source: &MediaSourceRef, path: PathBuf) -> crate::CoreFuture<()> {
         // Nothing is shown before the end, so nothing needs to be read early.
         let stream = self.stream_media(source, None);
@@ -737,8 +738,19 @@ impl Core {
                 .context("saving the file was interrupted")?
         })
     }
+
+    /// Hands the file of `source` (decrypted) to the browser as a download.
+    #[cfg(target_family = "wasm")]
+    pub fn save_media(&self, source: &MediaSourceRef, path: PathBuf) -> crate::CoreFuture<()> {
+        let file = self.fetch_media_source(source.clone(), crate::FetchFormat::File);
+        self.run(async move {
+            crate::chosen_files::write(&path, file.await?.as_slice())?;
+            Ok(())
+        })
+    }
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn copy_to(stream: &MediaStream, path: &Path) -> Result<()> {
     let dir = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir,

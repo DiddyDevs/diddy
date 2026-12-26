@@ -50,6 +50,9 @@ pub enum Reel {
     /// The file of an avatar, cropped and scaled here, where what the server
     /// scales stands still.
     Original(String, u32),
+    /// The file of a custom emoji or sticker, scaled here with its own aspect
+    /// ratio, if it moves.
+    Emoticon(String, u32),
     /// The file of a profile banner with its own aspect ratio, if it moves: what
     /// the server scales stands still.
     Banner(String),
@@ -220,12 +223,12 @@ fn may_play(reel: &Reel, view: Option<EntityId>, cx: &mut App) -> bool {
     if covered && let Some(view) = view {
         cx.default_global::<Films>().held.hold(view);
     }
-    let profile = matches!(
+    let small = matches!(
         reel,
-        Reel::Avatar(..) | Reel::Original(..) | Reel::Banner(_)
+        Reel::Avatar(..) | Reel::Original(..) | Reel::Emoticon(..) | Reel::Banner(_)
     );
     plays(cx.reduce_motion(), cx.active_window().is_some(), covered)
-        && !(profile && crate::settings::saves_power(cx))
+        && !(small && crate::settings::saves_power(cx))
 }
 
 /// A sheet has closed: what lay under it goes on.
@@ -245,21 +248,49 @@ pub fn original(
     view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
-    let reel = Reel::Original(mxc_uri.to_owned(), pixels);
-    if !cx.default_global::<Films>().entries.contains_key(&reel) {
-        if !may_play(&reel, view, cx) {
+    file_that_moves(
+        &Reel::Original(mxc_uri.to_owned(), pixels),
+        pixels,
+        view,
+        cx,
+    )
+}
+
+/// [`original`] of a custom emoji or sticker: not cropped.
+pub fn emoticon(
+    mxc_uri: &str,
+    pixels: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    file_that_moves(
+        &Reel::Emoticon(mxc_uri.to_owned(), pixels),
+        pixels,
+        view,
+        cx,
+    )
+}
+
+fn file_that_moves(
+    reel: &Reel,
+    pixels: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    if !cx.default_global::<Films>().entries.contains_key(reel) {
+        if !may_play(reel, view, cx) {
             return None;
         }
         let films = cx.default_global::<Films>();
         let now = films.now_ms();
-        if let Ask::In(wait) = films.dwell.drawn(&reel, now) {
+        if let Ask::In(wait) = films.dwell.drawn(reel, now) {
             if let Some(view) = view {
                 wake_view(view, Duration::from_millis(wait), cx);
             }
             return None;
         }
     }
-    match moving(&reel, pixels, view, cx) {
+    match moving(reel, pixels, view, cx) {
         Moving::Ready(frame) => Some(frame),
         Moving::Loading | Moving::Failed => None,
     }
@@ -289,7 +320,7 @@ fn kept_pace(reel: &Reel, side: u32, cx: &App) -> Option<Pace> {
     }
     let phone = crate::state::on_phone(cx);
     match reel {
-        Reel::Original(..) => Some(pace(side, phone)),
+        Reel::Original(..) | Reel::Emoticon(..) => Some(pace(side, phone)),
         Reel::Avatar(..) => phone.then(|| pace(side, phone)),
         Reel::Media(_) | Reel::Viewer(_) | Reel::Banner(_) | Reel::File(_) => None,
     }
@@ -326,18 +357,23 @@ async fn decode_whole(
     _turn: Turn,
     bytes: Arc<Vec<u8>>,
     side: u32,
+    shape: Shape,
     pace: Pace,
     cx: &gpui::AsyncApp,
 ) -> Option<First> {
     cx.background_executor()
         .spawn_with_priority(gpui::Priority::Low, async move {
-            whole_film(&bytes, side, pace).or_else(|| first_frame(bytes, side))
+            whole_film(&bytes, side, shape, pace).or_else(|| first_frame(bytes, side))
         })
         .await
 }
 
 fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
     let kept = kept_pace(&reel, side, cx);
+    let shape = match reel {
+        Reel::Emoticon(..) => Shape::Whole,
+        _ => Shape::Square,
+    };
     let core = |cx: &App| AppState::global(cx).read(cx).core().clone();
     let request = match &reel {
         Reel::Media((source, format)) => core(cx).fetch_media_source(source.clone(), *format),
@@ -345,7 +381,7 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         Reel::Avatar(uri, pixels) => {
             core(cx).fetch_animated_thumbnail(uri.clone(), *pixels, *pixels)
         }
-        Reel::Original(uri, _) | Reel::Banner(uri) => {
+        Reel::Original(uri, _) | Reel::Emoticon(uri, _) | Reel::Banner(uri) => {
             let original = core(cx).fetch_moving_original(uri.clone());
             Box::pin(async move { Ok(original.await?.unwrap_or_default()) })
         }
@@ -357,7 +393,7 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let result = request.await;
         if let Err(err) = &result
-            && matches!(reel, Reel::Original(..))
+            && matches!(reel, Reel::Original(..) | Reel::Emoticon(..))
         {
             tracing::debug!("{err:#}");
             // Perhaps there was no connection: asked again after a while.
@@ -373,7 +409,7 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         }
         // Where nothing is shown yet, the first frame does not wait for the others.
         let (at_once, later) = match reel {
-            Reel::Original(..) => (kept, None),
+            Reel::Original(..) | Reel::Emoticon(..) => (kept, None),
             _ => (None, kept),
         };
         let file = result.as_ref().ok().cloned();
@@ -402,7 +438,7 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
             // The original stands still.
             (Ok(bytes), _) if bytes.is_empty() => Some(None),
             (Ok(bytes), _) if let (Some(pace), Some(turn)) = (at_once, turn) => {
-                Some(decode_whole(turn, bytes, side, pace, cx).await)
+                Some(decode_whole(turn, bytes, side, shape, pace, cx).await)
             }
             (Ok(bytes), Some(worker)) => Some(worker.run(move || first_frame(bytes, side)).await),
             (Ok(_), None) => None,
@@ -436,7 +472,7 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         if let (Some(pace), Some(bytes)) = (whole, file) {
             let turn = Turn::wait().await;
             if cx.update(|cx| is_coming(&reel, cx)) {
-                let film = decode_whole(turn, bytes, side, pace, cx).await;
+                let film = decode_whole(turn, bytes, side, shape, pace, cx).await;
                 cx.update(|cx| {
                     if is_coming(&reel, cx) {
                         arrived(&reel, film, cx);
@@ -647,19 +683,38 @@ fn first_frame(bytes: Arc<Vec<u8>>, side: u32) -> Option<First> {
     })
 }
 
-/// The middle of all frames that are shown at `pace`, at most `side` pixels long.
-/// `None` for a still picture and for one that breaks off.
-fn whole_film(bytes: &[u8], side: u32, pace: Pace) -> Option<First> {
+/// What of a picture is kept when all its frames are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shape {
+    /// The middle, as an avatar shows it.
+    Square,
+    /// All of it.
+    Whole,
+}
+
+/// All frames that are shown at `pace`, cut to `shape`, at most `side` pixels
+/// long. `None` for a still picture and for one that breaks off.
+fn whole_film(bytes: &[u8], side: u32, shape: Shape, pace: Pace) -> Option<First> {
     let measure = image_limits::measure(bytes).filter(playable)?;
-    let (left, top, square) = middle(measure.width, measure.height);
-    let to = square.min(side);
+    let (width, height) = (measure.width, measure.height);
+    let ((left, top), part, to) = match shape {
+        Shape::Square => {
+            let (left, top, square) = middle(width, height);
+            let to = square.min(side);
+            ((left, top), (square, square), (to, to))
+        }
+        Shape::Whole => {
+            let size = (width, height);
+            ((0, 0), size, fitted_side(size, side).unwrap_or(size))
+        }
+    };
     let mut cut = Cut::new(pace);
     for frame in frames_of(bytes)? {
         let frame = frame.ok()?;
         cut.push(delay_ms(&frame), || {
             let picture = frame.into_buffer();
-            let part = image::imageops::crop_imm(&picture, left, top, square, square);
-            painted(Frame::new(part.to_image()), Some((to, to)))
+            let part = image::imageops::crop_imm(&picture, left, top, part.0, part.1);
+            painted(Frame::new(part.to_image()), Some(to))
         });
     }
     let mut frames = cut.done().into_iter().map(|(frame, shown_ms)| {
@@ -937,11 +992,16 @@ mod tests {
     use image::{Delay, RgbaImage};
 
     fn gif(delays_ms: &[u32]) -> Vec<u8> {
+        gif_of((4, 4), delays_ms)
+    }
+
+    fn gif_of((width, height): (u32, u32), delays_ms: &[u32]) -> Vec<u8> {
         let mut out = Vec::new();
         {
             let mut encoder = GifEncoder::new(&mut out);
             for (ix, &delay) in delays_ms.iter().enumerate() {
-                let picture = RgbaImage::from_pixel(4, 4, image::Rgba([ix as u8 * 100, 0, 0, 255]));
+                let color = image::Rgba([ix as u8 * 100, 0, 0, 255]);
+                let picture = RgbaImage::from_pixel(width, height, color);
                 encoder
                     .encode_frame(Frame::from_parts(
                         picture,
@@ -1047,7 +1107,7 @@ mod tests {
             beat_ms: 50,
             most: 48,
         };
-        let film = whole_film(&gif(&[50, 100, 30]), 2, pace).expect("a film");
+        let film = whole_film(&gif(&[50, 100, 30]), 2, Shape::Square, pace).expect("a film");
         let Some(Moves::Decoded(others)) = film.moves else {
             panic!("all frames");
         };
@@ -1063,9 +1123,30 @@ mod tests {
         // BGRA.
         let [blue, _, red, _] = shown[1].buffer().get_pixel(0, 0).0;
         assert!(red > 50 && blue < 20, "{red} {blue}");
-        assert!(whole_film(&gif(&[50]), 2, pace).is_none());
+        assert!(whole_film(&gif(&[50]), 2, Shape::Square, pace).is_none());
         // Shorter than a beat: nothing would be seen to move.
-        assert!(whole_film(&gif(&[20, 20]), 2, pace).is_none());
+        assert!(whole_film(&gif(&[20, 20]), 2, Shape::Square, pace).is_none());
+    }
+
+    #[test]
+    fn a_wide_emoji_is_not_cropped() {
+        let pace = Pace {
+            beat_ms: 50,
+            most: 48,
+        };
+        let size = |shape| {
+            let film = whole_film(&gif_of((16, 8), &[50, 100]), 4, shape, pace).expect("a film");
+            let Some(Moves::Decoded(others)) = film.moves else {
+                panic!("all frames");
+            };
+            assert!(!others.is_empty());
+            let all = std::iter::once(&film.frame).chain(&others);
+            let mut sizes: Vec<_> = all.map(|frame| frame.buffer().dimensions()).collect();
+            sizes.dedup();
+            sizes
+        };
+        assert_eq!(size(Shape::Whole), [(4, 2)]);
+        assert_eq!(size(Shape::Square), [(4, 4)]);
     }
 
     #[test]

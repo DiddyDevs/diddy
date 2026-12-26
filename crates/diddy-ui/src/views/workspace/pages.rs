@@ -49,7 +49,8 @@ impl Workspace {
         let page = state.page.clone();
         let core = state.core().clone();
         if page == Some(Page::Explore) && self.pages.explore.is_none() {
-            self.pages.explore = Some(cx.new(|cx| ExploreView::new(window, cx)));
+            let dialogs = self.membership.dialogs.clone();
+            self.pages.explore = Some(cx.new(|cx| ExploreView::new(dialogs, window, cx)));
             cx.notify();
         }
         if page == Some(Page::CreateChat) && self.pages.create_chat.is_none() {
@@ -172,6 +173,12 @@ impl Workspace {
             self.pages.message_search =
                 Some(cx.new(|cx| MessageSearchView::new(scope, window, cx)));
             cx.notify();
+        }
+    }
+
+    pub(super) fn focus_message_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(search) = &self.pages.message_search {
+            search.update(cx, |search, cx| search.focus_term(window, cx));
         }
     }
 

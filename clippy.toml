@@ -1,1 +1,6 @@
 allow-unwrap-in-tests = true
+disallowed-methods = [
+    # A builder that does not say how its stores are locked writes to them 18
+    # times a second while the app is idle.
+    { path = "matrix_sdk::Client::builder", reason = "use Core::client_builder" },
+]

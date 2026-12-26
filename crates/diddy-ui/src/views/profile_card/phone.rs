@@ -11,7 +11,8 @@ use diddy_core::profile_layout::{
 use diddy_core::{DiddyProfile, Presence, UserProfile};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, px,
+    AnyElement, Context, Div, ElementId, FontWeight, Hsla, KeyDownEvent, SharedString, Stateful,
+    Window, div, px,
 };
 
 use super::chips::color_dot;
@@ -120,10 +121,31 @@ impl ProfileCard {
             .children(facts)
             .children(version);
 
+        let id = ElementId::from("profile-sheet");
+        let handle = SheetHandle::new(&id, window, cx);
+        let this = cx.weak_entity();
+        let close: sheet::Close = Rc::new(move |_, cx| {
+            this.update(cx, |_, cx| cx.emit(ProfileCardEvent::Close))
+                .ok();
+        });
         // A separate scroller for the facts would leave no room for them on a short screen.
         let card = v_flex()
             .id("profile-card")
             .track_focus(&self.focus)
+            .on_key_down({
+                let (handle, close) = (handle.clone(), close.clone());
+                cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key != "escape" {
+                        return;
+                    }
+                    cx.stop_propagation();
+                    if this.menu.is_some() || this.dialog.is_some() {
+                        this.escape(window, cx);
+                    } else {
+                        handle.close(close.clone(), cx);
+                    }
+                })
+            })
             .w_full()
             .min_h_0()
             .flex_shrink(1.)
@@ -135,13 +157,6 @@ impl ProfileCard {
             .child(tiles)
             .child(details);
 
-        let id = ElementId::from("profile-sheet");
-        let handle = SheetHandle::new(&id, window, cx);
-        let this = cx.weak_entity();
-        let close: sheet::Close = Rc::new(move |_, cx| {
-            this.update(cx, |_, cx| cx.emit(ProfileCardEvent::Close))
-                .ok();
-        });
         sheet::sheet(
             div().id(id),
             SheetParts {

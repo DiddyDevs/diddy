@@ -11,12 +11,13 @@ use matrix_rtc_transport::{
 use tokio::task::JoinHandle;
 
 use super::retract;
+use crate::CallFailure;
 use crate::pcm::SAMPLE_RATE;
 use crate::system_audio::{self, BLOCK_FRAMES, CHANNELS, SystemAudioCapture};
 
 pub(super) struct SystemSound {
     /// Runs as long as the capture does, and ends with why it stopped.
-    pub task: JoinHandle<String>,
+    pub task: JoinHandle<(String, Option<CallFailure>)>,
 }
 
 impl SystemSound {
@@ -73,7 +74,12 @@ impl SystemAudioCapture for PhoneSound {
     }
 }
 
-async fn pump(capture: Box<dyn SystemAudioCapture>, track: Arc<dyn LocalTrackHandle>) -> String {
+/// Runs until the capture ends; why it did, with the failure the interface
+/// words if it is one.
+async fn pump(
+    capture: Box<dyn SystemAudioCapture>,
+    track: Arc<dyn LocalTrackHandle>,
+) -> (String, Option<CallFailure>) {
     let blocks = capture.blocks();
     while let Ok(data) = blocks.recv().await {
         let frame = AudioFrame {
@@ -83,10 +89,14 @@ async fn pump(capture: Box<dyn SystemAudioCapture>, track: Arc<dyn LocalTrackHan
             samples_per_channel: BLOCK_FRAMES as u32,
         };
         if let Err(err) = track.capture_audio(frame).await {
-            return format!("the sound could not be sent: {err}");
+            return (format!("the sound could not be sent: {err}"), None);
         }
     }
-    capture
-        .failure()
-        .unwrap_or_else(|| "The sound capture stopped.".to_owned())
+    match capture.failure() {
+        Some(reason) => (reason, None),
+        None => {
+            let stopped = CallFailure::SystemSoundStopped;
+            (stopped.to_string(), Some(stopped))
+        }
+    }
 }

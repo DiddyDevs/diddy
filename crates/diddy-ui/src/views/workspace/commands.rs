@@ -474,12 +474,15 @@ impl Workspace {
 
     /// `/myroomavatar` without an address: asks for a picture file.
     fn pick_room_avatar(&mut self, room_id: String, _window: &mut Window, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(diddy_i18n::t!("Choose picture").into()),
-        });
+        let picked = crate::choose_files(
+            cx,
+            PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: Some(diddy_i18n::t!("Choose picture").into()),
+            },
+        );
         let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
             let result = picked.await;

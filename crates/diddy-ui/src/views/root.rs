@@ -21,7 +21,7 @@ use super::settings::{
     OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
 };
 use super::titlebar;
-use super::{LoginView, ToastHost, Workspace, auth};
+use super::{LoginView, ToastHost, Workspace, auth, incoming_call};
 use crate::components::press;
 use crate::components::sheet::behind_screen;
 use crate::idle;
@@ -380,7 +380,8 @@ impl DiddyRoot {
         cx.notify();
     }
 
-    /// Closes what lies over the rooms, for a room that opens by itself.
+    /// Closes what lies over the rooms, for one that opens from a notification
+    /// or a call.
     pub(crate) fn close_what_covers_rooms(&mut self, cx: &mut Context<Self>) {
         if self.settings_open {
             self.close_settings(cx);
@@ -390,6 +391,8 @@ impl DiddyRoot {
         if self.intro.take().is_some() {
             cx.set_global(IntroOpen(false));
         }
+        self.workspace
+            .update(cx, |workspace, cx| workspace.close_what_covers_rooms(cx));
         cx.notify();
     }
 
@@ -571,6 +574,12 @@ impl DiddyRoot {
             });
         }
     }
+
+    /// Opens the message search for what is on screen.
+    pub fn find_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.find_messages(window, cx));
+    }
 }
 
 impl Render for DiddyRoot {
@@ -657,6 +666,9 @@ impl Render for DiddyRoot {
             ..covered
         };
         phone::set_insets(insets, outside, narrow, window);
+        let incoming_calls = workspace_shown
+            .then(|| incoming_call::render(&self.state, cx))
+            .flatten();
         let app = div()
             .relative()
             .size_full()
@@ -729,6 +741,7 @@ impl Render for DiddyRoot {
             })
             .children(self.myinstants.clone())
             .children(self.intro.clone())
+            .children(incoming_calls)
             .children(super::settings_notice::render(cx))
             .child(self.toasts.clone())
             .child(phone::long_press_menus())

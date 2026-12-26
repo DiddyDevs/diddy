@@ -191,15 +191,19 @@ mod tests {
     fn mark_as_read_takes_the_unread_rooms_of_the_list() {
         let mut dm = room("!dm", 2, 0);
         dm.is_direct = true;
+        let mut closed = room("!closed", 2, 0);
+        closed.is_direct = true;
+        closed.is_closed = true;
         let rooms = [
             room("!read", 0, 0),
             room("!new", 3, 0),
             room("!ping", 0, 1),
             dm,
+            closed,
         ];
         assert_eq!(
             rooms_to_mark_read(&RailSelection::Home, &rooms, &[]),
-            ["!new", "!ping"]
+            ["!new", "!ping", "!dm"]
         );
         let space = SpaceSummary {
             id: "!s".into(),

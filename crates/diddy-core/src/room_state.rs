@@ -159,6 +159,7 @@ pub(crate) async fn load(
             // Set by the core, which keeps the closed direct chats.
             is_closed: false,
             latest: reads.latest(room.room_id(), now_ms).map(Box::new),
+            alias: room.canonical_alias().map(|alias| alias.to_string()),
         });
     }
 
@@ -414,7 +415,7 @@ pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
 }
 
 /// `None` on a store error.
-async fn read_space_children(space: &Room) -> Option<Vec<RawChild>> {
+pub(crate) async fn read_space_children(space: &Room) -> Option<Vec<RawChild>> {
     let events = space
         .get_state_events_static::<SpaceChildEventContent>()
         .await

@@ -198,9 +198,11 @@ impl Core {
     pub fn export_translation_template(&self, path: PathBuf) -> CoreFuture<()> {
         let text = template(&diddy_i18n::active_language());
         self.run(async move {
-            crate::tasks::fs::write(&path, text)
+            let failed = format!("Could not save {}", path.display());
+            crate::tasks::task::spawn_blocking(move || crate::chosen_files::write(&path, text))
                 .await
-                .with_context(|| format!("Could not save {}", path.display()))
+                .map_err(crate::tasks::error)?
+                .context(failed)
         })
     }
 
