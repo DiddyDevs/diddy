@@ -49,10 +49,16 @@ impl SegmentedControl {
 }
 
 impl RenderOnce for SegmentedControl {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let phone = crate::state::on_phone(cx);
         let theme = cx.theme();
-        if phone && needs_lines(&self.options) {
+        if phone
+            && needs_lines(
+                &self.options,
+                f32::from(window.viewport_size().width),
+                f32::from(crate::settings::get(cx).font_scale) / 100.,
+            )
+        {
             return self.one_per_line(cx).into_any_element();
         }
         let hover = theme.ghost_hover;
@@ -63,18 +69,35 @@ impl RenderOnce for SegmentedControl {
         };
         h_flex()
             .when(!phone, |el| el.flex_none())
+            .when(phone, |el| el.w_full())
             .max_w_full()
             .min_w_0()
-            .p(px(3.))
+            .px(px(3.))
+            .when(!phone, |el| el.py(px(3.)))
             .gap(px(2.))
-            .rounded(radius::CONTROL)
-            .bg(theme.foreground.opacity(0.07))
+            .when(!phone, |el| {
+                el.rounded(radius::CONTROL)
+                    .bg(theme.foreground.opacity(0.07))
+            })
+            .when(phone, |el| {
+                el.relative().child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .rounded(px(11.))
+                        .bg(theme.foreground.opacity(0.07)),
+                )
+            })
             .when(self.disabled, |el| el.opacity(0.5))
             .children(self.options.into_iter().enumerate().map(|(index, label)| {
                 let selected = index == self.selected;
                 let option = div()
                     .id((self.id, index))
                     .h(fs(26.))
+                    .when(phone, |el| el.min_h(px(TOUCH_TARGET)))
                     .px(px(if phone { 8. } else { 12. }))
                     .flex()
                     // Narrow ones share the room.
@@ -88,10 +111,26 @@ impl RenderOnce for SegmentedControl {
                     .items_center()
                     .justify_center()
                     .rounded(px(7.))
-                    .text_size(fs(font_size::BODY))
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(fs(if phone { 12.5 } else { font_size::BODY }))
+                    .font_weight(if phone && !selected {
+                        FontWeight::NORMAL
+                    } else {
+                        FontWeight::MEDIUM
+                    })
                     .text_color(theme.foreground.opacity(if selected { 1. } else { 0.7 }))
-                    .when(selected, |el| {
+                    .when(phone && selected, |el| {
+                        el.relative().child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .top(px(8.))
+                                .bottom(px(8.))
+                                .rounded(px(8.))
+                                .bg(thumb),
+                        )
+                    })
+                    .when(!phone && selected, |el| {
                         el.bg(thumb).shadow(vec![gpui::BoxShadow {
                             color: gpui::black().opacity(0.16),
                             offset: gpui::point(px(0.), px(1.)),
@@ -106,7 +145,7 @@ impl RenderOnce for SegmentedControl {
                         let handler = handler.clone();
                         focus::control(option, theme)
                             .cursor_pointer()
-                            .when(!selected, |el| el.hover(move |el| el.bg(hover)))
+                            .when(!phone && !selected, |el| el.hover(move |el| el.bg(hover)))
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 if !selected {
@@ -123,10 +162,17 @@ impl RenderOnce for SegmentedControl {
 }
 
 /// Whether the options are too long to stand side by side on a phone.
-fn needs_lines(options: &[SharedString]) -> bool {
-    const FITS: usize = 32;
-    let letters: usize = options.iter().map(|label| label.chars().count() + 3).sum();
-    letters > FITS
+fn needs_lines(options: &[SharedString], width: f32, scale: f32) -> bool {
+    // At most two 16pt margins on either side. Each option has its own padding.
+    let room = width - 64. - 6.;
+    let needed: f32 = options
+        .iter()
+        .map(|label| {
+            let text = label.chars().count() as f32 * 8. * scale;
+            (text + 18.).max(TOUCH_TARGET)
+        })
+        .sum();
+    needed > room
 }
 
 impl SegmentedControl {
@@ -151,8 +197,8 @@ impl SegmentedControl {
                     .py(px(6.))
                     .gap(px(8.))
                     .when(index > 0, |el| el.border_t_1().border_color(theme.border))
-                    .text_size(fs(15.))
-                    .line_height(fs(20.))
+                    .text_size(fs(14.))
+                    .line_height(fs(18.))
                     .child(div().flex_1().min_w_0().child(label))
                     .children(selected.then(|| icon(Icon::Check, px(18.)).color(theme.primary)))
                     .when_some(handler, |el, handler| {
@@ -173,10 +219,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn large_type_and_small_screens_move_the_same_options_into_rows() {
+        let options = ["First choice".into(), "Second choice".into()];
+        assert!(!needs_lines(&options, 390., 1.));
+        assert!(needs_lines(&options, 390., 1.5));
+        assert!(needs_lines(&options, 300., 1.));
+    }
+
+    #[test]
     fn long_german_options_get_a_line_each_on_a_phone() {
         let options = |labels: &[&'static str]| -> Vec<SharedString> {
             labels.iter().map(|label| (*label).into()).collect()
         };
+        let needs_lines = |options: &[SharedString]| needs_lines(options, 390., 1.);
         assert!(!needs_lines(&options(&["Ton", "Lautlos", "Aus"])));
         assert!(!needs_lines(&options(&["Alle", "Hervorgehoben"])));
         assert!(needs_lines(&options(&[

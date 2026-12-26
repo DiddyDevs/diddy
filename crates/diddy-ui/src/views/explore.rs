@@ -444,6 +444,62 @@ impl ExploreView {
                 .bg(theme.foreground.opacity(0.08))
                 .child(diddy_i18n::t!("Space"))
         });
+        if theme.cell.is_some() {
+            // A phone lists them as it lists chats: picture, who it is, and the way in.
+            let meta = [
+                data.member_count.map(members_label),
+                data.is_space.then(|| diddy_i18n::t!("Space").to_owned()),
+                data.alias.clone(),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            let detail = |text: String| {
+                div()
+                    .truncate()
+                    .text_size(fs(13.))
+                    .line_height(fs(18.))
+                    .text_color(theme.muted_foreground)
+                    .child(text)
+            };
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .py(px(4.))
+                .gap(px(4.))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(
+                            Avatar::new(data.name.clone())
+                                .seed(data.room_id.clone().unwrap_or_else(|| data.key.clone()))
+                                .image(data.avatar_url.clone())
+                                .size(px(48.)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(fs(16.))
+                                        .line_height(fs(21.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(data.name.clone()),
+                                )
+                                .when(!meta.is_empty(), |el| el.child(detail(meta)))
+                                .when(!data.topic.is_empty(), |el| {
+                                    el.child(detail(data.topic.clone()))
+                                }),
+                        )
+                        .child(button),
+                )
+                .children(error)
+                .into_any_element();
+        }
         let line = font_size::CAPTION * 1.45;
         card(theme)
             .flex_1()
@@ -652,7 +708,11 @@ impl ExploreView {
         let searched = self.target != ExploreTarget::Featured && !self.page.query().term.is_empty();
         let trailing = if searched || !self.term.read(cx).value().is_empty() {
             IconButton::new("explore-search-clear", Icon::Cross, diddy_i18n::t!("Clear"))
-                .size(IconButtonSize::Small)
+                .size(if theme.cell.is_some() {
+                    IconButtonSize::Medium
+                } else {
+                    IconButtonSize::Small
+                })
                 .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
                 .into_any_element()
         } else {
@@ -663,6 +723,38 @@ impl ExploreView {
 
     fn render_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let current = self.page.query().room_type;
+        let limit = pill("explore-limit", theme)
+            .child(page_limit_label(self.page.query().limit))
+            .child(icon(Icon::ChevronBottom, px(12.)))
+            .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                this.limit_menu = Some(event.position());
+                cx.notify();
+            }));
+        if theme.cell.is_some() {
+            let selected = ROOM_TYPES
+                .iter()
+                .position(|t| *t == current)
+                .unwrap_or_default();
+            let this = cx.weak_entity();
+            let types = super::settings::kit::segmented(
+                cx,
+                "explore-types",
+                &ROOM_TYPES.map(room_type_label),
+                selected,
+                move |index, _, cx| {
+                    this.update(cx, |this, cx| {
+                        let request = this.page.set_room_type(ROOM_TYPES[index]);
+                        this.send(request, cx);
+                    })
+                    .ok();
+                },
+            );
+            return v_flex()
+                .gap(px(8.))
+                .child(types)
+                .child(h_flex().justify_end().child(limit))
+                .into_any_element();
+        }
         let chips = ROOM_TYPES.map(|room_type| {
             chip(
                 ElementId::Name(format!("explore-type-{}", room_type_label(room_type)).into()),
@@ -681,15 +773,7 @@ impl ExploreView {
             .gap(px(8.))
             .children(chips)
             .child(div().flex_1())
-            .child(
-                pill("explore-limit", theme)
-                    .child(page_limit_label(self.page.query().limit))
-                    .child(icon(Icon::ChevronBottom, px(12.)))
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        this.limit_menu = Some(event.position());
-                        cx.notify();
-                    })),
-            )
+            .child(limit)
             .into_any_element()
     }
 
@@ -735,6 +819,7 @@ impl ExploreView {
                     h_flex()
                         .gap(px(8.))
                         .justify_between()
+                        .flex_wrap()
                         .child(
                             Button::new("explore-prev", diddy_i18n::t!("Previous Page"))
                                 .secondary()

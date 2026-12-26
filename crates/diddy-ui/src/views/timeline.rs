@@ -48,7 +48,7 @@ use crate::phone_model::swipe::Swipe;
 use crate::unseen_model::{Unseen, latest_label};
 
 use super::message_body::{Bodies, CachedBody, mention_context, message_body};
-use crate::components::bounce::bounce;
+use crate::components::bounce::{Scrolls, bounce, list_room};
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, Spinner, Tooltip, h_flex, icon, v_flex,
 };
@@ -1102,11 +1102,14 @@ impl TimelineView {
         cx.notify();
     }
 
+    /// How much there is below what is on screen.
+    fn left_below(&self) -> f32 {
+        list_room(&self.list, self.under.1).down
+    }
+
     /// Whether the newest message is so far down that one would want a button for it.
     fn is_far_from_latest(&self) -> bool {
-        let left = f32::from(self.list.max_offset_for_scrollbar().y)
-            + f32::from(self.list.scroll_px_offset_for_scrollbar().y);
-        self.load.is_around() || left > FAR_FROM_LATEST
+        self.load.is_around() || self.left_below() > FAR_FROM_LATEST
     }
 
     /// Counts the messages below what is on screen again.
@@ -1330,6 +1333,11 @@ impl TimelineView {
                     // to delete other people's messages.
                     self.load_permissions(room_id, cx);
                 }
+                // A phone has no button for the little that is left below, so nothing would tell
+                // of a message that came in there.
+                let near =
+                    self.state.read(cx).phone && !self.at_bottom && !self.is_far_from_latest();
+                let mut appended = false;
                 let mut batch = IndexBatch::default();
                 // Looked up in the index, so remeasured once it is up to date.
                 let mut thread_roots = HashSet::new();
@@ -1341,6 +1349,7 @@ impl TimelineView {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         sync_event_rcs(&mut self.event_rcs, &change);
                         batch.note(&change, self.items.len());
+                        appended |= model::adds_at_end(&change, self.items.len());
                         self.invalidate_readers();
                         self.update_rows(&change, &mut thread_roots);
                     }
@@ -1348,6 +1357,9 @@ impl TimelineView {
                 self.index.update(&self.items, batch);
                 for root in &thread_roots {
                     self.remeasure_event(Some(root));
+                }
+                if near && appended {
+                    self.jump_to_latest(cx);
                 }
             }
         }
@@ -2441,7 +2453,11 @@ impl Render for TimelineView {
                                 cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
                             )
                             .child(measure)
-                            .child(bounce("timeline-ends", self.list.clone(), rows))
+                            .child(bounce(
+                                "timeline-ends",
+                                Scrolls::list(self.list.clone(), self.under.1),
+                                rows,
+                            ))
                             // After the rows, to know which one the finger is on.
                             .child(phone::hear_swipes(cx.weak_entity())),
                     )

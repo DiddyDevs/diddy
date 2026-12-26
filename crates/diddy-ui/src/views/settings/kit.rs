@@ -60,10 +60,10 @@ pub fn card_fill(theme: &Theme) -> Hsla {
     blend(theme.background, theme.foreground, CARD_TINT)
 }
 
-/// The text size of a field in the settings, for [`TextInput::text_size`]: 17 points on a phone.
+/// The text size of a field in the settings, for [`TextInput::text_size`], matching the row labels.
 pub fn field_size(cx: &App) -> f32 {
     if crate::state::on_phone(cx) {
-        17. * 15. / 16.
+        15.5 * 15. / 16.
     } else {
         13.
     }
@@ -239,7 +239,7 @@ fn row_text(cx: &App, title: SharedString, description: Option<SharedString>) ->
             div()
                 .map(|el| {
                     if phone {
-                        el.text_size(pt(17.)).line_height(pt(22.))
+                        el.text_size(pt(15.5)).line_height(pt(20.))
                     } else {
                         el.text_size(fs(13.))
                             .line_height(fs(18.))
@@ -260,6 +260,16 @@ fn row_text(cx: &App, title: SharedString, description: Option<SharedString>) ->
         })
 }
 
+/// Let the control wrap before it would split a long translated word.
+fn phone_label_width(title: &str) -> f32 {
+    let longest = title
+        .split_whitespace()
+        .map(|word| word.chars().count())
+        .max()
+        .unwrap_or(0);
+    (longest as f32 * 8.6).max(122.)
+}
+
 /// The text of a row and its control, which moves below the text when there
 /// is no room beside it.
 fn row_head(
@@ -269,25 +279,41 @@ fn row_head(
     description: Option<SharedString>,
     after: Option<AnyElement>,
 ) -> gpui::Div {
+    let phone = crate::state::on_phone(cx);
+    // Keep explanations across the whole row. A long menu value should
+    // wrap below the label before it can squeeze the help into a thin column.
+    let (description, note) = if phone && after.is_some() {
+        (None, description)
+    } else {
+        (description, None)
+    };
     h_flex()
         .w_full()
         .flex_wrap()
-        .gap_x(px(16.))
-        .gap_y(px(8.))
+        .gap_x(px(if phone { 10. } else { 16. }))
+        .gap_y(px(if phone { 3. } else { 8. }))
         .child(
             h_flex()
                 .flex_1()
-                // A switch stays beside its text on a phone, as the system's settings have it.
-                .min_w(if crate::state::on_phone(cx) {
-                    px(150.).into()
-                } else {
-                    gpui::Length::from(fs(TEXT_MIN_WIDTH))
+                .when(phone, |el| {
+                    el.flex_basis(pt(phone_label_width(&title)))
+                        .min_w_0()
+                        .max_w_full()
                 })
+                .when(!phone, |el| el.min_w(fs(TEXT_MIN_WIDTH)))
                 .gap(px(12.))
                 .children(before.map(|before| div().flex_none().child(before)))
                 .child(row_text(cx, title, description)),
         )
         .children(after.map(|after| div().flex_none().max_w_full().child(after)))
+        .children(note.map(|note| {
+            div()
+                .w_full()
+                .text_size(pt(13.))
+                .line_height(pt(18.))
+                .text_color(description_color(cx.theme()))
+                .child(note)
+        }))
 }
 
 /// A row with its title, tinted if the search looks for it.
@@ -342,7 +368,7 @@ pub fn row_between(
         .justify_center()
         .map(|el| {
             if crate::state::on_phone(cx) {
-                el.min_h(px(TOUCH_TARGET)).py(px(11.))
+                el.min_h(px(TOUCH_TARGET)).py(px(6.))
             } else {
                 el.min_h(fs(56.)).py(px(12.))
             }
@@ -497,6 +523,7 @@ pub fn select(
         .get(selected)
         .cloned()
         .unwrap_or_else(|| diddy_i18n::t!("Select").into());
+    let phone = crate::state::on_phone(cx);
     let close = {
         let state = state.clone();
         move |cx: &mut App| {
@@ -513,7 +540,10 @@ pub fn select(
             move |window, cx| {
                 // A press on the button closes the menu with its click,
                 // which would otherwise open it again.
-                if window.last_input_was_keyboard() || !bounds.contains(&window.mouse_position()) {
+                if phone
+                    || window.last_input_was_keyboard()
+                    || !bounds.contains(&window.mouse_position())
+                {
                     dismiss(cx)
                 }
             },
@@ -535,6 +565,31 @@ pub fn select(
     });
     let measure = state.clone();
     let toggle = state;
+    let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        toggle.update(cx, |state, cx| {
+            state.open = !state.open;
+            cx.notify();
+        })
+    };
+    if phone {
+        let theme = cx.theme();
+        return h_flex()
+            .id(SharedString::from(format!("select-{id}")))
+            .relative()
+            .max_w_full()
+            .min_w_0()
+            .min_h(px(TOUCH_TARGET))
+            .gap(px(6.))
+            .text_size(pt(16.))
+            .line_height(pt(21.))
+            .text_color(theme.link)
+            .child(rounded_press_mark(px(10.), theme.ghost_active))
+            .child(div().min_w_0().child(label))
+            .child(icon(Icon::ChevronBottom, px(16.)))
+            .on_click(toggle)
+            .children(menu)
+            .into_any_element();
+    }
     let button = div()
         .id(SharedString::from(format!("select-{id}")))
         .relative()
@@ -543,12 +598,7 @@ pub fn select(
             Button::new("select-button", label)
                 .secondary()
                 .after(icon(Icon::ChevronBottom, px(16.)))
-                .on_click(move |_, _, cx| {
-                    toggle.update(cx, |state, cx| {
-                        state.open = !state.open;
-                        cx.notify();
-                    })
-                }),
+                .on_click(toggle),
         )
         .child(
             canvas(
@@ -582,7 +632,11 @@ pub fn field_with(cx: &App, input: Entity<TextInput>, content: impl IntoElement)
             fs(32.).into()
         })
         .px(px(10.))
-        .rounded(radius::CONTROL)
+        .rounded(if theme.cell.is_some() {
+            px(12.)
+        } else {
+            radius::CONTROL
+        })
         .overflow_hidden()
         .bg(theme.secondary)
         .text_size(fs(13.))
@@ -677,11 +731,11 @@ pub fn text_button(
 pub fn sign(glyph: Icon, color: u32) -> gpui::Div {
     h_flex()
         .flex_none()
-        .size(px(29.))
+        .size(px(cells::SIGN))
         .justify_center()
         .rounded(px(7.))
         .bg(gpui::rgb(color))
-        .child(icon(glyph, px(18.)).filled(true).color(gpui::white()))
+        .child(icon(glyph, px(16.)).filled(true).color(gpui::white()))
 }
 
 /// Height of a sheet's header.
@@ -752,6 +806,19 @@ pub fn error_line(cx: &App, text: impl Into<SharedString>) -> AnyElement {
 mod tests {
     use super::*;
     use crate::theme::def;
+
+    #[test]
+    fn phone_labels_leave_room_for_the_longest_word() {
+        assert_eq!(
+            phone_label_width("Name"),
+            phone_label_width("Send messages")
+        );
+        assert!(phone_label_width("Benachrichtigungen") > 150.);
+        assert_eq!(
+            phone_label_width("Neue Berechtigungsstufe"),
+            phone_label_width("Berechtigungsstufe")
+        );
+    }
 
     fn hex(color: Hsla) -> u32 {
         let c = gpui::Rgba::from(color);

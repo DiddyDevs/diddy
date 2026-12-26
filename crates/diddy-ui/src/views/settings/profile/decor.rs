@@ -97,23 +97,23 @@ const FRAME_CARD: (f32, f32) = (56., 72.);
 
 impl SettingsView {
     pub(super) fn decor_cards(&self, compact: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        [
-            (DecorSlot::Nameplate, Icon::Bookmark),
-            (DecorSlot::Effect, Icon::Star),
-            (DecorSlot::Frame, Icon::Photo),
-        ]
-        .into_iter()
-        .map(|(slot, glyph)| self.decor_card(slot, glyph, compact, cx))
-        .collect()
+        DecorSlot::ALL
+            .into_iter()
+            .map(|slot| self.decor_card(slot, compact, cx))
+            .collect()
     }
 
-    fn decor_card(
+    pub(super) fn decor_card(
         &self,
         slot: DecorSlot,
-        glyph: Icon,
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let glyph = match slot {
+            DecorSlot::Nameplate => Icon::Bookmark,
+            DecorSlot::Effect => Icon::Star,
+            DecorSlot::Frame => Icon::Photo,
+        };
         let copy = picker_copy(slot);
         let theme = cx.theme().clone();
         let selected = if slot == DecorSlot::Nameplate {
@@ -126,7 +126,12 @@ impl SettingsView {
         } else {
             self.profile.decor.selected(slot).map(str::to_owned)
         };
-        let mut grid = h_flex().flex_wrap().gap(px(8.)).items_start();
+        let phone = crate::state::on_phone(cx);
+        let mut grid = h_flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .items_start()
+            .when(phone, |el| el.justify_center());
         grid = grid.child(swatch(
             cx,
             (slot_id(slot, "none"), 0usize),
@@ -185,7 +190,16 @@ impl SettingsView {
         });
         let plate = slot == DecorSlot::Nameplate;
         panel(cx, compact)
-            .child(heading(cx, glyph, copy.title, copy.description))
+            .child(if phone {
+                div()
+                    .text_size(super::pt(14.))
+                    .line_height(super::pt(19.))
+                    .text_color(theme.muted_foreground)
+                    .child(copy.description)
+                    .into_any_element()
+            } else {
+                heading(cx, glyph, copy.title, copy.description)
+            })
             .children(plate.then(|| self.nameplate_style(compact, cx)))
             .child(grid)
             .children(plate.then(|| self.nameplate_fill(compact, cx)))
@@ -194,14 +208,17 @@ impl SettingsView {
                     .w_full()
                     .gap(px(8.))
                     .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(fs(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(SharedString::from(choice_line(&self.profile.decor, slot))),
-                    )
+                    .when(phone, |el| el.flex_wrap().justify_center())
+                    .when(!phone, |el| {
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(fs(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(SharedString::from(choice_line(&self.profile.decor, slot))),
+                        )
+                    })
                     .child(import)
                     .children(clear),
             )
@@ -248,7 +265,7 @@ impl SettingsView {
                 })
                 .ok();
             });
-            return field_row(
+            return super::switch_field(
                 cx,
                 diddy_i18n::t!("Flowing"),
                 Some(diddy_i18n::t!(
@@ -370,6 +387,7 @@ impl SettingsView {
             .relative()
             .flex_none()
             .w(px(size.0))
+            .max_w_full()
             .h(px(size.1))
             .rounded(px(8.))
             .overflow_hidden()
@@ -424,6 +442,7 @@ impl SettingsView {
             disabled_button(cx, reset_id.clone(), diddy_i18n::t!("Reset"), Tone::Quiet)
         };
         let controls = h_flex()
+            .flex_wrap()
             .gap(px(8.))
             .items_center()
             .child(div().text_size(fs(13.)).child(diddy_i18n::t!("Zoom")))

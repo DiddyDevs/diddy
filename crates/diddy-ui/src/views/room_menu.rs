@@ -4,8 +4,8 @@ use std::rc::Rc;
 use diddy_core::NotificationLevel;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, Entity, FontWeight, Pixels, Point, SharedString, Window,
-    div, point, px,
+    App, Bounds, ClickEvent, ClipboardItem, Context, Entity, FontWeight, Pixels, Point,
+    SharedString, Window, div, point, px,
 };
 
 use super::jump_to_time::{JumpToTimeDialog, JumpToTimeEvent};
@@ -346,6 +346,18 @@ impl RoomEntry {
         }
     }
 
+    /// The entries a phone's header menu has as buttons side by side, under a word short
+    /// enough for them.
+    pub fn tile_label(self) -> Option<&'static str> {
+        match self {
+            Self::SearchMessages => Some(diddy_i18n::t!("Search")),
+            Self::Notifications => Some(diddy_i18n::t!("Alerts")),
+            Self::Invite => Some(diddy_i18n::t!("Invite")),
+            Self::Settings => Some(diddy_i18n::t!("Options")),
+            _ => None,
+        }
+    }
+
     /// Greyed out: nothing to mark as read, or no permission to invite.
     /// Left out of the menu: search in an encrypted room.
     pub fn hidden(self, facts: &RoomFacts) -> bool {
@@ -488,6 +500,8 @@ fn group_items(
         name,
     } = target;
     let facts = room_facts(view, room_id, cx);
+    // The header's menu on a phone says what one comes for on large buttons above its rows.
+    let tiles = crate::state::on_phone(cx) && groups == RoomEntry::HEADER_GROUPS;
     for (ix, group) in groups.iter().enumerate() {
         if ix > 0 {
             menu = menu.separator();
@@ -500,44 +514,66 @@ fn group_items(
             let name = name.to_owned();
             let toggle_switcher = toggle_switcher.clone();
             let is_favourite = facts.is_favourite;
-            menu = menu
-                .item_with_icon(
-                    entry.label(&facts),
-                    entry.icon(&facts),
-                    move |_, window, cx| match entry {
-                        RoomEntry::SearchMessages => {
-                            let scope = SearchScope::Room(handler_room.clone());
-                            let page = Page::MessageSearch(scope);
-                            AppState::global(cx).update(cx, |state, cx| state.open_page(page, cx));
-                        }
-                        RoomEntry::Favourite => handler_view.update(cx, |view, cx| {
-                            view.set_favourite(handler_room.clone(), !is_favourite, cx)
-                        }),
-                        RoomEntry::MarkAsRead => handler_view
-                            .update(cx, |view, cx| view.mark_read(handler_room.clone(), cx)),
-                        RoomEntry::Notifications => toggle_switcher(window, cx),
-                        RoomEntry::Invite => dialogs.update(cx, |dialogs, cx| {
-                            dialogs.open_invite(handler_room.clone(), window, cx)
-                        }),
-                        RoomEntry::CopyLink => handler_view
-                            .update(cx, |view, cx| view.copy_link(handler_room.clone(), cx)),
-                        RoomEntry::Settings => handler_view.update(cx, |view, cx| {
-                            view.open_settings(handler_room.clone(), window, cx)
-                        }),
-                        RoomEntry::MediaFiles => handler_view.update(cx, |view, cx| {
-                            view.open_media(handler_room.clone(), window, cx)
-                        }),
-                        RoomEntry::JumpToTime => handler_view.update(cx, |view, cx| {
-                            view.open_jump_to_time(handler_room.clone(), cx)
-                        }),
-                        RoomEntry::Leave => dialogs.update(cx, |dialogs, cx| {
-                            dialogs.open_leave(handler_room.clone(), name.clone(), cx)
-                        }),
-                        RoomEntry::CloseDm => handler_view
-                            .update(cx, |view, cx| view.close_dm(handler_room.clone(), cx)),
-                    },
-                )
-                .disabled(entry.disabled(&facts));
+            let tile = tiles && entry.tile_label().is_some();
+            if tile && entry.disabled(&facts) {
+                continue;
+            }
+            let press = move |_: &ClickEvent, window: &mut Window, cx: &mut App| match entry {
+                RoomEntry::SearchMessages => {
+                    let scope = SearchScope::Room(handler_room.clone());
+                    let page = Page::MessageSearch(scope);
+                    AppState::global(cx).update(cx, |state, cx| state.open_page(page, cx));
+                }
+                RoomEntry::Favourite => handler_view.update(cx, |view, cx| {
+                    view.set_favourite(handler_room.clone(), !is_favourite, cx)
+                }),
+                RoomEntry::MarkAsRead => {
+                    handler_view.update(cx, |view, cx| view.mark_read(handler_room.clone(), cx))
+                }
+                RoomEntry::Notifications => toggle_switcher(window, cx),
+                RoomEntry::Invite => dialogs.update(cx, |dialogs, cx| {
+                    dialogs.open_invite(handler_room.clone(), window, cx)
+                }),
+                RoomEntry::CopyLink => {
+                    handler_view.update(cx, |view, cx| view.copy_link(handler_room.clone(), cx))
+                }
+                RoomEntry::Settings => handler_view.update(cx, |view, cx| {
+                    view.open_settings(handler_room.clone(), window, cx)
+                }),
+                RoomEntry::MediaFiles => handler_view.update(cx, |view, cx| {
+                    view.open_media(handler_room.clone(), window, cx)
+                }),
+                RoomEntry::JumpToTime => handler_view.update(cx, |view, cx| {
+                    view.open_jump_to_time(handler_room.clone(), cx)
+                }),
+                RoomEntry::Leave => dialogs.update(cx, |dialogs, cx| {
+                    dialogs.open_leave(handler_room.clone(), name.clone(), cx)
+                }),
+                RoomEntry::CloseDm => {
+                    handler_view.update(cx, |view, cx| view.close_dm(handler_room.clone(), cx))
+                }
+            };
+            menu = match entry.tile_label().filter(|_| tiles) {
+                Some(label) => {
+                    let opens = entry == RoomEntry::Notifications;
+                    menu.tile(
+                        label,
+                        entry.icon(&facts),
+                        opens,
+                        opens && switcher_open,
+                        press,
+                    )
+                }
+                None => menu
+                    .item_with_icon(entry.label(&facts), entry.icon(&facts), press)
+                    .disabled(entry.disabled(&facts)),
+            };
+            if tile {
+                if entry == RoomEntry::Notifications && switcher_open {
+                    menu = level_items(menu, view, room_id, facts.level);
+                }
+                continue;
+            }
             menu = match entry {
                 RoomEntry::Notifications => {
                     let menu = menu.keep_open().pressed(switcher_open);

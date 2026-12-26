@@ -180,7 +180,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let width = window.viewport_size().width;
+        let width = phone::width(window);
         let content = match screen {
             Screen::Room => Some(self.phone_room(window, cx)),
             Screen::Page => self.page_view(cx),
@@ -234,7 +234,12 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let glass = ComposerGlass {
             field: phone::glass::pane("composer", Some(TOUCH_TARGET / 2.), window, cx)?,
-            mode: phone::glass::pane("composer-mode", None, window, cx)?,
+            mode: phone::glass::pane(
+                "composer-mode",
+                Some(crate::views::message_actions::PHONE_BAR_CORNER),
+                window,
+                cx,
+            )?,
         };
         let header = self.render_glass_header(room, window, cx)?;
         let strip = crate::views::chat_call_strip(&self.state, room, cx);

@@ -25,6 +25,7 @@ impl PollCard<'_> {
         let multi = poll.multiple();
         let open = !poll.ended && self.can_vote;
         let on = theme.foreground;
+        let phone = theme.cell.is_some();
         let answers = poll.answers.iter().enumerate().map(|(index, answer)| {
             let chosen = tally.mine.contains(&answer.id);
             let count = tally.counts[index];
@@ -67,11 +68,13 @@ impl PollCard<'_> {
                 .min_h(fs(38.))
                 .px(px(12.))
                 .py(px(8.))
-                .rounded(radius::SMALL)
+                .rounded(if phone { px(12.) } else { radius::SMALL })
                 .bg(on.opacity(0.07))
                 .border(if chosen { px(2.) } else { px(1.) })
                 .border_color(if chosen {
                     theme.primary
+                } else if phone {
+                    gpui::transparent_black()
                 } else {
                     on.opacity(0.10)
                 })

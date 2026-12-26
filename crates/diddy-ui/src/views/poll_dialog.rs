@@ -282,7 +282,7 @@ impl PollDialog {
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(body)
             .error(self.error.clone())
-            .footer(
+            .dismiss_button(
                 Button::new("poll-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()
                     .on_click(cx.listener(|this, _, _, cx| this.close(cx))),

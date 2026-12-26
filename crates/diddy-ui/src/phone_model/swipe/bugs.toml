@@ -10,7 +10,7 @@ rule = "only a swipe let go past the threshold replies"
 [[bug]]
 name = "swipe-takes-a-finger-that-scrolls"
 file = "phone_model/swipe.rs"
-find = "right > down.abs()"
+find = "left > down.abs()"
 plant = "true"
 rule = "a finger that scrolls or began elsewhere is left alone"
 

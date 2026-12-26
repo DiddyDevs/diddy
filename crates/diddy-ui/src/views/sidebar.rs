@@ -31,7 +31,7 @@ use super::call_devices::DevicePicker;
 use super::room_dialogs::RoomDialogs;
 use super::room_menu::RoomMenu;
 use super::welcome::HomePage;
-use crate::components::bounce::bounce;
+use crate::components::bounce::{Scrolls, bounce};
 use crate::components::{Button, EmptyState, StatusMenu, Tooltip, h_flex, icon, skeleton, v_flex};
 use crate::home_model::HomeState;
 use crate::icons::Icon;
@@ -43,6 +43,7 @@ use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_model::changed_rows;
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::views::phone;
 
 pub const RAIL_WIDTH: f32 = super::titlebar::rail_width(super::titlebar::OVERLAY);
 pub const HEADER_HEIGHT: f32 = 54.;
@@ -450,6 +451,12 @@ impl Sidebar {
                     .children(self.render_left_rooms(cx))
             }
             None => {
+                // Room to scroll the last row out from under the tab bar.
+                let below = if phone {
+                    crate::views::phone::tab_bar_room(cx)
+                } else {
+                    px(8.)
+                };
                 let rows = list(
                     self.list.clone(),
                     cx.processor(|this, index, window, cx| this.render_list_row(index, window, cx)),
@@ -457,8 +464,7 @@ impl Sidebar {
                 .size_full()
                 .map(|rows| {
                     if phone {
-                        // Room to scroll the last row out from under the tab bar.
-                        rows.pb(crate::views::phone::tab_bar_room(cx))
+                        rows.pb(below)
                     } else {
                         rows.p(px(8.))
                     }
@@ -468,7 +474,11 @@ impl Sidebar {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(bounce("room-list-ends", self.list.clone(), rows))
+                    .child(bounce(
+                        "room-list-ends",
+                        Scrolls::list(self.list.clone(), below),
+                        rows,
+                    ))
             }
         };
         v_flex()
@@ -554,22 +564,42 @@ impl Render for Sidebar {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
-        let phone = state.phone;
+        let on_phone = state.phone;
+        // A phone on its side has the spaces beside their rooms: over them they would take the
+        // height the rooms need.
+        let rail = (on_phone
+            && phone::on_its_side(window)
+            && matches!(state.rail, RailSelection::Space(_)))
+        .then(|| phone::server_rail(true, cx));
         v_flex()
             .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             // Leftmost child of the card: its fill must follow the card's corner.
-            .when(!phone, |el| el.rounded_l(radius::CARD_INNER))
+            .when(!on_phone, |el| el.rounded_l(radius::CARD_INNER))
             .bg(theme.side_panel)
             .text_color(theme.sidebar_foreground)
             .child(if self.state.read(cx).page == Some(Page::Explore) {
                 self.explore_nav.clone().into_any_element()
             } else {
-                self.render_list(window, cx).into_any_element()
+                match rail {
+                    Some(rail) => h_flex()
+                        .size_full()
+                        .items_stretch()
+                        .child(rail)
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .child(self.render_list(window, cx)),
+                        )
+                        .into_any_element(),
+                    None => self.render_list(window, cx).into_any_element(),
+                }
             })
             // A phone has the "You" tab for it, and a bar of its own for a call.
-            .when(!phone, |el| el.child(self.render_account_panel(cx)))
+            .when(!on_phone, |el| el.child(self.render_account_panel(cx)))
             .children(self.render_menu(cx))
     }
 }

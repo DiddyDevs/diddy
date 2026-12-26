@@ -11,7 +11,7 @@ use gpui::{
     Subscription, Window, div, px,
 };
 
-use super::choice::label;
+use super::choice::section_label;
 use crate::components::{Avatar, InputEvent, TextInput, focus, h_flex, icon, v_flex};
 use crate::create_model::{Present, people_rows, people_targets, recent_people, typed_id};
 use crate::icons::Icon;
@@ -267,6 +267,9 @@ impl Render for PeoplePicker {
                     .flex_none()
                     .max_w(px(220.))
                     .min_h(fs(28.))
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.min_h(px(crate::phone_model::TOUCH_TARGET))
+                    })
                     .pl(px(4.))
                     .pr(px(8.))
                     .gap(px(6.))
@@ -294,6 +297,7 @@ impl Render for PeoplePicker {
             diddy_i18n::tc!("people", "Recent").into()
         };
         let highlighted = self.search.highlighted();
+        let phone = theme.cell.is_some();
         let list = (!rows.is_empty()).then(|| {
             v_flex()
                 .gap(px(2.))
@@ -306,15 +310,16 @@ impl Render for PeoplePicker {
                         .child(heading),
                 )
                 .children(rows.into_iter().enumerate().map(|(ix, person)| {
+                    let picture = if phone { 40. } else { 28. };
                     let note = self.present.note(&person.user_id);
                     let row = h_flex()
                         .id(("people-row", ix))
-                        .min_h(fs(44.))
-                        .px(px(8.))
+                        .min_h(fs(if phone { 56. } else { 44. }))
+                        .px(px(if phone { 4. } else { 8. }))
                         .gap(px(10.))
                         .rounded(radius::CONTROL)
                         .when(highlighted == Some(ix), |el| el.bg(theme.list_hover))
-                        .child(avatar(&person, 28.))
+                        .child(avatar(&person, picture))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -353,7 +358,7 @@ impl Render for PeoplePicker {
             .text_size(fs(font_size::BODY))
             .line_height(fs(18.))
             .on_key_down(cx.listener(Self::arrows))
-            .child(label(self.title))
+            .child(section_label(self.title, &theme))
             .when(!self.chosen.is_empty(), |el| {
                 el.child(h_flex().flex_wrap().gap(px(6.)).children(chips))
             })

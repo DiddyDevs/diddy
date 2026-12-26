@@ -38,7 +38,7 @@ use super::trust_mark;
 use super::unsent_bar::unsent_bar;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
 use super::workspace::autocomplete::{Completes, Completion, outgoing, writes_a_message};
-use crate::components::bounce::bounce;
+use crate::components::bounce::{Scrolls, bounce};
 use crate::components::focus;
 use crate::components::{
     Avatar, ContextMenu, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
@@ -1979,6 +1979,7 @@ impl Render for ThreadPanel {
             let view = cx.weak_entity();
             actions::composer_bar(
                 chip,
+                false,
                 move |window, cx| {
                     view.update(cx, |this, cx| this.cancel_mode(window, cx))
                         .ok();
@@ -2018,7 +2019,7 @@ impl Render for ThreadPanel {
             .track_focus(&self.focus_handle)
             .relative()
             .w(drawer_width(
-                window.viewport_size().width.into(),
+                crate::views::phone::screen_width(window, cx),
                 PANEL_WIDTH,
             ))
             .flex_none()
@@ -2041,7 +2042,11 @@ impl Render for ThreadPanel {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(bounce("thread-ends", self.list.clone(), rows))
+                    .child(bounce(
+                        "thread-ends",
+                        Scrolls::list(self.list.clone(), px(0.)),
+                        rows,
+                    ))
                     // After the rows, to know which one the finger is on.
                     .child(phone::hear_swipes(cx.weak_entity()))
                     .when(busy, |el| {

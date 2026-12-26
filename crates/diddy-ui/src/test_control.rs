@@ -124,6 +124,11 @@ pub(crate) enum Command {
         bottom: u16,
         #[serde(default)]
         keyboard: u16,
+        /// Of a phone on its side.
+        #[serde(default)]
+        left: u16,
+        #[serde(default)]
+        right: u16,
     },
     /// From now on files can be shared as on a phone. The system is slow and takes them all.
     Sharing,
@@ -383,8 +388,16 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
             top,
             bottom,
             keyboard,
+            left,
+            right,
         } => cx.update(|cx| {
-            views::phone::pretend_insets(top.into(), bottom.into(), keyboard.into());
+            let covered = gpui::Edges {
+                top: top.into(),
+                right: right.into(),
+                bottom: bottom.into(),
+                left: left.into(),
+            };
+            views::phone::pretend_insets(covered, keyboard.into());
             cx.refresh_windows();
             Ok(json!({}))
         }),
@@ -944,7 +957,9 @@ mod tests {
             Ok(Command::Insets {
                 top: 59,
                 bottom: 34,
-                keyboard: 0
+                keyboard: 0,
+                left: 0,
+                right: 0
             })
         );
         assert_eq!(

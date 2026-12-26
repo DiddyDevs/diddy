@@ -223,6 +223,11 @@ impl Render for JumpToTimeDialog {
                 let chip = div()
                     .id(("jump-to-time-preset", preset as usize))
                     .h(fs(28.))
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.h_auto()
+                            .min_h(px(crate::phone_model::TOUCH_TARGET))
+                            .max_w_full()
+                    })
                     .px(px(12.))
                     .flex()
                     .items_center()

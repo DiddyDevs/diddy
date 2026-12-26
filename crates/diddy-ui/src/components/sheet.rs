@@ -21,6 +21,10 @@ use crate::views::phone;
 
 /// The corners at the top.
 pub(crate) const CORNER: f32 = 30.;
+/// A sheet gets no wider than this, and stands in the middle of a phone on its side.
+pub(crate) const WIDEST: f32 = 480.;
+/// As wide as the lifted message and its actions are when they stand side by side.
+const WIDEST_BESIDE: f32 = 360.;
 
 /// How high the grabber and the bar under it are.
 const BAR: f32 = 64.;
@@ -189,6 +193,8 @@ pub(crate) fn sheet(
         children,
     } = parts;
     let has_preview = above.is_some();
+    // On its side a phone has no height for both, but room beside each other.
+    let beside = has_preview && phone::on_its_side(window);
     let state = handle.0.clone();
     let level = state.read(cx).level;
     let (down, moving, closed) = state.update(cx, |state, _| {
@@ -263,11 +269,17 @@ pub(crate) fn sheet(
         .left_0()
         .size_full()
         .flex()
-        .flex_col()
-        .justify_end()
-        .overflow_hidden()
+        .items_center()
+        .map(|el| {
+            if beside {
+                el.flex_row().justify_center().gap(px(16.))
+            } else {
+                el.flex_col().justify_end()
+            }
+        })
         .occlude()
-        .bg(dim(&theme, 1. - down))
+        // Beside the notch of a phone on its side as well.
+        .child(phone::dim(dim(&theme, 1. - down)))
         .when_some(on_outside, |el, close| el.on_click(close))
         // Some of what is behind it stays in view, so one sees where one is.
         .pt(insets.top + px(10.))
@@ -283,6 +295,13 @@ pub(crate) fn sheet(
             div()
                 .flex_1()
                 .min_h_0()
+                .map(|el| {
+                    if beside {
+                        el.min_w_0().max_w(px(WIDEST_BESIDE)).max_h_full()
+                    } else {
+                        el.w_full().max_w(px(WIDEST))
+                    }
+                })
                 .flex()
                 .flex_col()
                 .justify_center()
@@ -293,11 +312,21 @@ pub(crate) fn sheet(
         }))
         .child(
             div()
-                .w_full()
+                .map(|el| {
+                    if beside {
+                        el.flex_1()
+                            .min_w_0()
+                            .max_w(px(WIDEST_BESIDE))
+                            .h_full()
+                            .justify_center()
+                    } else {
+                        el.w_full().max_w(px(WIDEST))
+                    }
+                })
                 .max_h_full()
                 // Reserve room for the lifted message and the reaction strip. The list
                 // of actions can scroll, and the strip must stay reachable.
-                .when(has_preview, |el| el.max_h(gpui::relative(0.60)))
+                .when(has_preview && !beside, |el| el.max_h(gpui::relative(0.66)))
                 .when(full, |el| el.h_full())
                 .flex()
                 .flex_col()

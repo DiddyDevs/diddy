@@ -1,4 +1,4 @@
-//! A message that a finger drags to the right is answered: the row follows with growing
+//! A message that a finger drags to the left is answered: the row follows with growing
 //! resistance, past the threshold one feels a tick, and letting go there starts the reply.
 //! Letting go before springs back. The measures are those of the previous client
 //! (`ios/Diddy/UI/SwipeReplyMath.swift` there).
@@ -23,13 +23,13 @@ pub const MOST: f32 = 90.;
 /// A finger that comes down this close to the left edge of the window is the system's swipe back.
 pub const EDGE: f32 = 32.;
 
-/// How far the finger went to the right of where it began; dragging back past that counts as
+/// How far the finger went to the left of where it began; dragging back past that counts as
 /// nothing.
 fn distance(travel: f32) -> f32 {
     travel.max(0.)
 }
 
-/// Where the row is for a finger that went `travel` to the right: it follows with growing
+/// How far aside the row is for a finger that went `travel` to the left: it follows with growing
 /// resistance and approaches [`MOST`] without reaching it.
 pub fn offset(travel: f32) -> f32 {
     MOST * (1. - (-distance(travel) / MOST).exp())
@@ -89,7 +89,7 @@ pub struct Step {
 /// How a row looks in a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
-    /// How far the row is to the right of its place.
+    /// How far the row is to the left of its place.
     pub offset: f32,
     /// How far the reply arrow is there, from 0 to 1.
     pub progress: f32,
@@ -116,23 +116,24 @@ impl Swipe {
 
     /// The finger went `(right, down)` further, or its momentum did.
     pub fn moved(&mut self, (right, down): (f32, f32), layers: u64) -> Step {
+        let left = -right;
         let mut step = Step::default();
         match &mut self.finger {
             Finger::Elsewhere => {}
             Finger::Spent => step.taken = true,
             Finger::Down { id, layers } => {
                 // Nothing moved yet, so nothing is decided.
-                if right == 0. && down == 0. {
+                if left == 0. && down == 0. {
                     return step;
                 }
-                if right > down.abs() {
-                    let armed = is_armed(right, false);
+                if left > down.abs() {
+                    let armed = is_armed(left, false);
                     step.taken = true;
                     step.tick = armed;
                     self.finger = Finger::Swiping {
                         id: std::mem::take(id),
                         layers: *layers,
-                        travel: right,
+                        travel: left,
                         armed,
                     };
                     // One that springs back still is caught by the new one.
@@ -151,7 +152,7 @@ impl Swipe {
                 if *began != layers {
                     self.stop();
                 } else {
-                    *travel += right;
+                    *travel += left;
                     let now = is_armed(*travel, *armed);
                     step.tick = now && !*armed;
                     *armed = now;
@@ -276,7 +277,7 @@ mod tests {
     fn drag(swipe: &mut Swipe, steps: &[f32]) -> u32 {
         steps
             .iter()
-            .map(|right| u32::from(swipe.moved((*right, 0.), 0).tick))
+            .map(|left| u32::from(swipe.moved((-*left, 0.), 0).tick))
             .sum()
     }
 
@@ -340,16 +341,16 @@ mod tests {
     fn the_last_step_of_the_finger_counts() {
         let mut swipe = down_on("$a");
         drag(&mut swipe, &[50.]);
-        let step = swipe.lift((15., 0.), 0, |_| true);
+        let step = swipe.lift((-15., 0.), 0, |_| true);
         assert_eq!(step.reply.as_deref(), Some("$a"));
     }
 
     #[test]
     fn a_finger_that_scrolls_first_never_swipes() {
-        for first in [(0., -12.), (0., 9.), (-12., 0.), (8., 8.)] {
+        for first in [(0., -12.), (0., 9.), (12., 0.), (-8., 8.)] {
             let mut swipe = down_on("$a");
             assert_eq!(swipe.moved(first, 0), Step::default(), "{first:?}");
-            assert_eq!(swipe.moved((80., 0.), 0), Step::default());
+            assert_eq!(swipe.moved((-80., 0.), 0), Step::default());
             assert_eq!(swipe.lift((0., 0.), 0, |_| true), Step::default());
             assert_eq!(swipe.pose("$a", false), None);
         }
@@ -359,14 +360,14 @@ mod tests {
     fn a_finger_that_has_not_moved_has_not_decided() {
         let mut swipe = down_on("$a");
         assert_eq!(swipe.moved((0., 0.), 0), Step::default());
-        assert!(swipe.moved((12., 0.), 0).taken);
+        assert!(swipe.moved((-12., 0.), 0).taken);
     }
 
     #[test]
     fn the_edge_of_the_screen_is_the_way_back() {
         let mut swipe = Swipe::default();
         swipe.start(Some("$a".into()), EDGE, 0);
-        assert_eq!(swipe.moved((80., 0.), 0), Step::default());
+        assert_eq!(swipe.moved((-80., 0.), 0), Step::default());
     }
 
     #[test]
@@ -396,7 +397,7 @@ mod tests {
         let mut swipe = down_on("$a");
         drag(&mut swipe, &[80.]);
         swipe.lift((0., 0.), 0, |_| true);
-        assert!(swipe.moved((5., 0.), 0).taken);
+        assert!(swipe.moved((-5., 0.), 0).taken);
         assert_eq!(
             swipe.lift((0., 0.), 0, |_| true),
             Step {

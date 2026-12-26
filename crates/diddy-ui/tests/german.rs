@@ -59,8 +59,12 @@ fn dates_are_worded_in_the_language_on_screen() {
 
     // A post on X, and the date format of the settings.
     assert_eq!(
-        post_date_label(&Utc, at(3, 5).timestamp()).as_deref(),
+        post_date_label(&Utc, at(3, 5).timestamp(), false).as_deref(),
         Some("9:05 AM · 5. März 2026")
+    );
+    assert_eq!(
+        post_date_label(&Utc, at(3, 5).timestamp(), true).as_deref(),
+        Some("09:05 · 5. März 2026")
     );
     assert_eq!(
         short_date_label(day(2026, 3, 5), "D MMM YYYY"),

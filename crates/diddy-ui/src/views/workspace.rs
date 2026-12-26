@@ -48,7 +48,7 @@ mod custom_emoji;
 mod drafts;
 mod drop_overlay;
 mod formatting;
-mod header;
+pub(super) mod header;
 mod membership;
 mod pages;
 mod phone;

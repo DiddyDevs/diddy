@@ -1,4 +1,4 @@
-//! Dragging a message to the right answers it, see [`crate::phone_model::swipe`].
+//! Dragging a message to the left answers it, see [`crate::phone_model::swipe`].
 //!
 //! GPUI sends a finger that moves as a pan locked to one axis. A sideways one over a message is
 //! taken before the list hears of it; everything else, taps and long presses included, goes its
@@ -132,7 +132,7 @@ pub fn swipeable(id: String, pose: Option<Pose>, theme: &Theme, row: Stateful<Di
     div()
         .relative()
         .w_full()
-        .child(row.left(px(offset)))
+        .child(row.left(px(-offset)))
         .children(pose.map(|pose| arrow(pose, theme)))
         .child(
             canvas(
@@ -155,7 +155,7 @@ pub fn swipeable(id: String, pose: Option<Pose>, theme: &Theme, row: Stateful<Di
 fn arrow(pose: Pose, theme: &Theme) -> Div {
     let size = ARROW * (0.5 + 0.5 * pose.progress);
     // With less motion the row stays, and the arrow lies on it.
-    let left = if pose.offset > 0. {
+    let right = if pose.offset > 0. {
         pose.offset - ARROW - GAP
     } else {
         GAP
@@ -169,7 +169,7 @@ fn arrow(pose: Pose, theme: &Theme) -> Div {
         .absolute()
         .top_0()
         .bottom_0()
-        .left(px(left))
+        .right(px(right))
         .w(px(ARROW))
         .flex()
         .items_center()

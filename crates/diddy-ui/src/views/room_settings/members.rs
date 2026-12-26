@@ -54,7 +54,7 @@ impl MembersState {
                 .kind(FieldKind::Search)
                 .placeholder(diddy_i18n::t!("Type name..."))
                 .bare(true)
-                .text_size(13.)
+                .text_size(kit::field_size(cx))
         });
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
@@ -240,16 +240,33 @@ impl RoomSettingsDialog {
             .child(icon(Icon::Search, px(14.)).color(theme.muted_foreground))
             .child(div().flex_1().min_w_0().child(self.members.search.clone()));
         let search = kit::field_with(cx, self.members.search.clone(), search);
-        let controls = h_flex()
-            .w_full()
-            .flex_wrap()
-            .px(px(16.))
-            .py(px(12.))
-            .gap(px(8.))
-            .child(div().flex_1().min_w(fs(180.)).child(search))
-            .child(filter_select)
-            .child(sort_select)
-            .into_any_element();
+        let controls = if theme.cell.is_some() {
+            v_flex()
+                .w_full()
+                .px(px(16.))
+                .pt(px(12.))
+                .child(search)
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .justify_between()
+                        .gap_x(px(12.))
+                        .child(filter_select)
+                        .child(sort_select),
+                )
+                .into_any_element()
+        } else {
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .px(px(16.))
+                .py(px(12.))
+                .gap(px(8.))
+                .child(div().flex_1().min_w(fs(180.)).child(search))
+                .child(filter_select)
+                .child(sort_select)
+                .into_any_element()
+        };
 
         let mut rows = vec![controls];
         rows.extend(self.member_rows_view(rights, cx));
@@ -262,6 +279,15 @@ impl RoomSettingsDialog {
             .text_size(fs(12.))
             .text_color(theme.muted_foreground)
             .children(count);
+        if theme.cell.is_some() {
+            return vec![
+                v_flex()
+                    .gap(px(6.))
+                    .child(div().pl(px(16.)).child(count))
+                    .child(kit::card(cx, rows))
+                    .into_any_element(),
+            ];
+        }
         vec![kit::section_with(
             diddy_i18n::t!("Members"),
             count,
@@ -417,7 +443,7 @@ impl RoomSettingsDialog {
                     .seed(member.user_id.clone())
                     .place_on_phone(crate::avatar_motion_model::AvatarPlace::MemberList)
                     .image(member.avatar_url.clone())
-                    .size(px(32.)),
+                    .size(px(if theme.cell.is_some() { 40. } else { 32. })),
             )
             .child(
                 v_flex()
@@ -426,16 +452,17 @@ impl RoomSettingsDialog {
                     .child(
                         div()
                             .truncate()
-                            .text_size(fs(13.))
-                            .line_height(fs(18.))
+                            .text_size(fs(if theme.cell.is_some() { 16. } else { 13. }))
+                            .line_height(fs(if theme.cell.is_some() { 21. } else { 18. }))
                             .font_weight(FontWeight::MEDIUM)
                             .child(name),
                     )
                     .child(
                         div()
-                            .truncate()
-                            .text_size(fs(12.))
-                            .line_height(fs(16.))
+                            .when(theme.cell.is_none(), |el| el.truncate())
+                            .when(theme.cell.is_some(), |el| el.line_clamp(3))
+                            .text_size(fs(if theme.cell.is_some() { 12.5 } else { 12. }))
+                            .line_height(fs(if theme.cell.is_some() { 18. } else { 16. }))
                             .text_color(theme.muted_foreground)
                             .child(detail),
                     ),

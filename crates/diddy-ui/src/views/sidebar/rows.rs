@@ -156,6 +156,9 @@ impl Sidebar {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.state.read(cx).phone {
+            return self.render_phone_invites_row(count, cx);
+        }
         let row = self
             .page_row(
                 "home-invites",
@@ -265,6 +268,13 @@ impl Sidebar {
             }))
             .into_any_element()
         });
+        if self.state.read(cx).phone {
+            return phone_category(
+                header,
+                theme,
+                cx.listener(move |this, _, _, cx| this.toggle_category(&category, cx)),
+            );
+        }
         div()
             .when(header.gap, |el| el.pt(px(12.)))
             .child(category_header(
@@ -602,6 +612,47 @@ impl Sidebar {
                     .child(options)
             }))
     }
+}
+
+/// A category on a phone: the title of a section, which folds with a tap.
+fn phone_category(
+    header: &Header,
+    theme: &Theme,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> AnyElement {
+    h_flex()
+        .id(ElementId::Name(header.id.clone().into()))
+        .flex_none()
+        .w_full()
+        .h(px(crate::phone_model::TOUCH_TARGET))
+        .items_end()
+        .pb(px(6.))
+        .px(px(16.))
+        .gap(px(6.))
+        .text_color(theme.muted_foreground)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(fs(13.))
+                .line_height(fs(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(header.label.clone()),
+        )
+        .child(h_flex().h(fs(18.)).child(icon(
+            if header.folded {
+                Icon::ChevronRight
+            } else {
+                Icon::ChevronBottom
+            },
+            px(12.),
+        )))
+        .child(div().flex_1())
+        .children(
+            (header.folded && !header.unread.is_empty()).then(|| room_badge(header.unread, theme)),
+        )
+        .on_click(on_click)
+        .into_any_element()
 }
 
 /// The header of a category: a chevron, its name and, while the pointer is on

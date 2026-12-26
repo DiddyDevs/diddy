@@ -416,7 +416,7 @@ impl Workspace {
     }
 
     /// The bar over a room on a phone: back, who or what it is, and what one does with it. A tap
-    /// on the room shows who is in it.
+    /// on the room shows what there is about it.
     fn phone_room_name(
         &self,
         room: &RoomSummary,
@@ -432,7 +432,7 @@ impl Workspace {
         let detail = sync_banner::banner(&state.sync, state.session_expired)
             .map(|banner| banner.text.to_owned())
             .or(detail);
-        let tile = if room.is_direct || picture.is_some() {
+        let tile = if !room.is_call_room || picture.is_some() {
             let seed = dm_avatar_seed(room).unwrap_or(&room.id).to_owned();
             let mut avatar = Avatar::new(room.title().to_owned())
                 .seed(seed)
@@ -484,7 +484,7 @@ impl Workspace {
                     })),
             )
             .child(rounded_press_mark(px(10.), theme.ghost_active))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_members(cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.open_room_menu(Point::default(), cx)))
     }
 
     /// The parts of [`Self::render_phone_header`] on glass of the system, over the messages.
@@ -534,7 +534,11 @@ impl Workspace {
     }
 
     /// The picture of the room, or of who it is with, and whether they are there.
-    fn room_picture(&self, room: &RoomSummary, cx: &App) -> (Option<String>, Option<Presence>) {
+    pub(super) fn room_picture(
+        &self,
+        room: &RoomSummary,
+        cx: &App,
+    ) -> (Option<String>, Option<Presence>) {
         let state = self.state.read(cx);
         let partner = room
             .is_direct

@@ -33,6 +33,24 @@ impl EditorTab {
         EditorTab::Privacy,
     ];
 
+    /// Short lists of related fields on a phone. Keep navigation independent of
+    /// the desktop tab order and of which tab a wider window last displayed.
+    pub const PHONE_GROUPS: [&'static [Self]; 2] = [
+        &[Self::Status, Self::About, Self::Privacy],
+        &[Self::Identity, Self::Avatar, Self::Card, Self::Layout],
+    ];
+
+    pub fn phone_title(self) -> &'static str {
+        match self {
+            Self::Identity => diddy_i18n::t!("Name style"),
+            Self::Avatar => diddy_i18n::t!("Profile effects"),
+            Self::About => diddy_i18n::t!("Details"),
+            Self::Card => diddy_i18n::t!("Header & accent"),
+            Self::Privacy => diddy_i18n::t!("Profile visibility"),
+            _ => self.label(),
+        }
+    }
+
     /// The word on the tab strip.
     pub fn label(self) -> &'static str {
         match self {
@@ -420,6 +438,20 @@ pub fn sticky_editor_layout(width: f32, previous: Option<EditorLayout>) -> Edito
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn phone_lists_offer_each_editor_once_without_hiding_any_behind_a_swipe() {
+        let pages: Vec<_> = EditorTab::PHONE_GROUPS
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        assert_eq!(pages.len(), EditorTab::ALL.len());
+        assert!(EditorTab::ALL.iter().all(|tab| pages.contains(tab)));
+        assert_eq!(pages[0], EditorTab::Status);
+        assert!(EditorTab::PHONE_GROUPS[1].contains(&EditorTab::Identity));
+        assert!(EditorTab::PHONE_GROUPS[1].contains(&EditorTab::Avatar));
+    }
+
     use diddy_core::{DiddyProfile, ImageUpload};
 
     use super::*;

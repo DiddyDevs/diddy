@@ -196,15 +196,16 @@ pub fn post_media_sources(
     }
 }
 
-/// "3:48 PM · Dec 14, 2026" for a post's Unix time, in the zone `tz`.
-pub fn post_date_label<Tz: chrono::TimeZone>(tz: &Tz, seconds: i64) -> Option<String>
+/// "3:48 PM · Dec 14, 2026" for a post's Unix time, in the zone `tz`; "15:48" with `hour24`.
+pub fn post_date_label<Tz: chrono::TimeZone>(tz: &Tz, seconds: i64, hour24: bool) -> Option<String>
 where
     Tz::Offset: std::fmt::Display,
 {
     let ms = u64::try_from(seconds).ok()?.checked_mul(1000)?;
     let time = time_in(ms, tz)?;
     let date = diddy_core::dates::month_first_date(time.year(), time.month(), time.day());
-    Some(format!("{} · {date}", time.format("%-I:%M %p")))
+    let clock = if hour24 { "%H:%M" } else { "%-I:%M %p" };
+    Some(format!("{} · {date}", time.format(clock)))
 }
 
 /// The counts under a post ("1.3K replies", "1 repost"), in the order of X's
@@ -332,15 +333,19 @@ mod tests {
     #[test]
     fn post_time_is_written_like_on_x() {
         assert_eq!(
-            post_date_label(&chrono::Utc, 1_797_270_519).as_deref(),
+            post_date_label(&chrono::Utc, 1_797_270_519, false).as_deref(),
             Some("5:48 PM · Dec 14, 2026")
         );
         let plus_two = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
         assert_eq!(
-            post_date_label(&plus_two, 1_797_270_519).as_deref(),
+            post_date_label(&plus_two, 1_797_270_519, false).as_deref(),
             Some("7:48 PM · Dec 14, 2026")
         );
-        assert_eq!(post_date_label(&chrono::Utc, i64::MAX), None);
+        assert!(
+            post_date_label(&chrono::Utc, 1_797_270_519, true)
+                .is_some_and(|label| !label.contains("AM") && !label.contains("PM"))
+        );
+        assert_eq!(post_date_label(&chrono::Utc, i64::MAX, false), None);
     }
 
     fn text(body: &str) -> EventContent {

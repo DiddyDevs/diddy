@@ -167,21 +167,24 @@ impl QuickSearch {
             let profile = room.dm_user_id.as_deref().and_then(|id| state.profile(id));
             room.partner_avatar(profile).map(str::to_owned)
         });
-        if item.kind == SwitchKind::Room && avatar_url.is_none() {
+        // A phone has room for pictures, and every room has one there.
+        let phone = theme.cell.is_some();
+        if !phone && item.kind == SwitchKind::Room && avatar_url.is_none() {
             let glyph = match (item.is_encrypted, item.is_public) {
                 (_, true) => Icon::HashGlobe,
                 (true, false) => Icon::HashLock,
                 _ => Icon::Hash,
             };
-            return tile(glyph, theme);
+            return tile(glyph, false, theme);
         }
         let avatar = Avatar::new(item.name.clone())
             .seed(item.avatar_seed.clone())
             .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
             .image(avatar_url)
-            .tinted()
-            .size(px(24.));
+            .size(px(if phone { PHONE_PICTURE } else { 24. }));
+        let avatar = if phone { avatar } else { avatar.tinted() };
         match item.kind {
+            _ if phone => avatar.into_any_element(),
             SwitchKind::Direct => avatar.into_any_element(),
             _ => avatar.radius(radius::SMALL).into_any_element(),
         }
@@ -221,9 +224,12 @@ impl QuickSearch {
                     )
                 }),
             ),
-            QuickEntry::Do(action) => {
-                (tile(action_icon(action), theme), action.label(), None, None)
-            }
+            QuickEntry::Do(action) => (
+                tile(action_icon(action), phone, theme),
+                action.label(),
+                None,
+                None,
+            ),
         };
         let hover = theme.list_hover;
         let entry = entry.clone();
@@ -231,7 +237,7 @@ impl QuickSearch {
             .id(ElementId::NamedInteger("quick-entry".into(), index as u64))
             .flex_none()
             .w_full()
-            .h(if phone { fs(48.) } else { fs(40.) })
+            .h(if phone { fs(58.) } else { fs(40.) })
             .px(px(8.))
             .gap(px(12.))
             .rounded(radius::CONTROL)
@@ -241,15 +247,22 @@ impl QuickSearch {
             .when(phone, |el| el.relative().child(press_mark(theme)))
             .child(leading)
             .child(
-                h_flex()
+                div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(8.))
+                    .map(|el| {
+                        if phone {
+                            el.flex_col()
+                        } else {
+                            el.items_center().gap(px(8.))
+                        }
+                    })
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(fs(font_size::CALLOUT))
+                            .text_size(fs(if phone { 16. } else { font_size::CALLOUT }))
                             .child(marked(label)),
                     )
                     .children(subtitle.map(|subtitle| {
@@ -257,7 +270,7 @@ impl QuickSearch {
                             .min_w_0()
                             .flex_shrink_1()
                             .truncate()
-                            .text_size(fs(font_size::CAPTION))
+                            .text_size(fs(if phone { 13. } else { font_size::CAPTION }))
                             .text_color(theme.muted_foreground)
                             .child(marked(subtitle))
                     })),
@@ -299,17 +312,27 @@ fn action_icon(action: &QuickAction) -> Icon {
     }
 }
 
-/// A 24 px square with a glyph, where a row has no picture.
-fn tile(glyph: Icon, theme: &Theme) -> AnyElement {
+/// How large the pictures of a phone's results are.
+const PHONE_PICTURE: f32 = 42.;
+
+/// A square with a glyph, where a row has no picture; a circle as large as the pictures on a
+/// phone.
+fn tile(glyph: Icon, phone: bool, theme: &Theme) -> AnyElement {
     div()
-        .size(px(24.))
+        .size(px(if phone { PHONE_PICTURE } else { 24. }))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .rounded(radius::SMALL)
+        .map(|el| {
+            if phone {
+                el.rounded_full()
+            } else {
+                el.rounded(radius::SMALL)
+            }
+        })
         .bg(theme.foreground.opacity(0.07))
-        .child(icon(glyph, px(14.)))
+        .child(icon(glyph, px(if phone { 20. } else { 14. })))
         .into_any_element()
 }
 
@@ -389,17 +412,23 @@ impl Render for QuickSearch {
                     .into_any_element(),
             );
         }
+        // A phone has its actions on the tabs and buttons; before anything is typed the search
+        // shows where one can go.
+        let phone = self.state.read(cx).phone;
         let mut headings = list.headings.iter().peekable();
         for (index, entry) in list.entries.iter().enumerate() {
+            if phone && needle.is_empty() && matches!(entry, QuickEntry::Do(_)) {
+                continue;
+            }
             while let Some((_, section)) = headings.next_if(|(at, _)| *at == index) {
                 rows.push(
                     h_flex()
                         .flex_none()
-                        .h(fs(28.))
+                        .h(fs(if phone { 36. } else { 28. }))
                         .px(px(8.))
                         .items_end()
-                        .pb(px(4.))
-                        .text_size(fs(font_size::CAPTION2))
+                        .pb(px(if phone { 6. } else { 4. }))
+                        .text_size(fs(if phone { 13. } else { font_size::CAPTION2 }))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_foreground)
                         .child(section.label())

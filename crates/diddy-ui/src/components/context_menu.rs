@@ -70,6 +70,15 @@ enum Entry {
     Separator,
 }
 
+/// One of the large buttons side by side at the top of a phone's sheet.
+struct Tile {
+    label: SharedString,
+    icon: Icon,
+    keeps_open: bool,
+    pressed: bool,
+    handler: Handler,
+}
+
 /// Rendered by its owner while open; closes itself through `on_dismiss` after
 /// a click on an item or anywhere outside it, or on Escape.
 ///
@@ -84,6 +93,7 @@ pub struct ContextMenu {
     /// Exactly this wide, for a menu that hangs under a field of its own width.
     width: Option<Pixels>,
     header: Option<AnyElement>,
+    tiles: Vec<Tile>,
     entries: Vec<Entry>,
     on_dismiss: Dismiss,
     /// The menu's corner at `position`: top left, or bottom left for a menu
@@ -109,6 +119,7 @@ impl ContextMenu {
             max_width: MAX_WIDTH,
             width: None,
             header: None,
+            tiles: Vec::new(),
             entries: Vec::new(),
             on_dismiss: Rc::new(on_dismiss),
             above: false,
@@ -168,6 +179,26 @@ impl ContextMenu {
             nested: false,
             handler: Rc::new(handler),
         }));
+        self
+    }
+
+    /// A button above the rows of a phone's sheet. A menu beside a pointer shows none, so only
+    /// add one where the window is a phone's.
+    pub fn tile(
+        mut self,
+        label: impl Into<SharedString>,
+        icon: Icon,
+        keeps_open: bool,
+        pressed: bool,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.tiles.push(Tile {
+            label: label.into(),
+            icon,
+            keeps_open,
+            pressed,
+            handler: Rc::new(handler),
+        });
         self
     }
 
@@ -695,7 +726,9 @@ impl RenderOnce for ContextMenu {
 }
 
 /// How high a row is in the sheet of a phone.
-const SHEET_ROW: f32 = 46.;
+const SHEET_ROW: f32 = 47.;
+/// The corners of a group of rows and of a tile.
+const SHEET_CARD: f32 = 16.;
 
 impl ContextMenu {
     /// A phone shows the menu as a sheet: where a finger is, there is no room for one, and a
@@ -734,7 +767,12 @@ impl ContextMenu {
             .iter()
             .map(|item| {
                 let item = item.as_ref()?;
-                Some(on_sheet(item, &handle, &dismiss))
+                Some(on_sheet(
+                    item.handler.clone(),
+                    item.keeps_open,
+                    &handle,
+                    &dismiss,
+                ))
             })
             .collect();
         // The sheet closes itself, so to the keys each row leaves it open.
@@ -742,37 +780,62 @@ impl ContextMenu {
         let rows = rows.map(|press| Some((press.clone(), true))).collect();
         let current = keys.update(cx, |keys, _| keys.show(slide_out, rows));
 
-        let line = || {
-            div()
-                .h(px(1.))
-                .mx(px(14.))
-                .my(px(5.))
-                .flex_none()
-                .bg(theme.foreground.opacity(0.10))
-        };
         let mut children: Vec<AnyElement> = Vec::new();
         let mut places = Vec::new();
         if let Some(header) = self.header {
             children.push(
                 div()
-                    .px(px(14.))
-                    .pb(px(6.))
+                    .px(px(4.))
+                    .pb(px(10.))
                     .child(header)
                     .into_any_element(),
             );
         }
+        if !self.tiles.is_empty() {
+            let tiles = self.tiles.into_iter().enumerate().map(|(ix, tile)| {
+                let press = on_sheet(tile.handler, tile.keeps_open, &handle, &dismiss);
+                sheet_tile(ix, tile.label, tile.icon, tile.pressed, press, &theme)
+            });
+            children.push(
+                h_flex()
+                    .flex_none()
+                    .gap(px(8.))
+                    .pb(px(8.))
+                    .children(tiles)
+                    .into_any_element(),
+            );
+        }
+        // Each group stands on a card of its own, with hairlines between its rows.
         for (at, range) in groups(&separators).into_iter().enumerate() {
-            if at > 0 {
-                children.push(line().into_any_element());
-            }
+            let mut rows: Vec<AnyElement> = Vec::new();
             for ix in range {
                 let (Some(item), Some(press)) = (items[ix].take(), presses[ix].clone()) else {
                     continue;
                 };
+                if !rows.is_empty() {
+                    rows.push(
+                        div()
+                            .h(px(1.))
+                            .ml(px(16.))
+                            .flex_none()
+                            .bg(theme.foreground.opacity(0.09))
+                            .into_any_element(),
+                    );
+                }
                 let is_current = current == Some(places.len());
                 places.push(children.len());
-                children.push(sheet_item(ix, item, is_current, press, &theme));
+                rows.push(sheet_item(ix, item, is_current, press, &theme));
             }
+            children.push(
+                v_flex()
+                    .flex_none()
+                    .when(at > 0, |el| el.mt(px(8.)))
+                    .rounded(px(SHEET_CARD))
+                    .overflow_hidden()
+                    .bg(theme.foreground.opacity(0.06))
+                    .children(rows)
+                    .into_any_element(),
+            );
         }
         let scroll = keys.update(cx, |keys, _| {
             keys.places = places;
@@ -784,8 +847,9 @@ impl ContextMenu {
             .min_h_0()
             .overflow_y_scroll()
             .track_scroll(&scroll)
-            .px(px(6.))
-            .pb(px(12.))
+            .px(px(10.))
+            // Not inside: rows that scroll end here, above the round corners of the sheet.
+            .mb(px(10.))
             .children(children);
         let size = window.viewport_size();
         let sheet = sheet::sheet(
@@ -818,9 +882,13 @@ impl ContextMenu {
 
 /// What pressing a row of the sheet does. It happens once the sheet is gone, as with the menus
 /// of the system: it may open the next one.
-fn on_sheet(item: &Item, handle: &SheetHandle, dismiss: &Dismiss) -> Handler {
-    let handler = item.handler.clone();
-    if item.keeps_open {
+fn on_sheet(
+    handler: Handler,
+    keeps_open: bool,
+    handle: &SheetHandle,
+    dismiss: &Dismiss,
+) -> Handler {
+    if keeps_open {
         return handler;
     }
     let (handle, dismiss) = (handle.clone(), dismiss.clone());
@@ -869,9 +937,8 @@ fn sheet_item(
         .py(px(8.))
         .flex_none()
         .gap(px(14.))
-        .px(px(14.))
-        .rounded(px(18.))
-        .when(item.nested, |el| el.pl(px(36.)))
+        .px(px(16.))
+        .when(item.nested, |el| el.pl(px(32.)))
         .text_size(fs(16.))
         .line_height(fs(21.))
         .text_color(color)
@@ -884,8 +951,46 @@ fn sheet_item(
         )
         .children(glyph)
         .children(item.submenu)
+        .child(super::press::press_mark(theme))
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            press(event, window, cx);
+        })
+        .into_any_element()
+}
+
+/// A tile of the sheet: the sign over what it does.
+fn sheet_tile(
+    ix: usize,
+    label: SharedString,
+    glyph: Icon,
+    pressed: bool,
+    press: Handler,
+    theme: &Theme,
+) -> AnyElement {
+    v_flex()
+        .id(("menu-sheet-tile", ix))
+        .relative()
+        .flex_1()
+        .min_w_0()
+        .h(px(64.))
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .rounded(px(SHEET_CARD))
+        .bg(theme.foreground.opacity(if pressed { 0.14 } else { 0.06 }))
+        .child(icon(glyph, px(22.)).color(theme.primary))
+        .child(
+            div()
+                .max_w_full()
+                .px(px(4.))
+                .truncate()
+                .text_size(fs(11.5))
+                .line_height(fs(15.))
+                .child(label),
+        )
         .child(super::press::rounded_press_mark(
-            px(18.),
+            px(SHEET_CARD),
             theme.ghost_active,
         ))
         .on_click(move |event, window, cx| {

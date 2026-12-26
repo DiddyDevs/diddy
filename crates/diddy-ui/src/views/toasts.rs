@@ -171,7 +171,7 @@ impl Render for ToastHost {
             .top(phone::insets().top + px(12.))
             // In the middle where there is not much more than the card.
             .right(if crate::state::on_phone(cx) {
-                (window.viewport_size().width - px(TOAST_WIDTH)) / 2.
+                (phone::width(window) - px(TOAST_WIDTH)) / 2.
             } else {
                 px(12.)
             })

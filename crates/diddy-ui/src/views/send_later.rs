@@ -231,6 +231,11 @@ impl Render for SendLaterDialog {
                 let row = h_flex()
                     .id(("quick-pick", pick.id as usize))
                     .h(fs(40.))
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.h_auto()
+                            .min_h(px(crate::phone_model::TOUCH_TARGET))
+                            .max_w_full()
+                    })
                     .px(px(12.))
                     .gap(px(8.))
                     .justify_between()
@@ -238,6 +243,9 @@ impl Render for SendLaterDialog {
                     .bg(theme.secondary)
                     .border_1()
                     .border_color(theme.secondary_line)
+                    .when(crate::state::on_phone(cx), |el| {
+                        el.flex_wrap().border_0().py(px(8.)).rounded(px(14.))
+                    })
                     .text_size(fs(font_size::BODY))
                     .when(!busy, |el| el.hover(|el| el.bg(theme.secondary_hover)))
                     .when(busy, |el| el.opacity(0.5))

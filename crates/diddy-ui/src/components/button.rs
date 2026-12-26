@@ -197,7 +197,8 @@ impl RenderOnce for Button {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme();
         let inert = self.loading || self.disabled;
-        let phone_sheet = self.sheet && theme.cell.is_some();
+        let phone = theme.cell.is_some();
+        let phone_sheet = self.sheet && phone;
         let (bg, hover, active, fg) = match self.variant {
             ButtonVariant::Primary => (
                 theme.primary,
@@ -243,6 +244,9 @@ impl RenderOnce for Button {
             ),
         };
 
+        let emphasis = phone_sheet || self.large;
+        let inset = px(if emphasis { 2. } else { 6. });
+        let corner = px(if emphasis { 14. } else { 11. });
         h_flex()
             .id(self.id)
             .flex_none()
@@ -255,7 +259,14 @@ impl RenderOnce for Button {
             } else {
                 fs(32.)
             })
-            .when(phone_sheet, |el| el.min_h(px(44.)))
+            .when(phone, |el| {
+                // A translated label may need two lines, especially at larger text sizes.
+                el.max_w_full()
+                    .h_auto()
+                    .min_h(px(crate::phone_model::TOUCH_TARGET))
+                    .py(px(if emphasis { 8. } else { 10. }))
+                    .text_center()
+            })
             .px(if self.large || self.sheet {
                 px(16.)
             } else {
@@ -270,34 +281,58 @@ impl RenderOnce for Button {
                     el.rounded(crate::theme::radius::CONTROL)
                 }
             })
-            .bg(bg)
-            .when(matches!(self.variant, ButtonVariant::Secondary), |el| {
-                el.border_1().border_color(theme.secondary_line)
+            .when(!phone, |el| el.bg(bg))
+            // The whole row receives taps. Only the inset surface is painted.
+            .when(phone, |el| {
+                el.relative().child(
+                    gpui::div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(inset)
+                        .bottom(inset)
+                        .rounded(corner)
+                        .bg(bg),
+                )
             })
+            .when(
+                !phone && matches!(self.variant, ButtonVariant::Secondary),
+                |el| el.border_1().border_color(theme.secondary_line),
+            )
             .text_color(fg)
             .map(|el| {
-                if self.large || phone_sheet {
+                if phone {
+                    el.text_size(fs(if emphasis { 14.5 } else { 13. }))
+                        .line_height(fs(18.))
+                } else if self.large {
                     el.text_size(fs(16.))
                 } else {
                     el.text_sm()
                 }
             })
-            .font_weight(FontWeight::MEDIUM)
+            .font_weight(if phone && !emphasis {
+                FontWeight::NORMAL
+            } else {
+                FontWeight::MEDIUM
+            })
             .when(self.disabled, |el| el.opacity(0.5))
             .when(!inert, |el| {
                 focus::control(el, theme)
                     .cursor_pointer()
-                    .hover(|el| el.bg(hover))
-                    .active(|el| el.bg(active))
+                    .when(!phone, |el| {
+                        el.hover(|el| el.bg(hover)).active(|el| el.bg(active))
+                    })
             })
-            .when(!inert && theme.cell.is_some(), |el| {
-                let radius = if self.pill {
-                    px(20.)
-                } else {
-                    crate::theme::radius::CONTROL
-                };
-                el.relative()
-                    .child(rounded_press_mark(radius, theme.ghost_active))
+            .when(!inert && phone, |el| {
+                el.child(
+                    gpui::div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top(inset)
+                        .bottom(inset)
+                        .child(rounded_press_mark(corner, theme.ghost_active)),
+                )
             })
             .when(self.loading, |el| {
                 el.child(Spinner::new().size(px(14.)).color(fg))
@@ -306,7 +341,13 @@ impl RenderOnce for Button {
             .when_some(self.before_image, |el, image| {
                 el.child(img(image).size(px(18.)).flex_none())
             })
-            .child(self.label)
+            .map(|el| {
+                if phone {
+                    el.child(gpui::div().min_w_0().child(self.label))
+                } else {
+                    el.child(self.label)
+                }
+            })
             .when_some(self.after, |el, glyph| el.child(glyph))
             .when_some(self.on_click.filter(|_| !inert), |el, handler| {
                 el.on_click(move |event, window, cx| {

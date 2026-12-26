@@ -59,7 +59,7 @@ impl ProfileCard {
         let diddy = profile.and_then(|p| p.diddy.as_ref());
         let theme = on_phone(card_theme(profile, cx));
         let accent = accent_of(profile).map(|(accent, _)| accent);
-        let width = f32::from(window.viewport_size().width);
+        let width = f32::from(crate::views::phone::width(window).min(px(sheet::WIDEST)));
         let corner = px(sheet::CORNER);
         let effect = profile_effect(diddy).map(|effect| {
             let elapsed = self.opened_at.elapsed().as_secs_f64() * 1000.;

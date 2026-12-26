@@ -2,7 +2,7 @@
 //! the room list and the room side by side. Which column shows needs no state of its own: it is
 //! the room or page if one is open, else the lists. Going back closes what is open.
 
-use gpui::{Pixels, px};
+use gpui::Pixels;
 
 pub mod bounce;
 pub mod flick;
@@ -16,14 +16,28 @@ pub mod tap;
 /// The narrowest window with the columns side by side.
 const COLUMNS_FROM: f32 = 700.;
 
-pub fn is_phone(width: f32) -> bool {
-    width < COLUMNS_FROM
+/// A window less high than this is a phone on its side. The window of a computer cannot be
+/// (`window_bounds`), and a tablet is higher either way.
+const SHORT: f32 = 500.;
+
+/// The widest phone on its side has less than this. A tablet whose keyboard takes from the
+/// height of its page in a browser is wider.
+const SHORT_UNTIL: f32 = 1000.;
+
+/// Whether a window of this size has room for one column only.
+pub fn is_phone(width: f32, height: f32) -> bool {
+    width < COLUMNS_FROM || is_on_its_side(width, height)
+}
+
+/// Whether it is a phone lying on its side, wide but with hardly any height.
+pub fn is_on_its_side(width: f32, height: f32) -> bool {
+    height < SHORT && width > height && width < SHORT_UNTIL
 }
 
 /// A drawer (threads, members, the chat of a call) covers the room on a phone.
-pub fn drawer_width(window: f32, beside_room: Pixels) -> Pixels {
-    if is_phone(window) {
-        px(window)
+pub fn drawer_width(phone: Option<Pixels>, beside_room: Pixels) -> Pixels {
+    if let Some(screen) = phone {
+        screen
     } else {
         beside_room
     }
@@ -122,16 +136,29 @@ pub fn back(open: Open) -> Option<Back> {
 
 #[cfg(test)]
 mod tests {
+    use gpui::px;
+
     use super::*;
 
     #[test]
     fn phones_get_one_column_and_small_windows_keep_theirs() {
-        for phone in [320., 390., 440., 699.] {
-            assert!(is_phone(phone), "{phone}");
+        for (width, height) in [(320., 568.), (390., 844.), (440., 956.), (699., 900.)] {
+            assert!(is_phone(width, height), "{width}");
+            assert!(!is_on_its_side(width, height), "{width}");
         }
-        // An iPhone on its side, an iPad, the smallest window with columns so far.
-        for columns in [700., 744., 800., 1200.] {
-            assert!(!is_phone(columns), "{columns}");
+        // An iPad, one with its keyboard, the smallest window with columns so far.
+        for (width, height) in [(700., 540.), (744., 1133.), (1180., 820.), (1180., 420.)] {
+            assert!(!is_phone(width, height), "{width}");
+        }
+    }
+
+    #[test]
+    fn a_phone_stays_one_when_it_is_turned() {
+        // iPhone SE, 16, 17 Pro and Pro Max.
+        for (short, long) in [(320., 568.), (390., 844.), (402., 874.), (440., 956.)] {
+            assert!(is_phone(short, long), "{long}");
+            assert!(is_phone(long, short), "{long}");
+            assert!(is_on_its_side(long, short), "{long}");
         }
     }
 
@@ -154,8 +181,8 @@ mod tests {
 
     #[test]
     fn a_drawer_fills_a_phone_and_keeps_its_width_beside_a_room() {
-        assert_eq!(drawer_width(390., px(280.)), px(390.));
-        assert_eq!(drawer_width(1200., px(280.)), px(280.));
+        assert_eq!(drawer_width(Some(px(390.)), px(280.)), px(390.));
+        assert_eq!(drawer_width(None, px(280.)), px(280.));
     }
 
     #[test]

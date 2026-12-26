@@ -219,7 +219,7 @@ impl LobbyView {
         let bar = h_flex()
             .id(ElementId::Name(format!("lobby-header-{space_id}").into()))
             .w_full()
-            // A phone has the buttons under the name.
+            // A phone has short buttons, which stay beside the name unless it is long.
             .when(theme.cell.is_some(), |el| el.flex_wrap())
             .gap(px(8.))
             .pb(px(4.))
@@ -248,10 +248,17 @@ impl LobbyView {
         prominent: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let phone = cx.theme().cell.is_some();
         let (id, label) = if spaces {
-            (format!("lobby-add-space-{space_id}"), t!("Add Space"))
+            (
+                format!("lobby-add-space-{space_id}"),
+                if phone { t!("Space") } else { t!("Add Space") },
+            )
         } else {
-            (format!("lobby-add-room-{space_id}"), t!("Add Room"))
+            (
+                format!("lobby-add-room-{space_id}"),
+                if phone { t!("Room") } else { t!("Add Room") },
+            )
         };
         let space_id = space_id.to_owned();
         let button = Button::new(ElementId::Name(id.into()), label)
@@ -314,12 +321,17 @@ impl LobbyView {
                     .when(both, |el| el.child(div().flex_none().child("·")))
                     .children(topic.map(|topic| div().min_w_0().truncate().child(topic))),
             );
+        let phone = theme.cell.is_some();
         let avatar = Avatar::new(child.name.clone())
             .seed(child.room_id.clone())
             .image(child.avatar_url.clone())
-            .tinted()
-            .radius(radius::SMALL)
-            .size(px(32.));
+            .map(|avatar| {
+                if phone {
+                    avatar.size(px(44.))
+                } else {
+                    avatar.tinted().radius(radius::SMALL).size(px(32.))
+                }
+            });
         let id = ElementId::Name(format!("lobby-open-{parent}-{room_id}").into());
         let row = if joined {
             let (open_id, is_space) = (room_id.clone(), child.is_space);
@@ -328,20 +340,26 @@ impl LobbyView {
                 .invisible()
                 .group_hover("lobby-row", |el| el.visible())
                 .child(icon(Icon::ArrowRight, px(16.)));
+            // On a phone a row one is in leads on, which the chevron says.
+            let chevron = (phone && dots.is_none())
+                .then(|| icon(Icon::ChevronRight, px(16.)).color(theme.muted_foreground));
             list_row(id, &theme)
                 .group("lobby-row")
                 .child(avatar)
                 .child(text)
-                .child(
-                    h_flex()
-                        .flex_none()
-                        .gap(px(4.))
-                        .text_size(fs(font_size::CAPTION))
-                        .text_color(theme.muted_foreground)
-                        .child(icon(Icon::Check, px(14.)))
-                        .child(t!("Joined")),
-                )
-                .child(arrow)
+                .when(!phone, |el| {
+                    el.child(
+                        h_flex()
+                            .flex_none()
+                            .gap(px(4.))
+                            .text_size(fs(font_size::CAPTION))
+                            .text_color(theme.muted_foreground)
+                            .child(icon(Icon::Check, px(14.)))
+                            .child(t!("Joined")),
+                    )
+                    .child(arrow)
+                })
+                .children(chevron)
                 .children(dots)
                 .on_click(
                     cx.listener(move |this, _, _, cx| this.open(open_id.clone(), is_space, cx)),

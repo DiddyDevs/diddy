@@ -110,6 +110,8 @@ pub struct CardParts {
     /// The banner's top corners, to fit the surface around the card; small
     /// when `None`.
     pub corner: Option<Pixels>,
+    /// A phone preview clips the effect to the cover, just like the live sheet.
+    pub banner_effect: Option<AnyElement>,
 }
 
 /// The colours of a card: the owner can pin it to light or dark.
@@ -186,6 +188,7 @@ pub fn card_body(data: CardData, parts: CardParts, view: EntityId, cx: &mut App)
         view,
         cx,
     );
+    let banner = cover(banner, parts.banner_effect);
     let badges: Vec<AnyElement> = data
         .profile
         .iter()
@@ -333,6 +336,19 @@ impl RenderOnce for CardPicture {
         };
         positioned_image(frame.unwrap_or(self.still), self.pos, self.corners)
     }
+}
+
+/// Decorations must never obscure the profile text or its controls.
+fn cover(banner: AnyElement, effect: Option<AnyElement>) -> AnyElement {
+    let Some(effect) = effect else { return banner };
+    div()
+        .relative()
+        .flex_none()
+        .w_full()
+        .overflow_hidden()
+        .child(banner)
+        .child(effect)
+        .into_any_element()
 }
 
 /// The banner picture, else the card colours of the profile, else the name
@@ -1141,6 +1157,7 @@ impl Render for ProfileCard {
             on_avatar: (!self.large).then_some(on_avatar),
             // Inside the card's border.
             corner: Some(radius::PANEL - px(2.)),
+            banner_effect: None,
         };
         let body = card_body(
             CardData {
