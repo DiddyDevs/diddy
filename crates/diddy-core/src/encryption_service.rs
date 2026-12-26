@@ -474,7 +474,11 @@ impl Core {
                 }
             }
         }
-        let mut meta = FlowMeta::new(&request);
+        let verified = self.client().await.is_ok_and(|client| {
+            let state = client.encryption().verification_state().get();
+            DeviceVerification::from(state) == DeviceVerification::Verified
+        });
+        let mut meta = FlowMeta::new(&request, !verified);
         let mut child = ChildTask(None);
         let mut qr_tried = false;
         let mut changes = Box::pin(request.changes());
@@ -651,6 +655,7 @@ impl Core {
             other_user_id: meta.other_user_id.clone(),
             other_device: meta.other_device.clone(),
             is_self_verification: meta.is_self_verification,
+            for_this_session: meta.for_this_session,
             we_started: meta.we_started,
             stage,
         }));
@@ -871,6 +876,7 @@ struct FlowMeta {
     other_user_id: String,
     other_device: Option<String>,
     is_self_verification: bool,
+    for_this_session: bool,
     we_started: bool,
     emoji_available: bool,
     /// Asked by the other side and not accepted yet.
@@ -878,12 +884,13 @@ struct FlowMeta {
 }
 
 impl FlowMeta {
-    fn new(request: &VerificationRequest) -> Self {
+    fn new(request: &VerificationRequest, this_session_unverified: bool) -> Self {
         Self {
             flow_id: request.flow_id().to_owned(),
             other_user_id: request.other_user_id().to_string(),
             other_device: None,
             is_self_verification: request.is_self_verification(),
+            for_this_session: request.is_self_verification() && this_session_unverified,
             we_started: request.we_started(),
             emoji_available: false,
             unanswered: false,

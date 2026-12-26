@@ -258,6 +258,9 @@ pub struct VerificationFlow {
     pub other_device: Option<String>,
     /// Verifying one of our own sessions rather than another user.
     pub is_self_verification: bool,
+    /// This session was not verified when the flow began, so the flow is about
+    /// this one. It stays like that when the flow has verified it.
+    pub for_this_session: bool,
     pub we_started: bool,
     pub stage: VerificationStage,
 }

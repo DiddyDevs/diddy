@@ -38,12 +38,12 @@ pub enum FlowSubject {
     OtherUser,
 }
 
-/// Self-verification goes both ways; it is about this session while this
-/// session still needs it.
-pub fn flow_subject(flow: &VerificationFlow, this_session_unverified: bool) -> FlowSubject {
+/// Self-verification goes both ways; it is about this session if this one
+/// needed it when the flow began.
+pub fn flow_subject(flow: &VerificationFlow) -> FlowSubject {
     if !flow.is_self_verification {
         FlowSubject::OtherUser
-    } else if this_session_unverified {
+    } else if flow.for_this_session {
         FlowSubject::ThisSession
     } else {
         FlowSubject::OtherSession
@@ -84,7 +84,11 @@ pub struct FlowText {
 
 /// The text of each screen except a failure, which [`cancel_title`] and the
 /// reason from the core describe.
-pub fn flow_text(flow: &VerificationFlow, subject: FlowSubject) -> FlowText {
+///
+/// `this_session_verified` is the state now: after a success it takes a moment
+/// until the signatures have arrived.
+pub fn flow_text(flow: &VerificationFlow, this_session_verified: bool) -> FlowText {
+    let subject = flow_subject(flow);
     let other = other_party(flow);
     let text = |lead: String| FlowText {
         lead,
@@ -162,6 +166,9 @@ pub fn flow_text(flow: &VerificationFlow, subject: FlowSubject) -> FlowText {
             note: None,
         },
         VerificationStage::Done => text(match subject {
+            FlowSubject::ThisSession if this_session_verified => {
+                diddy_i18n::t!("This session is verified now.").to_owned()
+            }
             FlowSubject::ThisSession => diddy_i18n::t!("The comparison succeeded. Check Settings > Devices for this session’s verification status as the signing keys arrive.").to_owned(),
             FlowSubject::OtherSession => {
                 diddy_i18n::t!("{{other}} is verified now.", other = other)
@@ -251,6 +258,7 @@ mod tests {
             other_user_id: "@me:example.org".into(),
             other_device: Some("Phone (ABC)".into()),
             is_self_verification,
+            for_this_session: is_self_verification,
             we_started: true,
             stage: VerificationStage::Cancelled {
                 reason: String::new(),
@@ -335,6 +343,14 @@ mod tests {
         }
     }
 
+    /// A flow in which this session verifies another one of the account.
+    fn vouching(stage: VerificationStage) -> VerificationFlow {
+        VerificationFlow {
+            for_this_session: false,
+            ..at(stage, true)
+        }
+    }
+
     #[test]
     fn steps_follow_the_stage() {
         assert_eq!(flow_step(&VerificationStage::Requested), Some(0));
@@ -358,9 +374,12 @@ mod tests {
     fn the_subject_decides_the_title() {
         let own = at(VerificationStage::Requested, true);
         let user = at(VerificationStage::Requested, false);
-        assert_eq!(flow_subject(&own, true), FlowSubject::ThisSession);
-        assert_eq!(flow_subject(&own, false), FlowSubject::OtherSession);
-        assert_eq!(flow_subject(&user, true), FlowSubject::OtherUser);
+        assert_eq!(flow_subject(&own), FlowSubject::ThisSession);
+        assert_eq!(
+            flow_subject(&vouching(VerificationStage::Requested)),
+            FlowSubject::OtherSession
+        );
+        assert_eq!(flow_subject(&user), FlowSubject::OtherUser);
         assert_eq!(flow_title(FlowSubject::ThisSession), "Verify this session");
         assert_eq!(
             flow_title(FlowSubject::OtherSession),
@@ -370,8 +389,8 @@ mod tests {
 
     #[test]
     fn text_names_the_other_side() {
-        let mut own = at(VerificationStage::Incoming, true);
-        let text = flow_text(&own, FlowSubject::OtherSession);
+        let mut own = vouching(VerificationStage::Incoming);
+        let text = flow_text(&own, true);
         assert!(text.lead.starts_with("Phone (ABC) asked to verify"));
         assert!(text.note.is_some());
         own.other_device = None;
@@ -379,7 +398,7 @@ mod tests {
 
         let user = at(VerificationStage::Incoming, false);
         assert!(
-            flow_text(&user, FlowSubject::OtherUser)
+            flow_text(&user, true)
                 .lead
                 .starts_with("@me:example.org wants to verify with you")
         );
@@ -387,24 +406,15 @@ mod tests {
 
     #[test]
     fn waiting_screens_say_what_they_wait_for() {
-        let requested = flow_text(
-            &at(VerificationStage::Requested, true),
-            FlowSubject::ThisSession,
-        );
+        let requested = flow_text(&at(VerificationStage::Requested, true), false);
         assert!(requested.waiting.is_some());
-        let invited = flow_text(
-            &at(VerificationStage::Requested, true),
-            FlowSubject::OtherSession,
-        );
+        let invited = flow_text(&vouching(VerificationStage::Requested), true);
         assert!(invited.lead.contains("device you selected"));
         assert_eq!(
             requested.note,
             Some("The request expires after 10 minutes.")
         );
-        let confirming = flow_text(
-            &at(VerificationStage::Confirming, true),
-            FlowSubject::ThisSession,
-        );
+        let confirming = flow_text(&at(VerificationStage::Confirming, true), false);
         assert_eq!(
             confirming.waiting.as_deref(),
             Some("Waiting for Phone (ABC)\u{2026}")
@@ -425,12 +435,12 @@ mod tests {
             decimals: (1, 2, 3),
         };
         assert!(
-            flow_text(&at(emojis, true), FlowSubject::ThisSession)
+            flow_text(&at(emojis, true), false)
                 .lead
                 .contains("same emojis")
         );
         assert!(
-            flow_text(&at(numbers, true), FlowSubject::ThisSession)
+            flow_text(&at(numbers, true), false)
                 .lead
                 .contains("same three numbers")
         );
@@ -440,12 +450,15 @@ mod tests {
     fn success_says_what_changed() {
         let done = at(VerificationStage::Done, true);
         assert!(
-            flow_text(&done, FlowSubject::ThisSession)
+            flow_text(&done, false)
                 .lead
                 .starts_with("The comparison succeeded")
         );
+        // This session counts as verified by now, and it was what the flow was about.
+        assert_eq!(flow_title(flow_subject(&done)), "Verify this session");
+        assert_eq!(flow_text(&done, true).lead, "This session is verified now.");
         assert_eq!(
-            flow_text(&done, FlowSubject::OtherSession).lead,
+            flow_text(&vouching(VerificationStage::Done), true).lead,
             "Phone (ABC) is verified now."
         );
     }
