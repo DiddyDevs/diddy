@@ -1,5 +1,6 @@
 use std::{borrow::Cow, ops::Range};
 
+use diddy_core::leading_matrix_id;
 use ruma_html::{Html, NodeData, NodeRef, SanitizerConfig};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -547,12 +548,14 @@ fn mention_from_identifier(raw: &str) -> Option<Mention> {
         .replace("%23", "#")
         .replace("%3A", ":")
         .replace("%3a", ":");
-    if value.starts_with('@') {
-        Some(Mention::User(value))
-    } else if value.starts_with('!') || value.starts_with('#') {
-        Some(Mention::Room(value))
+    (leading_matrix_id(&value) == Some(&value)).then(|| mention_of(&value))
+}
+
+fn mention_of(id: &str) -> Mention {
+    if id.starts_with('@') {
+        Mention::User(id.to_owned())
     } else {
-        None
+        Mention::Room(id.to_owned())
     }
 }
 
@@ -599,26 +602,20 @@ fn detect_links(text: &str) -> Vec<(Range<usize>, LinkTarget)> {
                 .map_or(text.len(), |n| i + n);
         }
         let token = &text[i..end];
-        // Cheap checks first: trimming reads the whole token.
+        // Cheap checks first: the others read the whole token.
         if token.len() <= MAX_LINK_LEN
             && ["http://", "https://", "@", "!", "#"]
                 .iter()
                 .any(|start| token.starts_with(start))
             && is_token_boundary(text, i)
         {
-            let candidate = trim_url_punctuation(token);
-            let target = if candidate.starts_with("http://") || candidate.starts_with("https://") {
-                Some(LinkTarget::Url(candidate.to_owned()))
-            } else if candidate.starts_with('@')
-                || candidate.starts_with('!')
-                || candidate.starts_with('#')
-            {
-                mention_from_identifier(candidate).map(LinkTarget::Mention)
+            let found_here = if token.starts_with("http") {
+                let url = trim_url_punctuation(token);
+                Some((url.len(), LinkTarget::Url(url.to_owned())))
             } else {
-                None
+                leading_matrix_id(token).map(|id| (id.len(), LinkTarget::Mention(mention_of(id))))
             };
-            if let Some(target) = target {
-                let n = candidate.len();
+            if let Some((n, target)) = found_here {
                 found.push((i..i + n, target));
                 i += n;
                 continue;
@@ -951,6 +948,62 @@ mod tests {
                 .any(|r| matches!(r.link, Some(LinkTarget::Mention(Mention::User(_)))))
         );
     }
+
+    /// The mentions of a text, each as it is written.
+    fn mentioned(document: &Document) -> Vec<String> {
+        all_runs(&document.blocks)
+            .iter()
+            .filter(|run| matches!(run.link, Some(LinkTarget::Mention(_))))
+            .map(|run| run.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn only_matrix_ids_in_a_text_are_mentions() {
+        for text in [
+            "Fix #123, see #general",
+            "meet @ 5pm or @noon",
+            "!important: read this!",
+            "lunch @12:30 or (@1:15pm)",
+            "# title",
+            "a@b.org",
+        ] {
+            assert!(mentioned(&from_plain(text)).is_empty(), "{text:?}");
+            assert!(mentioned(&from_html(text)).is_empty(), "{text:?}");
+        }
+        let d = from_plain(
+            "Ask (@ava:example.org), <@noah:example.org> or „x\" @mia:example.org’s room, \
+             #lounge:example.org、または [!abc:example.org:8448]!",
+        );
+        assert_eq!(
+            mentioned(&d),
+            [
+                "@ava:example.org",
+                "@noah:example.org",
+                "@mia:example.org",
+                "#lounge:example.org",
+                "!abc:example.org:8448",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_to_no_matrix_id_is_a_web_link_or_none() {
+        let link = |href: &str| {
+            let d = from_html(&format!("<a href='{href}'>x</a>"));
+            all_runs(&d.blocks)[0].link.clone()
+        };
+        let dead = "https://matrix.to/#/#123";
+        assert_eq!(link(dead), Some(LinkTarget::Url(dead.into())));
+        assert_eq!(link("matrix:r/#123"), None);
+        assert_eq!(
+            link("https://matrix.to/#/%23rust%3Aexample.org"),
+            Some(LinkTarget::Mention(Mention::Room(
+                "#rust:example.org".into()
+            )))
+        );
+    }
+
     #[test]
     fn emoji_only_detection_is_bounded() {
         assert!(from_plain("😀 😎").emoji_only);

@@ -49,6 +49,7 @@ pub mod latest_message;
 pub mod link_preview;
 pub mod log_file;
 pub mod log_redact;
+pub mod matrix_id;
 pub mod media;
 pub mod media_fetch;
 pub mod media_message;
@@ -158,6 +159,7 @@ pub use invite_details::InviteDetails;
 pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use latest_message::LatestMessage;
 pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
+pub use matrix_id::leading_matrix_id;
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
