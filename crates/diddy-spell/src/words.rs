@@ -2,9 +2,9 @@
 //!
 //! Left out: code (inline and fenced), links and email addresses, mentions,
 //! room addresses, `:emoji:` shortcodes, a leading `/command` or `!botcommand`,
-//! and words with digits, dots or underscores (version numbers, file names,
-//! identifiers). Markdown markers such as `*` and `_` around a word do not
-//! hide it.
+//! words with digits, dots or underscores (version numbers, file names,
+//! identifiers), and words in another script than the dictionaries'. Markdown
+//! markers such as `*` and `_` around a word do not hide it.
 
 use std::ops::Range;
 
@@ -91,7 +91,15 @@ fn is_word(word: &str) -> bool {
     word.chars().any(char::is_alphabetic)
         && !word
             .chars()
-            .any(|ch| ch.is_numeric() || ch == '_' || ch == '.')
+            .any(|ch| ch.is_numeric() || ch == '_' || ch == '.' || is_foreign(ch))
+}
+
+/// Whether `ch` is a letter of a script no bundled dictionary has a word in:
+/// all of them are in Latin letters, so every word in Cyrillic, Greek or
+/// Chinese would count as misspelled.
+fn is_foreign(ch: char) -> bool {
+    let latin = matches!(ch, '\0'..='\u{24f}' | '\u{1e00}'..='\u{1eff}');
+    ch.is_alphabetic() && !latin
 }
 
 /// Byte ranges of code: fenced blocks (to their closing fence, or the end of
@@ -182,6 +190,19 @@ mod tests {
             ["bold", "italic", "gone", "secret"]
         );
         assert_eq!(words("> quoted text"), ["quoted", "text"]);
+    }
+
+    #[test]
+    fn scripts_without_a_dictionary_are_not_checked() {
+        assert_eq!(
+            words("привет γειά 你好 こんにちは 안녕 שלום مرحبا नमस्ते"),
+            Vec::<&str>::new()
+        );
+        assert_eq!(words("Mixed 与中文 text"), ["Mixed", "text"]);
+        assert_eq!(
+            words("naïve Straße Łódź tiếng"),
+            ["naïve", "Straße", "Łódź", "tiếng"]
+        );
     }
 
     #[test]
