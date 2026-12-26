@@ -868,8 +868,7 @@ impl Core {
     /// Sends `body` as Markdown. The message appears in the room's timeline as
     /// a local echo right away.
     pub fn send_text(&self, room_id: String, body: String) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move { core.send_markdown(&room_id, body).await })
+        self.send_message(room_id, body.into())
     }
 
     /// Opens the direct chat with `user_id` and returns its room id. Reuses an

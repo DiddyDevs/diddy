@@ -695,14 +695,6 @@ impl Core {
     }
 
     /// Sends through the timeline so the message shows up as a local echo.
-    pub(super) async fn send_markdown(&self, room_id: &str, body: String) -> Result<()> {
-        self.send_content(
-            &RoomId::parse(room_id)?,
-            matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_markdown(body),
-        )
-        .await
-    }
-
     pub(crate) async fn send_content(
         &self,
         room_id: &RoomId,
