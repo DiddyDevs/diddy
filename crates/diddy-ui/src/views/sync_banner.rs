@@ -1,8 +1,9 @@
 use diddy_core::SyncState;
 use gpui::prelude::*;
-use gpui::{Action as _, AnyElement, App, Div, FontWeight, div, px, relative};
+use gpui::{Action, AnyElement, App, Div, FontWeight, div, px, relative};
 
 use super::connections::OpenConnectionsMenu;
+use super::security::AskToLogOut;
 use crate::components::press::press_mark;
 use crate::components::{focus, h_flex, icon};
 use crate::icons::Icon;
@@ -106,19 +107,55 @@ pub(super) fn render(sync: &SyncState, expired: bool, cx: &App) -> Option<Div> {
     )
 }
 
+/// The bar above the app when the server does not know the session any more.
+/// Nothing works until one has signed in again, so the way there is in it.
+pub(super) fn expired(cx: &App) -> Div {
+    let theme = cx.theme();
+    let log_out = h_flex()
+        .id("expired-log-out")
+        .flex_none()
+        .h(fs(26.))
+        .px(px(10.))
+        .rounded(radius::SMALL)
+        .cursor_pointer()
+        .bg(theme.danger_foreground)
+        .text_color(theme.danger)
+        .text_size(fs(font_size::CAPTION))
+        .font_weight(FontWeight::SEMIBOLD)
+        .hover(|el| el.opacity(0.9))
+        .on_click(|_, window, cx| window.dispatch_action(AskToLogOut.boxed_clone(), cx))
+        .child(diddy_i18n::t!("Log Out"));
+    h_flex()
+        .flex_none()
+        .gap(px(12.))
+        .px_4()
+        .py_2()
+        .bg(theme.danger)
+        .text_color(theme.danger_foreground)
+        .child(div().min_w_0().child(diddy_i18n::t!(
+            "Your session has expired. Sign out and sign in again."
+        )))
+        .child(focus::control(log_out, theme))
+}
+
 /// The same over the tabs of a phone: a bar above would push all screens down under the notch.
 pub(super) fn on_phone(sync: &SyncState, expired: bool, cx: &App) -> Option<AnyElement> {
     let theme = cx.theme();
-    let (text, color, connections) = if expired {
+    let (text, color, leads_to): (_, _, Option<Box<dyn Action>>) = if expired {
         let text = diddy_i18n::t!("Your session has expired. Sign out and sign in again.");
-        (text, theme.danger, false)
+        (text, theme.danger, Some(Box::new(AskToLogOut)))
     } else {
         let banner = banner(sync, expired)?;
-        (banner.text, dot(banner.tone, theme), banner.connections)
+        let connections = banner
+            .connections
+            .then(|| OpenConnectionsMenu.boxed_clone());
+        (banner.text, dot(banner.tone, theme), connections)
     };
     let row = h_flex()
         .id("sync-notice")
         .relative()
+        // A tap is for the notice, not for the room under it as well.
+        .occlude()
         .flex_none()
         .mx_auto()
         .mb(px(8.))
@@ -133,10 +170,10 @@ pub(super) fn on_phone(sync: &SyncState, expired: bool, cx: &App) -> Option<AnyE
         .text_color(theme.muted_foreground)
         .child(div().flex_none().size(px(8.)).rounded_full().bg(color))
         .child(div().min_w_0().child(text));
-    Some(if connections {
+    Some(if let Some(action) = leads_to {
         row.child(icon(Icon::ChevronRight, px(14.)))
             .child(press_mark(theme))
-            .on_click(|_, window, cx| window.dispatch_action(OpenConnectionsMenu.boxed_clone(), cx))
+            .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
             .into_any_element()
     } else {
         row.into_any_element()

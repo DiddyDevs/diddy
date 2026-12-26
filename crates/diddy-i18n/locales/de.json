@@ -3120,7 +3120,8 @@
     "Without notifications you only see what is new when you open Diddy.": "Ohne Mitteilungen siehst du erst, was es Neues gibt, wenn du Diddy öffnest.",
     "Messages and calls reach you while you use other apps or the screen is off. Diddy keeps running for that, which uses more battery. After a restart of the phone, or once you swipe Diddy away, nothing arrives until you open it again.": "Nachrichten und Anrufe erreichen dich, während du andere Apps benutzt oder der Bildschirm aus ist. Dafür läuft Diddy weiter, was mehr Akku verbraucht. Nach einem Neustart des Handys, oder wenn du Diddy wegwischst, kommt nichts mehr an, bis du es wieder öffnest.",
     "The system pauses Diddy soon after you leave it. It then only looks for messages now and then, and calls do not reach you.": "Das System hält Diddy an, kurz nachdem du es verlässt. Es sieht dann nur ab und zu nach neuen Nachrichten, und Anrufe erreichen dich nicht.",
-    "Allow in the Settings": "In den Einstellungen erlauben"
+    "Allow in the Settings": "In den Einstellungen erlauben",
+    "Export your encrypted data from settings to avoid losing access to your messages.": "Exportiere deine verschlüsselten Daten in den Einstellungen, damit du den Zugriff auf deine Nachrichten nicht verlierst."
   },
   "contexts": {
     "button": {
