@@ -576,7 +576,7 @@ impl EmojiPicker {
                         .child(emoji.as_str())
                         .into_any_element(),
                 ),
-                emoji.name().to_owned(),
+                super::name(emoji).to_owned(),
                 emoji.shortcode().map(|code| format!(":{code}:")),
             ),
             Some(Cell::Custom { pack, index }) => {
