@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::tasks::time::{Instant, sleep_until};
+use crate::tasks::time::{Instant, sleep, sleep_until};
 use futures_util::{Stream, StreamExt};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::{mpsc, oneshot};
@@ -26,6 +26,13 @@ const STABLE_RUN: Duration = Duration::from_secs(10);
 
 /// The longest pause between two attempts of a sync that keeps failing.
 const MAX_PAUSE: Duration = Duration::from_secs(30);
+
+/// How long a sync is left running before it is stopped. The SDK's `stop` only
+/// reaches a sync that has begun to listen, which its two tasks do when they
+/// first run. One that comes earlier is lost, and `stop` then waits for ever
+/// for a sync that nobody told to end. Nothing shows from outside whether the
+/// tasks have run, so they get time for it.
+const LISTENING: Duration = Duration::from_millis(100);
 
 /// The UI's view of a sync service state.
 pub(crate) fn sync_state(state: State) -> SyncState {
@@ -161,6 +168,9 @@ impl Syncs for Arc<SyncService> {
     }
 
     async fn stop(&self) {
+        if matches!(self.current(), State::Running) {
+            sleep(LISTENING).await;
+        }
         SyncService::stop(self).await;
     }
 
@@ -616,5 +626,27 @@ mod tests {
     #[test]
     fn terminated_shows_as_idle() {
         assert_eq!(sync_state(State::Terminated), SyncState::Idle);
+    }
+
+    /// With the SDK's service: its tasks have not run when the stop comes.
+    #[tokio::test]
+    async fn a_sync_that_was_just_started_can_be_stopped() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate, matchers::any};
+
+        let server = MatrixMockServer::new().await;
+        // Like a server without news.
+        let no_news = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+        let client = server.client_builder().build().await;
+        Mock::given(any())
+            .respond_with(no_news)
+            .mount(server.server())
+            .await;
+        let service = Arc::new(SyncService::builder(client).build().await.unwrap());
+
+        Syncs::start(&service).await;
+        let stopped = tokio::time::timeout(Duration::from_secs(10), Syncs::stop(&service)).await;
+        assert!(stopped.is_ok(), "the stop is lost");
+        assert_eq!(sync_state(service.current()), SyncState::Idle);
     }
 }
