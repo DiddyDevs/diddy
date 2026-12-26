@@ -11,7 +11,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use futures_util::StreamExt as _;
 #[cfg(not(target_family = "wasm"))]
 use matrix_sdk::config::StoreConfig;
-#[cfg(not(target_family = "wasm"))]
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::ruma::api::client::profile::get_profile;
 use matrix_sdk::ruma::{
