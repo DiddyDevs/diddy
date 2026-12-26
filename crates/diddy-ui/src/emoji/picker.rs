@@ -582,7 +582,7 @@ impl EmojiPicker {
             Some(Cell::Custom { pack, index }) => {
                 let pack = &self.packs[pack];
                 let image = &pack.emoji[index];
-                let picture = crate::images::thumbnail(&image.mxc_uri, 28, view, cx).map(|image| {
+                let picture = crate::images::emoticon(&image.mxc_uri, 28, view, cx).map(|image| {
                     crate::theme::img(ImageSource::from(image))
                         .size(px(28.))
                         .into_any_element()
@@ -701,7 +701,7 @@ fn cell(
             .into_any_element(),
         Cell::Custom { pack, index } => {
             let image = &packs[pack].emoji[index];
-            match crate::images::thumbnail(&image.mxc_uri, 28, Some(view), cx) {
+            match crate::images::emoticon(&image.mxc_uri, 28, Some(view), cx) {
                 Some(image) => crate::theme::img(ImageSource::from(image))
                     .size(px(28.))
                     .into_any_element(),

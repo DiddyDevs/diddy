@@ -22,8 +22,8 @@ use gpui::{
     StyledText, TextLayout, UnderlineStyle, Window, div, point, px, quad, size,
 };
 
-use crate::media_cache;
 use crate::theme::{Theme, fs};
+use crate::{animations, media_cache};
 
 use super::flow::{
     self, Action, BoxKind, Flow, FlowContext, Look, MentionContext, Segment, SlotContent,
@@ -394,9 +394,11 @@ impl Element for InlineFlow {
                         continue;
                     }
                 };
+                let view = Some(window.current_view());
+                let moving = animations::emoticon(&image.mxc, EMOTICON_PIXELS, view, cx);
                 let (source, format) = emoticon_source(image);
                 let Some(picture) =
-                    media_cache::text_picture(source, format, Some(window.current_view()), cx)
+                    moving.or_else(|| media_cache::text_picture(source, format, view, cx))
                 else {
                     continue;
                 };
@@ -668,13 +670,16 @@ fn note_element(
     Some(element)
 }
 
+/// The longer side of the copy of a custom emoji that is drawn.
+const EMOTICON_PIXELS: u32 = 64;
+
 /// Where a custom emoji is fetched from: a small server-side scaled copy.
 fn emoticon_source(image: &InlineImage) -> (MediaSourceRef, FetchFormat) {
     (
         MediaSourceRef::Plain(image.mxc.clone()),
         FetchFormat::Thumbnail {
-            width: 64,
-            height: 64,
+            width: EMOTICON_PIXELS,
+            height: EMOTICON_PIXELS,
         },
     )
 }
