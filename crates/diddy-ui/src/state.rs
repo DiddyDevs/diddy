@@ -1528,6 +1528,15 @@ impl AppState {
         }
     }
 
+    /// The user opens or closes the member panel. Beside the room it is remembered.
+    pub fn toggle_members(&mut self, cx: &mut Context<Self>) {
+        let show = !self.show_members;
+        if !self.phone {
+            crate::settings::edit(cx, |settings| settings.show_members = show);
+        }
+        self.set_show_members(show, cx);
+    }
+
     pub fn set_show_members(&mut self, show: bool, cx: &mut Context<Self>) {
         if self.show_members != show {
             self.show_members = show;

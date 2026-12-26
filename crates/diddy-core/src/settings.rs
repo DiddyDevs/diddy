@@ -372,6 +372,8 @@ pub struct Settings {
     /// The width of the room list, changed by dragging its edge.
     #[serde(deserialize_with = "deserialize_room_list_width")]
     pub room_list_width: u16,
+    /// The members are listed beside every room.
+    pub show_members: bool,
     /// "Started in 412 ms · 187 MB RAM" in the window's bottom-right corner,
     /// only while `developer_tools` is on.
     pub show_startup_stats: bool,
@@ -548,6 +550,7 @@ impl Default for Settings {
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
             room_list_width: ROOM_LIST_WIDTH_DEFAULT,
+            show_members: false,
             show_startup_stats: false,
             folded_categories: BTreeMap::new(),
             animated_avatars: ANIMATED_AVATAR_PLACES
