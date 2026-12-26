@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use diddy_core::{SpaceChild, SpaceChildren};
+use diddy_core::{ChildEntry, SpaceChild, SpaceChildren};
 use diddy_i18n::t;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -361,15 +361,18 @@ pub fn section_open(toggled: &HashSet<String>, root: &str, space_id: &str, joine
 pub enum ChildAction {
     Open,
     Join,
+    /// Not open, but people may ask for an invite.
+    Ask,
     /// Shown, but there is nothing to do without an invite.
     InviteOnly,
 }
 
-pub fn child_action(joined: bool, invite_only: bool) -> ChildAction {
-    match (joined, invite_only) {
-        (true, _) => ChildAction::Open,
-        (false, false) => ChildAction::Join,
-        (false, true) => ChildAction::InviteOnly,
+pub fn child_action(joined: bool, entry: ChildEntry) -> ChildAction {
+    match entry {
+        _ if joined => ChildAction::Open,
+        ChildEntry::Join => ChildAction::Join,
+        ChildEntry::Ask => ChildAction::Ask,
+        ChildEntry::InviteOnly => ChildAction::InviteOnly,
     }
 }
 
@@ -401,7 +404,7 @@ mod tests {
             // `!S…` are spaces in these tests.
             is_space: id.starts_with("!S"),
             suggested: false,
-            invite_only: false,
+            entry: ChildEntry::Join,
             address: RoomAddress {
                 target: id.into(),
                 via: Vec::new(),
@@ -695,9 +698,16 @@ mod tests {
 
     #[test]
     fn the_button_depends_on_membership_and_join_rule() {
-        assert_eq!(child_action(true, true), ChildAction::Open);
-        assert_eq!(child_action(false, false), ChildAction::Join);
-        assert_eq!(child_action(false, true), ChildAction::InviteOnly);
+        assert_eq!(
+            child_action(true, ChildEntry::InviteOnly),
+            ChildAction::Open
+        );
+        assert_eq!(child_action(false, ChildEntry::Join), ChildAction::Join);
+        assert_eq!(child_action(false, ChildEntry::Ask), ChildAction::Ask);
+        assert_eq!(
+            child_action(false, ChildEntry::InviteOnly),
+            ChildAction::InviteOnly
+        );
     }
 
     #[test]

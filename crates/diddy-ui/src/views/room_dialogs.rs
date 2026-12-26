@@ -6,7 +6,8 @@ pub(super) mod choice;
 mod create;
 pub(super) mod people;
 
-use diddy_core::{AddressError, LeaveWarning, parse_room_address};
+use diddy_core::member_moderation::reason_of;
+use diddy_core::{AddressError, AskFirst, LeaveWarning, RoomAddress, parse_room_address};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Focusable, SharedString, Window, div, px};
 
@@ -31,6 +32,17 @@ enum Dialog {
     Join {
         address: Entity<TextInput>,
     },
+    /// Asking the members of a room for an invite.
+    Ask {
+        address: RoomAddress,
+        /// The room's name or address, whichever is known.
+        name: String,
+        reason: Entity<TextInput>,
+        /// The user has asked before.
+        asked: bool,
+    },
+    /// The request to join went out.
+    Asked,
     /// "Create room" and "create space".
     Create(Box<create::CreateForm>),
     Leave {
@@ -136,6 +148,29 @@ impl RoomDialogs {
         input.update(cx, |input, cx| input.set_value(address, window, cx));
         input.focus_handle(cx).focus(window, cx);
         self.show(Dialog::Join { address: input }, cx);
+    }
+
+    /// Offers to ask for an invite, after a join of `address` was refused with
+    /// [`AskFirst`]. `name` is the room's, if known.
+    pub fn open_ask(
+        &mut self,
+        address: RoomAddress,
+        name: Option<String>,
+        asked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let reason = self.input(diddy_i18n::t!("Reason"), window, cx);
+        reason.focus_handle(cx).focus(window, cx);
+        self.show(
+            Dialog::Ask {
+                name: name.unwrap_or_else(|| address.target.clone()),
+                address,
+                reason,
+                asked,
+            },
+            cx,
+        );
     }
 
     pub fn open_leave(&mut self, room_id: String, name: String, cx: &mut Context<Self>) {
@@ -267,6 +302,15 @@ impl RoomDialogs {
         }
         match &self.dialog {
             Some(Dialog::Join { .. }) => self.join(cx),
+            Some(Dialog::Ask {
+                address, reason, ..
+            }) => {
+                let reason = reason_of(reason.read(cx).value());
+                let core = self.state.read(cx).core();
+                let request = core.ask_to_join(address.clone(), reason);
+                self.ask(request, cx);
+            }
+            Some(Dialog::Asked) => self.close(cx),
             Some(Dialog::Create(_)) => self.create(cx),
             Some(Dialog::Leave { room_id, .. }) => {
                 let request = self.state.read(cx).core().leave_room(room_id.clone());
@@ -361,6 +405,28 @@ impl RoomDialogs {
         .detach();
     }
 
+    /// Waits for the request to join to go out, then says what comes next.
+    fn ask(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                match result {
+                    Ok(()) => this.show(Dialog::Asked, cx),
+                    Err(err) => this.fail(format!("{err:#}"), cx),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Waits for a command: closes the dialog on success, shows the error
     /// otherwise.
     fn run(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
@@ -390,25 +456,28 @@ impl RoomDialogs {
         };
         let address = address.read(cx).value().trim().to_owned();
         // Typos are reported without a round trip.
-        if let Err(err) = parse_room_address(&address) {
-            match join_address_error(err) {
-                Some(message) => self.fail(message, cx),
-                None => {
-                    self.error = None;
-                    cx.notify();
+        let address = match parse_room_address(&address) {
+            Ok(address) => address,
+            Err(err) => {
+                match join_address_error(err) {
+                    Some(message) => self.fail(message, cx),
+                    None => {
+                        self.error = None;
+                        cx.notify();
+                    }
                 }
+                return;
             }
-            return;
-        }
+        };
         let ticket = self.state.update(cx, |state, _| state.ask_for_room());
-        let request = self.state.read(cx).core().join_room(address);
+        let request = self.state.read(cx).core().join_room_at(address.clone());
         self.busy = true;
         self.error = None;
         cx.notify();
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 if this.generation != generation {
                     return;
                 }
@@ -418,7 +487,10 @@ impl RoomDialogs {
                         this.state
                             .update(cx, |state, cx| state.reveal_asked_room(ticket, room_id, cx));
                     }
-                    Err(err) => this.fail(format!("{err:#}"), cx),
+                    Err(err) => match err.downcast_ref::<AskFirst>() {
+                        Some(ask) => this.open_ask(address, None, ask.asked, window, cx),
+                        None => this.fail(format!("{err:#}"), cx),
+                    },
                 }
             })
             .ok();
@@ -538,6 +610,39 @@ impl Render for RoomDialogs {
                                 .font_family(crate::assets::MONO_FONT)
                                 .child(*example)
                         })),
+                )
+                .into_any_element(),
+            Dialog::Ask {
+                name,
+                reason,
+                asked,
+                ..
+            } => self
+                .modal(
+                    diddy_i18n::t!("Ask to Join {{name}}", name = name),
+                    if *asked {
+                        diddy_i18n::t!("Ask Again")
+                    } else {
+                        diddy_i18n::t!("Ask to Join")
+                    },
+                    true,
+                    cx,
+                )
+                .child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child(AskFirst { asked: *asked }.to_string()),
+                )
+                .child(field(diddy_i18n::t!("Reason (Optional)"), reason.clone()))
+                .children(self.render_error(&theme))
+                .into_any_element(),
+            Dialog::Asked => Modal::new("room-dialog", diddy_i18n::t!("Request Sent"))
+                .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
+                .child(AskFirst { asked: true }.to_string())
+                .footer(
+                    Button::new("room-dialog-ok", diddy_i18n::t!("OK"))
+                        .primary()
+                        .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
                 )
                 .into_any_element(),
             Dialog::Create(form) => self.render_create(form, window, cx),

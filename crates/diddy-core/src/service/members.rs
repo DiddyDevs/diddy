@@ -268,7 +268,7 @@ impl MemberUpdates {
     }
 }
 
-/// The joined and invited members, and with `all` also those who left, were
+/// The members who joined, are invited or asked to join, and with `all` also those who left, were
 /// kicked or were banned; with the room's power tags and bots.
 async fn load_members(
     room: &Room,
@@ -279,10 +279,11 @@ async fn load_members(
     let memberships = if all {
         RoomMemberships::JOIN
             | RoomMemberships::INVITE
+            | RoomMemberships::KNOCK
             | RoomMemberships::LEAVE
             | RoomMemberships::BAN
     } else {
-        RoomMemberships::ACTIVE
+        RoomMemberships::ACTIVE | RoomMemberships::KNOCK
     };
     // The first form asks the server, because sync only sends the members
     // needed to show recent messages. Read power levels alongside the member
