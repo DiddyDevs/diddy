@@ -144,6 +144,15 @@ impl MessageSearchView {
         self.search(cx);
     }
 
+    /// Puts the keyboard into the search field, ready to type another term.
+    pub fn focus_term(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.term.update(cx, |input, cx| {
+            let all = 0..input.value().len();
+            input.select_range(all, window, cx);
+        });
+        self.term.focus_handle(cx).focus(window, cx);
+    }
+
     /// What the page was opened for; another scope makes a new page.
     pub fn scope(&self) -> &SearchScope {
         &self.scope

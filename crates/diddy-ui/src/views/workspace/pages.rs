@@ -175,6 +175,12 @@ impl Workspace {
         }
     }
 
+    pub(super) fn focus_message_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(search) = &self.pages.message_search {
+            search.update(cx, |search, cx| search.focus_term(window, cx));
+        }
+    }
+
     /// Opens Explore on the public rooms of `server`.
     pub(super) fn explore_server(&mut self, server: String, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {

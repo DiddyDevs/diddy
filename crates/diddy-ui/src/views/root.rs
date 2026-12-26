@@ -571,6 +571,12 @@ impl DiddyRoot {
             });
         }
     }
+
+    /// Opens the message search for what is on screen.
+    pub fn find_messages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.find_messages(window, cx));
+    }
 }
 
 impl Render for DiddyRoot {
