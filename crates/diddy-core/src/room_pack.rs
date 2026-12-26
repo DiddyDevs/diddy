@@ -27,7 +27,20 @@ static WRITES: Mutex<()> = Mutex::const_new(());
 pub struct RoomPack {
     pub key: String,
     pub name: String,
+    /// Its own picture. Without one, the boards show its first image.
+    pub avatar_url: Option<String>,
+    /// Who made the images or where they come from, as free text.
+    pub attribution: String,
     pub images: Vec<PackImage>,
+}
+
+impl RoomPack {
+    /// What stands for the pack in a list, as on the boards.
+    pub fn picture(&self) -> Option<&str> {
+        self.avatar_url
+            .as_deref()
+            .or_else(|| self.images.first().map(|image| image.mxc_uri.as_str()))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -47,6 +60,10 @@ pub enum PackChange {
     Create,
     /// Gives it another name. Its key stays, and with it the favourites.
     Rename(String),
+    /// Gives it a picture of its own, or takes that away.
+    Picture(Option<PathBuf>),
+    /// Says who made the images; an empty text says nothing.
+    Attribution(String),
     Delete,
     Add {
         paths: Vec<PathBuf>,
@@ -60,11 +77,46 @@ pub enum PackChange {
     Remove(String),
 }
 
+impl PackChange {
+    /// The pictures to upload before the pack can change.
+    fn uploads(&self) -> &[PathBuf] {
+        match self {
+            Self::Add { paths, .. } => paths,
+            Self::Picture(path) => path.as_slice(),
+            _ => &[],
+        }
+    }
+}
+
+/// What the pack says about itself under `field`, without white space around
+/// it, unless that is nothing.
+fn about(content: &Value, field: &str) -> Option<String> {
+    crate::visible_text::clean_name(content["pack"][field].as_str())
+        .map(|text| text.trim().to_owned())
+}
+
+/// The pack with `field` saying `value`, or without the field for `None`.
+fn with_about(current: &Value, field: &str, value: Option<&str>) -> Result<Value> {
+    ensure!(
+        is_pack(current),
+        diddy_i18n::t!("The pack no longer exists.")
+    );
+    let mut next = current.clone();
+    if !next["pack"].is_object() {
+        next["pack"] = json!({});
+    }
+    if let Some(pack) = next["pack"].as_object_mut() {
+        match value {
+            Some(value) => pack.insert(field.to_owned(), json!(value)),
+            None => pack.remove(field),
+        };
+    }
+    Ok(next)
+}
+
 fn pack_name(key: &str, content: &Value, room: &str) -> String {
-    crate::visible_text::clean_name(content["pack"]["display_name"].as_str()).map_or_else(
-        || if key.is_empty() { room } else { key }.to_owned(),
-        |name| name.trim().to_owned(),
-    )
+    about(content, "display_name")
+        .unwrap_or_else(|| if key.is_empty() { room } else { key }.to_owned())
 }
 
 fn editable_packs(contents: &Contents, room: &str) -> Vec<RoomPack> {
@@ -74,6 +126,8 @@ fn editable_packs(contents: &Contents, room: &str) -> Vec<RoomPack> {
         .map(|(key, content)| RoomPack {
             key: key.clone(),
             name: pack_name(key, content, room),
+            avatar_url: about(content, "avatar_url"),
+            attribution: about(content, "attribution").unwrap_or_default(),
             images: pack_images(content),
         })
         .collect();
@@ -110,16 +164,15 @@ fn changed_pack(
                 !name.is_empty() && name.len() <= 255 && !name.chars().any(char::is_control),
                 diddy_i18n::t!("Choose a pack name of up to 255 bytes.")
             );
-            ensure!(
-                is_pack(current),
-                diddy_i18n::t!("The pack no longer exists.")
-            );
-            let mut next = current.clone();
-            if !next["pack"].is_object() {
-                next["pack"] = json!({});
-            }
-            next["pack"]["display_name"] = json!(name);
-            Ok(next)
+            with_about(current, "display_name", Some(name))
+        }
+        PackChange::Picture(_) => {
+            let picture = uploaded.first().map(|picture| picture.uri.as_str());
+            with_about(current, "avatar_url", picture)
+        }
+        PackChange::Attribution(text) => {
+            let text = text.trim();
+            with_about(current, "attribution", (!text.is_empty()).then_some(text))
         }
         // State cannot be taken back. Every client takes an empty pack for none.
         PackChange::Delete => {
@@ -232,15 +285,15 @@ impl Core {
                 can_edit(&room).await,
                 diddy_i18n::t!("You cannot manage emojis and stickers here.")
             );
-            let (uploaded, failed) = match &change {
-                PackChange::Add { paths, .. } => {
+            let (uploaded, failed) = match change.uploads() {
+                [] => Default::default(),
+                paths => {
                     ensure!(
                         is_pack(&fetch_pack(&room, &key).await?),
                         diddy_i18n::t!("The pack no longer exists.")
                     );
                     upload_images(&client, paths).await
                 }
-                _ => Default::default(),
             };
             if uploaded.is_empty()
                 && let Some(failed) = &failed
@@ -374,6 +427,38 @@ mod tests {
             assert!(rename(&start, name).is_err(), "{name:?}");
         }
         assert!(rename(&json!({}), "Birds").is_err());
+    }
+
+    #[test]
+    fn a_pack_gets_a_picture_and_says_where_it_is_from() {
+        let start = json!({"pack": {"x": 1}, "images": {"cat": {"url": "mxc://s/c"}}});
+        let shown = |content: &Value| {
+            let contents = Contents::from([("cats".to_owned(), content.clone())]);
+            editable_packs(&contents, "Room").remove(0)
+        };
+        assert_eq!(shown(&start).avatar_url, None);
+        assert_eq!(shown(&start).picture(), Some("mxc://s/c"));
+        assert_eq!(shown(&start).attribution, "");
+
+        let uploaded = Uploaded {
+            name: "face.png".into(),
+            uri: "mxc://s/face".into(),
+            info: StickerInfo::default(),
+        };
+        let set = PackChange::Picture(Some("face.png".into()));
+        assert_eq!(set.uploads().len(), 1);
+        let with_picture = changed_pack(&start, "cats", &set, &[uploaded]).unwrap();
+        assert_eq!(shown(&with_picture).picture(), Some("mxc://s/face"));
+        let credit = PackChange::Attribution(" Drawn by Mia ".into());
+        let credited = changed_pack(&with_picture, "cats", &credit, &[]).unwrap();
+        assert_eq!(shown(&credited).attribution, "Drawn by Mia");
+        assert_eq!(shown(&credited).picture(), Some("mxc://s/face"));
+
+        // Taking both away again leaves what was there before.
+        let bare = changed_pack(&credited, "cats", &PackChange::Picture(None), &[]).unwrap();
+        let bare = changed_pack(&bare, "cats", &PackChange::Attribution("  ".into()), &[]);
+        assert_eq!(bare.unwrap(), start);
+        assert!(changed_pack(&json!({}), "cats", &credit, &[]).is_err());
     }
 
     #[test]
