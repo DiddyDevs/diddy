@@ -270,6 +270,20 @@
 	<array>
 		<string>app.diddy.ios.refresh</string>
 	</array>
+	<!-- Links to rooms, messages and people, opened by other apps. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>app.diddy.ios.matrix</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>matrix</string>
+			</array>
+		</dict>
+	</array>
 	<!-- For a homeserver in the own network without HTTPS. -->
 	<key>NSAppTransportSecurity</key>
 	<dict>

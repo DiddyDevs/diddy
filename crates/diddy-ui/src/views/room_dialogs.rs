@@ -93,6 +93,13 @@ impl RoomDialogs {
         self.dialog.is_some()
     }
 
+    /// Whether a link of another program must not take the place of the dialog.
+    /// The one to join with is where the link before it led.
+    pub fn is_unfinished(&self) -> bool {
+        let dialog = self.dialog.as_ref();
+        dialog.is_some_and(|dialog| !matches!(dialog, Dialog::Join { .. }))
+    }
+
     fn show(&mut self, dialog: Dialog, cx: &mut Context<Self>) {
         self.dialog = Some(dialog);
         self.busy = false;

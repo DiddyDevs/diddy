@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "outside-link-follows-into-another-account"
+file = "outside_link_model.rs"
+find = "meant.account == account"
+plant = "true"
+rule = "a link is only followed in the account it came for"
+
+[[bug]]
+name = "outside-link-follows-for-another-user"
+file = "outside_link_model.rs"
+find = "meant.user.as_ref() == user"
+plant = "true"
+rule = "a link is only followed in the account it came for"
+
+[[bug]]
+name = "outside-link-for-nobody-stays-with-the-account"
+file = "outside_link_model.rs"
+find = "*meant = None"
+plant = "()"
+rule = "the latest link is followed once its account is there"
+
+[[bug]]
+name = "outside-link-follows-under-a-dialog"
+file = "outside_link_model.rs"
+find = "self.waiting.take_if(|_| ready)"
+plant = "self.waiting.take()"
+rule = "a link is only followed in the account it came for"
+
+[[bug]]
+name = "outside-link-is-followed-again"
+file = "outside_link_model.rs"
+find = "self.waiting.take_if(|_| ready)"
+plant = "self.waiting.clone().filter(|_| ready)"
+rule = "a link is only followed in the account it came for"

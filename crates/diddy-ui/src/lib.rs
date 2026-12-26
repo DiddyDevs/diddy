@@ -82,6 +82,7 @@ pub mod native;
 pub mod onboarding_profile_model;
 mod options_rooms_upkeep;
 mod originals;
+mod outside_link_model;
 mod pdf_model;
 mod pdf_render;
 pub mod phone_alerts;
@@ -98,6 +99,7 @@ pub mod profile_card_model;
 pub mod profile_editor_model;
 pub mod profile_model;
 pub use agent_voice::agent_voice_launch;
+pub use outside_link_model::launch_arguments;
 mod people_search_model;
 mod picture_retry;
 mod picture_retry_model;
@@ -350,7 +352,18 @@ fn leave_call_on_quit(cx: &mut App) {
     .detach();
 }
 
+/// Whether the main window is opening. It is not among `cx.windows()` until it is there.
+#[derive(Default)]
+struct WindowOpens(bool);
+
+impl gpui::Global for WindowOpens {}
+
+/// Opens the main window, unless it is already opening: a link or a second start can ask for it
+/// before it is there, and must not get another.
 pub fn open_main_window(cx: &mut App) {
+    if std::mem::replace(&mut cx.default_global::<WindowOpens>().0, true) {
+        return;
+    }
     let title = desktop::current_window_title(cx);
     let options = WindowOptions {
         window_bounds: Some(window_bounds::initial(cx)),
@@ -366,7 +379,7 @@ pub fn open_main_window(cx: &mut App) {
         low_power_frame_interval: Some(std::time::Duration::from_micros(16_667)),
         ..Default::default()
     };
-    cx.open_window(options, |window, cx| {
+    let window = cx.open_window(options, |window, cx| {
         theme::follow_system_appearance(window);
         window.on_next_frame(|_, cx| startup_stats::first_frame_drawn(cx));
         #[cfg(target_family = "wasm")]
@@ -375,6 +388,11 @@ pub fn open_main_window(cx: &mut App) {
             window_bounds::remember(window, cx);
             views::DiddyRoot::new(window, cx)
         })
+    });
+    cx.spawn(async move |cx| {
+        let opened = window.await;
+        cx.update(|cx| cx.set_global(WindowOpens(false)));
+        opened.map(|_| ())
     })
     .detach_and_log_err(cx);
 }
@@ -429,6 +447,21 @@ pub fn show_main_window(cx: &mut App) {
         open_main_window(cx);
     }
     cx.activate(true);
+}
+
+/// Follows the link another program started Diddy with, now or once an account is there for it.
+/// Returns whether `args` have one.
+pub fn outside_link_launch(args: &[String], cx: &mut App) -> bool {
+    let Some(link) = args
+        .iter()
+        .rev()
+        .find_map(|arg| diddy_core::parse_matrix_link(arg))
+    else {
+        return false;
+    };
+    AppState::global(cx).update(cx, |state, cx| state.follow_outside_link(link, cx));
+    show_main_window(cx);
+    true
 }
 
 /// Settings the core enforces itself, pushed again after every change and to

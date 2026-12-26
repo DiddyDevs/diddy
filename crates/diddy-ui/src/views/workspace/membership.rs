@@ -1,7 +1,7 @@
 //! The member panel, the room header menu and the room dialogs as seen from
 //! the workspace, which lays them out.
 
-use diddy_core::RoomLink;
+use diddy_core::{MatrixLink, RoomLink};
 use gpui::prelude::*;
 use gpui::{AnyElement, Entity, Pixels, Point, Window};
 
@@ -9,7 +9,9 @@ use super::Workspace;
 use crate::components::ContextMenu;
 use crate::icons::Icon;
 use crate::membership_model::{drawer_room, members_shown};
+use crate::rich_text::MentionContext;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
+use crate::views::message_body::intent_of;
 use crate::views::profile_card::ProfileCard;
 use crate::views::room_dialogs::RoomDialogs;
 use crate::views::room_menu;
@@ -232,6 +234,25 @@ impl Workspace {
             .panel
             .as_ref()
             .map(|panel| crate::views::member_panel::cached(panel, width).into_any_element())
+    }
+
+    /// Opens what a link of another program leads to, as a click on it in a
+    /// message does.
+    pub(crate) fn open_outside_link(
+        &mut self,
+        link: MatrixLink,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.membership
+            .dialogs
+            .update(cx, |dialogs, cx| dialogs.close(cx));
+        self.on_intent(&intent_of(link, &MentionContext::default()), window, cx);
+    }
+
+    /// Whether [`Self::open_outside_link`] has to wait for an open dialog.
+    pub(crate) fn in_unfinished_dialog(&self, cx: &gpui::App) -> bool {
+        self.membership.dialogs.read(cx).is_unfinished()
     }
 
     /// Opens a room, or a message in it, that someone mentioned or linked to:

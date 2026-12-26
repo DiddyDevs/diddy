@@ -7,7 +7,7 @@ use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
-    IncomingCallKind, InviteSummary, LeftRoomSummary, NotificationDefaults, Presence,
+    IncomingCallKind, InviteSummary, LeftRoomSummary, MatrixLink, NotificationDefaults, Presence,
     PresenceSettings, RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount,
     SyncState, UserPresence, UserProfile, VerificationFlow,
 };
@@ -21,6 +21,7 @@ use crate::components::IdleTracker;
 use crate::desktop::{self, Alert};
 use crate::idle;
 use crate::membership_model::{Standing, standing};
+use crate::outside_link_model::OutsideLink;
 use crate::phone_alerts;
 use crate::presence_watch::{self, PresenceWatch};
 use crate::rail::{self, RailSelection, RailView, Unread};
@@ -116,6 +117,8 @@ pub struct AppState {
     rail_views: HashMap<RailSelection, RailView>,
     /// The room or space to open as soon as it is listed, until the user goes elsewhere.
     waiting_room: WaitingRoom,
+    /// The link another program opened, until its account is there.
+    outside_link: OutsideLink,
     pub invites: Vec<InviteSummary>,
     /// Rooms where someone else is typing right now.
     pub typing_rooms: HashSet<String>,
@@ -417,6 +420,7 @@ impl AppState {
             rail: RailSelection::default(),
             rail_views: HashMap::new(),
             waiting_room: WaitingRoom::default(),
+            outside_link: OutsideLink::default(),
             event_target: None,
             invites: Vec::new(),
             typing_rooms: HashSet::new(),
@@ -1499,6 +1503,24 @@ impl AppState {
             self.select_rail(rail, cx);
             self.select_room_when_available(room_id, cx);
         }
+    }
+
+    /// Another program opened `link`. The window follows it, see [`Self::take_outside_link`].
+    pub fn follow_outside_link(&mut self, link: MatrixLink, cx: &mut Context<Self>) {
+        self.outside_link
+            .arrived(link, &self.core.account_id(), &self.session);
+        cx.notify();
+    }
+
+    pub fn has_outside_link(&self) -> bool {
+        self.outside_link.is_waiting()
+    }
+
+    /// The link to follow now, once. `uncovered`: the rooms are on screen with nothing over them.
+    pub fn take_outside_link(&mut self, uncovered: bool) -> Option<MatrixLink> {
+        let ready = uncovered && !self.session_expired;
+        self.outside_link
+            .take(&self.core.account_id(), &self.session, ready)
     }
 
     /// Selects `room_id`, or as soon as the core reports it if it is new.
