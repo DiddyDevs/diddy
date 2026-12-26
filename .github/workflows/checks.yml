@@ -24,6 +24,14 @@ on:
         description: Whether to check the code for iPhone and iPad, which needs a macOS runner
         type: boolean
         default: true
+      planted_bugs:
+        description: Whether to plant bugs for the specs to find
+        type: boolean
+        default: true
+      plugins:
+        description: Whether to build the built-in plugins and compare them with the committed ones
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -73,7 +81,7 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         if: ${{ !cancelled() && inputs.rust }}
         with:
-          targets: wasm32-wasip2
+          targets: ${{ inputs.plugins && 'wasm32-wasip2' || '' }}
       - name: Format
         if: ${{ !cancelled() && inputs.rust }}
         run: cargo fmt --all --check
@@ -82,7 +90,7 @@ jobs:
       # files are not what the sources build: run `cargo xtask plugins` and commit the result.
       - name: Built-in plugins
         id: plugins
-        if: ${{ !cancelled() && inputs.rust }}
+        if: ${{ !cancelled() && inputs.rust && inputs.plugins }}
         run: cargo xtask plugins --check
       # What CI built, to compare with the committed file.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -200,12 +208,14 @@ jobs:
           IPHONEOS_DEPLOYMENT_TARGET: '16.0'
       # Whether the specs (crates/diddy-spec) notice bugs: the same on every platform, so one is
       # enough. Compiles our crates once more, from a copy with the bugs in it (target/planted).
+      # With the program of the step above: `cargo run --package xtask` has other features and
+      # builds it anew.
       - name: Planted bugs (Linux)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && inputs.planted_bugs
         shell: bash
         run: |
           unset GITHUB_SHA
-          cargo run --locked --profile ci --package xtask -- plant-bugs
+          "$RUNNER_TEMP/run-tests" plant-bugs
       - name: Leave out of the cache what no later run can use
         if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true' # it saves
         shell: bash

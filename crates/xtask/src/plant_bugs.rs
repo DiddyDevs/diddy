@@ -73,6 +73,26 @@ pub struct Bed {
     bugs: Vec<Bug>,
 }
 
+/// Whether a change to `file` can change which planted bugs the specs find: a spec, its list, the
+/// module it checks, a file that gets a bug, or what searches. A spec may also call code further
+/// away. What that does to it shows when main runs them all.
+pub fn concerns(beds: &[Bed], file: &str) -> bool {
+    let file = Path::new(file);
+    let is_spec = matches!(
+        file.file_name().and_then(|name| name.to_str()),
+        Some("spec.rs" | LIST)
+    );
+    is_spec
+        || file.starts_with("crates/diddy-spec")
+        || beds.iter().any(|bed| {
+            let sources = Path::new("crates").join(&bed.package).join("src");
+            let module = bed.tests.trim_end_matches("::spec::").replace("::", "/");
+            file.starts_with(sources.join(&module))
+                || file == sources.join(module + ".rs")
+                || bed.bugs.iter().any(|bug| file == sources.join(&bug.file))
+        })
+}
+
 pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
     let mut beds = beds(root)?;
     if let Some(only) = only {
@@ -597,6 +617,31 @@ mod tests {
             ("diddy-ui", "views::call::spec::")
         );
         assert!(super::bed(Path::new("crates/xtask/bugs.toml"), Vec::new()).is_err());
+    }
+
+    #[test]
+    fn what_can_change_the_bugs_that_are_found() {
+        let list = Path::new("crates/diddy-ui/src/views/call/bugs.toml");
+        let beds = [bed(list, vec![bug("a", "x", "y")]).unwrap()];
+        for file in [
+            "crates/diddy-ui/src/views/call/bugs.toml",
+            "crates/diddy-ui/src/views/call/words.rs",
+            "crates/diddy-ui/src/views/call.rs",
+            // Gets the bug.
+            "crates/diddy-ui/src/lib.rs",
+            "crates/diddy-spec/src/search.rs",
+            // A new one, or one that is gone.
+            "crates/diddy-new/src/model/spec.rs",
+        ] {
+            assert!(concerns(&beds, file), "{file}");
+        }
+        for file in [
+            "crates/diddy-ui/src/views/call_bar.rs",
+            "crates/diddy-core/src/lib.rs",
+            "assets/icons/call.svg",
+        ] {
+            assert!(!concerns(&beds, file), "{file}");
+        }
     }
 
     #[test]

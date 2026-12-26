@@ -21,8 +21,9 @@ use serde_json::Value;
 /// ignores the `doctest = false` of their manifests, so they have to be left out.
 const NO_DOCUMENTATION_TESTS: [&str; 2] = ["matrix-sdk", "matrix-sdk-ui"];
 
-/// Takes longer than any other, so it goes first. It plays on the real clock and mostly sleeps.
-const LONGEST: &str = "diddy-plugins test games";
+/// These take longest, so they go first: whatever starts last is what the run waits for. The second
+/// one plays on the real clock and mostly sleeps.
+const LONGEST: [&str; 2] = ["diddy-core lib diddy_core", "diddy-plugins test games"];
 
 /// A test program that Cargo built.
 #[derive(Debug, PartialEq, Eq)]
@@ -36,7 +37,7 @@ struct Program {
 pub fn run(root: &Path) -> Result<()> {
     let mut jobs = vec![("documentation tests".to_owned(), documentation_tests(root))];
     let mut programs = build(root)?;
-    programs.sort_by_key(|program| program.name != LONGEST);
+    programs.sort_by_key(|program| place(&program.name));
     for program in programs {
         let mut command = Command::new(&program.executable);
         command
@@ -70,6 +71,12 @@ pub fn run(root: &Path) -> Result<()> {
     ensure!(failed.is_empty(), "Failed: {}.", failed.join(", "));
     println!("All {total} test programs passed.");
     Ok(())
+}
+
+/// Where a program stands in the order they start in. Those with the same place keep Cargo's.
+fn place(name: &str) -> usize {
+    let longest = LONGEST.iter().position(|long| *long == name);
+    longest.unwrap_or(LONGEST.len())
 }
 
 /// Runs one job and prints what it said in one piece, so that programs do not mix.
@@ -170,6 +177,13 @@ mod tests {
             "target":{{"kind":["test"],"name":"german"}},"profile":{{"test":{test}}},
             "executable":{executable}}}"#
         )
+    }
+
+    #[test]
+    fn the_longest_programs_start_first() {
+        let mut names = ["a lib a", LONGEST[1], "b lib b", LONGEST[0]];
+        names.sort_by_key(|name| place(name));
+        assert_eq!(names, [LONGEST[0], LONGEST[1], "a lib a", "b lib b"]);
     }
 
     #[test]

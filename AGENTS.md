@@ -8,7 +8,8 @@ No code signing or notarisation for macOS and Windows for the foreseeable future
 
 Run the commands of .github/workflows/checks.yml before pushing, always with `--profile ci` (unoptimised dependencies: minutes instead of half an hour); the dev profile is for running the app.
 The workspace commands compile neither the iOS nor the browser code. After a change to what they share, also run the clippy command of .github/workflows/browser.yml; the one for iOS in checks.yml needs a Mac, so leave it to CI if you have none.
-`cargo xtask plant-bugs` before pushing is only needed after a change to a `spec.rs`, a `bugs.toml` or a file one of them names; CI always runs it.
+`cargo xtask plant-bugs` before pushing is only needed after a change to a `spec.rs`, a `bugs.toml` or a file one of them names. CI runs it for such pull requests and on main.
+CI checks a pull request on macOS and Windows only when a file has code for them (`cargo xtask ci-scope` says which), the rest on them after the merge: if main turns red there, fix it first, as no nightly ships until then.
 Select crates with `--workspace`, also to try one thing (`cargo test --workspace --locked --profile ci -- <filter>`). `-p diddy-ui` or `-p diddy-core` gives the dependencies other features, and Cargo builds and keeps about 150 of them once more for each such selection: minutes, and about 2 GB. Crates without the Matrix SDK and GPUI, such as `-p xtask` or `-p diddy-games`, are cheap on their own.
 Where several checkouts share a machine, share one target directory (`CARGO_TARGET_DIR`) and build one at a time (`flock /tmp/diddy-build.lock cargo …`), with no more jobs than the machine has GB of memory (`CARGO_BUILD_JOBS`).
 Every feature ships on Linux, macOS, Windows, and iPhone and iPad. If one platform is missing, say which and why in the commit.

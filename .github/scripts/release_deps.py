@@ -61,8 +61,7 @@ def key(workspace):
 
 
 def vendored(workspace):
-    files = rust_cache.contents(workspace)
-    return {name: digest for name, digest in files.items() if name.startswith("vendor/")}
+    return rust_cache.digests(workspace, sorted((workspace / "vendor").rglob("*")))
 
 
 def choose(artifacts, name, wanted):

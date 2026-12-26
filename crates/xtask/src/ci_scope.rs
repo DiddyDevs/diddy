@@ -1,13 +1,15 @@
 //! `cargo xtask ci-scope`: which checks a run of `ci.yml` needs (its `changes` job).
 //!
 //! Each changed file asks for a [`Scope`], and the pull request runs the widest one. GitHub has
-//! too few macOS runners to make every pull request wait for one, so it runs there only when a
-//! file needs it ([`needs_macos`]); the rest is checked on macOS after the merge. A push to main
-//! checks everything, unless its pull request's run already did so for the same tree
-//! ([`crate::ci_reuse`]): then nothing is left, or only macOS. main has to be green before a
-//! nightly or release. Dispatched runs always check everything.
+//! too few macOS runners to make every pull request wait for one, and Windows takes longest, so it
+//! runs there only when a file needs it ([`needs_macos`], [`needs_windows`]); the rest is checked
+//! on them after the merge. In the same way it plants bugs and builds the plugins only when a file
+//! matters to them ([`planted_bugs_cause`], [`plugins_cause`]). A push to main checks everything,
+//! unless its pull request's run already did so for the same tree ([`crate::ci_reuse`]): then
+//! nothing is left, or only the systems it left out. main has to be green before a nightly or
+//! release. Dispatched runs always check everything.
 
-use std::{env, fs};
+use std::{env, fs, path::Path};
 
 use anyhow::{Context, Result};
 
@@ -16,6 +18,8 @@ use crate::{
     gate::is_documentation,
     ios,
     plan::{gh, output},
+    plant_bugs::{self, Bed},
+    plugins,
 };
 
 /// GitHub lists at most this many files of a pull request; a list this long may be cut short.
@@ -34,7 +38,8 @@ pub enum Scope {
     Linux,
     /// Code only the app for iPhone and iPad has: every check on Linux and macOS, none on Windows.
     Apple,
-    /// Everything else: every check on Linux and Windows, and on macOS as [`needs_macos`] says.
+    /// Everything else: every check on Linux, and on macOS and Windows as [`needs_macos`] and
+    /// [`needs_windows`] say.
     All,
 }
 
@@ -49,23 +54,33 @@ impl Scope {
         }
     }
 
-    /// The runners of `checks.yml`'s matrix, as a JSON list. macOS by its version: in December
-    /// 2026 GitHub had no runner for 35 of 96 jobs on `macos-latest` and for 3 of 20 on
-    /// `macos-26`, and each miss cost the run half an hour. `macos` only matters for
-    /// [`Scope::All`]: code for iPhone and iPad always needs it, tooling for Linux never.
-    pub fn runners(self, macos: bool) -> &'static str {
+    /// The runners of `checks.yml`'s matrix, as a JSON list. `macos` and `windows` only matter for
+    /// [`Scope::All`]: code for iPhone and iPad always needs macOS, tooling for Linux neither.
+    pub fn runners(self, macos: bool, windows: bool) -> String {
         match self {
-            Scope::Nothing | Scope::Workflows => "[]",
-            Scope::Linux => r#"["ubuntu-latest"]"#,
-            Scope::Apple => r#"["ubuntu-latest", "macos-26"]"#,
-            Scope::All if macos => r#"["ubuntu-latest", "macos-26", "windows-latest"]"#,
-            Scope::All => r#"["ubuntu-latest", "windows-latest"]"#,
+            Scope::Nothing | Scope::Workflows => matrix(false, false, false),
+            Scope::Linux => matrix(true, false, false),
+            Scope::Apple => matrix(true, true, false),
+            Scope::All => matrix(true, macos, windows),
         }
     }
 }
 
-/// The matrix of a push to main whose pull request's run left only macOS to check.
-const MACOS_ONLY: &str = r#"["macos-26"]"#;
+/// These runners as a JSON list. macOS by its version: in December 2026 GitHub had no runner for 35
+/// of 96 jobs on `macos-latest` and for 3 of 20 on `macos-26`, and each miss cost the run half an
+/// hour.
+fn matrix(linux: bool, macos: bool, windows: bool) -> String {
+    let runners = [
+        (linux, r#""ubuntu-latest""#),
+        (macos, r#""macos-26""#),
+        (windows, r#""windows-latest""#),
+    ];
+    let chosen: Vec<_> = runners
+        .into_iter()
+        .filter_map(|(needed, runner)| needed.then_some(runner))
+        .collect();
+    format!("[{}]", chosen.join(", "))
+}
 
 /// The checks one changed file needs.
 pub fn file_scope(path: &str) -> Scope {
@@ -104,7 +119,7 @@ pub fn file_scope(path: &str) -> Scope {
 /// The checks a pull request needs. An empty list (no files read) or one GitHub may have cut
 /// short checks everything.
 pub fn pull_request_scope(files: &[String]) -> Scope {
-    if files.is_empty() || files.len() >= PULL_REQUEST_FILE_LIMIT {
+    if is_incomplete(files) {
         return Scope::All;
     }
     files
@@ -162,16 +177,116 @@ pub fn needs_macos(path: &str, content: Option<&str>) -> bool {
     code && content.is_none_or(mentions_apple)
 }
 
+/// Whether a path names Windows or what only it has.
+fn names_windows(path: &str) -> bool {
+    path.split(['/', '.', '-', '_'])
+        .any(|word| matches!(word, "windows" | "win32" | "msvc" | "d3d11"))
+}
+
+/// Whether code can do something else on Windows than on Linux: `cfg` values that tell the two
+/// apart, or the crates that talk to Windows. Outside the tests at its end also code that writes
+/// files, starts programs or uses the keychain: Windows has other rules for an open file, for
+/// paths and for permissions.
+fn mentions_windows(content: &str) -> bool {
+    let differs = [
+        r#""windows""#,
+        r#""linux""#,
+        r#""unix""#,
+        "cfg(windows",
+        "cfg(unix",
+        "(windows)",
+        "(unix)",
+        "(windows,",
+        "(unix,",
+        "not(target_os",
+        "os::windows",
+        "os::unix",
+        "windows::",
+        "windows_sys",
+        "winresource",
+        "wry::",
+        "tray_icon",
+    ];
+    let touches_the_system = [
+        "fs::create",
+        "fs::remove",
+        "fs::rename",
+        "fs::write",
+        "File::",
+        "OpenOptions",
+        "NamedTempFile",
+        "canonicalize",
+        "std::process",
+        "keyring",
+    ];
+    let code = content.split("#[cfg(test)]\nmod tests").next();
+    let code = code.unwrap_or(content);
+    differs.iter().any(|mention| content.contains(mention))
+        || touches_the_system
+            .iter()
+            .any(|mention| code.contains(mention))
+}
+
+/// Whether a pull request that changes this file has to wait for Windows, which takes longer than
+/// all of Linux. `content` as for [`needs_macos`]. What this misses fails on main.
+pub fn needs_windows(path: &str, content: Option<&str>) -> bool {
+    if file_scope(path) != Scope::All {
+        return false;
+    }
+    // The line ends of a checkout, which only Windows has others of.
+    if ci_reuse::changes_the_checks(path) || path == ".gitattributes" {
+        return true;
+    }
+    if path.starts_with("assets/") {
+        return false;
+    }
+    if names_windows(path) {
+        return true;
+    }
+    let code = path.rsplit_once('.').is_some_and(|(_, extension)| {
+        matches!(extension, "rs" | "toml" | "hlsl" | "rc" | "manifest")
+    });
+    code && content.is_none_or(mentions_windows)
+}
+
+/// GitHub's list of the files of a pull request, where nobody knows whether it names them all.
+fn is_incomplete(files: &[String]) -> bool {
+    files.is_empty() || files.len() >= PULL_REQUEST_FILE_LIMIT
+}
+
+/// The first file that is one of those, or that the list is incomplete, which counts as one.
+fn cause(files: &[String], is_one: impl Fn(&str) -> bool) -> Option<&str> {
+    if is_incomplete(files) {
+        return Some("an incomplete list of files");
+    }
+    files.iter().map(String::as_str).find(|file| is_one(file))
+}
+
 /// Why a pull request has to wait for macOS, if it has to: the first file that needs it. `read`
 /// gives a file's content in the merge of the pull request.
 pub fn macos_cause(files: &[String], read: impl Fn(&str) -> Option<String>) -> Option<&str> {
-    if files.is_empty() || files.len() >= PULL_REQUEST_FILE_LIMIT {
-        return Some("an incomplete list of files");
-    }
-    files
-        .iter()
-        .find(|file| needs_macos(file, read(file).as_deref()))
-        .map(String::as_str)
+    cause(files, |file| needs_macos(file, read(file).as_deref()))
+}
+
+/// The same for Windows.
+pub fn windows_cause(files: &[String], read: impl Fn(&str) -> Option<String>) -> Option<&str> {
+    cause(files, |file| needs_windows(file, read(file).as_deref()))
+}
+
+/// Why the bugs have to be planted for a pull request, if they have to: the first file that
+/// matters to them.
+pub fn planted_bugs_cause<'a>(files: &'a [String], beds: &[Bed]) -> Option<&'a str> {
+    cause(files, |file| {
+        ci_reuse::changes_the_checks(file) || plant_bugs::concerns(beds, file)
+    })
+}
+
+/// Why the plugins that ship with Diddy have to be built for a pull request, if they have to: the
+/// first file they are built from.
+pub fn plugins_cause(files: &[String]) -> Option<&str> {
+    cause(files, |file| {
+        ci_reuse::changes_the_checks(file) || plugins::is_source(file)
+    })
 }
 
 /// Whether a pull request has to check the code for iPhone and iPad, by the same rule about its
@@ -179,8 +294,7 @@ pub fn macos_cause(files: &[String], read: impl Fn(&str) -> Option<String>) -> O
 /// none.
 pub fn checks_ios(files: &[String]) -> bool {
     pull_request_scope(files) >= Scope::Apple
-        && (files.is_empty()
-            || files.len() >= PULL_REQUEST_FILE_LIMIT
+        && (is_incomplete(files)
             || files
                 .iter()
                 .any(|file| ios::is_part(file) || file == ".github/workflows/checks.yml"))
@@ -209,9 +323,7 @@ fn is_dependency_input(path: &str) -> bool {
 
 /// Whether a pull request needs those checks (`release-inputs` and `deny`).
 pub fn checks_dependencies(files: &[String]) -> bool {
-    files.is_empty()
-        || files.len() >= PULL_REQUEST_FILE_LIMIT
-        || files.iter().any(|file| is_dependency_input(file))
+    is_incomplete(files) || files.iter().any(|file| is_dependency_input(file))
 }
 
 /// The files of a pull request.
@@ -248,11 +360,13 @@ fn checked_by_pull_request() -> Option<Reused> {
         Ok(Reused {
             number,
             run,
-            macos_checked,
+            checked,
         }) => {
             println!("Reusing the checks of #{number}: its run {run} passed with this very tree.");
-            if !macos_checked {
-                println!("It did not check everything on macOS, so that is done here.");
+            for (system, done) in [("macOS", checked.macos), ("Windows", checked.windows)] {
+                if !done {
+                    println!("It did not check everything on {system}, so that is done here.");
+                }
             }
         }
         Err(reason) => println!("Checking everything: {reason}."),
@@ -260,52 +374,110 @@ fn checked_by_pull_request() -> Option<Reused> {
     answer.ok()
 }
 
+/// What a run of `ci.yml` checks.
+#[derive(Debug, PartialEq, Eq)]
+struct Decision {
+    scope: Scope,
+    /// The matrix of the OS checks. `rust=false` skips it, and it still gets a list that is one.
+    runners: String,
+    ios: bool,
+    dependencies: bool,
+    planted_bugs: bool,
+    plugins: bool,
+}
+
+/// For a push to main or a dispatched run: everything but what the pull request's run did. The
+/// release inputs and cargo-deny run in any case: they are quick, and advisories change without
+/// the tree.
+fn decide_for_main(reused: Option<&Reused>) -> Decision {
+    let Some(Reused { checked, .. }) = reused else {
+        return Decision {
+            scope: Scope::All,
+            runners: Scope::All.runners(true, true),
+            ios: true,
+            dependencies: true,
+            planted_bugs: true,
+            plugins: true,
+        };
+    };
+    let left = !checked.macos || !checked.windows;
+    Decision {
+        scope: if left { Scope::All } else { Scope::Workflows },
+        runners: matrix(false, !checked.macos, !checked.windows),
+        ios: !checked.macos,
+        dependencies: true,
+        // The run did them, or no file matters to them, or it would not be reused.
+        planted_bugs: false,
+        plugins: false,
+    }
+}
+
+/// For a pull request, and says why. `read` gives a file's content in its merge, `beds` the
+/// planted bugs there.
+fn decide_for_pull_request(
+    files: &[String],
+    beds: &[Bed],
+    read: impl Fn(&str) -> Option<String>,
+) -> Decision {
+    let scope = pull_request_scope(files);
+    let macos = macos_cause(files, &read);
+    let windows = windows_cause(files, &read);
+    let planted_bugs = planted_bugs_cause(files, beds);
+    let plugins = plugins_cause(files);
+    let say = |here: &str, cause: Option<&str>, otherwise: &str| match cause {
+        Some(file) => println!("{here} here, because of {file}."),
+        None => println!("{otherwise}."),
+    };
+    if scope >= Scope::Apple {
+        let later = "macOS is checked on main, after the merge";
+        say("macOS is checked", macos, later);
+    }
+    if scope == Scope::All {
+        let later = "Windows is checked on main, after the merge";
+        say("Windows is checked", windows, later);
+    }
+    if scope >= Scope::Linux {
+        let none = "No bugs are planted: no file matters to a spec";
+        say("Bugs are planted", planted_bugs, none);
+        let none = "The built-in plugins are not built: no file is part of them";
+        say("The built-in plugins are built", plugins, none);
+    }
+    Decision {
+        scope,
+        runners: scope.runners(macos.is_some(), windows.is_some()),
+        ios: macos.is_some() && checks_ios(files),
+        dependencies: checks_dependencies(files),
+        planted_bugs: planted_bugs.is_some(),
+        plugins: plugins.is_some(),
+    }
+}
+
 /// Reads `GH_REPO` and `PR_NUMBER` (empty for pushes and dispatches; for those also
-/// `GITHUB_EVENT_NAME` and `GITHUB_SHA`) and, for a pull request, its files in the checkout of
-/// the current directory. Writes `scope`, `rust` (format, plugins, the OS checks),
-/// `dependencies` (release inputs, cargo-deny), `runners` (the matrix of the OS checks: without
-/// macOS for a pull request that can leave it to main, macOS alone for a push to main whose pull
-/// request did), `ios` (the lints of the iOS code) and `workflows` (actionlint) to
-/// `$GITHUB_OUTPUT`.
+/// `GITHUB_EVENT_NAME` and `GITHUB_SHA`) and the checkout in the current directory. Writes `scope`,
+/// `rust` (format and the OS checks), `dependencies` (release inputs, cargo-deny), `runners` (the
+/// matrix of the OS checks: without macOS and Windows for a pull request that can leave them to
+/// main, and only those for a push to main whose pull request did), `ios` (the lints of the iOS
+/// code), `planted_bugs`, `plugins` and `workflows` (actionlint) to `$GITHUB_OUTPUT`.
 pub fn run() -> Result<()> {
     let number = env::var("PR_NUMBER").unwrap_or_default();
-    let (scope, runners, ios, dependencies) = if number.trim().is_empty() {
-        // The release inputs and cargo-deny still run on main: they are quick, and advisories
-        // change without the tree.
-        match checked_by_pull_request() {
-            // `rust=false` skips the matrix of the OS checks; it still gets a list that is one.
-            Some(Reused {
-                macos_checked: true,
-                ..
-            }) => (Scope::Workflows, Scope::All.runners(true), false, true),
-            Some(_) => (Scope::All, MACOS_ONLY, true, true),
-            None => (Scope::All, Scope::All.runners(true), true, true),
-        }
+    let decision = if number.trim().is_empty() {
+        decide_for_main(checked_by_pull_request().as_ref())
     } else {
         let repo = env::var("GH_REPO").context("Missing environment variable GH_REPO")?;
         let files = pull_request_files(&repo, number.trim())?;
-        let scope = pull_request_scope(&files);
-        let cause = macos_cause(&files, |file| fs::read_to_string(file).ok());
-        if scope >= Scope::Apple {
-            match cause {
-                Some(file) => println!("macOS runs here, because of {file}."),
-                None => println!("macOS is checked on main, after the merge."),
-            }
-        }
-        (
-            scope,
-            scope.runners(cause.is_some()),
-            cause.is_some() && checks_ios(&files),
-            checks_dependencies(&files),
-        )
+        let beds = plant_bugs::beds(Path::new("."))?;
+        decide_for_pull_request(&files, &beds, |file| fs::read_to_string(file).ok())
     };
+    let scope = decision.scope;
     println!("Checks needed: {}.", scope.name());
     output(&[
         ("scope", scope.name().to_owned()),
         ("rust", (scope >= Scope::Linux).to_string()),
-        ("runners", runners.to_owned()),
-        ("ios", ios.to_string()),
-        ("dependencies", dependencies.to_string()),
+        ("runners", decision.runners),
+        ("ios", decision.ios.to_string()),
+        ("dependencies", decision.dependencies.to_string()),
+        ("planted_bugs", decision.planted_bugs.to_string()),
+        ("plugins", decision.plugins.to_string()),
         ("workflows", (scope >= Scope::Workflows).to_string()),
     ])
 }
@@ -346,7 +518,7 @@ mod tests {
             scope(&["deny.toml", "packaging/linux/build-appimage.sh"]),
             Scope::Linux
         );
-        assert_eq!(Scope::Linux.runners(false), r#"["ubuntu-latest"]"#);
+        assert_eq!(Scope::Linux.runners(false, false), r#"["ubuntu-latest"]"#);
     }
 
     #[test]
@@ -356,7 +528,7 @@ mod tests {
             "vendor/gpui_platform_ios/src/ios.rs",
         ];
         assert_eq!(scope(&phone), Scope::Apple);
-        assert!(!Scope::Apple.runners(true).contains("windows"));
+        assert!(!Scope::Apple.runners(true, true).contains("windows"));
         assert!(checks_ios(&phone.map(str::to_owned)));
         assert_eq!(scope(&[phone[0], "crates/diddy-ui/src/lib.rs"]), Scope::All);
     }
@@ -457,21 +629,177 @@ mod tests {
     }
 
     #[test]
+    fn windows_is_waited_for_only_where_a_file_needs_it() {
+        let plain = Some("pub fn sort() {}");
+        for (path, content) in [
+            ("crates/diddy-idle/src/windows.rs", plain),
+            ("packaging/windows/diddy.ico", None),
+            ("crates/diddy-core/src/a.rs", Some("#[cfg(windows)]")),
+            ("crates/diddy-core/src/a.rs", Some("#[cfg(not(unix))]")),
+            (
+                "crates/diddy-core/src/a.rs",
+                Some("#[cfg(any(unix, test))]"),
+            ),
+            (
+                "crates/diddy-ui/src/a.rs",
+                Some(r#"#[cfg(any(target_os = "linux", target_os = "freebsd"))]"#),
+            ),
+            (
+                "crates/diddy-ui/src/a.rs",
+                Some(r#"#[cfg(not(target_os = "macos"))]"#),
+            ),
+            ("crates/diddy-core/src/a.rs", Some("fs::rename(from, to)?;")),
+            ("crates/diddy-core/src/a.rs", Some("use keyring::Entry;")),
+            // Also in the tests at the end.
+            (
+                "crates/diddy-core/src/a.rs",
+                Some("#[cfg(test)]\nmod tests {\n#[cfg(windows)]"),
+            ),
+            // Deleted: nobody can tell what was in it.
+            ("crates/diddy-core/src/gone.rs", None),
+            ("Cargo.lock", None),
+            ("crates/diddy-ui/Cargo.toml", plain),
+            ("rust-toolchain.toml", plain),
+            (".cargo/config.toml", plain),
+            (".gitattributes", plain),
+            (".github/workflows/checks.yml", None),
+            ("vendor/ruma-html/src/lib.rs", plain),
+        ] {
+            assert!(needs_windows(path, content), "{path}: {content:?}");
+        }
+        for (path, content) in [
+            ("crates/diddy-core/src/a.rs", plain),
+            // The browser, and the windows of the app.
+            (
+                "crates/diddy-ui/src/a.rs",
+                Some(r#"#[cfg(target_family = "wasm")] fn a() { cx.windows(); }"#),
+            ),
+            (
+                "crates/diddy-ui/src/a.rs",
+                Some(r#"#[cfg(target_os = "macos")] fn a() {}"#),
+            ),
+            (
+                "crates/diddy-core/src/a.rs",
+                Some("fn a() {}\n#[cfg(test)]\nmod tests {\nfs::write(a, b)"),
+            ),
+            ("crates/diddy-i18n/locales/de.json", plain),
+            ("assets/icons/windows.svg", None),
+            // Below the scope that has Windows at all.
+            ("README.md", Some("cfg(windows)")),
+            ("crates/diddy-ios/src/app.rs", Some("cfg(unix)")),
+            ("crates/xtask/src/files.rs", Some("cfg(windows)")),
+        ] {
+            assert!(!needs_windows(path, content), "{path}: {content:?}");
+        }
+    }
+
+    #[test]
     fn the_runners_of_a_pull_request() {
+        let all = r#"["ubuntu-latest", "macos-26", "windows-latest"]"#;
+        assert_eq!(Scope::All.runners(true, true), all);
         assert_eq!(
-            Scope::All.runners(true),
-            r#"["ubuntu-latest", "macos-26", "windows-latest"]"#
-        );
-        assert_eq!(
-            Scope::All.runners(false),
+            Scope::All.runners(false, true),
             r#"["ubuntu-latest", "windows-latest"]"#
         );
+        assert_eq!(Scope::All.runners(false, false), r#"["ubuntu-latest"]"#);
         assert_eq!(
-            Scope::Apple.runners(true),
+            Scope::Apple.runners(true, true),
             r#"["ubuntu-latest", "macos-26"]"#
         );
-        assert_eq!(Scope::Linux.runners(true), r#"["ubuntu-latest"]"#);
-        assert_eq!(Scope::Workflows.runners(true), "[]");
+        assert_eq!(Scope::Linux.runners(true, true), r#"["ubuntu-latest"]"#);
+        assert_eq!(Scope::Workflows.runners(true, true), "[]");
+    }
+
+    fn decide(files: &[&str], content: &str) -> Decision {
+        let files: Vec<_> = files.iter().map(|&file| file.to_owned()).collect();
+        decide_for_pull_request(&files, &[], |_| Some(content.to_owned()))
+    }
+
+    #[test]
+    fn a_pull_request_runs_what_its_files_need() {
+        let linux = Decision {
+            scope: Scope::All,
+            runners: r#"["ubuntu-latest"]"#.to_owned(),
+            ios: false,
+            dependencies: false,
+            planted_bugs: false,
+            plugins: false,
+        };
+        let code = "crates/diddy-ui/src/state.rs";
+        assert_eq!(decide(&[code], "fn a() {}"), linux);
+        assert_eq!(
+            decide(&[code, "crates/diddy-ui/src/a/spec.rs"], "fn a() {}"),
+            Decision {
+                planted_bugs: true,
+                ..linux
+            }
+        );
+        let games = decide(&["crates/diddy-games/src/engine.rs"], "fn a() {}");
+        assert!(games.plugins && !games.planted_bugs);
+        // The checks themselves, and a list nobody can trust.
+        for files in [&["crates/diddy-ui/src/a.rs", "Cargo.lock"][..], &[]] {
+            assert_eq!(
+                decide(files, "fn a() {}"),
+                Decision {
+                    dependencies: true,
+                    ..decide_for_main(None)
+                },
+                "{files:?}"
+            );
+        }
+        // Tooling for Linux alone still tries what it may have broken.
+        let tooling = decide(&["crates/xtask/src/plugins.rs"], "cfg(windows)");
+        assert_eq!(tooling.runners, r#"["ubuntu-latest"]"#);
+        assert!(tooling.planted_bugs && tooling.plugins);
+    }
+
+    #[test]
+    fn main_runs_what_the_pull_request_left_out() {
+        let after = |macos, windows| {
+            let checked = ci_reuse::Checked {
+                macos,
+                windows,
+                ..Default::default()
+            };
+            decide_for_main(Some(&Reused {
+                number: 7,
+                run: 42,
+                checked,
+            }))
+        };
+        for (macos, windows, runners) in [
+            (false, false, r#"["macos-26", "windows-latest"]"#),
+            (false, true, r#"["macos-26"]"#),
+            (true, false, r#"["windows-latest"]"#),
+        ] {
+            let left = after(macos, windows);
+            assert_eq!(left.scope, Scope::All);
+            assert_eq!(left.runners, runners);
+            assert_eq!(left.ios, !macos);
+        }
+        // `rust=false`: none of the OS checks runs.
+        assert_eq!(after(true, true).scope, Scope::Workflows);
+        let everything = decide_for_main(None);
+        assert_eq!(everything.runners, Scope::All.runners(true, true));
+        assert!(everything.ios && everything.planted_bugs && everything.plugins);
+    }
+
+    /// `ci.yml` and `checks.yml` say what these are called, and nothing else would notice another
+    /// name: the job would do without.
+    #[test]
+    fn the_workflows_pass_every_decision_on() {
+        let ci = include_str!("../../../.github/workflows/ci.yml");
+        let checks = include_str!("../../../.github/workflows/checks.yml");
+        for name in ["rust", "runners", "ios", "planted_bugs", "plugins"] {
+            let taken = format!("      {name}: ${{{{ steps.scope.outputs.{name} }}}}\n");
+            assert!(ci.contains(&taken), "{name}");
+            assert!(
+                ci.contains(&format!("needs.changes.outputs.{name}")),
+                "{name}"
+            );
+            assert!(checks.contains(&format!("\n      {name}:\n")), "{name}");
+            assert!(checks.contains(&format!("inputs.{name}")), "{name}");
+        }
     }
 
     #[test]
@@ -494,6 +822,14 @@ mod tests {
         };
         assert!(needs("crates/diddy-idle/src/lib.rs"));
         assert!(!needs("crates/diddy-core/src/polls.rs"));
+        let windows = |path: &str| {
+            let content = fs::read_to_string(format!("{root}/{path}")).expect(path);
+            needs_windows(path, Some(&content))
+        };
+        assert!(windows("crates/diddy-idle/src/lib.rs"));
+        // The one file whose mistake only Windows found so far.
+        assert!(windows("crates/diddy-core/src/key_export.rs"));
+        assert!(!windows("crates/diddy-core/src/polls.rs"));
     }
 
     #[test]

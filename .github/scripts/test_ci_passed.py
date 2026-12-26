@@ -4,12 +4,10 @@ from ci_passed import problems
 
 
 def needs(rust="true", lint="true", dependencies="true", changes="success", **results):
-    jobs = {
-        "changes": {
-            "result": changes,
-            "outputs": {"rust": rust, "workflows": lint, "dependencies": dependencies},
-        }
-    }
+    outputs = {"rust": rust, "workflows": lint, "dependencies": dependencies}
+    for part in ("ios", "planted_bugs", "plugins"):
+        outputs[part] = results.get(part, "false")
+    jobs = {"changes": {"result": changes, "outputs": outputs}}
     for job in ("checks", "release-inputs", "deny"):
         result = results.get(job.replace("-", "_"), "success")
         jobs[job] = {"result": result, "outputs": {}}
@@ -50,7 +48,7 @@ class CiPassed(unittest.TestCase):
                     [f"changes: {result}, it has to succeed"],
                 )
         # It ran but said nothing.
-        for flag in ("rust", "lint", "dependencies"):
+        for flag in ("rust", "lint", "dependencies", "ios", "planted_bugs", "plugins"):
             with self.subTest(flag=flag):
                 self.assertEqual(len(problems(needs(**{flag: ""}))), 1)
         self.assertEqual(problems({}), ["changes: None, it has to succeed"])

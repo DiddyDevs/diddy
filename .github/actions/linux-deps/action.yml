@@ -46,3 +46,5 @@ runs:
           echo "CXX=clang++-21"
         } >> "$GITHUB_ENV"
         clang-21 --version | head -n 1
+        # Or Cargo takes the crates that watch this directory for changed (see the script).
+        sudo python3 .github/scripts/rust_cache.py age "/usr/lib/$(uname -m)-linux-gnu"
