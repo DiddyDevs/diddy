@@ -8,18 +8,32 @@ use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
 use super::widgets::popover_title;
 use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, import_clips};
 use crate::components::{
-    Button, EmptyState, IconButton, Tooltip, focus, h_flex, icon, skeleton, v_flex,
+    Button, EmptyState, IconButton, InputEvent, TextInput, Tooltip, focus, h_flex, icon, skeleton,
+    v_flex,
 };
 use crate::icons::Icon;
+use crate::native::FieldKind;
 use crate::soundboard_player::{self, NowPlaying};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::myinstants::OpenMyInstantsImport;
+use crate::views::page_kit::search_field;
+
+/// With more clips than this the menu scrolls, and gets a search field.
+const CLIPS_AT_A_GLANCE: usize = 8;
+
+/// Whether what was typed finds a clip: a part of its name, or its emoji.
+fn finds(typed: &str, name: &str, emoji: Option<&str>) -> bool {
+    let typed = typed.trim().to_lowercase();
+    name.to_lowercase().contains(&typed) || emoji == Some(&*typed)
+}
 
 pub(in crate::views) struct SoundboardMenu {
     state: Entity<AppState>,
     /// `None` while loading.
     clips: Option<Vec<Clip>>,
+    /// Finds a clip by its name, see [`CLIPS_AT_A_GLANCE`].
+    search: Entity<TextInput>,
     /// Files are being added.
     busy: bool,
     error: Option<SharedString>,
@@ -28,8 +42,25 @@ pub(in crate::views) struct SoundboardMenu {
 }
 
 impl SoundboardMenu {
-    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        // Without the focus at first: the key of push to talk would type into it.
+        let search = cx.new(|cx| {
+            TextInput::new(window, cx)
+                .kind(FieldKind::Search)
+                .placeholder(diddy_i18n::t!("Search sounds"))
+                .bare(true)
+        });
+        cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
+            InputEvent::Change => cx.notify(),
+            InputEvent::PressEnter { .. } => this.play_first(cx),
+            InputEvent::PressEscape => {
+                this.done = true;
+                cx.notify();
+            }
+            _ => {}
+        })
+        .detach();
         // Deafening and reconnecting change what can be played.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<NowPlaying>(|_, cx| cx.notify())
@@ -37,6 +68,7 @@ impl SoundboardMenu {
         let mut menu = Self {
             state,
             clips: None,
+            search,
             busy: false,
             error: None,
             done: false,
@@ -82,6 +114,36 @@ impl SoundboardMenu {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The clips that were searched for, or all of them.
+    fn found(&self, cx: &gpui::App) -> impl Iterator<Item = &Clip> {
+        let typed = self.search.read(cx).value().to_owned();
+        self.clips
+            .iter()
+            .flatten()
+            .filter(move |clip| finds(&typed, &clip.name, clip.emoji.as_deref()))
+    }
+
+    /// Enter in the search field plays the best answer to it.
+    fn play_first(&mut self, cx: &mut Context<Self>) {
+        if self.search.read(cx).value().trim().is_empty() || !self.can_play(cx) {
+            return;
+        }
+        let first = self.found(cx).next().map(|clip| clip.id);
+        if let Some(id) = first {
+            self.play(id, cx);
+        }
+    }
+
+    /// Whether the call is up and we hear it.
+    fn can_play(&self, cx: &gpui::App) -> bool {
+        self.state
+            .read(cx)
+            .calls
+            .session
+            .as_ref()
+            .is_some_and(|call| call.status == CallStatus::Connected && !call.deafened)
     }
 
     fn add(&mut self, cx: &mut Context<Self>) {
@@ -187,16 +249,14 @@ impl SoundboardMenu {
 impl Render for SoundboardMenu {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let (connected, deafened) = self
+        let deafened = self
             .state
             .read(cx)
             .calls
             .session
             .as_ref()
-            .map_or((false, false), |session| {
-                (session.status == CallStatus::Connected, session.deafened)
-            });
-        let enabled = connected && !deafened;
+            .is_some_and(|session| session.deafened);
+        let enabled = self.can_play(cx);
         let note = |text: SharedString| {
             div()
                 .px(px(8.))
@@ -205,12 +265,17 @@ impl Render for SoundboardMenu {
                 .child(text)
         };
         let empty = self.clips.as_ref().is_some_and(Vec::is_empty);
-        let tiles: Vec<_> = self
+        let searchable = self
             .clips
+            .as_ref()
+            .is_some_and(|clips| clips.len() > CLIPS_AT_A_GLANCE);
+        let typed = self.search.read(cx).value().trim().to_owned();
+        let found: Vec<Clip> = self.found(cx).cloned().collect();
+        let tiles: Vec<_> = found
             .iter()
-            .flatten()
             .map(|clip| self.tile(clip, enabled, cx))
             .collect();
+        let nothing_found = !empty && self.clips.is_some() && tiles.is_empty();
 
         let import = |id: &'static str| {
             Button::new(id, diddy_i18n::t!("Import from MyInstants"))
@@ -271,6 +336,14 @@ impl Render for SoundboardMenu {
                         .child(error),
                 )
             })
+            .when(searchable, |el| {
+                el.child(search_field(&self.search, None, &theme))
+            })
+            .when(nothing_found, |el| {
+                el.child(note(
+                    diddy_i18n::t!("No match found for \"{{query}}\".", query = typed).into(),
+                ))
+            })
             .when(!tiles.is_empty(), |el| {
                 el.child(
                     div()
@@ -279,7 +352,24 @@ impl Render for SoundboardMenu {
                         .overflow_y_scroll()
                         .child(h_flex().flex_wrap().gap(px(8.)).children(tiles)),
                 )
-                .child(h_flex().child(import("soundboard-myinstants")))
             })
+            .when(!empty && self.clips.is_some(), |el| {
+                el.child(h_flex().child(import("soundboard-myinstants")))
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finds;
+
+    #[test]
+    fn a_clip_is_found_by_its_name_and_emoji() {
+        assert!(finds(" HORN ", "Airhorn", None));
+        assert!(finds("ärger", "Ärger horn", None));
+        assert!(finds("📯", "Airhorn", Some("📯")));
+        assert!(!finds("drum", "Airhorn", Some("📯")));
+        // Nothing typed: every clip.
+        assert!(finds("  ", "Airhorn", None));
     }
 }

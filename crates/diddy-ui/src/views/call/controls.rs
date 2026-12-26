@@ -68,12 +68,12 @@ impl CallView {
                         .is_some_and(|(menu, at)| menu == pressed && at.elapsed() < SAME_PRESS);
                 }),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 if std::mem::take(&mut this.press_closed_menu) || this.menu_is_open(&menu) {
                     this.close_menu(cx);
                 } else {
-                    this.show_menu(menu.clone(), cx);
+                    this.show_menu(menu.clone(), window, cx);
                 }
             }))
     }
@@ -82,13 +82,15 @@ impl CallView {
         self.menu.as_ref() == Some(menu)
     }
 
-    pub(super) fn show_menu(&mut self, menu: BarMenu, cx: &mut Context<Self>) {
+    pub(super) fn show_menu(&mut self, menu: BarMenu, window: &mut Window, cx: &mut Context<Self>) {
         self.close_menu(cx);
         match menu {
             BarMenu::Devices(kind) => {
                 self.device_menu = Some(cx.new(|cx| DeviceMenu::new(kind, cx)));
             }
-            BarMenu::Soundboard => self.soundboard_menu = Some(cx.new(SoundboardMenu::new)),
+            BarMenu::Soundboard => {
+                self.soundboard_menu = Some(cx.new(|cx| SoundboardMenu::new(window, cx)));
+            }
             _ => {}
         }
         self.menu = Some(menu);
@@ -721,7 +723,7 @@ impl CallView {
         menu = menu.item_with_icon(
             diddy_i18n::t!("Soundboard"),
             Icon::VolumeHigh,
-            cx.listener(|this, _, _, cx| this.show_menu(BarMenu::Soundboard, cx)),
+            cx.listener(|this, _, window, cx| this.show_menu(BarMenu::Soundboard, window, cx)),
         );
         let buttons: Vec<_> = plugin_page::views(cx)
             .filter_map(|(id, view)| Some((id.to_owned(), view.button.clone()?)))
@@ -831,8 +833,8 @@ impl CallView {
                 .item_with_icon(
                     diddy_i18n::t!("Choose speakers"),
                     Icon::VolumeHigh,
-                    cx.listener(|this, _, _, cx| {
-                        this.show_menu(BarMenu::Devices(CallDeviceKind::Speakers), cx);
+                    cx.listener(|this, _, window, cx| {
+                        this.show_menu(BarMenu::Devices(CallDeviceKind::Speakers), window, cx);
                     }),
                 )
                 .separator();
@@ -846,7 +848,7 @@ impl CallView {
             menu = menu.item_with_icon(
                 diddy_i18n::t!("Reactions"),
                 Icon::Smile,
-                cx.listener(|this, _, _, cx| this.show_menu(BarMenu::Reactions, cx)),
+                cx.listener(|this, _, window, cx| this.show_menu(BarMenu::Reactions, window, cx)),
             );
         }
         if !bar.shows(BarItem::Chat) {
