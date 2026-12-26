@@ -68,10 +68,22 @@ pub(super) struct ServerMenu {
     was_open: bool,
     /// Where the field was drawn last; the list hangs below it.
     field: Rc<Cell<Bounds<Pixels>>>,
-    /// "Change" was pressed: the field shows instead of the one-line summary.
+    /// The field shows instead of the one-line summary: "Change" was pressed,
+    /// or see [`Self::shows_field`].
     expanded: bool,
     /// Why the homeserver cannot be used, shown under its field.
     pub(super) problem: Option<SharedString>,
+}
+
+impl ServerMenu {
+    /// Whether the homeserver shows as a field rather than as one line: also
+    /// while there is something wrong with it or there is none. From then on
+    /// it stays a field: the first letter one types there takes the problem
+    /// away, and must not take the field away with it.
+    fn shows_field(&mut self, server: &str) -> bool {
+        self.expanded |= self.problem.is_some() || server.is_empty();
+        self.expanded
+    }
 }
 
 pub(super) trait ServerPicker: Sized + 'static {
@@ -79,13 +91,13 @@ pub(super) trait ServerPicker: Sized + 'static {
     fn server_input(&self) -> &Entity<TextInput>;
 
     /// The homeserver as one line, "Sign in on matrix.org · Change", which
-    /// opens into its field and picker. It is open as well while there is
-    /// something wrong with the server.
+    /// opens into its field and picker. Something wrong with the server opens
+    /// it as well.
     fn server_section(&mut self, lead: &'static str, cx: &mut Context<Self>) -> Div {
         let label = oauth::server_label(self.server_input().read(cx).value());
         let menu = self.server_menu();
-        let (expanded, problem) = (menu.expanded, menu.problem.clone());
-        if !shows_server_field(expanded, problem.is_some(), &label) {
+        let problem = menu.problem.clone();
+        if !menu.shows_field(&label) {
             let link = auth::text_link(
                 cx,
                 "server-change",
@@ -212,11 +224,6 @@ impl oauth::BrowserView for LoginView {
     fn browser_wait(&mut self) -> &mut oauth::BrowserWait {
         &mut self.browser_wait
     }
-}
-
-/// Whether the homeserver shows as a field rather than as one line.
-fn shows_server_field(expanded: bool, problem: bool, server: &str) -> bool {
-    expanded || problem || server.is_empty()
 }
 
 /// The longest side of a provider's logo, for a button on a 2× screen.
@@ -809,10 +816,20 @@ mod tests {
 
     #[test]
     fn the_server_is_one_line_until_it_is_changed_or_wrong() {
-        assert!(!shows_server_field(false, false, "matrix.org"));
-        assert!(shows_server_field(true, false, "matrix.org"));
-        assert!(shows_server_field(false, true, "matrix.org"));
-        assert!(shows_server_field(false, false, ""));
+        let mut menu = ServerMenu::default();
+        assert!(!menu.shows_field("matrix.org"));
+        menu.expanded = true;
+        assert!(menu.shows_field("matrix.org"));
+        assert!(ServerMenu::default().shows_field(""));
+
+        let mut menu = ServerMenu {
+            problem: Some("no answer".into()),
+            ..Default::default()
+        };
+        assert!(menu.shows_field("matrix.orgg"));
+        // Correcting it takes the problem away with the first key.
+        menu.problem = None;
+        assert!(menu.shows_field("matrix.or"));
     }
 
     #[test]
