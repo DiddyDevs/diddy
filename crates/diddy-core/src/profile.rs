@@ -251,6 +251,13 @@ pub struct ImagePos {
     pub zoom: f64,
 }
 
+impl ImagePos {
+    /// As exact as others get it, see [`image_pos_json`].
+    pub fn rounded(self) -> Self {
+        parse_image_pos(&image_pos_json(self)).unwrap_or(self)
+    }
+}
+
 /// `card`: header of the profile card.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CardStyle {
@@ -572,6 +579,18 @@ impl DiddyProfile {
 
     pub fn banner_mxc(&self) -> Option<&str> {
         self.card.as_ref()?.banner_mxc.as_deref()
+    }
+
+    /// The part of the banner that shows; `None` is the middle.
+    pub fn banner_pos(&self) -> Option<ImagePos> {
+        self.card.as_ref()?.banner_pos
+    }
+
+    /// Sets the visible part of the banner, if there is one.
+    pub fn set_banner_pos(&mut self, pos: Option<ImagePos>) {
+        if let Some(card) = self.card.as_mut().filter(|card| card.banner_mxc.is_some()) {
+            card.banner_pos = pos;
+        }
     }
 
     /// Sets (or clears) the bio; over-long text is cut to 160 characters.
@@ -962,6 +981,8 @@ pub struct ProfileUpdate {
     pub display_name: Option<String>,
     pub avatar: Option<AvatarUpdate>,
     pub banner: Option<ImageUpload>,
+    /// The visible part of the new `banner`; of the stored one it is in `diddy`.
+    pub banner_pos: Option<ImagePos>,
     /// The complete new Diddy profile (the edit view starts from the stored
     /// one, so parts it does not edit are preserved).
     pub diddy: Option<DiddyProfile>,
@@ -1693,6 +1714,13 @@ mod tests {
     }
 
     #[test]
+    fn a_position_is_as_exact_as_others_get_it() {
+        let pos = |x, y, zoom| ImagePos { x, y, zoom };
+        assert_eq!(pos(12.3, 99.6, 1.256).rounded(), pos(12., 100., 1.26));
+        assert_eq!(pos(50., 0., 2.).rounded(), pos(50., 0., 2.));
+    }
+
+    #[test]
     fn the_exact_zoom_survives_whole_numbers() {
         let zoom = |pos: Value| parse_image_pos(&pos).unwrap().zoom;
         for exact in [1., 1.01, 1.25, 1.5, 2., 2.49, 2.5, 3.] {
@@ -2175,6 +2203,26 @@ mod tests {
         ] {
             assert_eq!(Link::from_url(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn the_visible_part_belongs_to_a_banner() {
+        let pos = Some(ImagePos {
+            x: 20.,
+            y: 80.,
+            zoom: 1.5,
+        });
+        let mut profile = DiddyProfile::default();
+        profile.set_banner_pos(pos);
+        assert_eq!(profile, DiddyProfile::default());
+        profile.set_banner(Some("mxc://example.org/a"));
+        profile.set_banner_pos(pos);
+        assert_eq!(
+            profile.to_json()["card"]["bannerPos"],
+            json!({ "x": 20, "y": 80, "zoom": 2, "zoomPercent": 150 })
+        );
+        profile.set_banner(Some("mxc://example.org/b"));
+        assert_eq!(profile.banner_pos(), None);
     }
 
     #[test]

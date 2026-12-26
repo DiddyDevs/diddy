@@ -2,8 +2,12 @@
 //! the built-ins as previews to pick from, and an import of an own ZIP pack
 //! or picture, for the nameplate also a video. The choice goes into the editor's form, so the preview column
 //! and the save bar follow it like any other field. The wording is in
-//! `decor_picker_model`, the rules of what is kept in `Decorations`.
+//! `decor_picker_model`, the rules of what is kept in `Decorations`. Also the
+//! editor of the part of a picture that shows, for the nameplate and the banner.
 
+use std::sync::Arc;
+
+use diddy_core::profile::ImagePos;
 use diddy_core::profile_decor::{
     Nameplate, NameplateEdit, NameplateFit, ProfileEffect, ProfileFrame, Slot as DecorSlot,
     parse_effect, parse_frame, parse_nameplate, resolve_nameplate,
@@ -11,8 +15,8 @@ use diddy_core::profile_decor::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, CursorStyle, ElementId, Entity, FontWeight, MouseButton,
-    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, SharedString, TouchPhase,
-    Window, canvas, div, px,
+    MouseDownEvent, MouseMoveEvent, PathPromptOptions, Pixels, Point, RenderImage, SharedString,
+    TouchPhase, Window, canvas, div, px,
 };
 use serde_json::json;
 
@@ -32,8 +36,37 @@ use crate::theme::ActiveTheme as _;
 use crate::views::positioned_image::{natural_size, positioned_image};
 use crate::views::profile_decor::{effect_overlay, framed, nameplate_backdrop};
 
-const POSITION_EDITOR: (f32, f32) = (420., 60.);
-const POSITION_EDITOR_COMPACT: (f32, f32) = (280., 40.);
+/// A picture whose visible part the owner picks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Crop {
+    Nameplate,
+    Banner,
+}
+
+impl Crop {
+    fn id(self) -> &'static str {
+        match self {
+            Crop::Nameplate => "nameplate",
+            Crop::Banner => "banner",
+        }
+    }
+
+    /// The editor's frame, in the shape the picture is shown in.
+    fn frame(self, compact: bool) -> (f32, f32) {
+        match (self, compact) {
+            (Crop::Nameplate, false) => (420., 60.),
+            (Crop::Nameplate, true) => (280., 40.),
+            (Crop::Banner, false) => (420., 126.),
+            (Crop::Banner, true) => (280., 84.),
+        }
+    }
+}
+
+pub(super) struct CropDrag {
+    crop: Crop,
+    from: Point<Pixels>,
+    pos: ImagePos,
+}
 
 /// The hex field of the nameplate's colour (#599): a typed colour is set at
 /// once, an empty field clears it.
@@ -262,47 +295,70 @@ impl SettingsView {
     }
 
     /// Moves the picture along with what drags it, if anything does.
-    fn drag_plate(
+    fn drag_crop(
         &mut self,
+        crop: Crop,
         at: Point<Pixels>,
         size: (f32, f32),
         natural: (f32, f32),
         cx: &mut Context<Self>,
     ) {
-        let Some((start, from)) = self.profile.plate_drag else {
+        let Some(drag) = self.profile.crop_drag.as_ref().filter(|d| d.crop == crop) else {
             return;
         };
-        let delta = at - start;
+        let delta = at - drag.from;
         let moved = (f32::from(delta.x), f32::from(delta.y));
-        let pos = dragged(from, moved, size, natural);
-        self.edit_nameplate(NameplateEdit::ImagePos(Some(pos)), cx);
+        let pos = dragged(drag.pos, moved, size, natural);
+        self.set_crop(crop, Some(pos), cx);
+    }
+
+    fn set_crop(&mut self, crop: Crop, pos: Option<ImagePos>, cx: &mut Context<Self>) {
+        match crop {
+            Crop::Nameplate => self
+                .profile
+                .decor
+                .edit_nameplate(NameplateEdit::ImagePos(pos)),
+            Crop::Banner => self.profile.banner_pos = pos.map(ImagePos::rounded),
+        }
+        self.profile.error = None;
+        self.profile.notice = None;
+        cx.notify();
     }
 
     fn nameplate_position(&self, compact: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let plate = self.profile.decor.nameplate()?;
         let mxc = plate.image_mxc.clone()?;
         let picture = images::banner(&mxc, Some(cx.entity_id()), cx)?;
+        Some(self.position_editor(Crop::Nameplate, picture, plate.image_pos, compact, cx))
+    }
+
+    /// "Visible part": the picture in a frame of the shape it is shown in, to
+    /// drag, and its zoom.
+    pub(super) fn position_editor(
+        &self,
+        crop: Crop,
+        picture: Arc<RenderImage>,
+        pos: Option<ImagePos>,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let natural = natural_size(&picture);
-        let size = if compact {
-            POSITION_EDITOR_COMPACT
-        } else {
-            POSITION_EDITOR
-        };
+        let size = crop.frame(compact);
         let theme = cx.theme().clone();
-        let pos = plate.image_pos;
+        let start = move |from: Point<Pixels>, pos: ImagePos| Some(CropDrag { crop, from, pos });
         let current = pos.unwrap_or(DEFAULT_POS);
         let this = cx.weak_entity();
         let fingers = canvas(
             |_, _, _| (),
             move |bounds, _, window, _| {
-                follow_finger("nameplate", bounds, window, move |phase, at, _, cx| {
+                follow_finger(crop.id(), bounds, window, move |phase, at, _, cx| {
                     this.update(cx, |this, cx| {
                         if phase == TouchPhase::Started {
-                            this.profile.plate_drag = Some((at, current));
+                            this.profile.crop_drag = start(at, current);
                         }
-                        this.drag_plate(at, size, natural, cx);
+                        this.drag_crop(crop, at, size, natural, cx);
                         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                            this.profile.plate_drag = None;
+                            this.profile.crop_drag = None;
                         }
                     })
                     .ok();
@@ -310,7 +366,7 @@ impl SettingsView {
             },
         );
         let frame = div()
-            .id("nameplate-position")
+            .id(crop.id())
             .relative()
             .flex_none()
             .w(px(size.0))
@@ -325,53 +381,47 @@ impl SettingsView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    this.profile.plate_drag = Some((event.position, current));
+                    this.profile.crop_drag = start(event.position, current);
                     cx.notify();
                 }),
             )
             .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
                 if event.pressed_button != Some(MouseButton::Left) {
-                    this.profile.plate_drag = None;
+                    this.profile.crop_drag = None;
                 }
-                this.drag_plate(event.position, size, natural, cx);
+                this.drag_crop(crop, event.position, size, natural, cx);
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.profile.plate_drag = None),
+                cx.listener(|this, _, _, _| this.profile.crop_drag = None),
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.profile.plate_drag = None),
+                cx.listener(|this, _, _, _| this.profile.crop_drag = None),
             );
         let zoom = |steps: f64, label: &'static str, id: usize, cx: &mut Context<Self>| {
             button(
                 cx,
-                ("nameplate-zoom", id),
+                (SharedString::from(format!("{}-zoom", crop.id())), id),
                 label,
                 Tone::Secondary,
                 cx.listener(move |this, _, _, cx| {
                     let pos = zoom_by(current, steps);
-                    this.edit_nameplate(NameplateEdit::ImagePos(Some(pos)), cx);
+                    this.set_crop(crop, Some(pos), cx);
                 }),
             )
         };
+        let reset_id = SharedString::from(format!("{}-position-reset", crop.id()));
         let reset = if pos.is_some() {
             button(
                 cx,
-                ("nameplate-position-reset", 0usize),
+                reset_id.clone(),
                 diddy_i18n::t!("Reset"),
                 Tone::Quiet,
-                cx.listener(|this, _, _, cx| {
-                    this.edit_nameplate(NameplateEdit::ImagePos(None), cx)
-                }),
+                cx.listener(move |this, _, _, cx| this.set_crop(crop, None, cx)),
             )
         } else {
-            disabled_button(
-                cx,
-                ("nameplate-position-reset", 0usize),
-                diddy_i18n::t!("Reset"),
-                Tone::Quiet,
-            )
+            disabled_button(cx, reset_id.clone(), diddy_i18n::t!("Reset"), Tone::Quiet)
         };
         let controls = h_flex()
             .gap(px(8.))
@@ -386,23 +436,21 @@ impl SettingsView {
             )
             .child(zoom(1., "+", 1, cx))
             .child(reset);
-        Some(
-            v_flex()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .text_size(fs(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(diddy_i18n::t!("Visible part")),
-                )
-                .child(kit::hint(
-                    cx,
-                    diddy_i18n::t!("Drag the picture to choose the visible part."),
-                ))
-                .child(frame)
-                .child(controls)
-                .into_any_element(),
-        )
+        v_flex()
+            .gap(px(8.))
+            .child(
+                div()
+                    .text_size(fs(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(diddy_i18n::t!("Visible part")),
+            )
+            .child(kit::hint(
+                cx,
+                diddy_i18n::t!("Drag the picture to choose the visible part."),
+            ))
+            .child(frame)
+            .child(controls)
+            .into_any_element()
     }
 
     fn edit_nameplate(&mut self, edit: NameplateEdit, cx: &mut Context<Self>) {
@@ -416,7 +464,7 @@ impl SettingsView {
     fn clear_decoration(&mut self, slot: DecorSlot, window: &mut Window, cx: &mut Context<Self>) {
         self.profile.decor.clear(slot);
         if slot == DecorSlot::Nameplate {
-            self.profile.plate_drag = None;
+            self.profile.crop_drag = None;
             self.profile
                 .plate_color
                 .update(cx, |input, cx| input.set_value("", window, cx));

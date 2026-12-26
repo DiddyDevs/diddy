@@ -56,6 +56,7 @@ impl EditorTab {
             }
             EditorTab::Card => {
                 base.banner = form.banner.clone();
+                base.banner_pos = form.banner_pos;
                 base.header = form.header.clone();
             }
             // Matrix presence is saved separately.

@@ -2,7 +2,8 @@
 //! profile card shows and what saving the profile editor changes.
 
 use diddy_core::profile::{
-    About, Activity, Gradient, MAX_LINKS, MAX_SHOWN_BADGES, NameStyle, safe_color, typed_interests,
+    About, Activity, Gradient, ImagePos, MAX_LINKS, MAX_SHOWN_BADGES, NameStyle, safe_color,
+    typed_interests,
 };
 use diddy_core::profile_decor::Decorations;
 use diddy_core::profile_layout::{CardLayoutSettings, card_layout};
@@ -187,6 +188,8 @@ pub struct ProfileForm {
     pub style: StyleForm,
     pub avatar: PictureEdit,
     pub banner: PictureEdit,
+    /// The visible part of the banner the editor shows, stored or picked.
+    pub banner_pos: Option<ImagePos>,
     pub header: HeaderForm,
     pub share_version: bool,
     /// The chosen or imported nameplate, profile effect and frame.
@@ -393,6 +396,7 @@ impl ProfileForm {
             style: StyleForm::from_profile(profile),
             avatar: PictureEdit::Keep,
             banner: PictureEdit::Keep,
+            banner_pos: diddy.and_then(DiddyProfile::banner_pos),
             header: HeaderForm::from_profile(diddy),
             share_version: diddy.is_some_and(|p| p.client_version.is_some()),
             decor: Decorations::from_profile(diddy),
@@ -529,7 +533,12 @@ pub fn profile_update(
         diddy.set_card_layout(&form.layout);
     }
     let banner = match &form.banner {
-        PictureEdit::Keep => None,
+        PictureEdit::Keep => {
+            if form.banner_pos != initial.banner_pos {
+                diddy.set_banner_pos(form.banner_pos);
+            }
+            None
+        }
         PictureEdit::Remove => {
             if diddy.banner_mxc().is_some() {
                 diddy.set_banner(None);
@@ -555,6 +564,7 @@ pub fn profile_update(
     Ok(Some(ProfileUpdate {
         display_name,
         avatar,
+        banner_pos: form.banner_pos.filter(|_| banner.is_some()),
         banner,
         diddy,
     }))
@@ -594,8 +604,10 @@ pub fn preview_profile(stored: &UserProfile, form: &ProfileForm) -> UserProfile 
     diddy.shown_badges = form.shown_badges.clone();
     diddy.set_card_layout(&form.layout);
     form.decor.apply(&mut diddy);
-    if matches!(form.banner, PictureEdit::Remove) {
-        diddy.set_banner(None);
+    match form.banner {
+        PictureEdit::Keep => diddy.set_banner_pos(form.banner_pos),
+        PictureEdit::Remove => diddy.set_banner(None),
+        PictureEdit::Replace(_) => {}
     }
     profile.diddy = Some(diddy);
     if matches!(form.avatar, PictureEdit::Remove) {
@@ -921,6 +933,38 @@ mod tests {
             "activity": { "kind": "game", "text": "Chess", "detail": "Blitz" }
         }));
         profile
+    }
+
+    #[test]
+    fn the_visible_part_is_saved_for_the_stored_and_for_a_new_banner() {
+        let mut stored = stored();
+        let pos = |y| ImagePos {
+            x: 50.,
+            y,
+            zoom: 1.,
+        };
+        let mut diddy = DiddyProfile::default();
+        diddy.set_banner(Some("mxc://example.org/banner"));
+        diddy.set_banner_pos(Some(pos(10.)));
+        stored.diddy = Some(diddy);
+        let mut form = ProfileForm::from_profile(&stored);
+        assert_eq!(form.banner_pos, Some(pos(10.)));
+
+        form.banner_pos = Some(pos(90.));
+        let update = update_of(&stored, &form);
+        assert_eq!(update.diddy.unwrap().banner_pos(), Some(pos(90.)));
+        assert_eq!(update.banner_pos, None);
+        let shown = preview_profile(&stored, &form).diddy.unwrap();
+        assert_eq!(shown.banner_pos(), Some(pos(90.)));
+
+        form.banner = PictureEdit::Replace(ImageUpload {
+            mime: "image/png".into(),
+            data: vec![1],
+        });
+        assert_eq!(update_of(&stored, &form).banner_pos, Some(pos(90.)));
+
+        form.banner = PictureEdit::Remove;
+        assert_eq!(update_of(&stored, &form).diddy.unwrap().banner_pos(), None);
     }
 
     #[test]

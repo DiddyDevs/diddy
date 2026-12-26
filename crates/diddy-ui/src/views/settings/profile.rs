@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use crate::native::FieldKind;
 use crate::theme::img;
-use diddy_core::profile::{Activity, MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG};
+use diddy_core::profile::{
+    Activity, ImagePos, MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG,
+};
 use diddy_core::profile_decor::{Decorations, fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
@@ -18,6 +20,7 @@ use gpui::{
     PathPromptOptions, RenderImage, SharedString, Window, div, px,
 };
 
+use self::decor::Crop;
 use super::cells::{self, Cell, Cells, pt};
 use super::kit::{self, Tone, button, disabled_button, fs};
 use super::{SHEET_INSET, SIDEBAR_WIDTH, SettingsView};
@@ -133,15 +136,16 @@ pub struct ProfileState {
     gradient_angle: Entity<TextInput>,
     avatar: Picture,
     banner: Picture,
+    banner_pos: Option<ImagePos>,
     /// The nameplate, effect and frame as edited.
     decor: Decorations,
     /// The decoration whose import is being uploaded.
     importing: Option<diddy_core::profile_decor::Slot>,
     /// The nameplate's colour wash, as hex (#599).
     plate_color: Entity<TextInput>,
-    /// A drag on the "Visible part" editor: where it started, and the
-    /// position then.
-    plate_drag: Option<(gpui::Point<gpui::Pixels>, diddy_core::profile::ImagePos)>,
+    /// A drag on a "Visible part" editor: where it started, and the position
+    /// then.
+    crop_drag: Option<decor::CropDrag>,
     /// When the preview opened, for the timing of an uploaded effect, and the
     /// redraw its next change needs.
     preview_opened: web_time::Instant,
@@ -237,10 +241,11 @@ impl ProfileState {
             gradient_angle: input("90", window, cx),
             avatar: Picture::Keep,
             banner: Picture::Keep,
+            banner_pos: None,
             decor: Decorations::default(),
             importing: None,
             plate_color: decor::plate_color_input(window, cx),
-            plate_drag: None,
+            crop_drag: None,
             preview_opened: web_time::Instant::now(),
             effect_tick: None,
             room_name,
@@ -311,6 +316,7 @@ impl ProfileState {
             },
             avatar: self.avatar.edit(),
             banner: self.banner.edit(),
+            banner_pos: self.banner_pos,
             decor: self.decor.clone(),
         }
     }
@@ -616,6 +622,7 @@ impl SettingsView {
         self.profile.initial_status = status;
         self.profile.avatar = Picture::Keep;
         self.profile.banner = Picture::Keep;
+        self.profile.banner_pos = profile.diddy.as_ref().and_then(|d| d.banner_pos());
         self.profile.stored = Some(Ok(profile));
         self.add_link_row(window, cx);
     }
@@ -664,7 +671,7 @@ impl SettingsView {
         self.profile.style = form.style;
         self.profile.layout = form.layout;
         self.profile.decor = form.decor;
-        self.profile.plate_drag = None;
+        self.profile.crop_drag = None;
         let plate_color = self
             .profile
             .decor
@@ -939,7 +946,10 @@ impl SettingsView {
                         this.profile.notice = None;
                         match slot {
                             Slot::Avatar => this.profile.avatar = Picture::Replace(picked),
-                            Slot::Banner => this.profile.banner = Picture::Replace(picked),
+                            Slot::Banner => {
+                                this.profile.banner = Picture::Replace(picked);
+                                this.profile.banner_pos = None;
+                            }
                         }
                     }
                     Err(message) => this.profile.error = Some(message.into()),
@@ -1944,12 +1954,9 @@ impl SettingsView {
             Picture::Replace(_) => true,
         };
         let banner = match picture {
-            Some(picture) => img(ImageSource::from(picture))
-                .w_full()
-                .h(px(120.))
-                .rounded(px(12.))
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
+            Some(picture) => {
+                self.position_editor(Crop::Banner, picture, self.profile.banner_pos, compact, cx)
+            }
             None => h_flex()
                 .w_full()
                 .h(px(120.))
@@ -1985,6 +1992,7 @@ impl SettingsView {
                 Tone::Quiet,
                 cx.listener(|this, _, _, cx| {
                     this.profile.banner = Picture::Remove;
+                    this.profile.banner_pos = None;
                     this.profile.error = None;
                     cx.notify();
                 }),
@@ -2374,7 +2382,11 @@ impl SettingsView {
                 presence: Some(presence),
                 status_message: status.as_deref(),
                 avatar_preview: self.profile.avatar.preview(),
-                banner_preview: self.profile.banner.preview(),
+                banner_preview: self
+                    .profile
+                    .banner
+                    .preview()
+                    .map(|picture| (picture, self.profile.banner_pos)),
             },
             CardParts {
                 large,
