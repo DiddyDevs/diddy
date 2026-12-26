@@ -5,7 +5,7 @@ use gpui::{App, SystemNotification, SystemNotificationAction};
 
 use crate::rail::Unread;
 use crate::state::Page;
-use crate::{APP_ID, AppState, show_main_window};
+use crate::{APP_ID, AppState, show_main_window, uncover_rooms};
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_app_identity(APP_ID, "Diddy");
@@ -45,6 +45,7 @@ pub(crate) fn open_from_notification(tag: &str, cx: &mut App) {
             let room_id = (target != INVITES_TAG).then(|| target.to_owned());
             let account = account.to_owned();
             state.update(cx, |state, cx| state.open_account_at(account, room_id, cx));
+            uncover_rooms(cx);
             show_main_window(cx);
         }
         return;
@@ -53,6 +54,7 @@ pub(crate) fn open_from_notification(tag: &str, cx: &mut App) {
         let app = state.read(cx);
         if matches!(app.session, SessionState::LoggedIn { .. }) {
             state.update(cx, |state, cx| state.open_inbox(Page::Invites, cx));
+            uncover_rooms(cx);
         }
         show_main_window(cx);
         return;
@@ -67,6 +69,7 @@ pub(crate) fn open_from_notification(tag: &str, cx: &mut App) {
         state.update(cx, |state, cx| {
             state.select_room_when_available(room_id, cx)
         });
+        uncover_rooms(cx);
         show_main_window(cx);
     }
 }

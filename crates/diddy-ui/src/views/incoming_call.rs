@@ -18,7 +18,8 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 const GREEN: u32 = 0x1a7f3c;
 const RED: u32 = 0xc92a2a;
 
-/// All cards, stacked below the top edge of the window; empty when nobody calls.
+/// All cards, stacked below the top edge of the window; empty when nobody
+/// calls. They lie over the settings and dialogs too: a call does not wait.
 pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
     let ui = &state.read(cx).calls;
     // The call screen of a phone asks the same and lies under the cards.
@@ -104,6 +105,7 @@ fn card(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> gpui::Div {
             let state = state.clone();
             let room_id = call.room_id.clone();
             move |_, _, cx| {
+                crate::uncover_rooms(cx);
                 state.update(cx, |state, cx| {
                     // On a phone the call lies over whatever the user was doing.
                     if state.phone {

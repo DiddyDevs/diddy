@@ -1672,9 +1672,13 @@ impl AppState {
             return;
         };
         match toast.room_id {
-            Some(room_id) => self.select_room(room_id, cx),
+            Some(room_id) => {
+                self.select_room(room_id, cx);
+                crate::uncover_rooms(cx);
+            }
             None if key == toast_model::INVITES_KEY && !self.invites.is_empty() => {
                 self.open_inbox(Page::Invites, cx);
+                crate::uncover_rooms(cx);
             }
             // Only a notice, or no invitation left: there is nothing to open.
             None => {}

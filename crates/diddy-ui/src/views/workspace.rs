@@ -1024,7 +1024,6 @@ impl Render for Workspace {
             .children(titlebar)
             .children(notices)
             .child(body)
-            .children(super::incoming_call::render(&self.state, cx))
             .children(update_card)
             // Dialogs fill the whole workspace, so they come last.
             .children(self.render_room_menu(cx))
