@@ -2485,6 +2485,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tracing",
+ "unicode-normalization",
  "unicode-segmentation",
  "web-time",
  "wry",

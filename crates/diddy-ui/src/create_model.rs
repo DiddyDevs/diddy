@@ -2,6 +2,7 @@ use diddy_core::create_options::restricted_supported;
 use diddy_core::{RoomAccess, RoomSummary, UserSuggestion};
 
 use crate::icons::Icon;
+use crate::name_search::folded;
 use crate::rail::looks_like_user_id;
 use diddy_i18n::{t, t_mark};
 
@@ -182,7 +183,7 @@ pub fn people_rows(
     chosen: &[&str],
     own: Option<&str>,
 ) -> Vec<UserSuggestion> {
-    let term = typed.trim().trim_start_matches('@').to_lowercase();
+    let term = folded(typed.trim().trim_start_matches('@'));
     let listed = |person: &&UserSuggestion| {
         !chosen.contains(&person.user_id.as_str()) && own != Some(person.user_id.as_str())
     };
@@ -206,8 +207,8 @@ pub fn people_rows(
     }
     let matches = |person: &&UserSuggestion| {
         term.is_empty()
-            || person.name().to_lowercase().contains(&term)
-            || person.user_id.to_lowercase().contains(&term)
+            || folded(person.name()).contains(&term)
+            || folded(&person.user_id).contains(&term)
     };
     for person in recents.iter().filter(matches) {
         push(person, &mut rows);

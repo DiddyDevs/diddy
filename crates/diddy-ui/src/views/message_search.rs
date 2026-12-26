@@ -25,6 +25,7 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
+use crate::name_search::folded;
 use crate::native::FieldKind;
 use crate::search_model::{
     ENCRYPTED_NOTE, Handoff, NO_ROOMS_TEXT, SearchFilter, SearchList, SearchRequest, SearchScope,
@@ -647,10 +648,10 @@ impl MessageSearchView {
     fn render_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.picker.as_ref()?;
         let state = self.state.read(cx);
-        let wanted = picker.filter.read(cx).value().trim().to_lowercase();
+        let wanted = folded(picker.filter.read(cx).value().trim());
         let choices: Vec<RoomSummary> = room_choices(&self.filter, &state.rooms, &state.spaces)
             .into_iter()
-            .filter(|room| wanted.is_empty() || room.title().to_lowercase().contains(&wanted))
+            .filter(|room| wanted.is_empty() || folded(room.title()).contains(&wanted))
             .cloned()
             .collect();
         let rows: Vec<AnyElement> = choices
