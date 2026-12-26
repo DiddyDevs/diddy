@@ -193,7 +193,7 @@ pub fn mention_context<'a, V>(
                 }
             }
             Mention::Room(id) => {
-                if let Some(room) = state.read(cx).rooms.iter().find(|room| room.id == *id) {
+                if let Some(room) = state.read(cx).mentioned_room(id) {
                     labels.insert(id.clone(), room.title().to_owned());
                 }
             }
@@ -203,6 +203,9 @@ pub fn mention_context<'a, V>(
     MentionContext {
         own_user: state.own_user_id().map(str::to_owned),
         room: room_id.map(str::to_owned),
+        room_alias: room_id
+            .and_then(|id| state.mentioned_room(id))
+            .and_then(|room| room.alias.clone()),
         label: Some(Rc::new(move |mention: &Mention| {
             let id = match mention {
                 Mention::User(id) | Mention::Room(id) => id,

@@ -6,7 +6,7 @@ pub use video::{MAX_NAMEPLATE_VIDEO, MAX_NAMEPLATE_VIDEO_PIXELS};
 use diddy_i18n::{t, t_mark};
 use serde_json::{Map, Value};
 
-use crate::profile::{DiddyProfile, ImagePos, safe_color, safe_mxc};
+use crate::profile::{DiddyProfile, ImagePos, parse_image_pos, safe_color, safe_mxc};
 
 // ---------------------------------------------------------------------------
 // Nameplates
@@ -100,16 +100,6 @@ pub struct Nameplate {
     pub video_mxc: Option<String>,
     pub image_pos: Option<ImagePos>,
     pub fit: NameplateFit,
-}
-
-fn parse_image_pos(raw: &Value) -> Option<ImagePos> {
-    let raw = raw.as_object()?;
-    let num = |key: &str| raw.get(key)?.as_f64().filter(|n| n.is_finite());
-    Some(ImagePos {
-        x: num("x")?.clamp(0., 100.),
-        y: num("y")?.clamp(0., 100.),
-        zoom: num("zoom")?.clamp(1., 3.),
-    })
 }
 
 fn mxc(raw: &Map<String, Value>, key: &str) -> Option<String> {

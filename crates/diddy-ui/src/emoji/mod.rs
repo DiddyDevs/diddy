@@ -18,6 +18,9 @@ mod grid;
 mod picker;
 mod sticker_picker;
 mod ui;
+mod words;
+use words::{Further, Local, LocalMatch};
+
 pub use board::{BoardTab, EmojiBoard, EmojiBoardEvent};
 pub use picker::{CustomEmojiPicked, EmojiPicker, EmojiPickerEvent};
 pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs};
@@ -27,17 +30,54 @@ pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs}
 pub struct EmojiMatch {
     pub emoji: &'static Emoji,
     pub shortcode: &'static str,
-    pub score: u8,
+    pub rank: Rank,
 }
 
-/// Search names and aliases. Match priorities are exact shortcode, shortcode
-/// prefix, name word prefix, then substring; CLDR order breaks ties.
+impl EmojiMatch {
+    /// What sorts the hits. Many emoji are some "Herz"; the plain one has few
+    /// words in its name and a short shortcode ("rotes Herz", `:heart:`).
+    fn order(&self) -> (Rank, usize) {
+        match self.rank {
+            Rank::Local(LocalMatch::Name { words }) => (
+                Rank::Local(LocalMatch::Name { words: 0 }),
+                words + self.shortcode.len(),
+            ),
+            rank => (rank, 0),
+        }
+    }
+}
+
+/// How well an emoji matches a search, the best first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Rank {
+    Shortcode,
+    /// A shortcode of the previous client.
+    FurtherShortcode,
+    /// A whole word in the language on screen.
+    Local(LocalMatch),
+    ShortcodePrefix,
+    FurtherShortcodePrefix,
+    /// The start of a word in the language on screen.
+    LocalPrefix,
+    NamePrefix,
+    KeywordPrefix,
+    Inside,
+    /// Nothing was searched for.
+    Listed,
+}
+
+/// Search shortcodes, names and keywords in English and in the language on
+/// screen. [`Rank`] says which come first; CLDR order breaks ties.
 pub fn search(query: &str, limit: usize) -> Vec<EmojiMatch> {
     search_with_skin_tone(query, limit, SkinTone::Default)
 }
 
 /// Search while selecting the requested tone for supported emoji.
 pub fn search_with_skin_tone(query: &str, limit: usize, tone: SkinTone) -> Vec<EmojiMatch> {
+    search_in(&diddy_i18n::active_language(), query, limit, tone)
+}
+
+fn search_in(language: &str, query: &str, limit: usize, tone: SkinTone) -> Vec<EmojiMatch> {
     if limit == 0 {
         return Vec::new();
     }
@@ -45,21 +85,39 @@ pub fn search_with_skin_tone(query: &str, limit: usize, tone: SkinTone) -> Vec<E
     if query.is_empty() {
         return emojis::iter()
             .take(limit)
-            .filter_map(|emoji| match_for(emoji, tone, 4))
+            .filter_map(|emoji| match_for(emoji, tone, Rank::Listed))
             .collect();
     }
 
+    let local = words::local(language);
     let mut hits = Vec::new();
-    for entry in index() {
-        if let Some(score) = entry.score(&query)
-            && let Some(hit) = match_for(entry.emoji, tone, score)
+    for (at, entry) in index().iter().enumerate() {
+        let local = local.and_then(|local| local.get(at)?.as_ref());
+        if let Some(rank) = entry.rank(&query, local)
+            && let Some(hit) = match_for(entry.emoji, tone, rank)
         {
             hits.push(hit);
         }
     }
-    hits.sort_by_key(|hit| hit.score);
+    hits.sort_by_key(|hit| hit.order());
     hits.truncate(limit);
     hits
+}
+
+/// The name of an emoji in the language on screen, else in English.
+pub fn name(emoji: &'static Emoji) -> &'static str {
+    name_in(&diddy_i18n::active_language(), emoji)
+}
+
+fn name_in(language: &str, emoji: &'static Emoji) -> &'static str {
+    // Another skin tone is not in the list; the plain hand has the name.
+    let listed = emoji.with_skin_tone(SkinTone::Default).unwrap_or(emoji);
+    words::local(language)
+        .and_then(|local| {
+            let at = index().iter().position(|entry| entry.emoji == listed)?;
+            Some(local.get(at)?.as_ref()?.name)
+        })
+        .unwrap_or(emoji.name())
 }
 
 /// An emoji with its shortcodes and name in lowercase. Search runs on every
@@ -68,39 +126,41 @@ struct Indexed {
     emoji: &'static Emoji,
     codes: Vec<String>,
     name: String,
+    further: Further,
 }
 
 impl Indexed {
-    /// How well `query` (lowercase) matches: 0 exact shortcode, 1 shortcode
-    /// prefix, 2 name word prefix, 3 substring of the name or a shortcode.
-    fn score(&self, query: &str) -> Option<u8> {
-        self.codes
-            .iter()
-            .filter_map(|code| {
-                if code == query {
-                    Some(0)
-                } else if code.starts_with(query) {
-                    Some(1)
-                } else {
-                    None
-                }
-            })
-            .min()
-            .or_else(|| {
-                if self
-                    .name
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|word| word.starts_with(query))
-                {
-                    Some(2)
-                } else if self.name.contains(query)
-                    || self.codes.iter().any(|code| code.contains(query))
-                {
-                    Some(3)
-                } else {
-                    None
-                }
-            })
+    /// How well `query` (lowercase) matches the emoji, called `local` in the
+    /// language on screen.
+    fn rank(&self, query: &str, local: Option<&Local>) -> Option<Rank> {
+        let codes = || self.codes.iter().map(String::as_str);
+        let further = || self.further.codes();
+        let local = local.and_then(|local| local.find(query));
+        if codes().any(|code| code == query) {
+            Some(Rank::Shortcode)
+        } else if further().any(|code| code == query) {
+            Some(Rank::FurtherShortcode)
+        } else if let Some(found @ (LocalMatch::Name { .. } | LocalMatch::Keyword)) = local {
+            Some(Rank::Local(found))
+        } else if codes().any(|code| code.starts_with(query)) {
+            Some(Rank::ShortcodePrefix)
+        } else if further().any(|code| code.starts_with(query)) {
+            Some(Rank::FurtherShortcodePrefix)
+        } else if local == Some(LocalMatch::Prefix) {
+            Some(Rank::LocalPrefix)
+        } else if words::starts_a_word(&self.name, query) {
+            Some(Rank::NamePrefix)
+        } else if words::starts_a_word(self.further.keywords, query) {
+            Some(Rank::KeywordPrefix)
+        } else if local.is_some()
+            || self.name.contains(query)
+            || codes().any(|code| code.contains(query))
+            || further().any(|code| code.contains(query))
+        {
+            Some(Rank::Inside)
+        } else {
+            None
+        }
     }
 }
 
@@ -108,16 +168,18 @@ fn index() -> &'static [Indexed] {
     static INDEX: OnceLock<Vec<Indexed>> = OnceLock::new();
     INDEX.get_or_init(|| {
         emojis::iter()
-            .map(|emoji| Indexed {
+            .zip(words::further())
+            .map(|(emoji, further)| Indexed {
                 emoji,
                 codes: emoji.shortcodes().map(str::to_lowercase).collect(),
                 name: emoji.name().to_lowercase(),
+                further,
             })
             .collect()
     })
 }
 
-fn match_for(emoji: &'static Emoji, tone: SkinTone, score: u8) -> Option<EmojiMatch> {
+fn match_for(emoji: &'static Emoji, tone: SkinTone, rank: Rank) -> Option<EmojiMatch> {
     let selected = if tone == SkinTone::Default {
         emoji
     } else {
@@ -126,7 +188,7 @@ fn match_for(emoji: &'static Emoji, tone: SkinTone, score: u8) -> Option<EmojiMa
     Some(EmojiMatch {
         emoji: selected,
         shortcode: selected.shortcode().or(emoji.shortcode())?,
-        score,
+        rank,
     })
 }
 
@@ -164,7 +226,7 @@ pub fn replace_shortcodes(text: &str, mentions: &[Mention]) -> String {
         }
         if let Some(code) = leading_code(rest)
             && (emoji_end == Some(cursor) || may_precede_code(&text[..cursor]))
-            && let Some(emoji) = emojis::get_by_shortcode(code)
+            && let Some(emoji) = words::by_shortcode(code)
         {
             let end = cursor + code.len() + 2;
             let named_next = kept.peek().is_some_and(|span| span.start == end);
@@ -533,51 +595,55 @@ mod tests {
             hits.first().and_then(|hit| hit.emoji.shortcode()),
             Some("rocket")
         );
-        assert_eq!(hits.first().map(|hit| hit.score), Some(0));
-        assert!(hits.windows(2).all(|pair| pair[0].score <= pair[1].score));
+        assert_eq!(hits.first().map(|hit| hit.rank), Some(Rank::Shortcode));
+        assert!(hits.windows(2).all(|pair| pair[0].rank <= pair[1].rank));
+    }
+
+    fn best(language: &str, query: &str) -> Option<&'static str> {
+        search_in(language, query, 1, SkinTone::Default)
+            .first()
+            .map(|hit| hit.emoji.as_str())
     }
 
     #[test]
-    fn the_index_scores_like_lowercasing_each_time() {
-        // The score the search gave before the index, lowercasing every
-        // emoji's shortcodes and name on each call.
-        fn uncached(emoji: &Emoji, query: &str) -> Option<u8> {
-            let codes: Vec<String> = emoji.shortcodes().map(str::to_lowercase).collect();
-            let name = emoji.name().to_lowercase();
-            codes
-                .iter()
-                .filter_map(|code| {
-                    if code == query {
-                        Some(0)
-                    } else if code.starts_with(query) {
-                        Some(1)
-                    } else {
-                        None
-                    }
-                })
-                .min()
-                .or_else(|| {
-                    if name
-                        .split(|c: char| !c.is_alphanumeric())
-                        .any(|word| word.starts_with(query))
-                    {
-                        Some(2)
-                    } else if name.contains(query) || codes.iter().any(|code| code.contains(query))
-                    {
-                        Some(3)
-                    } else {
-                        None
-                    }
-                })
-        }
-        assert_eq!(index().len(), emojis::iter().count());
-        for query in [
-            "sm", "smile", "thumb", "rocket", "flag", "united", "x", "face",
+    fn an_emoji_is_found_by_keywords_and_shortcodes_of_the_previous_client() {
+        for (query, emoji) in [
+            ("slight_smile", "🙂"),
+            ("thumbs_up", "👍"),
+            ("lmao", "😂"),
+            ("heart", "❤️"),
+            ("cat", "🐱"),
         ] {
-            for entry in index() {
-                assert_eq!(entry.score(query), uncached(entry.emoji, query), "{query}");
-            }
+            assert_eq!(best("en", query), Some(emoji), "{query}");
+            assert_eq!(best("de", query), Some(emoji), "{query}");
         }
+        let puppies = search_in("en", "puppy", 5, SkinTone::Default);
+        assert!(puppies.iter().any(|hit| hit.emoji.as_str() == "🐶"));
+    }
+
+    #[test]
+    fn an_emoji_is_found_in_the_language_on_screen() {
+        for (query, emoji) in [
+            ("Herz", "❤️"),
+            ("Daumen", "👍"),
+            ("Hund", "🐕"),
+            ("Auto", "🚗"),
+            ("freudentränen", "😂"),
+            ("Feuer", "🔥"),
+            ("Deutschland", "🇩🇪"),
+        ] {
+            assert_eq!(best("de", query), Some(emoji), "{query}");
+        }
+        assert_eq!(best("en", "Daumen"), None);
+    }
+
+    #[test]
+    fn an_emoji_is_named_in_the_language_on_screen() {
+        let heart = emojis::get("❤️").unwrap();
+        assert_eq!(name_in("en", heart), "red heart");
+        assert_eq!(name_in("de", heart), "rotes Herz");
+        let wave = emojis::get("👋🏽").unwrap();
+        assert_eq!(name_in("de", wave), "winkende Hand");
     }
 
     #[test]
@@ -586,6 +652,7 @@ mod tests {
             replace_shortcodes("hi :rocket: `:smile:` :not_a_real_emoji:", &[]),
             "hi 🚀 `:smile:` :not_a_real_emoji:"
         );
+        assert_eq!(replace_shortcodes(":slight_smile: :no:", &[]), "🙂 :no:");
         assert_eq!(
             replace_shortcodes("```:rocket:``` :smile:", &[]),
             "```:rocket:``` 😄"

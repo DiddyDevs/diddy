@@ -1,0 +1,23 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "pins-a-late-answer-wins"
+file = "pins.rs"
+find = "self.read == asked && self.show(ids)"
+plant = "self.show(ids)"
+rule = "the room shows the pins the server has"
+
+[[bug]]
+name = "pins-an-answer-from-before-the-room-was-left-wins"
+file = "pins.rs"
+find = """self.read += 1;
+        self.shown = local"""
+plant = "self.shown = local"
+rule = "the room shows the pins the server has"
+
+[[bug]]
+name = "pins-our-own-change-waits-for-the-sync"
+file = "pins.rs"
+find = "self.read == asked && self.show(ids)"
+plant = "false"
+rule = "our own change shows with its answer"

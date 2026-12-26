@@ -105,6 +105,7 @@ mod recency;
 mod register_form_model;
 mod retention_model;
 pub mod rich_text;
+mod room_files_model;
 pub mod room_list_rows;
 mod room_loading_model;
 mod room_preview;
@@ -117,7 +118,9 @@ pub mod settings;
 mod settings_sync;
 mod soundboard_hotkeys;
 mod soundboard_hotkeys_model;
+mod soundboard_player;
 mod soundboard_sync;
+mod space_access_model;
 mod space_auto_join;
 pub mod space_model;
 pub mod space_order;
@@ -133,6 +136,7 @@ mod test_control;
 pub mod theme;
 mod theme_choice_model;
 mod theme_data;
+mod thread_composer_model;
 pub mod timeline_model;
 mod toast_model;
 mod track_player;
@@ -248,6 +252,7 @@ pub fn init(
     agent_voice::init(cx);
     plugin_page::init(cx);
     plugin_calls::init(cx);
+    soundboard_player::init(cx);
     soundboard_hotkeys::init(cx);
     soundboard_sync::init(cx);
     settings_sync::init(cx);
@@ -285,6 +290,19 @@ fn main_window(cx: &App) -> Option<gpui::WindowHandle<views::DiddyRoot>> {
     cx.active_window()
         .or_else(|| cx.windows().first().copied())
         .and_then(|window| window.downcast::<views::DiddyRoot>())
+}
+
+/// Closes the settings and whatever else lies over the rooms: a call or a
+/// notification opens one.
+pub(crate) fn uncover_rooms(cx: &mut App) {
+    // The window is busy with the click until it returns.
+    cx.defer(|cx| {
+        if let Some(window) = main_window(cx) {
+            window
+                .update(cx, |root, _, cx| root.close_what_covers_rooms(cx))
+                .ok();
+        }
+    });
 }
 
 /// Opens another room of the list, unless the settings, a page or a dialog is
@@ -414,6 +432,7 @@ pub(crate) fn apply_settings_to_core(
     core.set_update_repository(&settings.update_repository);
     core.set_show_options_rooms(settings.developer_tools);
     core.set_call_voice_settings(settings.voice());
+    core.set_call_volumes(settings.call_volumes.gains());
     core.set_call_share_system_sound(settings.share_system_sound);
     core.set_call_share_smooth(settings.share_smooth);
     core.set_call_verified_devices_only(settings.call_verified_devices_only);

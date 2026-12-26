@@ -21,7 +21,7 @@ use tracing::debug;
 use crate::audio::PlaybackMix;
 use crate::failure::CallFailure;
 use crate::pcm::{FRAME_SAMPLES, SAMPLE_RATE};
-use crate::soundboard::{PlayError, SoundboardMix, TrackQueue};
+use crate::soundboard::{ClipPlaying, PlayError, SoundboardMix, TrackQueue};
 use crate::view::CallAudio;
 
 pub(crate) mod access;
@@ -39,8 +39,10 @@ pub(crate) enum MicCommand {
     Play {
         samples: Vec<f32>,
         local_gain: f32,
-        reply: oneshot::Sender<Result<()>>,
+        reply: oneshot::Sender<Result<ClipPlaying>>,
     },
+    /// Ends the clip, if one is playing.
+    StopClip,
 }
 
 /// Starts the task. `audio` is what the call starts with; a muted track has
@@ -126,11 +128,10 @@ impl Microphone {
             MicCommand::Deafen(deafened) => {
                 self.deafened = deafened;
                 if deafened {
-                    self.soundboard.cancel(Instant::now());
-                    self.restore_mute_at = None;
-                    self.mute_track(self.muted);
+                    self.stop_clip();
                 }
             }
+            MicCommand::StopClip => self.stop_clip(),
             MicCommand::Playback(playback) => self.playback = playback,
             MicCommand::Play {
                 samples,
@@ -151,6 +152,12 @@ impl Microphone {
                 let _ = reply.send(result);
             }
         }
+    }
+
+    fn stop_clip(&mut self) {
+        self.soundboard.cancel(Instant::now());
+        self.restore_mute_at = None;
+        self.mute_track(self.muted);
     }
 
     /// Nothing of a muted microphone is ever sent.
@@ -288,7 +295,7 @@ mod tests {
         (receiver, task)
     }
 
-    async fn play(commands: &async_channel::Sender<MicCommand>, frames: usize) {
+    async fn play(commands: &async_channel::Sender<MicCommand>, frames: usize) -> ClipPlaying {
         let (reply, result) = oneshot::channel();
         commands
             .try_send(MicCommand::Play {
@@ -297,7 +304,7 @@ mod tests {
                 reply,
             })
             .unwrap();
-        result.await.unwrap().unwrap();
+        result.await.unwrap().unwrap()
     }
 
     async fn eventually(mut done: impl FnMut() -> bool) {
@@ -395,6 +402,34 @@ mod tests {
         assert!(!track.muted.load(Ordering::SeqCst));
         drop(frames_tx);
         task.abort();
+    }
+
+    /// Stopped while muted, nothing more is heard, the microphone included, and
+    /// another clip can follow.
+    #[tokio::test]
+    async fn a_stopped_clip_is_over_at_once() {
+        let track = Arc::new(Track::default());
+        let (frames, input) = live_microphone();
+        let audio = CallAudio {
+            muted: true,
+            deafened: false,
+        };
+        let (commands, task) = spawn(track.clone(), frames, None, audio);
+
+        let playing = play(&commands, 500).await;
+        eventually(|| !track.sent.lock().unwrap().is_empty()).await;
+        commands.try_send(MicCommand::StopClip).unwrap();
+        time::timeout(Duration::from_secs(1), playing.ended())
+            .await
+            .expect("the clip went on");
+        eventually(|| track.muted.load(Ordering::SeqCst)).await;
+        let sent = track.sent.lock().unwrap().len();
+        time::sleep(Duration::from_millis(1_050)).await;
+        assert_eq!(track.sent.lock().unwrap().len(), sent);
+        play(&commands, 1).await.ended().await;
+        assert_eq!(track.sent.lock().unwrap().len(), sent + 1);
+        task.abort();
+        input.abort();
     }
 
     #[tokio::test]

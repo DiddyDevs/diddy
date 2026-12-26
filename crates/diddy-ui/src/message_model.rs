@@ -209,6 +209,12 @@ fn mentions_in_html(html: &str) -> Vec<Mention> {
             Block::Table(rows) => rows.iter().flatten().for_each(|cell| runs_of(cell, out)),
             Block::BlockQuote(blocks) => blocks.iter().for_each(|b| blocks_of(b, out)),
             Block::List { items, .. } => items.iter().flatten().for_each(|b| blocks_of(b, out)),
+            Block::Details {
+                summary, content, ..
+            } => {
+                runs_of(summary, out);
+                content.iter().for_each(|b| blocks_of(b, out));
+            }
             Block::CodeBlock { .. } | Block::HorizontalRule => {}
         }
     }
@@ -635,6 +641,8 @@ pub(crate) mod tests {
             ]
         );
         assert!(mentions_in_html("<p>no pills</p>").is_empty());
+        // A number is no room: linked, everyone would get a dead link.
+        assert!(mentions_in_html("<strong>see</strong> #123 @ noon, !important").is_empty());
         let outgoing = edit_outgoing("Alice: fixed".into(), mentions.clone(), false);
         assert!(outgoing.plain);
         assert_eq!(outgoing.mentions, mentions);

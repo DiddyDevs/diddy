@@ -14,7 +14,8 @@ use super::{
     NameplateFit, ProfileEffect, ProfileFrame, parse_effect, parse_frame, parse_nameplate,
 };
 use crate::profile::{
-    DiddyProfile, ImagePos, ImageUpload, MAX_IMAGE_BYTES, safe_color, sniff_image_mime,
+    DiddyProfile, ImagePos, ImageUpload, MAX_IMAGE_BYTES, image_pos_json, safe_color,
+    sniff_image_mime,
 };
 use crate::{Core, CoreFuture};
 
@@ -180,7 +181,7 @@ impl Decorations {
                     color.as_deref().and_then(safe_color).map(Value::from),
                 );
             }
-            NameplateEdit::ImagePos(pos) => set("imagePos", pos.map(image_pos_value)),
+            NameplateEdit::ImagePos(pos) => set("imagePos", pos.map(image_pos_json)),
             NameplateEdit::RemoveMedia => {
                 set("imageMxc", None);
                 set("videoMxc", None);
@@ -220,22 +221,16 @@ pub enum NameplateEdit {
     RemoveMedia,
 }
 
-fn image_pos_value(pos: ImagePos) -> Value {
-    let round = |value: f64| (value * 100.).round() / 100.;
-    json!({
-        "x": round(pos.x.clamp(0., 100.)),
-        "y": round(pos.y.clamp(0., 100.)),
-        "zoom": round(pos.zoom.clamp(1., 3.)),
-    })
-}
-
 const PACK_MAX: usize = 24 * 1024 * 1024;
 const CONFIG_MAX: usize = 128 * 1024;
 
 fn limited(reader: impl Read, max: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(max as u64 + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= max, "The decoration exceeds the size limit.");
+    ensure!(
+        bytes.len() <= max,
+        diddy_i18n::t!("The decoration exceeds the size limit.")
+    );
     Ok(bytes)
 }
 
@@ -291,7 +286,10 @@ fn layer_plan(
     config: &Value,
     meta: &Value,
 ) -> Result<Vec<(usize, Value)>> {
-    ensure!(!images.is_empty(), "This ZIP contains no usable images.");
+    ensure!(
+        !images.is_empty(),
+        diddy_i18n::t!("This ZIP contains no usable images.")
+    );
     if slot == Slot::Nameplate {
         return Ok(vec![(0, json!({}))]);
     }
@@ -306,10 +304,16 @@ fn layer_plan(
         .and_then(Value::as_array)
         .filter(|v| !v.is_empty())
     {
-        ensure!(layers.len() <= max, "Only {max} layers are supported.");
+        ensure!(
+            layers.len() <= max,
+            diddy_i18n::t!("Only {{max}} layers are supported.", max = max)
+        );
         let mut plan = Vec::new();
         for (index, layer) in layers.iter().enumerate() {
-            ensure!(layer.is_object(), "Invalid layer configuration.");
+            ensure!(
+                layer.is_object(),
+                diddy_i18n::t!("Invalid layer configuration.")
+            );
             let role = if slot == Slot::Frame {
                 format!("layers[{index}]")
             } else {
@@ -337,7 +341,7 @@ fn layer_plan(
             let i = named
                 .or(by_id)
                 .or_else(|| (0..images.len()).find(|n| !plan.iter().any(|(i, _)| i == n)))
-                .context("A layer image is missing.")?;
+                .context(diddy_i18n::t!("A layer image is missing."))?;
             let mut spec = layer.clone();
             if slot == Slot::Frame && !spec["anchor"].is_string() {
                 spec["anchor"] = json!("top");
@@ -389,7 +393,10 @@ impl Pack {
             });
         }
         let mut archive = zip::ZipArchive::new(Cursor::new(bytes))?;
-        ensure!(archive.len() <= 256, "Too many entries in the ZIP.");
+        ensure!(
+            archive.len() <= 256,
+            diddy_i18n::t!("Too many entries in the ZIP.")
+        );
         let mut images = Vec::new();
         let mut videos = Vec::new();
         let mut config = Value::Null;
@@ -491,7 +498,10 @@ impl Pack {
     /// The parser clamps geometry and timings and drops unrelated pack data.
     /// `uris` are those of the pictures, `video` that of the video.
     fn payload(mut self, slot: Slot, uris: Vec<String>, video: Option<String>) -> Result<Value> {
-        ensure!(self.layers.len() == uris.len(), "Missing decoration layer.");
+        ensure!(
+            self.layers.len() == uris.len(),
+            diddy_i18n::t!("Missing decoration layer.")
+        );
         if slot == Slot::Nameplate {
             let mut value = json!({});
             if let Some(image) = uris.first() {
@@ -503,7 +513,10 @@ impl Pack {
             if let Some(color) = self.config["color"].as_str().and_then(safe_color) {
                 value["color"] = json!(color);
             }
-            ensure!(parse_nameplate(&value).is_some(), "Invalid nameplate.");
+            ensure!(
+                parse_nameplate(&value).is_some(),
+                diddy_i18n::t!("Invalid nameplate.")
+            );
             return Ok(value);
         }
         for (layer, uri) in self.layers.iter_mut().zip(uris) {
@@ -514,14 +527,14 @@ impl Pack {
         let raw = Value::Object(raw);
         if slot == Slot::Frame {
             let Some(ProfileFrame::Layers { layers, geometry }) = parse_frame(&raw) else {
-                anyhow::bail!("Invalid frame.")
+                anyhow::bail!(diddy_i18n::t!("Invalid frame."))
             };
             let mut value = json!(geometry);
             value["layers"] = json!(layers);
             Ok(value)
         } else {
             let Some(ProfileEffect::Layers { layers, .. }) = parse_effect(&raw) else {
-                anyhow::bail!("Invalid effect.")
+                anyhow::bail!(diddy_i18n::t!("Invalid effect."))
             };
             Ok(json!({"layers": layers}))
         }
@@ -661,7 +674,7 @@ mod nameplate_edit_tests {
         })));
         assert_eq!(
             raw(&decor).unwrap()["imagePos"],
-            json!({ "x": 100.0, "y": 33.33, "zoom": 1.0 })
+            json!({ "x": 100, "y": 33, "zoom": 1 })
         );
         let mut old = raw(&decor).unwrap().clone();
         old["videoMxc"] = json!("mxc://example.org/v");

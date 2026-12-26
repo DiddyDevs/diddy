@@ -7,7 +7,7 @@ use gpui::prelude::*;
 use gpui::{Focusable, Window};
 
 use super::{Workspace, header};
-use crate::components::focus;
+use crate::components::{cover_tooltips, focus};
 use crate::profile_card_model::kept_span;
 use crate::views::OpenProfileSettings;
 use crate::views::profile_card::{ProfileCard, ProfileCardEvent};
@@ -48,6 +48,7 @@ impl Workspace {
                 + sidebar::extra_width(&self.sidebar, window, cx),
             (panels < width).then_some(panels),
         );
+        cover_tooltips(window);
         let card = cx.new(|cx| ProfileCard::new(user.clone(), room_id, click, keep, window, cx));
         cx.subscribe_in(
             &card,

@@ -2,11 +2,19 @@
 //! client's: the user's pack, the room's packs and the enabled global packs,
 //! searched together with the standard emoji. The rules are plain functions.
 
+use std::time::Duration;
+
 use diddy_core::{Mention, StickerPack};
 use gpui::{Context, Window};
+use web_time::Instant;
 
 use super::Workspace;
+use super::autocomplete::Trigger;
 use crate::emoji::CustomEmojiPicked;
+
+/// How long the emoji offered for `:` are not read again. A change that is
+/// noticed comes at once; this is for one that was missed.
+const FRESH: Duration = Duration::from_secs(30);
 
 /// One custom emoji.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,38 +105,51 @@ impl Workspace {
             .update(cx, |input, cx| input.insert(&text, window, cx));
     }
 
-    /// Loads the packs of the selected room once, for `:`.
+    /// Loads the packs of the selected room for `:`, unless that happened a
+    /// moment ago. Those that are known are offered meanwhile.
     pub(super) fn load_custom_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
-        if self.custom_emoji_room.as_ref() == Some(&room_id) {
+        if let Some((room, at)) = &self.custom_emoji_read
+            && *room == room_id
+            && at.elapsed() < FRESH
+        {
             return;
         }
-        self.custom_emoji_room = Some(room_id.clone());
-        let request = self
-            .state
-            .read(cx)
-            .core()
-            .sticker_packs(Some(room_id.clone()));
+        let read = Some((room_id.clone(), Instant::now()));
+        self.custom_emoji_read = read.clone();
+        let request = self.state.read(cx).core().sticker_packs(Some(room_id));
         cx.spawn_in(window, async move |this, cx| {
             let packs = request.await;
             this.update_in(cx, |this, window, cx| {
-                if this.custom_emoji_room.as_ref() != Some(&room_id) {
+                // Another room, or read again since.
+                if this.custom_emoji_read != read {
                     return;
                 }
-                match packs {
-                    Ok(packs) => {
-                        this.custom_emoji = flatten(&packs);
+                match packs.map(|packs| flatten(&packs)) {
+                    Ok(emoji) if emoji == this.custom_emoji => {}
+                    Ok(emoji) => {
+                        this.custom_emoji = emoji;
                         this.update_autocomplete(window, cx);
                     }
                     // Asked again at the next `:`.
-                    Err(_) => this.custom_emoji_room = None,
+                    Err(_) => this.custom_emoji_read = None,
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The packs have changed: loads them now if a `:` is being typed, or at
+    /// the next one.
+    pub(super) fn reload_custom_emoji(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.custom_emoji_read = None;
+        let query = self.composer_query(cx);
+        if query.is_some_and(|query| query.trigger == Trigger::Emoji) {
+            self.load_custom_emoji(window, cx);
+        }
     }
 }
 

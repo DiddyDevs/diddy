@@ -1,5 +1,6 @@
 use std::{borrow::Cow, ops::Range};
 
+use diddy_core::leading_matrix_id;
 use ruma_html::{Html, NodeData, NodeRef, SanitizerConfig};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -68,12 +69,56 @@ pub enum Block {
     },
     HorizontalRule,
     Table(Vec<Vec<Vec<InlineRun>>>),
+    /// `<details>`: a line that opens and closes the rest.
+    Details {
+        /// Empty if the sender gave none.
+        summary: Vec<InlineRun>,
+        /// Whether it is open until the reader closes it.
+        open: bool,
+        content: Vec<Block>,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Document {
     pub blocks: Vec<Block>,
     pub emoji_only: bool,
+}
+
+/// Raised or lowered text, written with the letters Unicode has for it: a run of
+/// text has one size and one baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Script {
+    Super,
+    Sub,
+}
+
+impl Script {
+    /// `None` if one of the letters has no such form.
+    fn write(self, text: &str) -> Option<String> {
+        const SUPER: (&str, &str) = (
+            "0123456789+-−=()abcdefghijklmnoprstuvwxyzABDEGHIJKLMNOPRTUVW",
+            "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ᵃᵇᶜᵈᵉᶠᵍʰⁱʲᵏˡᵐⁿᵒᵖʳˢᵗᵘᵛʷˣʸᶻᴬᴮᴰᴱᴳᴴᴵᴶᴷᴸᴹᴺᴼᴾᴿᵀᵁⱽᵂ",
+        );
+        const SUB: (&str, &str) = (
+            "0123456789+-−=()aehijklmnoprstuvx",
+            "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ",
+        );
+        let (plain, small) = match self {
+            Self::Super => SUPER,
+            Self::Sub => SUB,
+        };
+        text.chars()
+            .map(|ch| match ch {
+                // A footnote: [1].
+                ' ' | '[' | ']' | '.' | ',' => Some(ch),
+                _ => {
+                    let at = plain.chars().position(|known| known == ch)?;
+                    small.chars().nth(at)
+                }
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -89,6 +134,7 @@ struct StyleFlags {
     strike: bool,
     code: bool,
     spoiler: bool,
+    script: Option<Script>,
 }
 
 impl Inherited {
@@ -182,7 +228,16 @@ fn tag(node: &NodeRef) -> Option<String> {
 fn is_block_tag(tag: &str) -> bool {
     matches!(
         tag,
-        "p" | "pre" | "blockquote" | "ul" | "ol" | "hr" | "table" | "div" | "html" | "body"
+        "p" | "pre"
+            | "blockquote"
+            | "ul"
+            | "ol"
+            | "hr"
+            | "table"
+            | "div"
+            | "details"
+            | "html"
+            | "body"
     ) || (tag.len() == 2 && tag.starts_with('h') && tag.as_bytes()[1].is_ascii_digit())
 }
 
@@ -238,12 +293,37 @@ fn parse_block_children(children: impl Iterator<Item = NodeRef>, out: &mut Vec<B
             }
             Some("ul" | "ol") => out.push(parse_list(child)),
             Some("hr") => out.push(Block::HorizontalRule),
-            Some("table") => out.push(parse_table(child)),
+            Some("table") => {
+                for caption in child.children().filter(|c| is(c, "caption")) {
+                    let caption = parse_inlines(&caption, Inherited::default());
+                    out.push(Block::Paragraph(caption));
+                }
+                out.push(parse_table(child));
+            }
+            Some("details") => out.push(parse_details(child)),
             Some("div" | "html" | "body") => parse_block_children(child.children(), out),
             _ => {}
         }
     }
     flush_inlines(&mut inline, out);
+}
+
+fn is(node: &NodeRef, name: &str) -> bool {
+    tag(node).as_deref() == Some(name)
+}
+
+fn parse_details(node: &NodeRef) -> Block {
+    let summary = node.children().find(|child| is(child, "summary"));
+    let mut content = Vec::new();
+    let rest = node.children().filter(|child| !is(child, "summary"));
+    parse_block_children(rest, &mut content);
+    Block::Details {
+        summary: summary
+            .map(|summary| parse_inlines(&summary, Inherited::default()))
+            .unwrap_or_default(),
+        open: attr(node, "open").is_some(),
+        content,
+    }
 }
 
 fn parse_list(node: &NodeRef) -> Block {
@@ -278,7 +358,11 @@ fn parse_table(node: &NodeRef) -> Block {
                     child
                         .children()
                         .filter(|c| matches!(tag(c).as_deref(), Some("td" | "th")))
-                        .map(|c| parse_inlines(&c, Inherited::default()))
+                        .map(|c| {
+                            let mut inherited = Inherited::default();
+                            inherited.style.bold = is(&c, "th");
+                            parse_inlines(&c, inherited)
+                        })
                         .collect(),
                 ),
                 Some("thead" | "tbody" | "tfoot") => rows(&child, result),
@@ -366,7 +450,10 @@ fn parse_inline_node(
 ) {
     match node.data() {
         NodeData::Text(contents) => {
-            let text = contents.borrow().replace(['\t', '\n', '\r', '\x0c'], " ");
+            let mut text = contents.borrow().replace(['\t', '\n', '\r', '\x0c'], " ");
+            if let Some(script) = inherited.style.script {
+                text = script.write(&text).unwrap_or(text);
+            }
             out.extend(inherited_with_colors(inherited, color, background).runs(&text));
         }
         NodeData::Element(_) => {
@@ -444,6 +531,25 @@ fn parse_inline_node(
             } else {
                 None
             };
+            let script = match t.as_str() {
+                "sup" => Some(Script::Super),
+                "sub" => Some(Script::Sub),
+                _ => None,
+            };
+            // Without raised or lowered letters for all of it, as in plain text: x^(q).
+            let spelled = script.filter(|script| script.write(&text_content(node)).is_none());
+            if spelled.is_none() {
+                inherited.style.script = script.or(inherited.style.script);
+            }
+            let mark = |text: &str| InlineRun {
+                text: text.to_owned(),
+                style: inherited.run_style(fg.clone(), bg.clone()),
+                link: None,
+                image: None,
+            };
+            if let Some(script) = spelled {
+                out.push(mark(if script == Script::Super { "^(" } else { "_(" }));
+            }
             for child in node.children() {
                 let before = out.len();
                 parse_inline_node(&child, inherited, fg.clone(), bg.clone(), out);
@@ -454,6 +560,9 @@ fn parse_inline_node(
                         }
                     }
                 }
+            }
+            if spelled.is_some() {
+                out.push(mark(")"));
             }
         }
         _ => {}
@@ -547,12 +656,14 @@ fn mention_from_identifier(raw: &str) -> Option<Mention> {
         .replace("%23", "#")
         .replace("%3A", ":")
         .replace("%3a", ":");
-    if value.starts_with('@') {
-        Some(Mention::User(value))
-    } else if value.starts_with('!') || value.starts_with('#') {
-        Some(Mention::Room(value))
+    (leading_matrix_id(&value) == Some(&value)).then(|| mention_of(&value))
+}
+
+fn mention_of(id: &str) -> Mention {
+    if id.starts_with('@') {
+        Mention::User(id.to_owned())
     } else {
-        None
+        Mention::Room(id.to_owned())
     }
 }
 
@@ -599,26 +710,20 @@ fn detect_links(text: &str) -> Vec<(Range<usize>, LinkTarget)> {
                 .map_or(text.len(), |n| i + n);
         }
         let token = &text[i..end];
-        // Cheap checks first: trimming reads the whole token.
+        // Cheap checks first: the others read the whole token.
         if token.len() <= MAX_LINK_LEN
             && ["http://", "https://", "@", "!", "#"]
                 .iter()
                 .any(|start| token.starts_with(start))
             && is_token_boundary(text, i)
         {
-            let candidate = trim_url_punctuation(token);
-            let target = if candidate.starts_with("http://") || candidate.starts_with("https://") {
-                Some(LinkTarget::Url(candidate.to_owned()))
-            } else if candidate.starts_with('@')
-                || candidate.starts_with('!')
-                || candidate.starts_with('#')
-            {
-                mention_from_identifier(candidate).map(LinkTarget::Mention)
+            let found_here = if token.starts_with("http") {
+                let url = trim_url_punctuation(token);
+                Some((url.len(), LinkTarget::Url(url.to_owned())))
             } else {
-                None
+                leading_matrix_id(token).map(|id| (id.len(), LinkTarget::Mention(mention_of(id))))
             };
-            if let Some(target) = target {
-                let n = candidate.len();
+            if let Some((n, target)) = found_here {
                 found.push((i..i + n, target));
                 i += n;
                 continue;
@@ -683,6 +788,9 @@ fn trim_block_edges(blocks: &mut Vec<Block>) {
         Block::CodeBlock { text, .. } => !text.is_empty(),
         Block::List { items, .. } => !items.is_empty(),
         Block::Table(rows) => !rows.is_empty(),
+        Block::Details {
+            summary, content, ..
+        } => !summary.is_empty() || !content.is_empty(),
         _ => true,
     });
 }
@@ -701,6 +809,12 @@ fn blocks_text(blocks: &[Block]) -> String {
                 .collect::<Vec<_>>()
                 .join(" "),
             Block::HorizontalRule => String::new(),
+            Block::Details {
+                summary, content, ..
+            } => {
+                let summary: String = summary.iter().map(|run| run.text.as_str()).collect();
+                format!("{summary} {}", blocks_text(content))
+            }
             Block::Table(rows) => rows
                 .iter()
                 .flatten()
@@ -845,6 +959,67 @@ mod tests {
         );
     }
     #[test]
+    fn raised_and_lowered_text_is_written_with_its_own_letters() {
+        let shown = |html: &str| blocks_text(&from_html(html).blocks);
+        assert_eq!(shown("H<sub>2</sub>O, 5 m<sup>2</sup>"), "H₂O, 5 m²");
+        assert_eq!(shown("1<sup>st</sup>, x<sup>n+1</sup>"), "1ˢᵗ, xⁿ⁺¹");
+        assert_eq!(
+            shown("note<sup><a href='https://x.org'>[1]</a></sup>"),
+            "note[¹]"
+        );
+        assert_eq!(shown("x<sup>q</sup> y<sub>b c</sub>"), "x^(q) y_(b c)");
+        // Every letter has its counterpart.
+        for (script, letters) in [
+            (Script::Super, "0123456789+-=()abcxyzABW"),
+            (Script::Sub, "0123456789+-=()aehx"),
+        ] {
+            let written = script.write(letters).unwrap();
+            assert_eq!(written.chars().count(), letters.chars().count());
+            assert!(!written.chars().any(|ch| ch.is_ascii()), "{written}");
+        }
+    }
+
+    #[test]
+    fn details_keep_the_summary_apart() {
+        let details = |html: &str| match from_html(html).blocks.as_slice() {
+            [
+                Block::Details {
+                    summary,
+                    open,
+                    content,
+                },
+            ] => (
+                summary
+                    .iter()
+                    .map(|run| run.text.clone())
+                    .collect::<String>(),
+                *open,
+                content.len(),
+            ),
+            other => panic!("{other:?}"),
+        };
+        let log =
+            "<details><summary>The <b>log</b></summary>one<pre><code>two</code></pre></details>";
+        assert_eq!(details(log), ("The log".into(), false, 2));
+        assert_eq!(
+            details("<details open><p>one</p></details>"),
+            (String::new(), true, 1)
+        );
+        assert!(from_html("<details></details>").blocks.is_empty());
+    }
+
+    #[test]
+    fn a_table_has_a_bold_head_and_keeps_its_caption() {
+        let html = "<table><caption>Prices</caption><tr><th>Plant</th></tr><tr><td>Basil</td></tr></table>";
+        let blocks = from_html(html).blocks;
+        let [Block::Paragraph(caption), Block::Table(rows)] = blocks.as_slice() else {
+            panic!("{blocks:?}");
+        };
+        assert_eq!(caption[0].text, "Prices");
+        assert!(rows[0][0][0].style.bold && !rows[1][0][0].style.bold);
+    }
+
+    #[test]
     fn list_start_and_code_language_are_kept() {
         let d = from_html(
             "<ol start='4'><li>a</li></ol><pre><code class='language-rust'>fn main()</code></pre>",
@@ -951,6 +1126,62 @@ mod tests {
                 .any(|r| matches!(r.link, Some(LinkTarget::Mention(Mention::User(_)))))
         );
     }
+
+    /// The mentions of a text, each as it is written.
+    fn mentioned(document: &Document) -> Vec<String> {
+        all_runs(&document.blocks)
+            .iter()
+            .filter(|run| matches!(run.link, Some(LinkTarget::Mention(_))))
+            .map(|run| run.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn only_matrix_ids_in_a_text_are_mentions() {
+        for text in [
+            "Fix #123, see #general",
+            "meet @ 5pm or @noon",
+            "!important: read this!",
+            "lunch @12:30 or (@1:15pm)",
+            "# title",
+            "a@b.org",
+        ] {
+            assert!(mentioned(&from_plain(text)).is_empty(), "{text:?}");
+            assert!(mentioned(&from_html(text)).is_empty(), "{text:?}");
+        }
+        let d = from_plain(
+            "Ask (@ava:example.org), <@noah:example.org> or „x\" @mia:example.org’s room, \
+             #lounge:example.org、または [!abc:example.org:8448]!",
+        );
+        assert_eq!(
+            mentioned(&d),
+            [
+                "@ava:example.org",
+                "@noah:example.org",
+                "@mia:example.org",
+                "#lounge:example.org",
+                "!abc:example.org:8448",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_link_to_no_matrix_id_is_a_web_link_or_none() {
+        let link = |href: &str| {
+            let d = from_html(&format!("<a href='{href}'>x</a>"));
+            all_runs(&d.blocks)[0].link.clone()
+        };
+        let dead = "https://matrix.to/#/#123";
+        assert_eq!(link(dead), Some(LinkTarget::Url(dead.into())));
+        assert_eq!(link("matrix:r/#123"), None);
+        assert_eq!(
+            link("https://matrix.to/#/%23rust%3Aexample.org"),
+            Some(LinkTarget::Mention(Mention::Room(
+                "#rust:example.org".into()
+            )))
+        );
+    }
+
     #[test]
     fn emoji_only_detection_is_bounded() {
         assert!(from_plain("😀 😎").emoji_only);

@@ -1086,10 +1086,11 @@ impl Core {
     fn send_prepared(
         &self,
         room_id: String,
-        (request, prepared): (Outgoing, Prepared),
+        (mut request, prepared): (Outgoing, Prepared),
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
+            core.link_rooms(&mut request.mentions).await;
             let room_id = RoomId::parse(&room_id)?;
             let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
             let (timeline, _) = core.timeline_for(&room_id).await?;

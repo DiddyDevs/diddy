@@ -19,7 +19,7 @@ use crate::components::{Avatar, Button, focus, h_flex, icon, skeleton, unread_ba
 use crate::home_model::{self as model, HomeState};
 use crate::icons::Icon;
 use crate::inbox_model::invite_from;
-use crate::rail::{self, RailSelection, Unread};
+use crate::rail::{self, Unread};
 use crate::room_preview::{RowClock, preview_line};
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -335,10 +335,7 @@ impl HomePage {
             .and_then(|user_id| state.presences.get(user_id))
             .map(|presence| presence.state);
         // Which "General" it is.
-        let space = (!room.is_direct)
-            .then(|| rail::selection_showing(room, &RailSelection::Home, &state.spaces))
-            .filter(|selection| *selection != RailSelection::Home)
-            .map(|selection| rail::title(&selection, &state.spaces).to_owned());
+        let space = rail::top_space_of(room, &state.spaces).map(|space| space.name.clone());
         let title = room.title().to_owned();
         let unread = Unread::of(room);
         let face = if room.is_direct || picture.is_some() {

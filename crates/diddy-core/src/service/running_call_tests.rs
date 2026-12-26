@@ -1,5 +1,5 @@
 //! A call that was already running when Diddy started (#997), on a homeserver
-//! that, like a real one, sends a sticky event once per connection.
+//! that, like a real one, sends an event once per connection.
 
 use std::sync::{Arc, Mutex as StdMutex};
 
@@ -22,8 +22,13 @@ const BOB: &str = "@bob:x.org";
 struct Homeserver {
     /// Somebody else is in a call in [`CALL`].
     call: Arc<StdMutex<bool>>,
+    /// The same in the older format, as state of the room.
+    older_call: Arc<StdMutex<bool>>,
     /// The rooms of each request over a connection that is not the SDK's own.
     asked: Arc<StdMutex<Vec<Vec<String>>>>,
+    /// The SDK went on after the answer with the rooms, so they are saved.
+    /// `Client::joined_rooms` has them earlier.
+    rooms_saved: Arc<StdMutex<bool>>,
 }
 
 impl Homeserver {
@@ -39,6 +44,9 @@ impl Homeserver {
             }))
         };
         let connection = request["conn_id"].as_str().unwrap();
+        if continued && connection == "room-list" {
+            *self.rooms_saved.lock().unwrap() = true;
+        }
         if continued || connection == "encryption" {
             return answer(json!({}), json!({})).set_delay(Duration::from_millis(200));
         }
@@ -51,9 +59,22 @@ impl Homeserver {
         };
         if connection == "room-list" {
             let rooms = [CALL, QUIET].map(str::to_owned);
-            return answer(json!({CALL: room(), QUIET: room()}), sticky(&rooms));
+            let mut call = room();
+            if *self.older_call.lock().unwrap() {
+                let state = call["required_state"].as_array_mut().unwrap();
+                state.push(older_membership());
+            }
+            return answer(json!({CALL: call, QUIET: room()}), sticky(&rooms));
         }
         let subscriptions = request["room_subscriptions"].as_object().unwrap();
+        // Both are required, and Synapse refuses a request without them.
+        let complete =
+            |room: &Value| room["required_state"].is_array() && room["timeline_limit"].is_number();
+        if !subscriptions.values().all(complete) {
+            return ResponseTemplate::new(400).set_body_json(json!({
+                "errcode": "M_BAD_JSON", "error": "Missing required field",
+            }));
+        }
         let mut rooms: Vec<String> = subscriptions.keys().cloned().collect();
         rooms.sort();
         let minimal = json!({"initial": true, "joined_count": 2});
@@ -74,6 +95,20 @@ fn membership() -> Value {
         "content": {"msc4354_sticky_key": "bob", "slot_id": "m.call#ROOM"},
         "msc4354_sticky": {"duration_ms": 600_000},
         "unsigned": {"msc4354_sticky_duration_ttl_ms": 600_000},
+    })
+}
+
+fn older_membership() -> Value {
+    json!({
+        "type": "org.matrix.msc3401.call.member", "state_key": "_@bob:x.org_PHONE_m.call",
+        "sender": BOB, "event_id": "$older",
+        "origin_server_ts": crate::retention::now_ms(),
+        "content": {
+            "application": "m.call", "call_id": "", "scope": "m.room", "device_id": "PHONE",
+            "expires": 3_600_000,
+            "focus_active": {"type": "livekit", "focus_selection": "oldest_membership"},
+            "foci_preferred": [],
+        },
     })
 }
 
@@ -174,9 +209,10 @@ fn a_call_from_before_the_start_is_found_and_other_rooms_are_left_alone() {
         password: "secret".to_owned(),
     }))
     .unwrap();
-    let signed_in = client(&core);
-    until("both rooms", || signed_in.joined_rooms().len() == 2);
-    drop(signed_in);
+    until("both rooms on disk", || {
+        *homeserver.rooms_saved.lock().unwrap()
+    });
+    assert_eq!(client(&core).joined_rooms().len(), 2);
     quit(core);
 
     let restart = || {
@@ -202,5 +238,39 @@ fn a_call_from_before_the_start_is_found_and_other_rooms_are_left_alone() {
     until("Bob in the call", || in_call(&restarted) == [BOB]);
     assert_eq!(asked(), [vec![CALL, QUIET], vec![CALL]]);
     drop(restarted);
+    quit(core);
+}
+
+#[test]
+fn a_call_in_the_older_format_is_shown_again_after_a_restart() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let homeserver = Homeserver::default();
+    *homeserver.older_call.lock().unwrap() = true;
+    let server = start(&runtime, &homeserver);
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+    let shown = |events: &async_channel::Receiver<CoreEvent>| {
+        until("Bob in the call", || {
+            std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+                matches!(event, CoreEvent::Call(crate::CallEvent::RoomCall { room_id, participants })
+                    if room_id == CALL && participants == [BOB])
+            })
+        });
+    };
+
+    let (core, events) = Core::new(paths.clone()).unwrap();
+    wait(core.login(LoginRequest {
+        homeserver: server.uri(),
+        username: "alice".to_owned(),
+        password: "secret".to_owned(),
+    }))
+    .unwrap();
+    shown(&events);
+    quit(core);
+
+    // The sync goes on where it was, so the server does not send it again.
+    let (core, events) = Core::new(paths).unwrap();
+    assert!(wait(core.restore()).unwrap());
+    shown(&events);
     quit(core);
 }

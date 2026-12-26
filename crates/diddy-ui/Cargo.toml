@@ -17,6 +17,8 @@ workspace = true
 test-control = ["diddy-core/test-control"]
 
 [dependencies]
+# Searches the texts of invites for all bad words in one pass. In the tree through `regex`.
+aho-corasick = "1"
 # The push-to-talk key while Diddy is in the background (#84): Windows, macOS
 # and X11; Wayland has no global keys for apps.
 global-hotkey = "0.11"

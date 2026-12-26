@@ -107,6 +107,34 @@ pub fn page_matches(page: Page, query: &str) -> bool {
         })
 }
 
+/// Finds the rows of a page as [`page_matches`] finds the page: by the title
+/// they show, and by its English in another language.
+#[derive(Default)]
+pub struct TitleSearch {
+    query: String,
+    /// The titles found by their English, as they are shown.
+    by_english: Vec<&'static str>,
+}
+
+impl TitleSearch {
+    pub fn new(query: &str, shown: impl Fn(&'static str) -> &'static str) -> Self {
+        let query = query.trim().to_owned();
+        let titles = INDEX.iter().flat_map(|entry| entry.titles.iter().copied());
+        let by_english = titles
+            .filter(|_| !query.is_empty())
+            .filter(|title| shown(title) != *title && text_matches(title, &query))
+            .map(&shown)
+            .collect();
+        Self { query, by_english }
+    }
+
+    /// Whether the row with this title is one to mark. Without a query none is.
+    pub fn finds(&self, title: &str) -> bool {
+        !self.query.is_empty()
+            && (text_matches(title, &self.query) || self.by_english.contains(&title))
+    }
+}
+
 /// The page Enter opens among the results `pages`: the one `query` names,
 /// else the first.
 pub fn best_result(pages: &[Page], query: &str) -> Option<Page> {
@@ -168,6 +196,22 @@ mod tests {
         assert_eq!(best_result(&pages, "devices"), Some(Page::Devices));
         assert_eq!(best_result(&pages, "noise"), Some(Page::Appearance));
         assert_eq!(best_result(&[], "devices"), None);
+    }
+
+    #[test]
+    fn rows_are_found_by_what_they_show_and_by_their_english() {
+        let german = |title| match title {
+            "Noise suppression" => "Rauschunterdrückung",
+            other => other,
+        };
+        for query in ["noise", " Rausch "] {
+            let search = TitleSearch::new(query, german);
+            assert!(search.finds("Rauschunterdrückung"), "{query}");
+            assert!(!search.finds("Echo-Unterdrückung"), "{query}");
+        }
+        assert!(TitleSearch::new("noise", |title| title).finds("Noise suppression"));
+        assert!(!TitleSearch::new(" ", german).finds("Rauschunterdrückung"));
+        assert!(!TitleSearch::default().finds("Rauschunterdrückung"));
     }
 
     #[test]

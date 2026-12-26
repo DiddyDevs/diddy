@@ -384,8 +384,7 @@ impl LoginStore {
                 None::<PathBuf>,
             );
             #[cfg(target_family = "wasm")]
-            let builder =
-                builder.indexeddb_store(&store.path().to_string_lossy(), Some(&passphrase));
+            let builder = super::browser_store(builder, store.path(), &passphrase);
             let builder = core
                 .with_sender_trust(builder)
                 .handle_refresh_tokens()

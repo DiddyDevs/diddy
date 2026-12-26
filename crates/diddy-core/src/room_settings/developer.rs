@@ -22,10 +22,13 @@ fn validated_content(event_type: &str, json: &str) -> Result<Value> {
             && !event_type
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control()),
-        "Enter an event type without whitespace, up to 255 bytes."
+        diddy_i18n::t!("Enter an event type without whitespace, up to 255 bytes.")
     );
     let content: Value = serde_json::from_str(json)?;
-    ensure!(content.is_object(), "Event content must be a JSON object.");
+    ensure!(
+        content.is_object(),
+        diddy_i18n::t!("Event content must be a JSON object.")
+    );
     Ok(content)
 }
 
@@ -46,7 +49,7 @@ impl Core {
                 .iter()
                 .map(|raw| raw.deserialize_as_unchecked::<EditableState>())
                 .collect::<Result<Vec<_>, _>>()
-                .context("Could not read the room state.")?;
+                .context(diddy_i18n::t!("Could not read the room state."))?;
             events.sort_unstable_by(|a, b| {
                 (&a.event_type, &a.state_key).cmp(&(&b.event_type, &b.state_key))
             });

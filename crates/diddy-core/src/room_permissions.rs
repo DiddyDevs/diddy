@@ -360,12 +360,25 @@ pub struct Role {
     pub tag: PowerTag,
 }
 
-/// A role to add, already checked by [`check_new_role`].
+/// What is to become of a role, already checked by [`check_new_role`] or
+/// [`check_edited_role`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewRole {
     pub level: i64,
     pub name: String,
     pub color: Option<String>,
+}
+
+/// What taking away the name a room gave a level comes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoleRemoval {
+    /// Every room has the role; it goes back to its usual name.
+    Reset,
+    /// The role is gone.
+    Remove,
+    /// Somebody has the level, or something needs it: the role would stay,
+    /// only without its name.
+    InUse,
 }
 
 /// What the "Permissions" page shows.
@@ -420,6 +433,26 @@ impl RoomRoles {
             .iter()
             .filter(|role| self.own_level.is_none_or(|own| role.level <= own))
             .collect()
+    }
+
+    /// Whether the user may rename the role of `level`: like for a new one,
+    /// not above their own.
+    pub fn may_edit(&self, level: i64) -> bool {
+        self.max_new_level().is_none_or(|max| level <= max)
+    }
+
+    /// Whether the name of `level` can be taken away; `None` if the room gave
+    /// it none.
+    pub fn removal(&self, level: i64) -> Option<RoleRemoval> {
+        self.named.contains(&level).then(|| {
+            if BUILT_IN_LEVELS.contains(&level) {
+                RoleRemoval::Reset
+            } else if used_levels(&self.levels).contains_key(&level) {
+                RoleRemoval::InUse
+            } else {
+                RoleRemoval::Remove
+            }
+        })
     }
 
     /// Why the user may not change a permission that is at `current`.
@@ -521,13 +554,8 @@ fn roles(levels: &Value, room_tags: &BTreeMap<i64, PowerTag>, own: Option<i64>) 
         .collect()
 }
 
-/// Checks what was typed into the "New Power Level" form.
-pub fn check_new_role(
-    room: &RoomRoles,
-    name: &str,
-    level: &str,
-    color: Option<&str>,
-) -> Result<NewRole, String> {
+/// A role's name as typed, or what is wrong with it.
+fn check_role_name(name: &str) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err(diddy_i18n::t!("Give the role a name.").to_owned());
@@ -541,6 +569,17 @@ pub fn check_new_role(
     if name.chars().any(char::is_control) {
         return Err(diddy_i18n::t!("A name cannot contain control characters.").to_owned());
     }
+    Ok(name.to_owned())
+}
+
+/// Checks what was typed into the "New Power Level" form.
+pub fn check_new_role(
+    room: &RoomRoles,
+    name: &str,
+    level: &str,
+    color: Option<&str>,
+) -> Result<NewRole, String> {
+    let name = check_role_name(name)?;
     let level: i64 = level
         .trim()
         .parse()
@@ -566,22 +605,63 @@ pub fn check_new_role(
     }
     Ok(NewRole {
         level,
-        name: name.to_owned(),
+        name,
         color: color.map(str::to_owned),
     })
 }
 
-/// The content of the tags event with `role` added; everything else in it,
-/// such as role icons, is kept.
-pub(crate) fn with_role(tags: &Value, role: &NewRole) -> Value {
+/// Checks what was typed into the form of the role of `level`.
+pub fn check_edited_role(
+    room: &RoomRoles,
+    level: i64,
+    name: &str,
+    color: Option<&str>,
+) -> Result<NewRole, String> {
+    let name = check_role_name(name)?;
+    let tag = room.tag(level);
+    // A usual name that stays is written in English, not in the language of whoever only picked
+    // another colour.
+    let kept = tag.built_in.is_some() && name == tag.label();
+    Ok(NewRole {
+        level,
+        name: if kept { tag.name } else { name },
+        color: color.map(str::to_owned),
+    })
+}
+
+/// The content of the tags event without the entries of `level`, and what the
+/// room knew about it.
+fn split_role(tags: &Value, level: i64) -> (Map<String, Value>, Map<String, Value>) {
     let mut content = tags.as_object().cloned().unwrap_or_default();
     let mut tag = Map::new();
+    content.retain(|key, value| {
+        if key.parse() != Ok(level) {
+            return true;
+        }
+        if let Some(known) = value.as_object() {
+            tag = known.clone();
+        }
+        false
+    });
+    (content, tag)
+}
+
+/// The content of the tags event with `role` added or changed; everything
+/// else in it, such as the icons of roles, is kept.
+pub(crate) fn with_role(tags: &Value, role: &NewRole) -> Value {
+    let (mut content, mut tag) = split_role(tags, role.level);
     tag.insert("name".to_owned(), json!(role.name));
-    if let Some(color) = &role.color {
-        tag.insert("color".to_owned(), json!(color));
-    }
+    match &role.color {
+        Some(color) => tag.insert("color".to_owned(), json!(color)),
+        None => tag.remove("color"),
+    };
     content.insert(role.level.to_string(), Value::Object(tag));
     Value::Object(content)
+}
+
+/// The content of the tags event without a name for `level`.
+pub(crate) fn without_role(tags: &Value, level: i64) -> Value {
+    Value::Object(split_role(tags, level).0)
 }
 
 /// The content of `m.room.power_levels` with `changes` made, or why a user at
@@ -804,6 +884,85 @@ mod tests {
             with_role(&Value::Null, &role),
             json!({"75": {"name": "Bot"}})
         );
+    }
+
+    #[test]
+    fn a_changed_role_keeps_its_icon_and_what_we_do_not_know() {
+        let tags = json!({
+            "75": {"name": "Bot", "color": "#888888", "icon": {"key": "🤖"}, "x.y": 1},
+            "30": {"name": "Helper"},
+        });
+        let role = |color: Option<&str>| NewRole {
+            level: 75,
+            name: "Robot".to_owned(),
+            color: color.map(str::to_owned),
+        };
+        assert_eq!(
+            with_role(&tags, &role(None)),
+            json!({
+                "75": {"name": "Robot", "icon": {"key": "🤖"}, "x.y": 1},
+                "30": {"name": "Helper"},
+            })
+        );
+        assert_eq!(
+            with_role(&tags, &role(Some("#0088ff")))["75"]["color"],
+            json!("#0088ff")
+        );
+        // Another spelling of the level is the same role.
+        assert_eq!(
+            with_role(&json!({"075": {"name": "Bot"}}), &role(None)),
+            json!({"75": {"name": "Robot"}})
+        );
+        assert_eq!(without_role(&tags, 75), json!({"30": {"name": "Helper"}}));
+        assert_eq!(without_role(&Value::Null, 75), json!({}));
+    }
+
+    #[test]
+    fn an_edited_role_only_needs_a_name() {
+        let room = room(
+            json!({"users": {ME: 100}}),
+            json!({"75": {"name": "Bot"}, "50": {"name": "Helper"}}),
+        );
+        let checked = |level, name: &str| check_edited_role(&room, level, name, Some("#f00"));
+        let role = |level, name: &str| NewRole {
+            level,
+            name: name.to_owned(),
+            color: Some("#f00".to_owned()),
+        };
+        assert_eq!(checked(75, " Robot "), Ok(role(75, "Robot")));
+        assert_eq!(checked(75, "Bot"), Ok(role(75, "Bot")));
+        assert_eq!(checked(100, "Admin"), Ok(role(100, "Admin")));
+        assert!(checked(75, " ").is_err());
+        assert!(checked(75, &"x".repeat(41)).is_err());
+    }
+
+    #[test]
+    fn a_role_in_use_stays_and_a_usual_one_goes_back_to_its_name() {
+        let room = room(
+            json!({"users": {ME: 60}, "ban": 40}),
+            json!({
+                "100": {"name": "Boss"},
+                "60": {"name": "Me"},
+                "55": {"name": "Unused"},
+                "50": {"name": "Helper"},
+                "40": {"name": "Banner"},
+            }),
+        );
+        for (level, removal) in [
+            (100, Some(RoleRemoval::Reset)),
+            (60, Some(RoleRemoval::InUse)),
+            (55, Some(RoleRemoval::Remove)),
+            (50, Some(RoleRemoval::Reset)),
+            (40, Some(RoleRemoval::InUse)),
+            // Has its usual name already.
+            (0, None),
+        ] {
+            assert_eq!(room.removal(level), removal, "{level}");
+        }
+        assert!(room.may_edit(60));
+        assert!(!room.may_edit(100));
+        let founder = RoomRoles::new(json!({}), &Value::Null, vec![ME.to_owned()], ME);
+        assert!(founder.may_edit(100));
     }
 
     #[test]

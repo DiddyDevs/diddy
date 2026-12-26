@@ -95,6 +95,19 @@ impl MemberSearchIndex {
     }
 }
 
+/// The part of `user_id` that a search for `typed` looks at. Without a `:`
+/// nobody means the server, and on a big one its name would match everybody.
+pub fn searched_id<'a>(user_id: &'a str, typed: &str) -> &'a str {
+    let id = match user_id.strip_prefix('@') {
+        Some(rest) if !typed.starts_with('@') => rest,
+        _ => user_id,
+    };
+    if typed.contains(':') {
+        return id;
+    }
+    id.split_once(':').map_or(id, |(name, _)| name)
+}
+
 pub fn member_rows(
     members: &[MemberSummary],
     tags: &BTreeMap<i64, PowerTag>,
@@ -120,10 +133,12 @@ pub fn member_rows_indexed(
         }
         if !needle.is_empty() {
             let matched = match index.keys.get(ix) {
-                Some((name, user_id)) => name.contains(&needle) || user_id.contains(&needle),
+                Some((name, user_id)) => {
+                    name.contains(&needle) || searched_id(user_id, &needle).contains(&needle)
+                }
                 None => {
                     member.name().to_lowercase().contains(&needle)
-                        || member.user_id.to_lowercase().contains(&needle)
+                        || searched_id(&member.user_id.to_lowercase(), &needle).contains(&needle)
                 }
             };
             if !matched {
@@ -430,6 +445,25 @@ mod tests {
         assert_eq!(list(Membership::Invited, ""), ["Admin — 1", "Ivy"]);
         assert!(list(Membership::Invited, "bob").is_empty());
         assert!(list(Membership::Banned, "").is_empty());
+    }
+
+    #[test]
+    fn the_server_only_counts_when_it_is_typed() {
+        let id = "@alice:matrix.org";
+        assert_eq!(searched_id(id, "mat"), "alice");
+        assert_eq!(searched_id(id, "@ali"), "@alice");
+        assert_eq!(searched_id(id, "alice:mat"), "alice:matrix.org");
+        assert_eq!(searched_id(id, "@alice:mat"), id);
+        assert_eq!(searched_id(id, ":matrix.org"), "alice:matrix.org");
+        assert_eq!(searched_id("odd", "o"), "odd");
+
+        let members = members();
+        let found = |search: &str| {
+            let list = member_rows(&members, &no_tags(), &query(search), UNKNOWN);
+            names(&members, &list).len()
+        };
+        assert_eq!(found("example"), 0);
+        assert!(found(":example.org") > 0);
     }
 
     #[test]

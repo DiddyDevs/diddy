@@ -14,7 +14,7 @@ use gpui::{
 use super::companion_dialog::{CompanionDialog, CompanionDialogClosed};
 use super::devices::DeviceMenu;
 use super::layout::{self, BarItem, BarLayout};
-use super::soundboard::SoundboardMenu;
+use super::soundboard::{MENU_WIDTH, SoundboardMenu};
 use super::widgets::{Tone, chevron, control_button, control_card, divider, popover, split};
 use super::words::{key_name, with_key};
 use super::{BarMenu, CallView, press_microphone, press_sound, run_command, set_camera};
@@ -918,7 +918,7 @@ impl CallView {
                 "call-soundboard-menu",
                 above,
                 Anchor::BottomCenter,
-                px(356.),
+                px(MENU_WIDTH),
                 dismiss,
                 self.soundboard_menu.clone()?,
             ),

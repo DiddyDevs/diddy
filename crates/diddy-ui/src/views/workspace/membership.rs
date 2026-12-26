@@ -235,14 +235,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let state = self.state.clone();
-        if state.read(cx).is_joined(room) {
-            let room = room.to_owned();
+        let known = state.read(cx).mentioned_room(room);
+        let room = known.map_or_else(|| room.to_owned(), |known| known.id.clone());
+        if state.read(cx).is_joined(&room) {
             state.update(cx, |state, cx| state.reveal_room(room, cx));
             return;
         }
         self.membership
             .dialogs
-            .update(cx, |dialogs, cx| dialogs.open_join_at(room, window, cx));
+            .update(cx, |dialogs, cx| dialogs.open_join_at(&room, window, cx));
     }
 
     /// The open room dialog, to be near the end of the workspace.

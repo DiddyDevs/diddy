@@ -4,11 +4,12 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use tempfile::NamedTempFile;
 
-use crate::AppSound;
 use crate::decode::{self, PcmClip};
+use crate::failure;
+use crate::{AppSound, AudioFailure};
 
 pub const MAX_CUSTOM_SOUND_BYTES: u64 = 800 * 1024;
 /// Ringing repeats the file, so a ring tone does not need more.
@@ -53,12 +54,11 @@ impl CustomSounds {
 
     pub fn set(&self, sound: AppSound, source: &Path) -> Result<()> {
         let extension = check_extension(source)?;
-        let name = file_name(source).ok_or_else(|| anyhow!(UNUSABLE))?;
+        let name = file_name(source).ok_or(AudioFailure::Unusable)?;
         let bytes = read_limited(source)?;
-        decode::decode_up_to(bytes.clone(), &extension, MAX_SECONDS)
-            .map_err(|error| anyhow!("{UNUSABLE} ({error:#})"))?;
+        decode::decode_up_to(bytes.clone(), &extension, MAX_SECONDS).map_err(failure::unusable)?;
 
-        fs::create_dir_all(&self.directory).context("Not enough space to store this sound.")?;
+        fs::create_dir_all(&self.directory).context(AudioFailure::NoSpace)?;
         let mut file = NamedTempFile::new_in(&self.directory)?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
@@ -66,7 +66,7 @@ impl CustomSounds {
         remove_folder(&folder)?;
         fs::create_dir_all(&folder)?;
         file.persist(folder.join(&name))
-            .context("Not enough space to store this sound.")?;
+            .context(AudioFailure::NoSpace)?;
         self.names().insert(sound, name);
         Ok(())
     }
@@ -93,15 +93,18 @@ impl CustomSounds {
 
     /// The sounds whose own file does not play any more, and why. Reads and
     /// decodes all own files.
-    pub fn unusable(&self) -> Vec<(AppSound, String)> {
+    pub fn unusable(&self) -> Vec<(AppSound, AudioFailure)> {
         let own: Vec<AppSound> = self.names().keys().copied().collect();
         own.into_iter()
             .filter_map(|sound| {
-                let error = match stored_file(&self.directory, sound) {
-                    Some(path) => read_sound(&path).err()?,
-                    None => anyhow!("The file could not be read."),
+                let failure = match stored_file(&self.directory, sound) {
+                    Some(path) => {
+                        let error = read_sound(&path).err()?;
+                        error.downcast().unwrap_or(AudioFailure::Damaged)
+                    }
+                    None => AudioFailure::Unreadable,
                 };
-                Some((sound, error.to_string()))
+                Some((sound, failure))
             })
             .collect()
     }
@@ -110,8 +113,6 @@ impl CustomSounds {
         self.names.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
-
-const UNUSABLE: &str = "This file cannot be used.";
 
 /// The lowercase extension when the decoder reads that format.
 fn check_extension(path: &Path) -> Result<String> {
@@ -122,7 +123,7 @@ fn check_extension(path: &Path) -> Result<String> {
         .filter(|extension| EXTENSIONS.contains(&extension.as_str()));
     match extension {
         Some(extension) => Ok(extension),
-        None => bail!("Please choose an audio file (MP3, WAV, OGG, FLAC)."),
+        None => bail!(AudioFailure::SoundFormat),
     }
 }
 
@@ -130,27 +131,21 @@ fn read_sound(path: &Path) -> Result<PcmClip> {
     let extension = check_extension(path)?;
     // It was fine when it was chosen.
     decode::decode_up_to(read_limited(path)?, &extension, MAX_SECONDS)
-        .context("The file is damaged.")
+        .context(AudioFailure::Damaged)
 }
 
 fn read_limited(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path).context("The file could not be read.")?;
+    let file = File::open(path).context(AudioFailure::Unreadable)?;
     let mut bytes = Vec::new();
     file.take(MAX_CUSTOM_SOUND_BYTES + 1)
         .read_to_end(&mut bytes)
-        .context("The file could not be read.")?;
+        .context(AudioFailure::Unreadable)?;
     if bytes.len() as u64 > MAX_CUSTOM_SOUND_BYTES {
-        bail!(too_large());
+        bail!(AudioFailure::SoundTooLarge {
+            kilobytes: MAX_CUSTOM_SOUND_BYTES / 1024
+        });
     }
     Ok(bytes)
-}
-
-/// "File too large (max 800 KB). Use a short sound."
-fn too_large() -> String {
-    format!(
-        "File too large (max {} KB). Use a short sound.",
-        MAX_CUSTOM_SOUND_BYTES / 1024
-    )
 }
 
 fn file_name(path: &Path) -> Option<String> {
@@ -170,7 +165,7 @@ fn stored_file(directory: &Path, sound: AppSound) -> Option<PathBuf> {
 fn remove_folder(folder: &Path) -> Result<()> {
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
-            Err(error).context("Could not remove the previous own sound.")
+            Err(error).context(AudioFailure::PreviousSoundStays)
         }
         _ => Ok(()),
     }
@@ -254,8 +249,8 @@ mod tests {
         fs::remove_file(stored(AppSound::Mute)).unwrap();
         let unusable: HashMap<_, _> = custom.unusable().into_iter().collect();
         let expected = [
-            (AppSound::Mention, "The file is damaged.".to_owned()),
-            (AppSound::Mute, "The file could not be read.".to_owned()),
+            (AppSound::Mention, AudioFailure::Damaged),
+            (AppSound::Mute, AudioFailure::Unreadable),
         ];
         assert_eq!(unusable, HashMap::from(expected));
         assert!(custom.load(AppSound::Message).is_some());
@@ -274,13 +269,15 @@ mod tests {
 
         assert_eq!(
             error("notes.txt", b"hello".to_vec()),
-            "Please choose an audio file (MP3, WAV, OGG, FLAC)."
+            "not an audio file for an app sound"
         );
         assert_eq!(
             error("big.wav", vec![0; MAX_CUSTOM_SOUND_BYTES as usize + 1]),
-            "File too large (max 800 KB). Use a short sound."
+            "larger than 800 KB"
         );
-        assert!(error("broken.mp3", b"not audio".to_vec()).starts_with(UNUSABLE));
+        assert!(
+            error("broken.mp3", b"not audio".to_vec()).starts_with("the file cannot be used: ")
+        );
         // 31 seconds at 8 kHz fit in 800 KB but are too long.
         assert!(error("long.wav", wav(8_000, 8_000 * 31)).contains("30 seconds"));
         assert_eq!(custom.name(AppSound::Mention), None);

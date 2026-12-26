@@ -950,6 +950,7 @@ mod tests {
         RoomSummary {
             id: id.into(),
             name: name.into(),
+            alias: None,
             is_direct: false,
             unread_notifications: 0,
             unread_highlights: 0,

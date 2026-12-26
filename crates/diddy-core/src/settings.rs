@@ -21,6 +21,7 @@ pub use diddy_call::NoiseSuppressionLevel;
 use diddy_call::VoiceSettings;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::call_volumes::CallVolumes;
 use crate::membership::MemberSort;
 use crate::update::UpdateChannel;
 
@@ -487,6 +488,9 @@ pub struct Settings {
     #[serde(deserialize_with = "lenient", skip_serializing)]
     pub watch_together_quality: Option<String>,
     pub call_devices: CallDevicePreferences,
+    /// How loud people play in calls, on this device.
+    #[serde(deserialize_with = "deserialize_call_volumes")]
+    pub call_volumes: CallVolumes,
     /// The phone asked last to be camera and microphone of a call (#90);
     /// `None`: all devices are asked.
     pub call_companion_device: Option<String>,
@@ -601,6 +605,7 @@ impl Default for Settings {
             watch_together_muted: None,
             watch_together_quality: None,
             call_devices: CallDevicePreferences::default(),
+            call_volumes: CallVolumes::default(),
             call_companion_device: None,
             auto_join_spaces: Default::default(),
             explore_servers: Vec::new(),
@@ -717,6 +722,13 @@ fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
 ) -> Result<Option<T>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).ok())
+}
+
+/// Unreadable volumes must not take the other settings with them.
+fn deserialize_call_volumes<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<CallVolumes, D::Error> {
+    Ok(lenient(deserializer)?.unwrap_or_default())
 }
 
 fn deserialize_volume<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {

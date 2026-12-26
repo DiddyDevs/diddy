@@ -9,8 +9,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use matrix_rtc_call::{
-    CallEnd, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify, ReactionError,
-    RingConfig,
+    CallEnd, CallIntent, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify,
+    ReactionError, RingConfig,
 };
 use matrix_rtc_call_sdk::{Participant, UnableToDecrypt};
 use matrix_rtc_core::KeyRejection;
@@ -48,14 +48,30 @@ pub fn own_media_on(in_roster: bool, capturing: bool) -> bool {
 /// What a join asks the SDK to tell the room: starting a call rings the other
 /// person in a one-to-one chat and notifies everybody elsewhere, both with the
 /// SDK's default lifetime. Joining a call says nothing.
-pub fn call_kind(direct: bool, announce: bool) -> CallKind {
+///
+/// A start also says whether it is a voice or a video call, or the SDK would
+/// announce every one as a video call, and others would answer with their
+/// camera on. Who joins takes what the others in the call say.
+pub fn call_kind(direct: bool, announce: bool, video: bool) -> CallKind {
+    let intent = if video {
+        CallIntent::Video
+    } else {
+        CallIntent::Audio
+    };
+    let intent = Some(intent.as_str().to_owned());
     if direct {
         CallKind::Direct {
-            ring: announce.then(RingConfig::default),
+            ring: announce.then(|| RingConfig {
+                intent,
+                ..RingConfig::default()
+            }),
         }
     } else {
         CallKind::Group {
-            notify: announce.then(GroupNotify::default),
+            notify: announce.then(|| GroupNotify {
+                intent,
+                ..GroupNotify::default()
+            }),
         }
     }
 }
@@ -384,19 +400,21 @@ mod tests {
     #[test]
     fn only_starting_a_call_rings_or_notifies() {
         assert!(matches!(
-            call_kind(true, true),
-            CallKind::Direct { ring: Some(ring) } if ring.lifetime_ms.is_none()
+            call_kind(true, true, false),
+            CallKind::Direct { ring: Some(ring) }
+                if ring.lifetime_ms.is_none() && ring.intent.as_deref() == Some("audio")
         ));
         assert!(matches!(
-            call_kind(true, false),
+            call_kind(true, false, true),
             CallKind::Direct { ring: None }
         ));
         assert!(matches!(
-            call_kind(false, true),
-            CallKind::Group { notify: Some(notify) } if notify.mentions.room
+            call_kind(false, true, true),
+            CallKind::Group { notify: Some(notify) }
+                if notify.mentions.room && notify.intent.as_deref() == Some("video")
         ));
         assert!(matches!(
-            call_kind(false, false),
+            call_kind(false, false, false),
             CallKind::Group { notify: None }
         ));
     }

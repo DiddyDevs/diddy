@@ -287,7 +287,7 @@ impl RoomSettingsDialog {
             ));
         }
         for (index, image) in pack.images.iter().enumerate() {
-            let before = crate::images::thumbnail(&image.mxc_uri, 32, Some(cx.entity_id()), cx)
+            let before = crate::images::emoticon(&image.mxc_uri, 32, Some(cx.entity_id()), cx)
                 .map(|image| img(image).size(px(32.)).into_any_element());
             let editing = self.packs.editing.as_ref() == Some(&image.shortcode);
             let controls = edit.then(|| self.image_controls(pack, image, index, editing, cx));
