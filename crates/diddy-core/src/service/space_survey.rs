@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use matrix_sdk::ruma::api::client::membership::joined_rooms;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
 use tracing::debug;
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -24,6 +24,9 @@ fn now_ms() -> u64 {
 /// that two who look at once ask only once.
 #[derive(Default)]
 pub(crate) struct Surveyed {
+    /// Whose this is: another sign-in starts over. Signing out does not wait
+    /// for the lock, which a slow request can hold.
+    session: Option<(OwnedUserId, OwnedDeviceId)>,
     /// `None` until read from the state store.
     survey: Option<SpaceSurvey>,
     unsaved: bool,
@@ -56,6 +59,16 @@ async fn open_children(
 
 impl Surveyed {
     async fn survey(&mut self, client: &Client) -> &mut SpaceSurvey {
+        let session = client
+            .user_id()
+            .zip(client.device_id())
+            .map(|(user, device)| (user.to_owned(), device.to_owned()));
+        if self.session != session {
+            *self = Self {
+                session,
+                ..Self::default()
+            };
+        }
         if self.survey.is_none() {
             let stored = client.state_store().get_custom_value(KEY).await;
             self.survey = stored

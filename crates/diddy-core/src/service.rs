@@ -1546,7 +1546,6 @@ impl Core {
         crate::link_preview::clear_cache();
         self.inner.members.close();
         self.inner.space_listings.clear();
-        *self.inner.space_survey.lock().await = Default::default();
         self.inner.profiles.clear();
         self.inner.scheduled.clear();
         // Before the tasks are aborted: the one that runs the sync stops it.
