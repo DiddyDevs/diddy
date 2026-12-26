@@ -272,6 +272,14 @@ fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
     items.into_iter().map(|(_, item)| item).collect()
 }
 
+/// What `insert` replaces: `range`, and the space after it if it brings its own.
+/// The cursor then stands behind that space, ready for the next word.
+fn with_space(range: Range<usize>, text: &str, insert: &str) -> Range<usize> {
+    let rest = text.get(range.end..).unwrap_or_default();
+    let doubled = insert.ends_with(' ') && rest.starts_with(' ');
+    range.start..range.end + usize::from(doubled)
+}
+
 /// The `max` best of `matches` by rank, in their order within a rank: the
 /// first `max` of what [`ranked`] would give, picked before a candidate is
 /// built for any of them. A big room has thousands of members that match a
@@ -573,7 +581,7 @@ pub trait Completes: Sized + 'static {
                         Candidate {
                             label: format!(":{}:", hit.shortcode),
                             detail: None,
-                            insert: hit.emoji.as_str().to_owned(),
+                            insert: format!("{} ", hit.emoji.as_str()),
                             mention: None,
                             visual: Visual::Glyph(hit.emoji.as_str().to_owned()),
                         },
@@ -775,6 +783,7 @@ pub trait Completes: Sized + 'static {
             self.composer().clone().update(cx, |input, cx| {
                 // The text may have moved on since the menu was built.
                 if range.end <= input.value().len() {
+                    let range = with_space(range, input.value(), &insert);
                     input.replace_range(range, &insert, window, cx);
                 }
             });
@@ -1157,6 +1166,16 @@ mod tests {
             assert_eq!(best(matches, 2), [(0, 0), (0, 1)]);
             assert_eq!(scanned, 2);
         }
+    }
+
+    #[test]
+    fn a_pick_leaves_one_space_behind_it() {
+        // At the end, in the middle of a sentence and before a line break.
+        assert_eq!(with_space(3..6, "hi @al", "@Alice "), 3..6);
+        assert_eq!(with_space(3..6, "hi @al there", "@Alice "), 3..7);
+        assert_eq!(with_space(3..6, "hi @al\nthere", "@Alice "), 3..6);
+        assert_eq!(with_space(0..3, "@al, hi", "@Alice "), 0..3);
+        assert_eq!(with_space(0..3, "@al hi", "@Alice"), 0..3);
     }
 
     #[test]
