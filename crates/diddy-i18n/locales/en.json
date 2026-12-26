@@ -1344,7 +1344,6 @@
       "one": "You have {{count}} new invitation request.",
       "other": "You have {{count}} new invitation requests."
     },
-    "Call": "Call",
     "{{joined}} joined": "{{joined}} joined",
     "{{invited}} invited": "{{invited}} invited",
     "{{left}} left": "{{left}} left",
@@ -1541,6 +1540,7 @@
     "Start video call": "Start video call",
     "You're in this call": "You're in this call",
     "You're in another call": "You're in another call",
+    "Call": "Call",
     "Nothing to hear yet. Is the right microphone chosen?": "Nothing to hear yet. Is the right microphone chosen?",
     "Say something: the bar moves when we hear you.": "Say something: the bar moves when we hear you.",
     "The check is over.": "The check is over.",
@@ -1666,7 +1666,6 @@
     "PM": "PM",
     "Period": "Period",
     "Search rooms or enter an address": "Search rooms or enter an address",
-    "Joining": "Joining",
     "Featured Spaces": "Featured Spaces",
     "Featured Rooms": "Featured Rooms",
     "Clear": "Clear",
@@ -1909,9 +1908,7 @@
     "Camera and microphone are off": "Camera and microphone are off",
     "Ended": "Ended",
     "Question": "Question",
-    "Answer": "Answer",
     "Answer {{count}}": "Answer {{count}}",
-    "Hidden": "Hidden",
     "+ Add answer": "+ Add answer",
     "Results": "Results",
     "Show results immediately.": "Show results immediately.",
@@ -3047,13 +3044,21 @@
     "Notify the whole room": "Notify the whole room",
     "Choose": "Choose",
     "Insert": "Insert",
-    "{{past}} {{count}} rooms.": {
-      "one": "{{past}} {{count}} room.",
-      "other": "{{past}} {{count}} rooms."
+    "Joined {{count}} rooms.": {
+      "one": "Joined {{count}} room.",
+      "other": "Joined {{count}} rooms."
     },
-    "{{past}} {{count}} users.": {
-      "one": "{{past}} {{count}} user.",
-      "other": "{{past}} {{count}} users."
+    "Left {{count}} rooms.": {
+      "one": "Left {{count}} room.",
+      "other": "Left {{count}} rooms."
+    },
+    "Ignored {{count}} users.": {
+      "one": "Ignored {{count}} user.",
+      "other": "Ignored {{count}} users."
+    },
+    "Unignored {{count}} users.": {
+      "one": "Unignored {{count}} user.",
+      "other": "Unignored {{count}} users."
     },
     "everybody on {{server}}": "everybody on {{server}}",
     "This deletes the messages of {{targets}} from the last {{past}} for everyone in the room. It cannot be undone. Reason: {{reason}}": "This deletes the messages of {{targets}} from the last {{past}} for everyone in the room. It cannot be undone. Reason: {{reason}}",
@@ -3061,8 +3066,6 @@
     "Could not join {{address}}: {{error}}": "Could not join {{address}}: {{error}}",
     "Could not close the DM: {{error}}": "Could not close the DM: {{error}}",
     "Could not leave {{room}}: {{error}}": "Could not leave {{room}}: {{error}}",
-    "Ignored": "Ignored",
-    "Unignored": "Unignored",
     "Your name in this room is now {{nick}}.": "Your name in this room is now {{nick}}.",
     "Your picture in this room was changed.": "Your picture in this room was changed.",
     "This room is now a direct chat with {{partner}}.": "This room is now a direct chat with {{partner}}.",
@@ -3313,6 +3316,25 @@
       "Small": "Small",
       "Normal": "Normal",
       "Large": "Large"
+    },
+    "search order": {
+      "Recent": "Recent"
+    },
+    "noun": {
+      "Call": "Call"
+    },
+    "poll": {
+      "Answer": "Answer"
+    },
+    "poll results": {
+      "Open": "Open",
+      "Hidden": "Hidden"
+    },
+    "people": {
+      "Recent": "Recent"
+    },
+    "email addresses": {
+      "None": "None"
     },
     "span": {
       "{{count}} day": "{{count}} day",

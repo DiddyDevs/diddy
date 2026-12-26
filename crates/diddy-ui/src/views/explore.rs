@@ -379,7 +379,7 @@ impl ExploreView {
         let joining = self.joins.running(key);
         let failed = self.join_errors.contains_key(key);
         let label = if joining {
-            diddy_i18n::t!("Joining")
+            diddy_i18n::t!("Joining…")
         } else if failed {
             diddy_i18n::t!("Retry")
         } else {

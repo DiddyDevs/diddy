@@ -174,7 +174,7 @@
     "Emoji": "Emoji",
     "Recent": "Zuletzt verwendet",
     "Smileys": "Smileys",
-    "People": "Menschen",
+    "People": "Personen",
     "Animals": "Tiere",
     "Food": "Essen",
     "Activities": "Unternehmungen",
@@ -416,7 +416,7 @@
     "Do not disturb": "Nicht stören",
     "Enter a header or accent colour like #7aa2f7.": "Gib eine Header- oder Akzentfarbe wie #7aa2f7 ein.",
     "Enter a header angle between 0 and 360.": "Gib einen Header-Winkel zwischen 0 und 360 ein.",
-    "None": "Keins",
+    "None": "Ohne",
     "Glow": "Leuchten",
     "Shadow": "Schatten",
     "Outline": "Kontur",
@@ -514,8 +514,8 @@
     "Dark Appearance": "Dunkles Design",
     "light": "hell",
     "dark": "dunkel",
-    "{{name}} is in use, because your system is in {{mode}} mode.": "{{name}} ist in Gebrauch, weil dein System im Modus {{mode}} ist.",
-    "{{name}} is saved for when your system switches to {{mode}} mode.": "{{name}} ist gespeichert für den Fall, dass dein System in den Modus {{mode}} wechselt.",
+    "{{name}} is in use, because your system is in {{mode}} mode.": "{{name}} ist in Gebrauch, weil dein System auf {{mode}} steht.",
+    "{{name}} is saved for when your system switches to {{mode}} mode.": "{{name}} ist gespeichert und erscheint, sobald dein System auf {{mode}} umstellt.",
     "Silver": "Silber",
     "Butter": "Butter",
     "Red & Black": "Rot & Schwarz",
@@ -767,7 +767,6 @@
     "Period": "Zeitraum",
     "Search for keyword": "Nach Stichwort suchen",
     "View": "Ansehen",
-    "Joining": "Beitreten",
     "Featured Spaces": "Empfohlene Spaces",
     "Featured Rooms": "Empfohlene Räume",
     "Search": "Suchen",
@@ -805,7 +804,6 @@
     "Highlighted": "Hervorgehoben",
     "Could not load the notifications": "Die Benachrichtigungen konnten nicht geladen werden",
     "Could not load the saved messages": "Die gespeicherten Nachrichten konnten nicht geladen werden",
-    "Answer": "Annehmen",
     "Open the call": "Anruf öffnen",
     "Ignore": "Ignorieren",
     "Matrix for people coming from Discord": "Matrix für Umsteiger von Discord",
@@ -953,7 +951,6 @@
     "Question": "Frage",
     "Could not send the poll. Please try again.": "Die Umfrage konnte nicht gesendet werden. Versuch es erneut.",
     "Answer {{count}}": "Antwort {{count}}",
-    "Hidden": "Versteckt",
     "+ Add answer": "+ Antwort hinzufügen",
     "Results": "Ergebnisse",
     "Show results immediately.": "Ergebnisse sofort anzeigen.",
@@ -1070,7 +1067,7 @@
     "Leave Room": "Raum verlassen",
     "All Messages": "Alle Nachrichten",
     "Mention & Keywords": "Erwähnungen und Stichwörter",
-    "Mute": "Stumm",
+    "Mute": "Stummschalten",
     "Addresses": "Adressen",
     "No Addresses": "Keine Adressen",
     "To publish an address, it needs to be set as a local address first": "Um eine Adresse zu veröffentlichen, lege sie zuerst als lokale Adresse fest.",
@@ -1195,9 +1192,9 @@
     "Founding members have full room permissions.": "Gründungsmitglieder haben alle Raumrechte.",
     "Roles": "Rollen",
     "Configured power levels for this room.": "Konfigurierte Berechtigungsstufen für diesen Raum.",
-    "Upgrade": "Aktualisieren",
+    "Upgrade": "Upgraden",
     "Room version": "Raumversion",
-    "Upgrading…": "Aktualisieren…",
+    "Upgrading…": "Upgrade läuft…",
     "Recovery key or passphrase": "Wiederherstellungsschlüssel oder Passphrase",
     "Passphrase (optional)": "Passphrase (optional)",
     "Account password": "Kontopasswort",
@@ -1431,9 +1428,9 @@
     "Saturation": "Sättigung",
     "Lightness": "Helligkeit",
     "Choose File…": "Datei wählen …",
-    "Gradient Background": "Verlauf als Hintergrund",
-    "Gradient Start": "Verlauf Anfang",
-    "Gradient End": "Verlauf Ende",
+    "Gradient Background": "Farbverlauf als Hintergrund",
+    "Gradient Start": "Farbverlauf Anfang",
+    "Gradient End": "Farbverlauf Ende",
     "Angle": "Winkel",
     "Image, GIF or Video": "Bild, GIF oder Video",
     "No file chosen.": "Keine Datei gewählt.",
@@ -1826,9 +1823,9 @@
     "Whole row": "Ganze Zeile",
     "Style": "Stil",
     "Flowing": "Fließend",
-    "The gradient slowly moves, where animations are on.": "Der Verlauf bewegt sich langsam, wo Animationen an sind.",
+    "The gradient slowly moves, where animations are on.": "Der Farbverlauf bewegt sich langsam, wo Animationen an sind.",
     "Colour": "Farbe",
-    "Hex, like #7aa2f7. Shown when no gradient is picked.": "Hex-Wert, wie #7aa2f7. Wird angezeigt, wenn kein Verlauf gewählt ist.",
+    "Hex, like #7aa2f7. Shown when no gradient is picked.": "Hex-Wert, wie #7aa2f7. Wird angezeigt, wenn kein Farbverlauf gewählt ist.",
     "Zoom": "Zoom",
     "Visible part": "Sichtbarer Ausschnitt",
     "Drag the picture to choose the visible part.": "Zieh das Bild, um den sichtbaren Ausschnitt zu wählen.",
@@ -1877,13 +1874,13 @@
     "Bold": "Fett",
     "Italic": "Kursiv",
     "Solid": "Einfarbig",
-    "Gradient": "Verlauf",
+    "Gradient": "Farbverlauf",
     "Name colour": "Namensfarbe",
-    "A solid colour or a gradient. Colours are adjusted to stay readable.": "Eine einfarbige Farbe oder ein Verlauf. Farben werden angepasst, damit sie lesbar bleiben.",
+    "A solid colour or a gradient. Colours are adjusted to stay readable.": "Eine einzelne Farbe oder ein Farbverlauf. Farben werden angepasst, damit sie lesbar bleiben.",
     "Fill": "Füllung",
     "Hex, like #e5517c. Empty for automatic.": "Hex, wie #e5517c. Leer für automatisch.",
-    "Gradient start": "Verlauf Anfang",
-    "Gradient end": "Verlauf Ende",
+    "Gradient start": "Farbverlauf Anfang",
+    "Gradient end": "Farbverlauf Ende",
     "Degrees: 0 runs upwards, 90 to the right.": "Grad: 0 verläuft nach oben, 90 nach rechts.",
     "Automatic": "Automatisch",
     "Your availability and message appear beside your name where the server supports presence.": "Deine Verfügbarkeit und Nachricht erscheinen neben deinem Namen, wo der Server Presence unterstützt.",
@@ -2010,14 +2007,6 @@
     "Bot commands": "Bot-Befehle",
     "Arguments": "Argumente",
     "Notify the whole room": "Ganze Raum benachrichtigen",
-    "{{past}} {{count}} rooms.": {
-      "one": "{{past}} {{count}} Raum.",
-      "other": "{{past}} {{count}} Räume."
-    },
-    "{{past}} {{count}} users.": {
-      "one": "{{past}} {{count}} Nutzer.",
-      "other": "{{past}} {{count}} Nutzer."
-    },
     "everybody on {{server}}": "alle auf {{server}}",
     "{{count}} seconds": {
       "one": "{{count}} Sekunde",
@@ -2040,8 +2029,6 @@
     "Could not join {{address}}: {{error}}": "{{address}} konnte nicht beigetreten werden: {{error}}",
     "Could not close the DM: {{error}}": "Der DM konnte nicht geschlossen werden: {{error}}",
     "Could not leave {{room}}: {{error}}": "{{room}} konnte nicht verlassen werden: {{error}}",
-    "Ignored": "Ignoriert",
-    "Unignored": "Nicht ignoriert",
     "Your name in this room is now {{nick}}.": "Dein Name in diesem Raum ist jetzt {{nick}}.",
     "Your picture in this room was changed.": "Dein Bild in diesem Raum wurde geändert.",
     "This room is now a direct chat with {{partner}}.": "Dieser Raum ist jetzt ein direkter Chat mit {{partner}}.",
@@ -3120,7 +3107,23 @@
     "Without notifications you only see what is new when you open Diddy.": "Ohne Mitteilungen siehst du erst, was es Neues gibt, wenn du Diddy öffnest.",
     "Messages and calls reach you while you use other apps or the screen is off. Diddy keeps running for that, which uses more battery. After a restart of the phone, or once you swipe Diddy away, nothing arrives until you open it again.": "Nachrichten und Anrufe erreichen dich, während du andere Apps benutzt oder der Bildschirm aus ist. Dafür läuft Diddy weiter, was mehr Akku verbraucht. Nach einem Neustart des Handys, oder wenn du Diddy wegwischst, kommt nichts mehr an, bis du es wieder öffnest.",
     "The system pauses Diddy soon after you leave it. It then only looks for messages now and then, and calls do not reach you.": "Das System hält Diddy an, kurz nachdem du es verlässt. Es sieht dann nur ab und zu nach neuen Nachrichten, und Anrufe erreichen dich nicht.",
-    "Allow in the Settings": "In den Einstellungen erlauben"
+    "Allow in the Settings": "In den Einstellungen erlauben",
+    "Joined {{count}} rooms.": {
+      "one": "{{count}} Raum beigetreten.",
+      "other": "{{count}} Räumen beigetreten."
+    },
+    "Left {{count}} rooms.": {
+      "one": "{{count}} Raum verlassen.",
+      "other": "{{count}} Räume verlassen."
+    },
+    "Ignored {{count}} users.": {
+      "one": "{{count}} Person wird jetzt ignoriert.",
+      "other": "{{count}} Personen werden jetzt ignoriert."
+    },
+    "Unignored {{count}} users.": {
+      "one": "{{count}} Person wird nicht mehr ignoriert.",
+      "other": "{{count}} Personen werden nicht mehr ignoriert."
+    }
   },
   "contexts": {
     "button": {
@@ -3322,6 +3325,25 @@
       "Headphones": "Kopfhörer",
       "Folder": "Ordner",
       "Pin": "Stecknadel"
+    },
+    "poll": {
+      "Answer": "Antwort"
+    },
+    "poll results": {
+      "Open": "Offen",
+      "Hidden": "Verborgen"
+    },
+    "search order": {
+      "Recent": "Neueste zuerst"
+    },
+    "people": {
+      "Recent": "Kürzlich"
+    },
+    "noun": {
+      "Call": "Anruf"
+    },
+    "email addresses": {
+      "None": "Keine"
     }
   }
 }
