@@ -249,6 +249,16 @@ fn the_user_keeps_their_name_until_the_server_answers() {
 }
 
 #[test]
+fn a_profile_on_its_way_arrives_although_nobody_looks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    let profiles = &core.inner.profiles;
+    let ticket = profiles.begin(ME, false).unwrap();
+    core.release_memory();
+    assert!(profiles.end(ME, ticket));
+}
+
+#[test]
 fn a_new_options_room_is_private_marked_and_tagged() {
     let request = options_room_request("  ").unwrap();
     assert_eq!(request.name.as_deref(), Some(OPTIONS_ROOM_NAME));

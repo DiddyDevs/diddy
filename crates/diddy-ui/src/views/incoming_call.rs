@@ -6,9 +6,11 @@ use gpui::{
 
 use super::call::join_call;
 use crate::avatar_motion_model::AvatarPlace;
-use crate::call_state::{ANSWER_ENDS_CALL, CallPrefs, answer_joins, incoming_text};
+use crate::call_state::{
+    ANSWER_ENDS_CALL, CallPrefs, answer_joins, answers_with_camera, incoming_text,
+};
 use crate::components::motion::{self, From};
-use crate::components::{Avatar, focus, h_flex, icon, v_flex};
+use crate::components::{Avatar, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
@@ -50,6 +52,31 @@ pub fn render(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
             }))
             .into_any_element(),
     )
+}
+
+/// Shows the call of `room_id` and, if one click `joins` it, enters it.
+fn answer(
+    state: &Entity<AppState>,
+    room_id: &str,
+    joins: bool,
+    prefs: CallPrefs,
+) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    let state = state.clone();
+    let room_id = room_id.to_owned();
+    move |_, _, cx| {
+        crate::uncover_rooms(cx);
+        state.update(cx, |state, cx| {
+            // On a phone the call lies over whatever the user was doing.
+            if state.phone {
+                state.show_call(room_id.clone(), cx);
+            } else {
+                state.reveal_room(room_id.clone(), cx);
+            }
+        });
+        if joins {
+            join_call(&state, room_id.clone(), prefs, cx);
+        }
+    }
 }
 
 /// One of the two wide buttons.
@@ -101,25 +128,30 @@ fn card(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> gpui::Div {
         },
         (rgb(GREEN).into(), gpui::white()),
         cx,
-        {
-            let state = state.clone();
-            let room_id = call.room_id.clone();
-            move |_, _, cx| {
-                crate::uncover_rooms(cx);
-                state.update(cx, |state, cx| {
-                    // On a phone the call lies over whatever the user was doing.
-                    if state.phone {
-                        state.show_call(room_id.clone(), cx);
-                    } else {
-                        state.reveal_room(room_id.clone(), cx);
-                    }
-                });
-                if joins {
-                    join_call(&state, room_id.clone(), CallPrefs::ANSWER, cx);
-                }
-            }
-        },
+        answer(state, &call.room_id, joins, CallPrefs::ANSWER),
     );
+    let camera = answers_with_camera(call, joins).then(|| {
+        let button = h_flex()
+            .id(id("camera"))
+            .flex_shrink_0()
+            .size(fs(40.))
+            .justify_center()
+            .rounded(radius::CONTROL)
+            .bg(rgb(GREEN))
+            .text_color(gpui::white());
+        focus::control(button, theme)
+            .cursor_pointer()
+            .hover(|el| el.opacity(0.9))
+            .active(|el| el.opacity(0.8))
+            .child(icon(Icon::VideoCamera, px(18.)).filled(true))
+            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Accept with camera"), cx))
+            .on_click(answer(
+                state,
+                &call.room_id,
+                joins,
+                CallPrefs::ANSWER_WITH_CAMERA,
+            ))
+    });
     let decline = button(
         id(if ring { "decline" } else { "dismiss" }),
         if ring { Icon::PhoneDown } else { Icon::Cross },
@@ -210,7 +242,13 @@ fn card(state: &Entity<AppState>, call: &IncomingCall, cx: &App) -> gpui::Div {
                         }),
                 ),
         )
-        .child(h_flex().gap(px(8.)).child(decline).child(accept))
+        .child(
+            h_flex()
+                .gap(px(8.))
+                .child(decline)
+                .child(accept)
+                .children(camera),
+        )
 }
 
 /// Removes the banner and stops the ring right away.

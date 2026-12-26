@@ -62,12 +62,10 @@ pub enum PackChange {
 }
 
 fn pack_name(key: &str, content: &Value, room: &str) -> String {
-    content["pack"]["display_name"]
-        .as_str()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(if key.is_empty() { room } else { key })
-        .to_owned()
+    crate::visible_text::clean_name(content["pack"]["display_name"].as_str()).map_or_else(
+        || if key.is_empty() { room } else { key }.to_owned(),
+        |name| name.trim().to_owned(),
+    )
 }
 
 fn editable_packs(contents: &Contents, room: &str) -> Vec<RoomPack> {

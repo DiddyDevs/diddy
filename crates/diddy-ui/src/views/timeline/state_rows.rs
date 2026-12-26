@@ -14,6 +14,7 @@ use gpui::{
 
 use super::{MessageIntent, TimelineView, full_time_tooltip};
 use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
+use crate::failed_action::FailedAction;
 use crate::message_hover_model::Part;
 use crate::message_model::Available;
 use crate::state_rows_model::{self as rows, UpdateRun};
@@ -148,7 +149,7 @@ impl TimelineView {
                             intro.predecessor_joined = true;
                         }
                     }
-                    Err(err) => tracing::warn!("joining the old room failed: {err:#}"),
+                    Err(err) => FailedAction::JoinOldRoom.tell(&err, cx),
                 }
                 cx.notify();
             })

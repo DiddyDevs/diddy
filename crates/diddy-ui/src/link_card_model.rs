@@ -94,6 +94,7 @@ pub fn row_texts(card: Option<&LinkCard>, url: &str) -> (String, String) {
                 .unwrap_or_else(|| link_preview::display_host(url)),
             one_line(page.title.as_deref().unwrap_or(url)),
         ),
+        Some(LinkCard::Picture(_)) => (link_preview::display_host(url), url.to_owned()),
         Some(LinkCard::XPost(x)) => {
             let text = one_line(&x.post.text);
             (
@@ -117,6 +118,7 @@ fn one_line(text: &str) -> String {
 pub fn row_picture(card: &LinkCard) -> (Option<PreviewImage>, bool) {
     match card {
         LinkCard::Page(page) => (page.image.clone(), page.video),
+        LinkCard::Picture(picture) => (Some(picture.clone()), false),
         LinkCard::XPost(x) => {
             let first = x.post.media.first().map(post_media_sources);
             let video = first.as_ref().is_some_and(|(_, _, video)| video.is_some());
@@ -135,7 +137,7 @@ pub fn row_picture(card: &LinkCard) -> (Option<PreviewImage>, bool) {
 pub fn row_opens(card: &LinkCard) -> bool {
     match card {
         LinkCard::Page(page) => page.description.is_some() || page.image.is_some(),
-        LinkCard::XPost(_) => true,
+        LinkCard::Picture(_) | LinkCard::XPost(_) => true,
     }
 }
 
@@ -256,6 +258,14 @@ pub fn picture_box(natural: (u32, u32), width: f32, max_height: f32) -> (f32, f3
     }
     let height = width * natural.1 as f32 / natural.0 as f32;
     (width, height.min(max_height).round().max(1.))
+}
+
+/// The box of a picture that a link leads to: all of it, and no larger than it
+/// is.
+pub fn whole_picture_box(natural: (u32, u32), width: f32, max_height: f32) -> (f32, f32) {
+    let (w, h) = (natural.0.max(1) as f32, natural.1.max(1) as f32);
+    let scale = (width.max(0.) / w).min(max_height / h).min(1.);
+    ((w * scale).round().max(1.), (h * scale).round().max(1.))
 }
 
 /// `#rgb`, `#rrggbb` or `#rrggbbaa` as `0xRRGGBB` (the alpha is dropped).
@@ -427,6 +437,17 @@ mod tests {
         );
         post.text.clear();
         assert_eq!(row_texts(Some(&card(post)), url).1, "A");
+        let picture = LinkCard::Picture(PreviewImage::Http(url.into()));
+        assert_eq!(row_texts(Some(&picture), url), row_texts(None, url));
+    }
+
+    #[test]
+    fn a_linked_picture_is_shown_whole_and_not_enlarged() {
+        assert_eq!(whole_picture_box((800, 400), 400., 300.), (400., 200.));
+        assert_eq!(whole_picture_box((300, 900), 400., 300.), (100., 300.));
+        assert_eq!(whole_picture_box((32, 16), 400., 300.), (32., 16.));
+        assert_eq!(whole_picture_box((4000, 1), 400., 300.), (400., 1.));
+        assert_eq!(whole_picture_box((0, 0), 400., 300.), (1., 1.));
     }
 
     #[test]

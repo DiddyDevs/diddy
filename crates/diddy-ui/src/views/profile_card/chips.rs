@@ -224,7 +224,7 @@ impl ProfileCard {
             .as_ref()
             .filter(|_| show.server_and_power)
             .map(|moderation| {
-                let tag = moderation.target_tag();
+                let (role, color) = moderation.role();
                 let creator = moderation.target_creator;
                 let busy = self.power_busy;
                 chip(
@@ -238,10 +238,10 @@ impl ProfileCard {
                     } else if self.menu_open(CardMenu::Power) {
                         el.child(icon(Icon::ChevronBottom, px(14.)))
                     } else {
-                        el.child(color_dot(tag.color.as_deref(), &theme))
+                        el.child(color_dot(color.as_deref(), &theme))
                     }
                 })
-                .child(div().truncate().child(tag.label()))
+                .child(div().truncate().child(role))
                 .when(!creator, |el| {
                     el.on_click(cx.listener(|this, event, _, cx| {
                         this.toggle_menu(CardMenu::Power, event, cx)

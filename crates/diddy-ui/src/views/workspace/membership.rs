@@ -8,7 +8,7 @@ use gpui::{AnyElement, Entity, Pixels, Point, Window};
 use super::Workspace;
 use crate::components::ContextMenu;
 use crate::icons::Icon;
-use crate::membership_model::drawer_room;
+use crate::membership_model::{drawer_room, members_shown};
 use crate::rich_text::MentionContext;
 use crate::views::member_panel::{MemberPanel, MemberPanelEvent};
 use crate::views::message_body::intent_of;
@@ -47,6 +47,17 @@ impl Workspace {
             self.close_thread_panel(cx);
         }
         let state = self.state.read(cx);
+        let shown = members_shown(
+            state.show_members,
+            crate::settings::get(cx).show_members,
+            self.thread_panel().is_some() || self.thread_list().is_some(),
+            state.phone,
+        );
+        if shown != state.show_members {
+            self.state
+                .update(cx, |state, cx| state.set_show_members(shown, cx));
+        }
+        let state = self.state.read(cx);
         let wanted = drawer_room(
             state.show_members,
             state.page.as_ref(),
@@ -81,9 +92,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            MemberPanelEvent::Close => self
-                .state
-                .update(cx, |state, cx| state.set_show_members(false, cx)),
+            MemberPanelEvent::Close => self.state.update(cx, |state, cx| state.toggle_members(cx)),
             MemberPanelEvent::Invite => {
                 let room_id = panel.read(cx).room_id().to_owned();
                 self.membership
@@ -121,9 +130,7 @@ impl Workspace {
     }
 
     pub(super) fn toggle_members(&mut self, cx: &mut Context<Self>) {
-        self.state.update(cx, |state, cx| {
-            state.set_show_members(!state.show_members, cx)
-        });
+        self.state.update(cx, |state, cx| state.toggle_members(cx));
     }
 
     /// Opens the room header's menu with its top right corner at `corner`,

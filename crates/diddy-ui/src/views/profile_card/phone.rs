@@ -319,7 +319,7 @@ impl ProfileCard {
         let own_server = state.own_user_id().and_then(server_of).map(str::to_owned);
         let mut rows = Vec::new();
         if let Some(moderation) = &self.moderation {
-            let tag = moderation.target_tag();
+            let (role, color) = moderation.role();
             let fixed = moderation.target_creator;
             let value = h_flex()
                 .min_w_0()
@@ -327,9 +327,9 @@ impl ProfileCard {
                 .child(if self.power_busy {
                     Spinner::new().size(px(14.)).into_any_element()
                 } else {
-                    color_dot(tag.color.as_deref(), theme).into_any_element()
+                    color_dot(color.as_deref(), theme).into_any_element()
                 })
-                .child(div().min_w_0().truncate().child(tag.label()));
+                .child(div().min_w_0().truncate().child(role));
             let role = row("profile-role", diddy_i18n::t!("Role"), theme).child(value);
             rows.push(if fixed {
                 role

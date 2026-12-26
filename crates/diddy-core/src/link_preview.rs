@@ -90,6 +90,8 @@ pub struct XPost {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkCard {
     Page(LinkPreview),
+    /// The link leads to a picture, not to a page.
+    Picture(PreviewImage),
     XPost(Box<XPost>),
 }
 
@@ -631,6 +633,30 @@ pub fn preview_from_server(json: &str, page_url: &str) -> Option<LinkPreview> {
     preview.has_content().then_some(preview)
 }
 
+/// The card of what the homeserver said. Servers describe a link to a picture
+/// like a page with nothing but a picture, at most with the name of the file.
+fn card_from_server(preview: LinkPreview) -> LinkCard {
+    let file_name = |text: &String| {
+        let extension = text.rsplit_once('.').map(|(_, extension)| extension);
+        extension.is_some_and(|extension| {
+            ["png", "jpg", "jpeg", "gif", "webp", "avif", "bmp"]
+                .iter()
+                .any(|known| extension.eq_ignore_ascii_case(known))
+        })
+    };
+    match &preview {
+        LinkPreview {
+            title: None,
+            site_name: None,
+            description,
+            image: Some(image),
+            video: false,
+            ..
+        } if description.as_ref().is_none_or(file_name) => LinkCard::Picture(image.clone()),
+        _ => LinkCard::Page(preview),
+    }
+}
+
 const POST_HOSTS: [&str; 5] = [
     "x.com",
     "twitter.com",
@@ -1064,28 +1090,41 @@ fn content_type(response: &reqwest::Response) -> String {
         .to_ascii_lowercase()
 }
 
-/// The start of the page behind a link (only the head, see [`MAX_PAGE_BYTES`]).
-async fn fetch_page_html(url: &str) -> Result<String> {
+/// What a link leads to.
+enum Linked {
+    /// The start of a page (only the head, see [`MAX_PAGE_BYTES`]).
+    Page(String),
+    Picture,
+}
+
+async fn fetch_linked(url: &str) -> Result<Linked> {
     let parsed = Url::parse(url)?;
     if !allowed_url(&parsed) {
         bail!("only links to public web pages are read");
     }
     let response = web_client()?
         .get(parsed)
-        .header(reqwest::header::ACCEPT, "text/html,application/xhtml+xml")
+        .header(
+            reqwest::header::ACCEPT,
+            "text/html,application/xhtml+xml,image/*;q=0.8",
+        )
         .send()
         .await?;
     if !response.status().is_success() {
         bail!("the page answered {}", response.status());
     }
-    if !content_type(&response).contains("html") {
-        bail!("not a web page");
+    let kind = content_type(&response);
+    if kind.starts_with("image/") {
+        return Ok(Linked::Picture);
+    }
+    if !kind.contains("html") {
+        bail!("neither a web page nor a picture");
     }
     let body = read_limited(response, MAX_PAGE_BYTES, |body, from| {
         head_ended(&body[from..])
     })
     .await?;
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    Ok(Linked::Page(String::from_utf8_lossy(&body).into_owned()))
 }
 
 async fn fetch_x_post(id: &str) -> Result<Option<XPost>> {
@@ -1226,7 +1265,7 @@ impl Core {
         }
         if !encrypted {
             match self.server_preview(url, timestamp_ms).await {
-                Ok(Some(preview)) => return Ok(Some(LinkCard::Page(preview))),
+                Ok(Some(preview)) => return Ok(Some(card_from_server(preview))),
                 Ok(None) => {}
                 // Servers without previews answer with an error.
                 Err(err) => tracing::debug!("the server has no preview: {err:#}"),
@@ -1235,8 +1274,10 @@ impl Core {
         if !is_fetchable_link(url) {
             return Ok(None);
         }
-        let html = fetch_page_html(url).await?;
-        Ok(parse_open_graph(&html, url).map(LinkCard::Page))
+        Ok(match fetch_linked(url).await? {
+            Linked::Page(html) => parse_open_graph(&html, url).map(LinkCard::Page),
+            Linked::Picture => Some(LinkCard::Picture(PreviewImage::Http(url.to_owned()))),
+        })
     }
 
     async fn server_preview(&self, url: &str, timestamp_ms: u64) -> Result<Option<LinkPreview>> {
@@ -1563,6 +1604,32 @@ mod tests {
             preview_from_server(local, "https://e.com").and_then(|p| p.image),
             None
         );
+    }
+
+    #[test]
+    fn a_link_to_a_picture_is_the_picture() {
+        let card = |json: &str| {
+            card_from_server(preview_from_server(json, "https://example.org/a.png").unwrap())
+        };
+        let picture = LinkCard::Picture(PreviewImage::Mxc("mxc://s/abc".into()));
+        // As Synapse answers it, without and with the name of the file.
+        assert_eq!(
+            card(r#"{"og:description":null,"og:image":"mxc://s/abc","og:image:type":"image/png"}"#),
+            picture
+        );
+        assert_eq!(
+            card(r#"{"og:description":"My cat.JPG","og:image":"mxc://s/abc"}"#),
+            picture
+        );
+        // Pages with a picture.
+        for page in [
+            r#"{"og:title":"T","og:image":"mxc://s/abc"}"#,
+            r#"{"og:site_name":"S","og:image":"mxc://s/abc"}"#,
+            r#"{"og:description":"All about cats.","og:image":"mxc://s/abc"}"#,
+            r#"{"og:description":"a.png"}"#,
+        ] {
+            assert!(matches!(card(page), LinkCard::Page(_)), "{page}");
+        }
     }
 
     #[test]

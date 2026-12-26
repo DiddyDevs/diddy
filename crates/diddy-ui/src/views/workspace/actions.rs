@@ -239,7 +239,7 @@ impl Workspace {
         };
         let body = emoji::replace_shortcodes(&text, &self.mentions);
         let core = self.state.read(cx).core().clone();
-        let mentions = std::mem::take(&mut self.mentions);
+        let mentions = self.take_mentions();
         let markdown = crate::settings::get(cx).markdown_formatting;
         let (request, what) = match mode {
             ComposerMode::Reply { event_id, .. } => (
@@ -432,10 +432,15 @@ impl Workspace {
         let permissions = RoomPermissions::default();
         let panel =
             cx.new(|cx| ThreadPanel::new(room_id.clone(), root_event_id, permissions, window, cx));
-        cx.subscribe_in(&panel, window, |this, _, _: &ThreadPanelEvent, _, cx| {
-            this.message_ui.thread = None;
-            cx.notify();
-        })
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, _: &ThreadPanelEvent, window, cx| {
+                this.message_ui.thread = None;
+                this.sync_member_panel(window, cx);
+                cx.notify();
+            },
+        )
         .detach();
         cx.subscribe_in(
             &panel,
