@@ -4,7 +4,7 @@ use gpui::prelude::*;
 use gpui::{Entity, Focusable, Window};
 
 use super::Workspace;
-use crate::components::focus;
+use crate::components::{cover_tooltips, focus};
 use crate::views::quick_search::{self, QuickSearch, QuickSearchClosed};
 
 impl Workspace {
@@ -14,6 +14,7 @@ impl Workspace {
             cx.notify();
             return;
         }
+        cover_tooltips(window);
         let quick = cx.new(|cx| QuickSearch::new(window, cx));
         cx.subscribe_in(
             &quick,

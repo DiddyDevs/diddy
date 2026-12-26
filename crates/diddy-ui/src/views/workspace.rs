@@ -963,6 +963,7 @@ impl Render for Workspace {
         ];
         if std::mem::replace(&mut self.full_screen, full_screen) != full_screen {
             super::phone::layers_changed();
+            crate::components::cover_tooltips(window);
         }
         cx.defer(move |cx| crate::set_on_black(black, cx));
         self.sync_plugin_page(cx);

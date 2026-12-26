@@ -84,6 +84,7 @@ impl EventEmitter<RoomSettingsEvent> for RoomSettingsDialog {}
 
 impl RoomSettingsDialog {
     pub fn new(room_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::components::cover_tooltips(window);
         let state = AppState::global(cx);
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             if let CoreEvent::RoomSettings(settings) = event
@@ -560,6 +561,7 @@ impl Render for RoomSettingsDialog {
         let viewing = self.media.viewer.is_some();
         if std::mem::replace(&mut self.media.viewing, viewing) != viewing {
             super::phone::layers_changed();
+            crate::components::cover_tooltips(window);
         }
         let theme = cx.theme().clone();
         let kind = self.kind(cx);
