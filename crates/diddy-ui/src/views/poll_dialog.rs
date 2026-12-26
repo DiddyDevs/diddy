@@ -276,17 +276,12 @@ impl PollDialog {
                     .gap_1()
                     .child(label(diddy_i18n::t!("Maximum selections")))
                     .child(form.max_selections.clone()),
-            )
-            .children(self.error.clone().map(|error| {
-                div()
-                    .text_size(fs(font_size::BODY))
-                    .text_color(theme.danger)
-                    .child(error)
-            }));
+            );
         Modal::new("poll-dialog", diddy_i18n::t!("Create Poll"))
             .width(px(420.))
             .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(body)
+            .error(self.error.clone())
             .footer(
                 Button::new("poll-dialog-cancel", diddy_i18n::t!("Cancel"))
                     .ghost()

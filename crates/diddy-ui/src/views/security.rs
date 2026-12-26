@@ -952,7 +952,7 @@ impl SecurityCenter {
             ))
             .child(v_flex().gap_2().child(device).child(key))
             .children(reset)
-            .children(self.error_line(cx))
+            .error(self.error.clone())
             .footer(
                 Button::new(
                     "choice-refresh",
@@ -1048,7 +1048,7 @@ impl SecurityCenter {
                 ),
             ))
             .child(self.key_input.clone())
-            .children(self.error_line(cx))
+            .error(self.error.clone())
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("enter-key-submit", diddy_i18n::t!("Verify"))
@@ -1188,7 +1188,7 @@ impl SecurityCenter {
             ))
             .child(self.passphrase_input.clone())
             .children(self.password_field())
-            .children(self.error_line(cx))
+            .error(self.error.clone())
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("setup-submit", diddy_i18n::t!("Create recovery key"))
@@ -1230,7 +1230,7 @@ impl SecurityCenter {
                 ),
             ))
             .child(self.passphrase_input.clone())
-            .children(self.error_line(cx))
+            .error(self.error.clone())
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("change-submit", diddy_i18n::t!("Create new key"))
@@ -1248,7 +1248,7 @@ impl SecurityCenter {
                     "This deletes your recovery key and the key backup from the server. If you sign out of all your sessions afterwards, your encrypted history is gone for good."
                 ),
             ))
-            .children(self.error_line(cx))
+            .error(self.error.clone())
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("disable-submit", diddy_i18n::t!("Turn off recovery"))
@@ -1271,7 +1271,7 @@ impl SecurityCenter {
                 diddy_i18n::t!("Enter your account password if your server asks for it."),
             ))
             .child(self.password_input.clone())
-            .children(self.error_line(cx))
+            .error(self.error.clone())
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("reset-submit", diddy_i18n::t!("Reset identity"))
