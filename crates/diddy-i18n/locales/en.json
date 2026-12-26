@@ -1014,6 +1014,12 @@
       "one": "{{count}} member",
       "other": "{{count}} members"
     },
+    "Could not pin the message": "Could not pin the message",
+    "Could not unpin the message": "Could not unpin the message",
+    "Could not end the poll": "Could not end the poll",
+    "Could not open the chat": "Could not open the chat",
+    "Could not join the old room": "Could not join the old room",
+    "Could not send the command": "Could not send the command",
     "Good morning": "Good morning",
     "Good afternoon": "Good afternoon",
     "Good evening": "Good evening",

@@ -16,6 +16,7 @@ use gpui::{
 use crate::assets;
 use crate::assets::MONO_FONT;
 use crate::components::{h_flex, v_flex};
+use crate::failed_action::FailedAction;
 use crate::link_cache;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, fs};
@@ -80,7 +81,7 @@ fn send(room_id: &str, command: String, cx: &mut App) {
         .send_card_action(room_id.to_owned(), command);
     cx.spawn(async move |cx| {
         if let Err(err) = request.await {
-            tracing::warn!("sending a card command failed: {err:#}");
+            cx.update(|cx| FailedAction::CardCommand.tell(&err, cx));
         }
         cx.background_executor().timer(BUSY_FOR).await;
         cx.update(|cx| cx.refresh_windows());
