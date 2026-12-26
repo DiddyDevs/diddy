@@ -14,7 +14,7 @@ use super::RoomSettingsDialog;
 use crate::components::{Modal, Spinner, h_flex, v_flex};
 use crate::room_upgrade_model::{
     IRREVERSIBLE, confirm_text, confirm_title, current_version_text, default_version, dialog_title,
-    join_label, open_label, replaced_text, row_title, version_options,
+    join_label, open_label, replaced_text, row_title, upgraded_title, version_options,
 };
 use crate::theme::ActiveTheme as _;
 use crate::views::settings::kit::{self, Tone, fs};
@@ -221,6 +221,7 @@ impl RoomSettingsDialog {
         }
         dialog.busy = true;
         dialog.error = None;
+        let is_space = self.is_space(cx);
         let ticket = self.state.update(cx, |state, _| state.ask_for_room());
         let request = self
             .state
@@ -231,10 +232,14 @@ impl RoomSettingsDialog {
             let result = request.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(new_room) => {
+                    Ok(new) => {
                         this.upgrade.close_dialog();
                         this.state.update(cx, |state, cx| {
-                            state.reveal_asked_room(ticket, new_room, cx)
+                            state.reveal_asked_room(ticket, new.room_id, cx);
+                            if let Some(error) = new.space_error {
+                                let title = upgraded_title(is_space).to_owned();
+                                state.show_notice("upgraded", title, error, cx);
+                            }
                         });
                         this.close(cx);
                     }
