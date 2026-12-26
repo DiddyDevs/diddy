@@ -306,6 +306,7 @@
     "Not an audio file.": "Not an audio file.",
     "Direct third-party requests require the desktop app": "Direct third-party requests require the desktop app",
     "Diddy can’t reach the server. Check your internet connection and try again.": "Diddy can’t reach the server. Check your internet connection and try again.",
+    "The server is not available right now. Try again in a moment.": "The server is not available right now. Try again in a moment.",
     "New message": "New message",
     "Your homeserver does not offer this setting.": "Your homeserver does not offer this setting.",
     "This keyword is no longer there.": "This keyword is no longer there.",

@@ -1398,6 +1398,7 @@
     "Diagnostic report": "Diagnosebericht",
     "A copy of the current and previous log file without user and room IDs, server names, web addresses and similar details. You see it before it is saved.": "Eine Kopie der aktuellen und vorherigen Logdatei ohne Benutzer- und Raum-IDs, Server-Namen, Web-Adressen und ähnliche Angaben. Du siehst sie, bevor sie gespeichert wird.",
     "Save diagnostic report…": "Diagnosebericht speichern…",
+    "The server is not available right now. Try again in a moment.": "Der Server ist gerade nicht verfügbar. Probier es gleich noch einmal.",
     "Stable": "Stabil",
     "Nightly": "Nightly",
     "Only released versions. This nightly build stays installed until a newer stable release comes out.": "Nur veröffentlichte Versionen. Dieser Nightly-Build bleibt installiert, bis eine neuere stabile Version herauskommt.",
