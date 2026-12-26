@@ -9,14 +9,16 @@ use diddy_core::{
     RoomSetting, RoomSettings, check_edited_role, check_new_role, permission_groups,
 };
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
+use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Task, Window, div, px};
 
 use super::RoomSettingsDialog;
 use crate::components::{InputEvent, TextInput, focus, h_flex, v_flex};
 use crate::native::FieldKind;
 use crate::profile_model::parse_color;
 use crate::theme::{ActiveTheme as _, radius};
+use crate::views::message_actions::ReactionPicker;
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
+use crate::views::timeline::sender::role_icon;
 
 /// A row of the page with a level to pick.
 #[derive(Clone, Copy)]
@@ -59,6 +61,14 @@ pub(super) struct PermissionsState {
     name: Entity<TextInput>,
     power: Entity<TextInput>,
     color: Option<String>,
+    icon: Option<String>,
+    /// Open to choose [`Self::icon`].
+    icon_picker: Option<ReactionPicker>,
+    /// A picture chosen to be [`Self::icon`]. Dropped when the form opens for
+    /// another role, which must not get it.
+    icon_file: Option<Task<()>>,
+    /// Whether that picture is on its way to the server.
+    icon_uploading: bool,
     /// Why what was typed cannot be saved.
     form_error: Option<SharedString>,
 }
@@ -71,6 +81,10 @@ impl PermissionsState {
             name: input(diddy_i18n::t!("Bot"), window, cx),
             power: input("75", window, cx),
             color: None,
+            icon: None,
+            icon_picker: None,
+            icon_file: None,
+            icon_uploading: false,
             form_error: None,
         }
     }
@@ -319,10 +333,82 @@ impl RoomSettingsDialog {
         state.form = Some(form);
         state.form_error = None;
         let name = tag.as_ref().map(|tag| tag.label()).unwrap_or_default();
-        state.color = tag.and_then(|tag| tag.color);
+        (state.color, state.icon) = tag.map(|tag| (tag.color, tag.icon)).unwrap_or_default();
+        state.icon_picker = None;
+        state.icon_file = None;
+        state.icon_uploading = false;
         for (input, value) in [(&state.name, name), (&state.power, String::new())] {
             input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        cx.notify();
+    }
+
+    /// Emoji and the custom ones of the room, to be the icon of the role.
+    fn choose_role_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let core = self.state.read(cx).core().clone();
+        self.permissions.icon_picker = Some(ReactionPicker::open(
+            String::new(),
+            &core,
+            self.room_id.clone(),
+            window,
+            cx,
+            |this: &mut Self, _, picked, window, cx| {
+                if let Some(emoji) = picked {
+                    this.permissions.icon = Some(emoji.reaction().0);
+                    // Instead of a picture that is still on its way.
+                    this.permissions.icon_file = None;
+                    this.permissions.icon_uploading = false;
+                }
+                this.permissions.icon_picker = None;
+                this.focus.focus(window, cx);
+                cx.notify();
+            },
+        ));
+        cx.notify();
+    }
+
+    /// A picture from a file, to be the icon of the role.
+    fn upload_role_icon(&mut self, cx: &mut Context<Self>) {
+        let picked = crate::choose_picture(cx);
+        self.permissions.icon_file = Some(cx.spawn(async move |this, cx| {
+            let path = match picked.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(err)) => {
+                    let error = diddy_i18n::t!(
+                        "Could not open the file dialog: {{error}}",
+                        error = format!("{err:#}")
+                    );
+                    this.update(cx, |this, cx| this.role_icon_failed(error, cx))
+                        .ok();
+                    return;
+                }
+                _ => None,
+            };
+            let Some(path) = path else { return };
+            let Ok(upload) = this.update(cx, |this, cx| {
+                this.permissions.icon_uploading = true;
+                this.permissions.form_error = None;
+                cx.notify();
+                this.state.read(cx).core().upload_role_icon(path)
+            }) else {
+                return;
+            };
+            let uploaded = upload.await;
+            this.update(cx, |this, cx| match uploaded {
+                Ok(uri) => {
+                    this.permissions.icon_uploading = false;
+                    this.permissions.icon = Some(uri);
+                    cx.notify();
+                }
+                Err(err) => this.role_icon_failed(format!("{err:#}"), cx),
+            })
+            .ok();
+        }));
+    }
+
+    fn role_icon_failed(&mut self, error: String, cx: &mut Context<Self>) {
+        self.permissions.icon_uploading = false;
+        self.permissions.form_error = Some(error.into());
         cx.notify();
     }
 
@@ -345,11 +431,13 @@ impl RoomSettingsDialog {
         };
         let form = &self.permissions;
         let (name, color) = (form.name.read(cx).value(), form.color.as_deref());
+        let icon = form.icon.as_deref();
         let checked = match open {
             RoleForm::New => {
-                check_new_role(&settings.roles, name, form.power.read(cx).value(), color)
+                let power = form.power.read(cx).value();
+                check_new_role(&settings.roles, name, power, color, icon)
             }
-            RoleForm::Edit(level) => check_edited_role(&settings.roles, level, name, color),
+            RoleForm::Edit(level) => check_edited_role(&settings.roles, level, name, color, icon),
         };
         match checked {
             Ok(role) => self.change_role(RoomChange::SaveRole(role), cx),
@@ -369,20 +457,23 @@ impl RoomSettingsDialog {
         let theme = cx.theme().clone();
         let may_change = settings.access.denial(RoomSetting::Roles).is_none();
         let open = self.permissions.form;
+        let view = cx.entity_id();
         let mut any = false;
         let mut chips = Vec::new();
         for role in &settings.roles.roles {
             let level = role.level;
             let label = role_label(role);
             let dot = dot(role.tag.color.as_deref(), px(10.), cx);
+            let icon = (role.tag.icon.as_deref()).map(|key| role_icon(key, Some(view), cx));
             if !may_change || !settings.roles.may_edit(level) {
-                chips.push(chip(cx, Some(dot), label).into_any_element());
+                chips.push(chip(cx, Some(dot), label).children(icon).into_any_element());
                 continue;
             }
             any = true;
             let form = RoleForm::Edit(level);
             let selected = open == Some(form);
             let chip = chip(cx, Some(dot), label.clone())
+                .children(icon)
                 .id(SharedString::from(format!("room-role-{level}")))
                 .border_1()
                 .border_color(if selected {
@@ -523,6 +614,55 @@ impl RoomSettingsDialog {
                 }))
         });
         let swatches: Vec<_> = swatches.collect();
+        let icon = h_flex()
+            .gap(px(8.))
+            .children((state.icon.as_deref()).map(|key| role_icon(key, Some(cx.entity_id()), cx)))
+            .child(button(
+                cx,
+                "room-role-icon",
+                diddy_i18n::t!("Choose"),
+                Tone::Secondary,
+                cx.listener(|this, _, window, cx| this.choose_role_icon(window, cx)),
+            ))
+            .child(if state.icon_uploading {
+                disabled_button(
+                    cx,
+                    "room-role-icon-file",
+                    diddy_i18n::t!("Uploading…"),
+                    Tone::Secondary,
+                )
+            } else {
+                button(
+                    cx,
+                    "room-role-icon-file",
+                    diddy_i18n::t!("Upload"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| this.upload_role_icon(cx)),
+                )
+            })
+            .children(state.icon.is_some().then(|| {
+                button(
+                    cx,
+                    "room-role-no-icon",
+                    diddy_i18n::t!("Remove"),
+                    Tone::Quiet,
+                    cx.listener(|this, _, _, cx| {
+                        this.permissions.icon = None;
+                        cx.notify();
+                    }),
+                )
+            }));
+        let picker = state.icon_picker.as_ref().map(|picker| {
+            let this = cx.weak_entity();
+            let close = move |_: &mut Window, cx: &mut gpui::App| {
+                this.update(cx, |this, cx| {
+                    this.permissions.icon_picker = None;
+                    cx.notify();
+                })
+                .ok();
+            };
+            picker.render(close, cx)
+        });
         let save = if self.busy.is_some() {
             disabled_button(
                 cx,
@@ -530,6 +670,9 @@ impl RoomSettingsDialog {
                 diddy_i18n::t!("Saving…"),
                 Tone::Primary,
             )
+        } else if state.icon_uploading {
+            // Saved now, the role would not get the picture.
+            disabled_button(cx, "room-role-save", diddy_i18n::t!("Save"), Tone::Primary)
         } else {
             button(
                 cx,
@@ -600,6 +743,7 @@ impl RoomSettingsDialog {
                     .children(swatches)
                     .into_any_element(),
             ))
+            .child(labelled(diddy_i18n::t!("Icon"), icon.into_any_element()))
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -614,6 +758,7 @@ impl RoomSettingsDialog {
                     .clone()
                     .map(|error| kit::error_line(cx, error)),
             )
+            .children(picker)
             .into_any_element()
     }
 }
@@ -649,9 +794,10 @@ fn colors_to_offer(current: Option<&str>) -> Vec<String> {
 /// What to know before a role's name is taken away.
 fn removal_hint(roles: &RoomRoles, level: i64) -> Option<String> {
     Some(match roles.removal(level)? {
-        RoleRemoval::Reset => {
-            diddy_i18n::t!("Reset gives the role its usual name and color back.").to_owned()
-        }
+        RoleRemoval::Reset => diddy_i18n::t!(
+            "Reset gives the role its usual name and color back and takes its icon away."
+        )
+        .to_owned(),
         RoleRemoval::InUse => diddy_i18n::t!(
             "Somebody has power {{level}}, or a permission needs it. The role can be removed once nothing uses it.",
             level = level
