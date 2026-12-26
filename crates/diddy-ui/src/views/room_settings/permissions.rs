@@ -1,12 +1,12 @@
 //! The "Permissions" page: the room's founders, its power levels as named
-//! roles with a form for a new one, the power everybody has by default, and
+//! roles with a form for a new one and for changing one, the power everybody has by default, and
 //! the level each action needs. Changed levels are held back until "Apply
 //! Changes" in the bar below the page writes them in one go. The rules are
 //! [`diddy_core::room_permissions`].
 
 use diddy_core::{
-    PendingPermissions, Permission, ROLE_COLORS, Role, RoomChange, RoomSetting, RoomSettings,
-    check_new_role, permission_groups,
+    PendingPermissions, Permission, ROLE_COLORS, Role, RoleRemoval, RoomChange, RoomRoles,
+    RoomSetting, RoomSettings, check_edited_role, check_new_role, permission_groups,
 };
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
@@ -43,14 +43,22 @@ impl PickerRow {
     }
 }
 
+/// What the form for a role is open for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoleForm {
+    New,
+    /// Changing the role of this level.
+    Edit(i64),
+}
+
 /// What the page keeps between renders: the levels waiting to be applied and
-/// the "New Power Level" form.
+/// the form for a role.
 pub(super) struct PermissionsState {
     pub(super) pending: PendingPermissions,
-    creating: bool,
+    form: Option<RoleForm>,
     name: Entity<TextInput>,
     power: Entity<TextInput>,
-    color: Option<&'static str>,
+    color: Option<String>,
     /// Why what was typed cannot be saved.
     form_error: Option<SharedString>,
 }
@@ -59,7 +67,7 @@ impl PermissionsState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
         Self {
             pending: PendingPermissions::default(),
-            creating: false,
+            form: None,
             name: input(diddy_i18n::t!("Bot"), window, cx),
             power: input("75", window, cx),
             color: None,
@@ -104,10 +112,9 @@ impl RoomSettingsDialog {
             let row = founders_row(&settings.roles.founders, cx);
             kit::card(cx, vec![row])
         });
-        let roles = vec![
-            roles_row(&settings.roles.roles, cx),
-            self.new_role_row(settings, cx),
-        ];
+        let mut roles = vec![self.roles_row(settings, cx)];
+        roles.extend(self.edit_role_row(settings, cx));
+        roles.push(self.new_role_row(settings, cx));
         let default_power = self.permission_row(
             settings,
             PickerRow::DefaultPower,
@@ -303,42 +310,139 @@ impl RoomSettingsDialog {
         )
     }
 
-    fn open_role_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = &mut self.permissions;
-        form.creating = true;
-        form.color = None;
-        form.form_error = None;
-        for input in [&form.name, &form.power] {
-            input.update(cx, |input, cx| input.set_value("", window, cx));
+    fn open_role_form(&mut self, form: RoleForm, window: &mut Window, cx: &mut Context<Self>) {
+        let tag = match (form, &self.settings) {
+            (RoleForm::Edit(level), Some(settings)) => Some(settings.roles.tag(level)),
+            _ => None,
+        };
+        let state = &mut self.permissions;
+        state.form = Some(form);
+        state.form_error = None;
+        let name = tag.as_ref().map(|tag| tag.label()).unwrap_or_default();
+        state.color = tag.and_then(|tag| tag.color);
+        for (input, value) in [(&state.name, name), (&state.power, String::new())] {
+            input.update(cx, |input, cx| input.set_value(value, window, cx));
         }
         cx.notify();
     }
 
+    /// Whether the names of roles can be changed right now.
+    fn may_change_roles(&self) -> bool {
+        self.busy.is_none()
+            && self
+                .settings
+                .as_ref()
+                .is_some_and(|settings| settings.access.denial(RoomSetting::Roles).is_none())
+    }
+
     fn save_role(&mut self, cx: &mut Context<Self>) {
-        let Some(settings) = &self.settings else {
+        let (Some(settings), Some(open), true) = (
+            &self.settings,
+            self.permissions.form,
+            self.may_change_roles(),
+        ) else {
             return;
         };
-        if self.busy.is_some() || settings.access.denial(RoomSetting::Roles).is_some() {
-            return;
-        }
         let form = &self.permissions;
-        let checked = check_new_role(
-            &settings.roles,
-            form.name.read(cx).value(),
-            form.power.read(cx).value(),
-            form.color,
-        );
+        let (name, color) = (form.name.read(cx).value(), form.color.as_deref());
+        let checked = match open {
+            RoleForm::New => {
+                check_new_role(&settings.roles, name, form.power.read(cx).value(), color)
+            }
+            RoleForm::Edit(level) => check_edited_role(&settings.roles, level, name, color),
+        };
         match checked {
-            Ok(role) => self.change_then(
-                RoomChange::AddRole(role),
-                |this| this.permissions.creating = false,
-                cx,
-            ),
+            Ok(role) => self.change_role(RoomChange::SaveRole(role), cx),
             Err(error) => {
                 self.permissions.form_error = Some(error.into());
                 cx.notify();
             }
         }
+    }
+
+    fn change_role(&mut self, change: RoomChange, cx: &mut Context<Self>) {
+        self.change_then(change, |this| this.permissions.form = None, cx);
+    }
+
+    /// The roles; one of them opens the form to change it.
+    fn roles_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let may_change = settings.access.denial(RoomSetting::Roles).is_none();
+        let open = self.permissions.form;
+        let mut any = false;
+        let mut chips = Vec::new();
+        for role in &settings.roles.roles {
+            let level = role.level;
+            let label = role_label(role);
+            let dot = dot(role.tag.color.as_deref(), px(10.), cx);
+            if !may_change || !settings.roles.may_edit(level) {
+                chips.push(chip(cx, Some(dot), label).into_any_element());
+                continue;
+            }
+            any = true;
+            let form = RoleForm::Edit(level);
+            let selected = open == Some(form);
+            let chip = chip(cx, Some(dot), label.clone())
+                .id(SharedString::from(format!("room-role-{level}")))
+                .border_1()
+                .border_color(if selected {
+                    theme.primary
+                } else {
+                    theme.border
+                })
+                .cursor_pointer()
+                .hover(|chip| chip.bg(theme.secondary_hover));
+            chips.push(
+                focus::control(chip, &theme)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if selected {
+                            this.permissions.form = None;
+                            cx.notify();
+                        } else {
+                            this.open_role_form(form, window, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        let mut description = diddy_i18n::t!("Configured power levels for this room.").to_owned();
+        if any {
+            description = format!(
+                "{description} {}",
+                diddy_i18n::t!("Choose one to change it.")
+            );
+        }
+        kit::row_with(
+            cx,
+            diddy_i18n::t!("Roles"),
+            Some(description.into()),
+            None,
+            h_flex()
+                .flex_wrap()
+                .gap(px(8.))
+                .children(chips)
+                .into_any_element(),
+        )
+    }
+
+    fn edit_role_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let Some(RoleForm::Edit(level)) = self.permissions.form else {
+            return None;
+        };
+        // The right to do so can go while the form is open.
+        if settings.access.denial(RoomSetting::Roles).is_some() || !settings.roles.may_edit(level) {
+            return None;
+        }
+        let title = diddy_i18n::t!("Change {{role}}", role = settings.roles.tag(level).label());
+        let description = removal_hint(&settings.roles, level);
+        let form = self.role_form(settings.roles.removal(level), cx);
+        Some(kit::row_with(
+            cx,
+            title,
+            description.map(SharedString::from),
+            None,
+            form,
+        ))
     }
 
     fn new_role_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
@@ -359,13 +463,13 @@ impl RoomSettingsDialog {
                 Some(create.into_any_element()),
             );
         }
-        if !self.permissions.creating {
+        if self.permissions.form != Some(RoleForm::New) {
             let create = button(
                 cx,
                 "room-role-create",
                 diddy_i18n::t!("Create"),
                 Tone::Secondary,
-                cx.listener(|this, _, window, cx| this.open_role_form(window, cx)),
+                cx.listener(|this, _, window, cx| this.open_role_form(RoleForm::New, window, cx)),
             );
             return kit::row(
                 cx,
@@ -374,11 +478,12 @@ impl RoomSettingsDialog {
                 Some(create.into_any_element()),
             );
         }
-        let form = self.role_form(cx);
+        let form = self.role_form(None, cx);
         kit::row_with(cx, title, Some(description.into()), None, form)
     }
 
-    fn role_form(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The fields of a role and what can be done with them.
+    fn role_form(&self, removal: Option<RoleRemoval>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let state = &self.permissions;
         let labelled = |label: &'static str, control: AnyElement| {
@@ -392,8 +497,9 @@ impl RoomSettingsDialog {
                 )
                 .child(control)
         };
-        let swatches = ROLE_COLORS.into_iter().enumerate().map(|(index, color)| {
-            let selected = state.color == Some(color);
+        let colors = colors_to_offer(state.color.as_deref());
+        let swatches = colors.into_iter().enumerate().map(|(index, color)| {
+            let selected = state.color.as_ref() == Some(&color);
             let swatch = div()
                 .id(("room-role-color", index))
                 .size(px(28.))
@@ -409,10 +515,10 @@ impl RoomSettingsDialog {
                 })
                 .cursor_pointer();
             focus::control(swatch, &theme)
-                .child(dot(Some(color), px(18.), cx))
+                .child(dot(Some(&color), px(18.), cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     // Clicking the chosen colour again leaves the role without.
-                    this.permissions.color = (!selected).then_some(color);
+                    this.permissions.color = (!selected).then(|| color.clone());
                     cx.notify();
                 }))
         });
@@ -439,10 +545,40 @@ impl RoomSettingsDialog {
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
             cx.listener(|this, _, _, cx| {
-                this.permissions.creating = false;
+                this.permissions.form = None;
                 cx.notify();
             }),
         );
+        // A role keeps its level.
+        let power = (state.form == Some(RoleForm::New)).then(|| {
+            labelled(diddy_i18n::t!("Power"), kit::field(cx, state.power.clone()))
+                .w(px(110.))
+                .flex_none()
+        });
+        let remove = match (state.form, removal) {
+            (Some(RoleForm::Edit(level)), Some(removal)) => {
+                let (label, usable) = match removal {
+                    RoleRemoval::Reset => (diddy_i18n::t!("Reset"), true),
+                    RoleRemoval::Remove => (diddy_i18n::t!("Remove"), true),
+                    RoleRemoval::InUse => (diddy_i18n::t!("Remove"), false),
+                };
+                let id = "room-role-remove";
+                Some(if usable && self.busy.is_none() {
+                    button(
+                        cx,
+                        id,
+                        label,
+                        Tone::CriticalSoft,
+                        cx.listener(move |this, _, _, cx| {
+                            this.change_role(RoomChange::RemoveRole(level), cx)
+                        }),
+                    )
+                } else {
+                    disabled_button(cx, id, label, Tone::CriticalSoft)
+                })
+            }
+            _ => None,
+        };
         v_flex()
             .gap(px(12.))
             .child(
@@ -454,17 +590,24 @@ impl RoomSettingsDialog {
                             .flex_1()
                             .min_w_0(),
                     )
-                    .child(
-                        labelled(diddy_i18n::t!("Power"), kit::field(cx, state.power.clone()))
-                            .w(px(110.))
-                            .flex_none(),
-                    ),
+                    .children(power),
             )
             .child(labelled(
                 diddy_i18n::t!("Color"),
-                h_flex().gap(px(6.)).children(swatches).into_any_element(),
+                h_flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(swatches)
+                    .into_any_element(),
             ))
-            .child(h_flex().gap(px(8.)).child(save).child(cancel))
+            .child(
+                h_flex()
+                    .gap(px(8.))
+                    .child(save)
+                    .child(cancel)
+                    .child(div().flex_1())
+                    .children(remove),
+            )
             .children(
                 state
                     .form_error
@@ -492,25 +635,29 @@ fn founders_row(founders: &[String], cx: &gpui::App) -> AnyElement {
     )
 }
 
-fn roles_row(roles: &[Role], cx: &gpui::App) -> AnyElement {
-    let chips = roles.iter().map(|role| {
-        chip(
-            cx,
-            Some(dot(role.tag.color.as_deref(), px(10.), cx)),
-            role_label(role),
-        )
-    });
-    kit::row_with(
-        cx,
-        diddy_i18n::t!("Roles"),
-        Some(diddy_i18n::t!("Configured power levels for this room.").into()),
-        None,
-        h_flex()
-            .flex_wrap()
-            .gap(px(8.))
-            .children(chips)
-            .into_any_element(),
-    )
+/// The colours of the form: those of the usual roles, and the one the role
+/// got elsewhere.
+fn colors_to_offer(current: Option<&str>) -> Vec<String> {
+    let other = current.filter(|color| !ROLE_COLORS.contains(color));
+    ROLE_COLORS
+        .into_iter()
+        .chain(other)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// What to know before a role's name is taken away.
+fn removal_hint(roles: &RoomRoles, level: i64) -> Option<String> {
+    Some(match roles.removal(level)? {
+        RoleRemoval::Reset => {
+            diddy_i18n::t!("Reset gives the role its usual name and color back.").to_owned()
+        }
+        RoleRemoval::InUse => diddy_i18n::t!(
+            "Somebody has power {{level}}, or a permission needs it. The role can be removed once nothing uses it.",
+            level = level
+        ),
+        RoleRemoval::Remove => return None,
+    })
 }
 
 /// A role's colour; grey for one without.
@@ -526,7 +673,7 @@ fn dot(color: Option<&str>, size: gpui::Pixels, cx: &gpui::App) -> AnyElement {
         .into_any_element()
 }
 
-fn chip(cx: &gpui::App, before: Option<AnyElement>, label: impl Into<SharedString>) -> AnyElement {
+fn chip(cx: &gpui::App, before: Option<AnyElement>, label: impl Into<SharedString>) -> gpui::Div {
     h_flex()
         .h(fs(28.))
         .px(px(10.))
@@ -536,7 +683,6 @@ fn chip(cx: &gpui::App, before: Option<AnyElement>, label: impl Into<SharedStrin
         .text_size(fs(13.))
         .children(before)
         .child(label.into())
-        .into_any_element()
 }
 
 /// "Moderator (50)".
@@ -561,5 +707,14 @@ mod tests {
             },
         };
         assert_eq!(role_label(&role), "Moderator (50)");
+    }
+
+    #[test]
+    fn a_color_from_elsewhere_can_be_kept() {
+        assert_eq!(colors_to_offer(None), ROLE_COLORS);
+        assert_eq!(colors_to_offer(Some(ROLE_COLORS[1])), ROLE_COLORS);
+        let other = colors_to_offer(Some("#123456"));
+        assert_eq!(other.len(), ROLE_COLORS.len() + 1);
+        assert_eq!(other.last().unwrap(), "#123456");
     }
 }
