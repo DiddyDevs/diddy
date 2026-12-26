@@ -666,33 +666,39 @@ impl Screen {
         }
     }
 
-    /// Other words that find the page.
+    /// Other words that find the page, translated as those of [`super::search_index::Entry`].
     fn keywords(&self) -> &'static str {
         match self {
             Self::Profile => {
-                "avatar picture name colour color banner badge card bio links pronouns"
+                t_mark!("avatar picture name colour color banner badge card bio links pronouns")
             }
-            Self::Accounts => "matrix id email user server switch contact",
-            Self::Devices => "sessions this device sign out",
-            Self::Privacy => "security keys data share typing read receipts previews block",
-            Self::Encryption => "verification backup keys security secret storage",
-            Self::Notifications => "sound mention keyword push alert lock screen",
-            Self::Sounds => "tone ring volume quiet loud",
-            Self::Calls => "voice audio sound microphone speaker camera video gain agc",
-            Self::Soundboard => "clip myinstants download",
-            Self::Appearance => "theme dark light colour color look animation gif",
-            Self::Themes(_) => "dark light colour color",
-            Self::TextSize => "font zoom larger smaller",
-            Self::AppIcon => "home screen",
-            Self::Chats => "messages media links time date layout timeline preview markdown",
-            Self::Emojis => "emoji sticker pack image",
-            Self::Language => "sprache langue idioma translation",
-            Self::Storage => "cache memory space clear",
+            Self::Accounts => t_mark!("matrix id email user server switch contact"),
+            Self::Devices => t_mark!("sessions this device sign out"),
+            Self::Privacy => {
+                t_mark!("security keys data share typing read receipts previews block")
+            }
+            Self::Encryption => t_mark!("verification backup keys security secret storage"),
+            Self::Notifications => t_mark!("sound mention keyword push alert lock screen"),
+            Self::Sounds => t_mark!("tone ring volume quiet loud"),
+            Self::Calls => t_mark!("voice audio sound microphone speaker camera video gain agc"),
+            Self::Soundboard => t_mark!("clip myinstants download"),
+            Self::Appearance => t_mark!("theme dark light colour color look animation gif"),
+            Self::Themes(_) => t_mark!("dark light colour color"),
+            Self::TextSize => t_mark!("font zoom larger smaller"),
+            Self::AppIcon => t_mark!("home screen"),
+            Self::Chats => {
+                t_mark!("messages media links time date layout timeline preview markdown")
+            }
+            Self::Emojis => t_mark!("emoji sticker pack image"),
+            Self::Language => t_mark!("sprache langue idioma translation"),
+            Self::Storage => t_mark!("cache memory space clear"),
             // Watch together and Games ship with Diddy as plugins.
-            Self::Plugins => "extension add-on addon slash command watch together youtube games",
-            Self::About => "version credits source licenses help",
-            Self::Diagnostics => "log report bug",
-            Self::Developer => "debug account data token json event ram performance",
+            Self::Plugins => {
+                t_mark!("extension add-on addon slash command watch together youtube games")
+            }
+            Self::About => t_mark!("version credits source licenses help"),
+            Self::Diagnostics => t_mark!("log report bug"),
+            Self::Developer => t_mark!("debug account data token json event ram performance"),
             _ => "",
         }
     }
@@ -968,7 +974,7 @@ fn look(screen: &Screen, path: &[Screen], query: &str, settings: &Settings, resu
         };
         if matches(screen.title(), query) {
             results.pages.push(found(screen.title()));
-        } else if text_matches(screen.keywords(), query) {
+        } else if matches(screen.keywords(), query) {
             results.related.push(found(screen.title()));
         }
     }

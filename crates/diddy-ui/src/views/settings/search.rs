@@ -92,18 +92,24 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
 }
 
 /// Whether the page shows up for `query`: by its name, keywords or the title
-/// of any of its settings.
+/// of any of its settings, in English or the language on screen.
 pub fn page_matches(page: Page, query: &str) -> bool {
+    page_matches_in(page, query, diddy_i18n::text)
+}
+
+fn page_matches_in(page: Page, query: &str, shown: impl Fn(&'static str) -> &'static str) -> bool {
     if words(query).is_empty() {
         return true;
     }
     let Some(entry) = INDEX.iter().find(|entry| entry.page == page) else {
         return text_matches(page.name(), query);
     };
-    text_matches(&format!("{} {}", page.name(), entry.keywords), query)
+    [entry.keywords, shown(entry.keywords)]
+        .iter()
+        .any(|keywords| text_matches(&format!("{} {keywords}", page.name()), query))
         || entry.titles.iter().any(|title| {
             title_shown(title, SHOW_PLANNED_FEATURES)
-                && (text_matches(title, query) || text_matches(diddy_i18n::text(title), query))
+                && (text_matches(title, query) || text_matches(shown(title), query))
         })
 }
 
@@ -145,6 +151,10 @@ pub fn matching_titles(page: Page, query: &str) -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
+    use diddy_i18n::file::{LocaleFile, Text};
+
     use super::*;
 
     #[test]
@@ -189,6 +199,44 @@ mod tests {
         assert!(!page_matches(Page::About, "noise suppression"));
         assert!(page_matches(Page::Devices, "recovery"));
         assert!(page_matches(Page::Appearance, ""));
+    }
+
+    /// A text in the German that ships with Diddy.
+    fn german(text: &'static str) -> &'static str {
+        static FILE: LazyLock<LocaleFile> =
+            LazyLock::new(|| diddy_i18n::language_file("de").expect("German ships with Diddy"));
+        let entry = FILE
+            .entries
+            .iter()
+            .find(|(key, _)| key.context.is_none() && key.text == text);
+        match entry {
+            Some((_, Text::Single(translated))) => translated,
+            _ => text,
+        }
+    }
+
+    #[test]
+    fn pages_are_found_by_words_of_the_language_on_screen() {
+        for (page, query) in [
+            (Page::Chat, "uhrzeit"),
+            (Page::Calls, "kopfhörer"),
+            (Page::Calls, "geräusche"),
+            (Page::Appearance, "schriftart"),
+            (Page::Appearance, "dunkelmodus"),
+            (Page::Privacy, "datenschutz"),
+            (Page::Notifications, "stummschalten"),
+            (Page::Account, "passwort"),
+            (Page::Devices, "sitzungen"),
+            (Page::Plugins, "erweiterung"),
+            (Page::Developer, "arbeitsspeicher"),
+            (Page::About, "quellcode"),
+        ] {
+            assert!(page_matches_in(page, query, german), "{query}");
+            assert!(!page_matches_in(page, query, |text| text), "{query}");
+        }
+        // The English words keep finding them.
+        assert!(page_matches_in(Page::Account, "password", german));
+        assert!(!page_matches_in(Page::About, "passwort", german));
     }
 
     #[test]
