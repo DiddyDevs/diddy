@@ -2844,6 +2844,12 @@
     "Add Plugin": "Add Plugin",
     "From a folder": "From a folder",
     "From a zip file": "From a zip file",
+    "There were no new keys in the file.": "There were no new keys in the file.",
+    "{{count}} new keys were added.": {
+      "one": "{{count}} new key was added.",
+      "other": "{{count}} new keys were added."
+    },
+    "Saved as {{file}}.": "Saved as {{file}}.",
     "Import": "Import",
     "Export": "Export",
     "Save password protected copy of encryption data on your device to decrypt messages later.": "Save password protected copy of encryption data on your device to decrypt messages later.",
