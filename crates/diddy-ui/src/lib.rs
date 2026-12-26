@@ -118,6 +118,7 @@ pub mod settings;
 mod settings_sync;
 mod soundboard_hotkeys;
 mod soundboard_hotkeys_model;
+mod soundboard_player;
 mod soundboard_sync;
 mod space_access_model;
 mod space_auto_join;
@@ -251,6 +252,7 @@ pub fn init(
     agent_voice::init(cx);
     plugin_page::init(cx);
     plugin_calls::init(cx);
+    soundboard_player::init(cx);
     soundboard_hotkeys::init(cx);
     soundboard_sync::init(cx);
     settings_sync::init(cx);

@@ -11,10 +11,11 @@ use diddy_core::settings::{InputMode, Settings};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, KeyDownEvent, Window};
 
-use crate::audio::{Audio, ClipId, clip_audio};
+use crate::audio::{Audio, ClipId};
 use crate::push_to_talk_model::parse_hotkey;
 use crate::settings;
 use crate::soundboard_hotkeys_model::{Binding, Rivals, bindings, global_bindings, pick_clip};
+use crate::soundboard_player;
 use crate::state::AppState;
 use crate::system_hotkeys::{self, Owner};
 
@@ -26,8 +27,6 @@ struct SoundboardHotkeys {
     global: Vec<(u32, ClipId)>,
     /// The settings are waiting for a key to record: it is no clip's.
     recording: bool,
-    /// A clip is being handed to the call.
-    busy: bool,
 }
 
 impl Global for SoundboardHotkeys {}
@@ -162,28 +161,14 @@ pub(crate) fn system_key(event: &GlobalHotKeyEvent, cx: &mut App) {
     }
 }
 
-/// Plays `id` into the call and to us, unless a clip is on its way already.
-/// The call refuses one that comes too soon after the last (or while
-/// deafened); that is only logged, as a key has no place to say so.
+/// Plays or stops `id`. The call refuses one that comes too soon after the last
+/// (or while deafened); that is only logged, as a key has no place to say so.
 fn play(id: ClipId, cx: &mut App) {
-    let hotkeys = cx.global::<SoundboardHotkeys>();
-    if hotkeys.busy {
-        return;
-    }
-    cx.update_global::<SoundboardHotkeys, _>(|hotkeys, _| hotkeys.busy = true);
-    let library = cx.global::<Audio>().soundboard.clone();
-    let volume = settings::get(cx).sound_volume;
-    let core = AppState::global(cx).read(cx).core().clone();
-    let decoded = cx.background_spawn(async move { clip_audio(&library, id, volume) });
-    cx.spawn(async move |cx| {
-        let result = match decoded.await {
-            Ok(clip) => core.play_soundboard_clip(clip).await,
-            Err(err) => Err(err),
-        };
-        if let Err(err) = result {
+    let played = soundboard_player::toggle(id, cx);
+    cx.spawn(async move |_| {
+        if let Err(err) = played.await {
             tracing::info!("a soundboard key did not play: {err:#}");
         }
-        cx.update(|cx| cx.update_global::<SoundboardHotkeys, _>(|hotkeys, _| hotkeys.busy = false));
     })
     .detach();
 }

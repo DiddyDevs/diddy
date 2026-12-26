@@ -292,10 +292,15 @@ impl Core {
 
     /// Plays a soundboard clip into the call we are in and to us. Fails with a
     /// message fit for the user: one clip at a time, a second apart, and none
-    /// while deafened.
-    pub fn play_soundboard_clip(&self, clip: ClipAudio) -> CoreFuture<()> {
+    /// while deafened. Once it plays there is another future, for its end.
+    pub fn play_soundboard_clip(&self, clip: ClipAudio) -> CoreFuture<CoreFuture<()>> {
         let core = self.clone();
         self.run(async move { core.play_clip_inner(clip).await })
+    }
+
+    /// Ends the soundboard clip that is playing, for everybody.
+    pub fn stop_soundboard_clip(&self) -> CoreFuture<()> {
+        self.call_at_once(|call| call.stop_clip())
     }
 
     /// Shares `source`, or the default screen (on Wayland the one chosen in
@@ -1196,9 +1201,13 @@ impl Core {
         action(&call)
     }
 
-    async fn play_clip_inner(&self, clip: ClipAudio) -> Result<()> {
+    async fn play_clip_inner(&self, clip: ClipAudio) -> Result<CoreFuture<()>> {
         let call = self.calls().current().context(CallFailure::NotInCall)?;
-        call.play_clip(clip).await
+        let playing = call.play_clip(clip).await?;
+        Ok(Box::pin(async move {
+            playing.ended().await;
+            Ok(())
+        }))
     }
 
     async fn start_screen_share_inner(&self, source: Option<ShareSource>) -> Result<()> {
@@ -1262,6 +1271,10 @@ impl CallHandle {
         bail!(UNSUPPORTED)
     }
 
+    fn stop_clip(&self) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
     fn stop_screen_share(&self) -> Result<()> {
         bail!(UNSUPPORTED)
     }
@@ -1302,7 +1315,7 @@ impl Core {
         bail!(UNSUPPORTED)
     }
 
-    async fn play_clip_inner(&self, _clip: ClipAudio) -> Result<()> {
+    async fn play_clip_inner(&self, _clip: ClipAudio) -> Result<CoreFuture<()>> {
         bail!(UNSUPPORTED)
     }
 

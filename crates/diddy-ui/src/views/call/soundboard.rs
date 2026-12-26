@@ -1,17 +1,17 @@
 //! The soundboard of the control bar: the clips as a grid; a click plays one
-//! for everybody in the call and for us.
+//! for everybody in the call and for us, and stops it while it plays.
 
 use diddy_core::CallStatus;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, SharedString, Window, div, px};
 
 use super::widgets::popover_title;
-use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, clip_audio, import_clips};
+use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, import_clips};
 use crate::components::{
     Button, EmptyState, IconButton, Tooltip, focus, h_flex, icon, skeleton, v_flex,
 };
 use crate::icons::Icon;
-use crate::settings as prefs;
+use crate::soundboard_player::{self, NowPlaying};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::views::myinstants::OpenMyInstantsImport;
@@ -20,7 +20,7 @@ pub(in crate::views) struct SoundboardMenu {
     state: Entity<AppState>,
     /// `None` while loading.
     clips: Option<Vec<Clip>>,
-    /// A clip is being handed to the call, or files are being added.
+    /// Files are being added.
     busy: bool,
     error: Option<SharedString>,
     /// Something else took over: the menu is to close.
@@ -32,6 +32,8 @@ impl SoundboardMenu {
         let state = AppState::global(cx);
         // Deafening and reconnecting change what can be played.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe_global::<NowPlaying>(|_, cx| cx.notify())
+            .detach();
         let mut menu = Self {
             state,
             clips: None,
@@ -67,22 +69,11 @@ impl SoundboardMenu {
     }
 
     fn play(&mut self, id: ClipId, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
         self.error = None;
-        let library = cx.global::<Audio>().soundboard.clone();
-        let volume = prefs::get(cx).sound_volume;
-        let core = self.state.read(cx).core().clone();
-        let decoded = cx.background_spawn(async move { clip_audio(&library, id, volume) });
+        let played = soundboard_player::toggle(id, cx);
         cx.spawn(async move |this, cx| {
-            let result = match decoded.await {
-                Ok(clip) => core.play_soundboard_clip(clip).await,
-                Err(error) => Err(error),
-            };
+            let result = played.await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = false;
                 this.error = result
                     .err()
                     .map(|error| crate::call_state::error_text(&error).into());
@@ -121,6 +112,12 @@ impl SoundboardMenu {
         let theme = cx.theme().clone();
         let id = clip.id;
         let name: SharedString = clip.name.clone().into();
+        let playing = cx.global::<NowPlaying>().clip() == Some(id);
+        let surface = if playing {
+            theme.primary.opacity(0.18)
+        } else {
+            theme.surface_variant
+        };
         let tile = v_flex()
             .id(id)
             .w(px(108.))
@@ -131,15 +128,27 @@ impl SoundboardMenu {
             .items_center()
             .justify_center()
             .rounded(radius::CONTROL)
-            .bg(theme.surface_variant)
-            .child(match &clip.emoji {
-                Some(emoji) => div()
-                    .text_size(fs(20.))
-                    .line_height(fs(24.))
-                    .child(emoji.clone())
-                    .into_any_element(),
-                None => icon(Icon::Play, px(18.)).into_any_element(),
-            })
+            .bg(surface)
+            // As high for each of them, so the name stays where it is.
+            .child(
+                h_flex()
+                    .h(fs(24.))
+                    .justify_center()
+                    .child(match &clip.emoji {
+                        // A stop sign, as on any player.
+                        _ if playing => div()
+                            .size(px(14.))
+                            .rounded(px(3.))
+                            .bg(theme.primary)
+                            .into_any_element(),
+                        Some(emoji) => div()
+                            .text_size(fs(20.))
+                            .line_height(fs(24.))
+                            .child(emoji.clone())
+                            .into_any_element(),
+                        None => icon(Icon::Play, px(18.)).into_any_element(),
+                    }),
+            )
             .child(
                 div()
                     .w_full()
@@ -148,11 +157,18 @@ impl SoundboardMenu {
                     .text_size(fs(font_size::CAPTION))
                     .child(name.clone()),
             )
-            .tooltip(move |_, cx| Tooltip::text(name.clone(), cx));
+            .tooltip(move |_, cx| {
+                let text = if playing {
+                    diddy_i18n::t!("Stop {{name}}", name = name.as_ref()).into()
+                } else {
+                    name.clone()
+                };
+                Tooltip::text(text, cx)
+            });
         if !enabled {
             return tile.opacity(0.5).into_any_element();
         }
-        let hover = theme.surface_variant.blend(theme.list_hover);
+        let hover = surface.blend(theme.list_hover);
         focus::control(tile, &theme)
             .cursor_pointer()
             .hover(move |el| el.bg(hover))

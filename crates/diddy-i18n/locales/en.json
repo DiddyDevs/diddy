@@ -1571,6 +1571,7 @@
     "Join call": "Join call",
     "Back to the messages": "Back to the messages",
     "You're in another call. Joining this one ends it.": "You're in another call. Joining this one ends it.",
+    "Stop {{name}}": "Stop {{name}}",
     "No sounds yet": "No sounds yet",
     "Add short clips ({{formats}}) and click them to play for everyone in the call.": "Add short clips ({{formats}}) and click them to play for everyone in the call.",
     "Nobody else is here yet. Others see the call in the room.": "Nobody else is here yet. Others see the call in the room.",
