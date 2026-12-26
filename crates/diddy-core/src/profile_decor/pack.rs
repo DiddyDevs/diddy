@@ -14,7 +14,8 @@ use super::{
     NameplateFit, ProfileEffect, ProfileFrame, parse_effect, parse_frame, parse_nameplate,
 };
 use crate::profile::{
-    DiddyProfile, ImagePos, ImageUpload, MAX_IMAGE_BYTES, safe_color, sniff_image_mime,
+    DiddyProfile, ImagePos, ImageUpload, MAX_IMAGE_BYTES, image_pos_json, safe_color,
+    sniff_image_mime,
 };
 use crate::{Core, CoreFuture};
 
@@ -180,7 +181,7 @@ impl Decorations {
                     color.as_deref().and_then(safe_color).map(Value::from),
                 );
             }
-            NameplateEdit::ImagePos(pos) => set("imagePos", pos.map(image_pos_value)),
+            NameplateEdit::ImagePos(pos) => set("imagePos", pos.map(image_pos_json)),
             NameplateEdit::RemoveMedia => {
                 set("imageMxc", None);
                 set("videoMxc", None);
@@ -218,15 +219,6 @@ pub enum NameplateEdit {
     ImagePos(Option<ImagePos>),
     /// Takes away the picture or video and its position.
     RemoveMedia,
-}
-
-fn image_pos_value(pos: ImagePos) -> Value {
-    let round = |value: f64| (value * 100.).round() / 100.;
-    json!({
-        "x": round(pos.x.clamp(0., 100.)),
-        "y": round(pos.y.clamp(0., 100.)),
-        "zoom": round(pos.zoom.clamp(1., 3.)),
-    })
 }
 
 const PACK_MAX: usize = 24 * 1024 * 1024;
@@ -661,7 +653,7 @@ mod nameplate_edit_tests {
         })));
         assert_eq!(
             raw(&decor).unwrap()["imagePos"],
-            json!({ "x": 100.0, "y": 33.33, "zoom": 1.0 })
+            json!({ "x": 100, "y": 33, "zoom": 1 })
         );
         let mut old = raw(&decor).unwrap().clone();
         old["videoMxc"] = json!("mxc://example.org/v");

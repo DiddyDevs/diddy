@@ -2462,8 +2462,8 @@ impl SettingsView {
             .into_any_element()
     }
 
-    /// The bar at the bottom while something is unsaved: what is wrong, or
-    /// that there are changes, with Discard and Save.
+    /// The bar at the bottom while something is unsaved or went wrong: what is
+    /// wrong, or that there are changes, with Discard and Save.
     fn save_bar(&self, changed: &[EditorTab], compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let saving = self.profile.saving;
@@ -2502,6 +2502,16 @@ impl SettingsView {
             )
             .into_any_element()
         };
+        let buttons = if changed.is_empty() && !saving {
+            let dismiss = cx.listener(|this, _, _, cx| {
+                this.profile.error = None;
+                cx.notify();
+            });
+            let label = diddy_i18n::t!("Dismiss");
+            vec![button(cx, "profile-dismiss", label, Tone::Secondary, dismiss).into_any_element()]
+        } else {
+            vec![discard, save]
+        };
         h_flex()
             .absolute()
             .left_0()
@@ -2533,7 +2543,7 @@ impl SettingsView {
                             .text_color(color)
                             .child(text),
                     )
-                    .child(h_flex().flex_none().gap(px(8.)).child(discard).child(save)),
+                    .child(h_flex().flex_none().gap(px(8.)).children(buttons)),
             )
             .into_any_element()
     }
@@ -2598,7 +2608,9 @@ impl SettingsView {
             &self.profile.form(cx),
             self.profile.edited_status(cx).is_some(),
         );
-        let bar = !changed.is_empty() || self.profile.saving;
+        // An error also when nothing is left to save: the account may have taken
+        // what the room for profile cards refused.
+        let bar = !changed.is_empty() || self.profile.saving || self.profile.error.is_some();
 
         let mut editor = Vec::new();
         if let Some(None) = self.profile.data_room {
@@ -2607,10 +2619,6 @@ impl SettingsView {
         editor.push(self.tab_strip(&changed, cx));
         if let Some(notice) = self.profile.notice.clone() {
             editor.push(kit::hint(cx, notice));
-        }
-        // With the save bar up, errors show there.
-        if !bar && let Some(error) = self.profile.error.clone() {
-            editor.push(kit::error_line(cx, error));
         }
         editor.extend(self.tab_cards(&stored, compact, window, cx));
 
