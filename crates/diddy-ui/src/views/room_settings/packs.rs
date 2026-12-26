@@ -19,12 +19,16 @@ pub(super) struct PacksState {
     loaded: Option<RoomPacks>,
     busy: bool,
     name: Entity<TextInput>,
+    /// The new name of the pack that is open.
+    rename: Entity<TextInput>,
     shortcode: Entity<TextInput>,
     selected: Option<String>,
     editing: Option<String>,
     usage: PackUsage,
     /// The image whose "Remove" was clicked once: its pack and shortcode.
     confirm_remove: Option<(String, String)>,
+    /// The pack whose "Delete" was clicked once.
+    confirm_delete: Option<String>,
 }
 
 impl PacksState {
@@ -33,6 +37,12 @@ impl PacksState {
             loaded: None,
             busy: false,
             name: cx.new(|cx| {
+                TextInput::new(window, cx)
+                    .kind(FieldKind::Name)
+                    .placeholder(diddy_i18n::t!("Pack name"))
+                    .text_size(13.)
+            }),
+            rename: cx.new(|cx| {
                 TextInput::new(window, cx)
                     .kind(FieldKind::Name)
                     .placeholder(diddy_i18n::t!("Pack name"))
@@ -47,6 +57,7 @@ impl PacksState {
             editing: None,
             usage: PackUsage::Both,
             confirm_remove: None,
+            confirm_delete: None,
         }
     }
 }
@@ -58,6 +69,7 @@ impl RoomSettingsDialog {
         }
         self.packs.busy = true;
         self.packs.confirm_remove = None;
+        self.packs.confirm_delete = None;
         self.error = None;
         let request = self.state.read(cx).core().room_packs(self.room_id.clone());
         cx.spawn(async move |this, cx| {
@@ -193,6 +205,11 @@ impl RoomSettingsDialog {
                     this.packs
                         .name
                         .update(cx, |input, cx| input.set_value("", window, cx));
+                    // The new pack opens as soon as it exists, with its name to change.
+                    this.packs.selected = None;
+                    this.packs
+                        .rename
+                        .update(cx, |input, cx| input.set_value(key.clone(), window, cx));
                     this.change_pack(key, PackChange::Create, cx);
                 }),
             );
@@ -216,6 +233,7 @@ impl RoomSettingsDialog {
         let mut rows = Vec::new();
         for (index, pack) in list.packs.iter().enumerate() {
             let key = pack.key.clone();
+            let name = pack.name.clone();
             let open = self.packs.selected.as_ref() == Some(&key);
             let view = button(
                 cx,
@@ -226,9 +244,13 @@ impl RoomSettingsDialog {
                     diddy_i18n::t!("View")
                 },
                 Tone::Secondary,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     this.packs.selected = (!open).then(|| key.clone());
                     this.packs.editing = None;
+                    this.packs.confirm_delete = None;
+                    this.packs
+                        .rename
+                        .update(cx, |input, cx| input.set_value(name.clone(), window, cx));
                     cx.notify();
                 }),
             );
@@ -264,6 +286,7 @@ impl RoomSettingsDialog {
     fn pack_rows(&self, pack: &RoomPack, edit: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut rows = Vec::new();
         if edit {
+            rows.push(self.rename_row(pack, cx));
             let key = pack.key.clone();
             let upload = button(
                 cx,
@@ -344,7 +367,61 @@ impl RoomSettingsDialog {
                 );
             }
         }
+        if edit {
+            rows.push(self.delete_row(pack, cx));
+        }
         rows
+    }
+
+    fn rename_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {
+        let key = pack.key.clone();
+        let rename = button(
+            cx,
+            "room-pack-rename",
+            diddy_i18n::t!("Rename"),
+            Tone::Secondary,
+            cx.listener(move |this, _, _, cx| {
+                let name = this.packs.rename.read(cx).value().to_string();
+                this.change_pack(key.clone(), PackChange::Rename(name), cx);
+            }),
+        );
+        h_flex()
+            .gap(px(8.))
+            .p(px(12.))
+            .child(div().min_w_0().flex_1().child(self.packs.rename.clone()))
+            .child(rename)
+            .into_any_element()
+    }
+
+    fn delete_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {
+        let key = pack.key.clone();
+        let (label, tone) = if self.packs.confirm_delete.as_ref() == Some(&key) {
+            (diddy_i18n::t!("Really delete?"), Tone::Critical)
+        } else {
+            (diddy_i18n::t!("Delete"), Tone::CriticalSoft)
+        };
+        let delete = button(
+            cx,
+            "room-pack-delete",
+            label,
+            tone,
+            cx.listener(move |this, _, _, cx| {
+                // The first click asks, the second deletes.
+                if this.packs.confirm_delete.as_ref() != Some(&key) {
+                    this.packs.confirm_delete = Some(key.clone());
+                    cx.notify();
+                    return;
+                }
+                this.packs.confirm_delete = None;
+                this.change_pack(key.clone(), PackChange::Delete, cx);
+            }),
+        );
+        row(
+            cx,
+            diddy_i18n::t!("Delete Pack"),
+            Some(diddy_i18n::t!("Nobody can pick its images any more.").into()),
+            Some(delete.into_any_element()),
+        )
     }
 
     fn image_controls(
