@@ -933,7 +933,6 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
-        let theme = cx.theme().clone();
         let black = self.viewer.is_some() || self.pdf_viewer.is_some();
         // Seen here, wherever one was opened or closed, and before a frame without it takes input.
         let full_screen = [
@@ -950,16 +949,11 @@ impl Render for Workspace {
             self.call_view
                 .update(cx, |view, _| view.leave_stage(window));
         }
-        let expired = self.state.read(cx).session_expired.then(|| {
-            div()
-                .px_4()
-                .py_2()
-                .bg(theme.danger)
-                .text_color(theme.danger_foreground)
-                .child(diddy_i18n::t!(
-                    "Your session has expired. Sign out and sign in again."
-                ))
-        });
+        let expired = self
+            .state
+            .read(cx)
+            .session_expired
+            .then(|| super::sync_banner::expired(cx));
         let state = self.state.read(cx);
         let sync = super::sync_banner::render(&state.sync, state.session_expired, cx);
         // A phone says it over its tabs and under the name of the room.

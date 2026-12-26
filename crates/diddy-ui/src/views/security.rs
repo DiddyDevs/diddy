@@ -33,7 +33,9 @@ actions!(
     diddy,
     [
         /// Opens the choice of how to verify this session.
-        VerifySession
+        VerifySession,
+        /// Asks whether to sign out.
+        AskToLogOut
     ]
 );
 
@@ -185,9 +187,15 @@ impl SecurityCenter {
         };
         let state = self.state.read(cx);
         let status = state.encryption;
+        let expired = state.session_expired;
         let something_open = self.dialog.is_some() || !state.verifications.is_empty();
+        // A start learns only after a moment that the session has expired.
+        if expired && self.prompted && matches!(self.dialog, Some(Dialog::VerifyChoice)) {
+            self.close(cx);
+            return;
+        }
         let asked = Self::was_asked(&session, cx);
-        if !should_prompt(&status, asked, something_open) {
+        if !should_prompt(&status, expired, asked, something_open) {
             return;
         }
         cx.default_global::<VerifyPromptsShown>().0.insert(session);
@@ -215,7 +223,12 @@ impl SecurityCenter {
         let state = self.state.read(cx);
         self.dialog.is_some()
             || !state.verifications.is_empty()
-            || should_prompt(&state.encryption, Self::was_asked(&session, cx), false)
+            || should_prompt(
+                &state.encryption,
+                state.session_expired,
+                Self::was_asked(&session, cx),
+                false,
+            )
     }
 
     /// Remembers that this session was offered verification, so it is not
@@ -1274,7 +1287,12 @@ impl SecurityCenter {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let encrypted = state.rooms.iter().any(|room| room.is_encrypted);
-        let notice = logout_notice(encrypted, &state.encryption, self.logout_check);
+        let notice = logout_notice(
+            encrypted,
+            &state.encryption,
+            self.logout_check,
+            state.session_expired,
+        );
         let failed = self.error.is_some();
         let busy = self.busy;
         let mut alert = Alert::new("logout", diddy_i18n::t!("Log Out"))
@@ -1802,12 +1820,25 @@ struct LogoutNotice {
 
 /// What to warn about before signing out, worst first: the only copy of the
 /// keys going away, then, with encrypted rooms, a session that never was
-/// verified or an account that cannot verify one.
+/// verified or an account that cannot verify one. An `expired` session can do
+/// neither any more, only save its keys to a file.
 fn logout_notice(
     has_encrypted_rooms: bool,
     status: &EncryptionStatus,
     check: Option<LogoutCheck>,
+    expired: bool,
 ) -> Option<LogoutNotice> {
+    if expired {
+        let kept = status.device == DeviceVerification::Verified
+            && status.recovery == RecoveryStatus::Enabled;
+        return (has_encrypted_rooms && !kept).then_some(LogoutNotice {
+            title: diddy_i18n::t!("Alert"),
+            text: diddy_i18n::t!(
+                "Export your encrypted data from settings to avoid losing access to your messages."
+            ),
+            offer_recovery: false,
+        });
+    }
     if check.is_some_and(|check| check.should_warn()) {
         return Some(LogoutNotice {
             title: diddy_i18n::t!("No Recovery"),
@@ -1926,12 +1957,12 @@ mod tests {
             recovery_enabled: false,
         });
         let title = |encrypted, status: EncryptionStatus, check| {
-            logout_notice(encrypted, &status, check).map(|notice| notice.title)
+            logout_notice(encrypted, &status, check, false).map(|notice| notice.title)
         };
         let unverified = status(DeviceVerification::Unverified, true);
         assert_eq!(title(false, unverified, last), Some("No Recovery"));
         assert!(
-            logout_notice(true, &unverified, last)
+            logout_notice(true, &unverified, last, false)
                 .unwrap()
                 .offer_recovery
         );
@@ -1949,6 +1980,30 @@ mod tests {
             title(true, status(DeviceVerification::Unknown, false), None),
             None
         );
+    }
+
+    /// Verifying and recovery need the server, which refuses the session.
+    #[test]
+    fn an_expired_session_is_only_told_to_save_its_keys() {
+        let status = |device, recovery| EncryptionStatus {
+            device,
+            recovery,
+            has_identity: true,
+            ..Default::default()
+        };
+        let last = Some(LogoutCheck {
+            last_session: true,
+            recovery_enabled: false,
+        });
+        let unverified = status(DeviceVerification::Unverified, RecoveryStatus::Incomplete);
+        for check in [None, last] {
+            let notice = logout_notice(true, &unverified, check, true).unwrap();
+            assert!(notice.text.starts_with("Export your encrypted data"));
+            assert!(!notice.offer_recovery);
+        }
+        assert_eq!(logout_notice(false, &unverified, None, true), None);
+        let kept = status(DeviceVerification::Verified, RecoveryStatus::Enabled);
+        assert_eq!(logout_notice(true, &kept, None, true), None);
     }
 
     #[test]

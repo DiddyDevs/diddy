@@ -7,9 +7,19 @@ use diddy_core::{EncryptionStatus, RecoveryStatus};
 /// Whether to open the choice of how to verify on its own, right after a
 /// login or a start. Asked once per session and app start, only when the
 /// account has an identity this session could be verified against, and
-/// never over another dialog or a verification that is under way.
-pub fn should_prompt(status: &EncryptionStatus, already_asked: bool, something_open: bool) -> bool {
-    !already_asked && !something_open && status.needs_verification() && status.has_identity
+/// never over another dialog or a verification that is under way. A session
+/// the server does not know any more can never be verified.
+pub fn should_prompt(
+    status: &EncryptionStatus,
+    expired: bool,
+    already_asked: bool,
+    something_open: bool,
+) -> bool {
+    !expired
+        && !already_asked
+        && !something_open
+        && status.needs_verification()
+        && status.has_identity
 }
 
 /// One of the ways to verify, as the choice sheet offers it.
@@ -139,23 +149,25 @@ mod tests {
 
     #[test]
     fn asks_once_for_an_unverified_session_of_an_existing_identity() {
-        assert!(should_prompt(&unverified(), false, false));
-        assert!(!should_prompt(&unverified(), true, false));
+        assert!(should_prompt(&unverified(), false, false, false));
+        assert!(!should_prompt(&unverified(), false, true, false));
+        // The server does not know the session any more.
+        assert!(!should_prompt(&unverified(), true, false, false));
         // Not over another dialog or a running verification.
-        assert!(!should_prompt(&unverified(), false, true));
+        assert!(!should_prompt(&unverified(), false, false, true));
     }
 
     #[test]
     fn stays_quiet_while_unknown_verified_or_without_identity() {
         let mut status = unverified();
         status.device = DeviceVerification::Unknown;
-        assert!(!should_prompt(&status, false, false));
+        assert!(!should_prompt(&status, false, false, false));
         status.device = DeviceVerification::Verified;
-        assert!(!should_prompt(&status, false, false));
+        assert!(!should_prompt(&status, false, false, false));
         // Nothing to verify against yet: recovery setup creates the identity.
         let mut status = unverified();
         status.has_identity = false;
-        assert!(!should_prompt(&status, false, false));
+        assert!(!should_prompt(&status, false, false, false));
     }
 
     #[test]
