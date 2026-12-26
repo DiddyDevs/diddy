@@ -25,6 +25,14 @@ impl ThreadComposer {
         matches!(self.mode, ComposerMode::Edit { .. })
     }
 
+    /// The message the next one answers.
+    pub fn answered(&self) -> Option<String> {
+        match &self.mode {
+            ComposerMode::Reply { event_id, .. } => Some(event_id.clone()),
+            _ => None,
+        }
+    }
+
     /// What the edit keeps of the message; nothing outside of an edit.
     pub fn edit_mentions(&self) -> &[Mention] {
         &self.edit_mentions
@@ -68,11 +76,12 @@ impl ThreadComposer {
     }
 
     /// Whether what could not be sent can go back into the composer, which
-    /// holds `typed`: an edit borrows it, everything else needs it empty.
-    pub fn takes(&self, message: &Unsent, typed: &str) -> bool {
+    /// holds `typed` and maybe files (`staged`): an edit borrows it, everything
+    /// else needs it empty.
+    pub fn takes(&self, message: &Unsent, typed: &str, staged: bool) -> bool {
         match message.mode {
             ComposerMode::Edit { .. } => !self.is_editing(),
-            _ => self.mode.is_send() && typed.trim().is_empty(),
+            _ => self.mode.is_send() && typed.trim().is_empty() && !staged,
         }
     }
 
@@ -182,12 +191,14 @@ mod tests {
             ..Unsent::default()
         };
         let mut composer = ThreadComposer::default();
-        assert!(composer.takes(&unsent(reply("$1")), " "));
-        assert!(!composer.takes(&unsent(reply("$1")), "something new"));
+        assert!(composer.takes(&unsent(reply("$1")), " ", false));
+        assert!(!composer.takes(&unsent(reply("$1")), "something new", false));
+        // Its text would become the caption of other files.
+        assert!(!composer.takes(&unsent(reply("$1")), "", true));
         assert_eq!(composer.put_back(unsent(reply("$1")), ""), "on my way");
         assert_eq!(composer.mode(), &reply("$1"));
         // Only the user puts it after what is being written.
-        assert!(!composer.takes(&unsent(ComposerMode::Send), ""));
+        assert!(!composer.takes(&unsent(ComposerMode::Send), "", false));
         assert_eq!(
             composer.put_back(unsent(reply("$2")), "something new"),
             "something new\non my way"
@@ -195,13 +206,13 @@ mod tests {
         assert_eq!(composer.mode(), &reply("$1"));
 
         // An edit borrows the composer, as when it began.
-        assert!(composer.takes(&unsent(edit("$3")), "something new"));
+        assert!(composer.takes(&unsent(edit("$3")), "something new", true));
         assert_eq!(
             composer.put_back(unsent(edit("$3")), "something new"),
             "on my way"
         );
         assert_eq!(composer.edit_mentions(), named());
-        assert!(!composer.takes(&unsent(edit("$4")), "on my way"));
+        assert!(!composer.takes(&unsent(edit("$4")), "on my way", false));
         assert_eq!(composer.cancel(), Some("something new".into()));
         assert_eq!(composer.mode(), &reply("$1"));
     }

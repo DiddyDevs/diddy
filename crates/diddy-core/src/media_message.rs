@@ -20,7 +20,8 @@ use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
 use matrix_sdk::ruma::events::room::message::{FormattedBody, MessageFormat, MessageType};
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
-use matrix_sdk::ruma::{EventId, RoomId, TransactionId, UInt};
+use matrix_sdk::ruma::{EventId, TransactionId, UInt};
+use matrix_sdk_ui::Timeline;
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource as SdkSource};
 
 use crate::image_limits::PictureFormat;
@@ -1081,11 +1082,23 @@ impl Core {
     pub fn send_attachments(
         &self,
         room_id: String,
+        thread_root: Option<String>,
         requests: Vec<AttachmentRequest>,
     ) -> async_channel::Receiver<(usize, anyhow::Error)> {
         let (failures, failed) = async_channel::unbounded();
         let core = self.clone();
         self.spawn(async move {
+            // Held until the last file is on its way: the thread may be closed
+            // meanwhile.
+            let timeline = match core.scoped_timeline(&room_id, thread_root.as_deref()).await {
+                Ok(timeline) => timeline,
+                Err(err) => {
+                    for index in 0..requests.len() {
+                        let _ = failures.try_send((index, anyhow::anyhow!("{err:#}")));
+                    }
+                    return;
+                }
+            };
             let max = core.max_upload_size().await.ok().flatten();
             let mut items = Vec::with_capacity(requests.len());
             for request in requests {
@@ -1101,7 +1114,7 @@ impl Core {
             prepare_ahead(
                 items,
                 |request| prepare_request(request, max),
-                |prepared| core.send_prepared(room_id.clone(), prepared),
+                |prepared| core.send_prepared(timeline.clone(), prepared),
                 |index, err| {
                     // An error means nobody shows it any more.
                     let _ = failures.try_send((index, err));
@@ -1112,18 +1125,17 @@ impl Core {
         failed
     }
 
-    /// Hands a file to the send queue of the room, which uploads it.
+    /// Hands a file to the send queue of the room, which uploads it. A timeline of
+    /// a thread puts it into the thread.
     fn send_prepared(
         &self,
-        room_id: String,
+        timeline: Arc<Timeline>,
         (mut request, prepared): (Outgoing, Prepared),
     ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             core.link_rooms(&mut request.mentions).await;
-            let room_id = RoomId::parse(&room_id)?;
             let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
-            let (timeline, _) = core.timeline_for(&room_id).await?;
             if let Some(event_id) = &in_reply_to {
                 look_up(timeline.room(), event_id).await?;
             }

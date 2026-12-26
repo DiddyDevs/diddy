@@ -3188,6 +3188,8 @@
     "Could not load the threads: {{error}}": "Could not load the threads: {{error}}",
     "Threads": "Threads",
     "Reply in thread": "Reply in thread",
+    "Photos & Videos": "Photos & Videos",
+    "Attach file": "Attach file",
     "Send": "Send",
     "New": "New",
     "New Messages": "New Messages",
@@ -3307,8 +3309,6 @@
     "There is no text to schedule.": "There is no text to schedule.",
     "The message was not scheduled: {{error}}": "The message was not scheduled: {{error}}",
     "The message is still scheduled: {{error}}": "The message is still scheduled: {{error}}",
-    "Photos & Videos": "Photos & Videos",
-    "Attach file": "Attach file",
     "Poll": "Poll"
   },
   "contexts": {
