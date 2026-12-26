@@ -52,6 +52,7 @@ pub enum Setting {
     AutoMicVolume,
     Device(CallDeviceKind),
     CallTrust,
+    CallVolumes,
     SoundVolume,
     SyncSettings,
     WelcomeGuide,
@@ -117,6 +118,7 @@ impl Setting {
                 CallDeviceKind::Speakers => t_mark!("Speakers"),
                 CallDeviceKind::Camera => t_mark!("Camera"),
             },
+            Self::CallVolumes => t_mark!("Volumes of people"),
             Self::SoundVolume => t_mark!("Sound volume"),
             Self::SyncSettings => t_mark!("Sync settings between devices"),
             Self::WelcomeGuide => t_mark!("Welcome guide"),
@@ -132,7 +134,9 @@ impl Setting {
 
     /// Whether a phone shows it with the other settings as they are.
     pub fn on_a_phone(self, settings: &Settings) -> bool {
-        self.applies(settings) && !self.only_on_computers()
+        // How to set them is said under the group; the row itself only resets them.
+        let nothing_to_reset = self == Self::CallVolumes && settings.call_volumes.is_empty();
+        self.applies(settings) && !self.only_on_computers() && !nothing_to_reset
     }
 
     /// Whether it does anything with the other settings as they are. What does not is not shown.
@@ -509,10 +513,11 @@ impl Screen {
                             Set(S::Device(CallDeviceKind::Microphone)),
                             Set(S::Device(CallDeviceKind::Speakers)),
                             Set(S::Device(CallDeviceKind::Camera)),
+                            Set(S::CallVolumes),
                         ],
                         notes: &[],
                         hint: Some(t_mark!(
-                            "Hold a finger on a person in a call to set how loud they are for you. It lasts until you leave the call."
+                            "Hold a finger on a person in a call to set how loud they are for you, in later calls too."
                         )),
                     }),
                     Part::Group(Group {
@@ -1011,6 +1016,8 @@ fn look(screen: &Screen, path: &[Screen], query: &str, settings: &Settings, resu
 #[cfg(test)]
 mod tests {
     use super::super::search_index::INDEX;
+    use diddy_core::call_volumes::{MemberVolume, Sound};
+
     use super::*;
 
     /// Titles of the search index ([`super::search_index`]) that a phone leaves out: keys, the
@@ -1098,6 +1105,8 @@ mod tests {
             ..Settings::default()
         };
         follows.light_theme = "custom".into();
+        let quiet = MemberVolume::default().with_level(0.5);
+        follows.call_volumes.set("@a:b", Sound::Voice, quiet);
         let fixed = Settings {
             voice_processing: false,
             theme_mode: ThemeMode::Dark,
@@ -1135,8 +1144,6 @@ mod tests {
                     "Messages",
                     "Microphone, speakers & camera",
                     "Desktop Notifications",
-                    // Said under the devices, not a setting.
-                    "Volumes of people",
                 ]
                 .contains(title);
                 if on_a_phone(title) {

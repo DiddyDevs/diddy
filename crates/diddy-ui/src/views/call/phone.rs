@@ -170,13 +170,11 @@ impl CallView {
                             .child(line)
                     })),
             )
-            .when_some(menu, |el, (user, member, sound)| {
+            .when_some(menu, |el, person| {
                 el.on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.user_menu =
-                            Some((event.position, user.clone(), member.clone(), sound));
-                        cx.notify();
+                        this.show_person_menu(event.position, person.clone(), cx);
                     }),
                 )
             })
