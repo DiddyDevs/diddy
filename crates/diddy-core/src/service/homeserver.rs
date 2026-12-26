@@ -4,6 +4,8 @@
 //! socket error ("error sending request for url (http://…/.well-known/…)"),
 //! and only after its retries; the login form shows "Could not connect to
 //! host:port." instead, and right away when the server is on this machine.
+//! A server without encryption gets its own words: it does not answer the
+//! lookup, which is encrypted, and the SDK would wait for minutes.
 
 use std::fmt;
 use std::io;
@@ -13,11 +15,21 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use matrix_sdk::{Client, ClientBuildError, ClientBuilder, HttpError};
 #[cfg(not(target_family = "wasm"))]
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+#[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpStream;
 
 /// Windows answers a closed port on loopback after about two seconds of
 /// retries; Linux and macOS at once.
 const LOOPBACK_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the encrypted lookup may still take once the server has answered
+/// without encryption. One that speaks both on its port answers in time.
+const ENCRYPTED_ANSWER_GRACE: Duration = Duration::from_secs(5);
+
+/// The lookup asks up to two addresses several times and waits 30 seconds for
+/// each answer. Nobody watches a spinner for that long.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Builds the client, which looks the homeserver up. `homeserver` is what the
 /// user typed, a server name or a URL.
@@ -31,13 +43,23 @@ pub(super) async fn build(builder: ClientBuilder, homeserver: &str) -> Result<Cl
     {
         return Err(anyhow!(could_not_connect(Some(address))));
     }
-    builder.build().await.map_err(|err| {
-        if is_connection_failure(&err) {
-            anyhow!(could_not_connect(address.as_ref()))
-        } else {
-            anyhow::Error::new(err).context("homeserver not found")
+    let mut lookup = std::pin::pin!(crate::tasks::time::timeout(LOOKUP_TIMEOUT, builder.build()));
+    let result = tokio::select! {
+        result = &mut lookup => result,
+        true = answers_unencrypted(address.as_ref()) => {
+            match crate::tasks::time::timeout(ENCRYPTED_ANSWER_GRACE, lookup).await {
+                Ok(Ok(Ok(client))) => return Ok(client),
+                _ => return Err(anyhow!(not_encrypted(address.as_ref()))),
+            }
         }
-    })
+    };
+    match result {
+        Ok(Ok(client)) => Ok(client),
+        Ok(Err(err)) if !is_connection_failure(&err) => {
+            Err(anyhow::Error::new(err).context("homeserver not found"))
+        }
+        Ok(Err(_)) | Err(_) => Err(anyhow!(could_not_connect(address.as_ref()))),
+    }
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -49,6 +71,35 @@ async fn refuses_connection(address: &ServerAddress) -> bool {
         // decides.
         Ok(Ok(_)) | Err(_) => false,
     }
+}
+
+/// Whether a Matrix server answers in the clear at an `address` that the
+/// lookup asks with encryption. Not on port 443, where nobody expects that.
+#[cfg(not(target_family = "wasm"))]
+async fn answers_unencrypted(address: Option<&ServerAddress>) -> bool {
+    let Some(address) = address.filter(|address| address.encrypted && address.port != 443) else {
+        return false;
+    };
+    let ask = async {
+        let mut stream = TcpStream::connect((address.host.as_str(), address.port)).await?;
+        let request = format!(
+            "GET /_matrix/client/versions HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut status = [0; STATUS_LINE];
+        stream.read_exact(&mut status).await?;
+        io::Result::Ok(status)
+    };
+    ask.await.is_ok_and(|status| is_http_ok(&status))
+}
+
+/// As much of an answer as tells its status: `HTTP/1.1 200`.
+const STATUS_LINE: usize = 12;
+
+/// A server that expects encryption answers a request in the clear with an
+/// error, or with something that is not HTTP.
+fn is_http_ok(status_line: &[u8]) -> bool {
+    status_line.starts_with(b"HTTP/1.") && status_line.ends_with(b" 200")
 }
 
 /// The server could not be reached at all, as opposed to answering with
@@ -69,24 +120,37 @@ fn could_not_connect(address: Option<&ServerAddress>) -> String {
     }
 }
 
+/// The error the login form shows for a server without encryption. Nothing is
+/// sent to it unless the user asks for that.
+fn not_encrypted(address: Option<&ServerAddress>) -> String {
+    match address {
+        Some(address) => diddy_i18n::t!(
+            "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.",
+            address = address
+        ),
+        None => could_not_connect(None),
+    }
+}
+
 /// The host and port the lookup connects to first, as the SDK derives them
 /// from what the user typed: no scheme means HTTPS, and a path is ignored.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ServerAddress {
     host: String,
     port: u16,
+    encrypted: bool,
 }
 
 impl ServerAddress {
     fn parse(input: &str) -> Option<Self> {
         let input = input.trim();
         let lower = input.to_ascii_lowercase();
-        let (rest, default_port) = if lower.starts_with("http://") {
-            (&input["http://".len()..], 80)
+        let (rest, default_port, encrypted) = if lower.starts_with("http://") {
+            (&input["http://".len()..], 80, false)
         } else if lower.starts_with("https://") {
-            (&input["https://".len()..], 443)
+            (&input["https://".len()..], 443, true)
         } else {
-            (input, 443)
+            (input, 443, true)
         };
         let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
         let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
@@ -113,6 +177,7 @@ impl ServerAddress {
         Some(Self {
             host: host.to_owned(),
             port,
+            encrypted,
         })
     }
 
@@ -243,6 +308,7 @@ mod tests {
         let closed = ServerAddress {
             host: "127.0.0.1".into(),
             port: closed_port().await,
+            encrypted: true,
         };
         assert!(refuses_connection(&closed).await);
 
@@ -250,6 +316,7 @@ mod tests {
         let open = ServerAddress {
             host: "127.0.0.1".into(),
             port: listener.local_addr().unwrap().port(),
+            encrypted: true,
         };
         assert!(!refuses_connection(&open).await);
     }
@@ -266,6 +333,56 @@ mod tests {
             format!("Could not connect to 127.0.0.1:{port}.")
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_a_server_in_the_clear_answers_with_ok() {
+        assert!(is_http_ok(b"HTTP/1.1 200"));
+        assert!(is_http_ok(b"HTTP/1.0 200"));
+        // nginx and others say so when they expect encryption.
+        assert!(!is_http_ok(b"HTTP/1.1 400"));
+        assert!(!is_http_ok(b"HTTP/1.1 301"));
+        // A TLS alert.
+        assert!(!is_http_ok(b"\x15\x03\x01\x00\x02\x02\x16"));
+        assert!(!is_http_ok(b""));
+    }
+
+    /// As Synapse does, which waits for the end of a line that never comes.
+    #[tokio::test]
+    async fn a_server_without_encryption_says_what_to_enter() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut waiting = Vec::new();
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut start = [0; 4];
+                // Nothing comes from the look whether the port is open.
+                if stream.read_exact(&mut start).await.is_ok() && &start == b"GET " {
+                    let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+                    stream.write_all(answer).await.unwrap();
+                }
+                waiting.push(stream);
+            }
+        });
+        let homeserver = format!("127.0.0.1:{port}");
+        let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+        let err = build(builder, &homeserver).await.unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "{homeserver} does not encrypt connections. \
+                 Enter http://{homeserver} to use it anyway."
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn only_encrypted_lookups_are_checked() {
+        for input in ["http://127.0.0.1:1", "127.0.0.1", "https://127.0.0.1:443"] {
+            assert!(!answers_unencrypted(ServerAddress::parse(input).as_ref()).await);
+        }
+        assert!(!answers_unencrypted(None).await);
     }
 }
 

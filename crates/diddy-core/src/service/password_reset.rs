@@ -76,12 +76,8 @@ impl Core {
             let (client, client_secret, send_attempt) = match resend {
                 Some(resend) => resend,
                 None => {
-                    let client = Client::builder()
-                        .server_name_or_homeserver_url(&homeserver)
-                        .build()
-                        .await
-                        .map_err(crate::tasks::error)
-                        .context(diddy_i18n::t!("Homeserver not found."))?;
+                    let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+                    let client = super::homeserver::build(builder, &homeserver).await?;
                     if let Some(start) = account_page(&client).await {
                         return Ok(start);
                     }
