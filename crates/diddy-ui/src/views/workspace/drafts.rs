@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use diddy_core::private_file::{self, Stored};
-use diddy_core::{CoreFuture, ScheduledDraft};
+use diddy_core::{CoreFuture, ScheduledDraft, VoiceClip};
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, Keystroke, Window};
 use serde::{Deserialize, Serialize};
@@ -177,7 +177,8 @@ impl Drafts {
     /// again. Files (`staged`: there are some by now) only wait in an open
     /// composer.
     pub fn takes(&self, room_id: &str, message: &Unsent, open: bool, staged: bool) -> bool {
-        self.get(room_id).is_none() && !staged && (open || message.files.is_empty())
+        let free = self.get(room_id).is_none() && !staged;
+        free && message.voice.is_none() && (open || message.files.is_empty())
     }
 
     /// Adds `draft` to what `room_id` has.
@@ -353,6 +354,46 @@ impl Workspace {
         self.stop_typing(cx);
         self.timeline
             .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+        self.give_back_unless_sent(room_id, written, request, window, cx);
+        cx.notify();
+    }
+
+    /// Sends a voice message, which answers the one in `mode`.
+    pub(super) fn send_voice(
+        &mut self,
+        room_id: &str,
+        clip: VoiceClip,
+        mode: ComposerMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.notice = None;
+        let request = self.state.read(cx).core().send_voice_message(
+            room_id.to_owned(),
+            None,
+            clip.clone(),
+            mode.reply_id(),
+        );
+        let written = Unsent {
+            mode,
+            voice: Some(clip),
+            ..Unsent::default()
+        };
+        self.give_back_unless_sent(room_id, written, request, window, cx);
+        self.timeline
+            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+        cx.notify();
+    }
+
+    /// Waits for `request`, which sends what was `written` in `room_id`.
+    fn give_back_unless_sent(
+        &self,
+        room_id: &str,
+        written: Unsent,
+        request: CoreFuture<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let place = Place::new(room_id, None, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Err(err) = request.await else {
@@ -366,7 +407,6 @@ impl Workspace {
             unsent_model::give_back(&this, place, message, cx, Self::not_sent);
         })
         .detach();
-        cx.notify();
     }
 
     /// `message` was not sent and has no place in the timeline: it goes back
@@ -381,14 +421,16 @@ impl Workspace {
     ) {
         self.sync_draft(cx);
         let open = self.composer_room() == Some(&place.room_id);
-        if open {
-            self.set_notice(message.error_text(), false, cx);
-        } else {
+        if !open {
             self.state
                 .update(cx, |state, cx| state.tell_not_sent(&place, &message, cx));
         }
         let staged = open && self.attachments.read(cx).has_staged();
         if self.drafts.takes(&place.room_id, &message, open, staged) {
+            // The bar of a message that waits tells the reason itself.
+            if open {
+                self.set_notice(message.error_text(), false, cx);
+            }
             self.put_back(&place.room_id, message, window, cx);
         } else {
             unsent_model::keep(place, message, cx);
@@ -396,7 +438,7 @@ impl Workspace {
     }
 
     /// Adds a message that was not sent to what is being written in `room_id`,
-    /// which is open if the message has files.
+    /// which is open if the message has files. A voice message is sent again.
     pub(super) fn put_back(
         &mut self,
         room_id: &str,
@@ -404,6 +446,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(clip) = message.voice.take() {
+            self.send_voice(room_id, clip, message.mode, window, cx);
+            return;
+        }
         let files = std::mem::take(&mut message.files);
         if !files.is_empty() {
             self.attachments
