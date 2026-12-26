@@ -16,6 +16,11 @@ pub fn escape_clears(typed: &str, searched: &str) -> bool {
     !typed.is_empty() || !searched.is_empty()
 }
 
+/// The key that searches the messages of the open room, as its menu shows it.
+pub fn find_label(mac: bool) -> &'static str {
+    if mac { "⌘F" } else { "Ctrl F" }
+}
+
 /// The key that opens the quick switcher, as the header field shows it.
 pub fn shortcut_label(mac: bool) -> &'static str {
     if mac { "⌘K" } else { "Ctrl K" }
@@ -548,6 +553,16 @@ pub enum SearchScope {
     Room(String),
 }
 
+/// What a search from the keyboard covers: the open room, or else the list of
+/// rooms. The Inbox has no search of its own, so there it is Home's.
+pub fn scope_on_screen(room: Option<&str>, rail: &RailSelection) -> SearchScope {
+    match (room, rail) {
+        (Some(room), _) => SearchScope::Room(room.to_owned()),
+        (None, RailSelection::Space(id)) => SearchScope::Space(id.clone()),
+        (None, _) => SearchScope::Home,
+    }
+}
+
 /// The rooms a search covers before any are picked: those of Home or of a
 /// space.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1004,6 +1019,28 @@ mod tests {
     fn the_shortcut_reads_like_the_platform() {
         assert_eq!(shortcut_label(true), "⌘K");
         assert_eq!(shortcut_label(false), "Ctrl K");
+        assert_eq!(find_label(true), "⌘F");
+        assert_eq!(find_label(false), "Ctrl F");
+    }
+
+    #[test]
+    fn the_shortcut_searches_what_is_on_screen() {
+        let space = RailSelection::Space("!s".into());
+        let room = || SearchScope::Room("!r".into());
+        assert_eq!(scope_on_screen(Some("!r"), &space), room());
+        assert_eq!(scope_on_screen(Some("!r"), &RailSelection::Home), room());
+        assert_eq!(
+            scope_on_screen(None, &space),
+            SearchScope::Space("!s".into())
+        );
+        assert_eq!(
+            scope_on_screen(None, &RailSelection::Home),
+            SearchScope::Home
+        );
+        assert_eq!(
+            scope_on_screen(None, &RailSelection::Inbox),
+            SearchScope::Home
+        );
     }
 
     #[test]

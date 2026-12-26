@@ -205,6 +205,9 @@ pub fn init(
             });
         }
     });
+    cx.on_action(|_: &views::FindMessages, cx| {
+        in_rooms(cx, |root, window, cx| root.find_messages(window, cx))
+    });
     cx.on_action(|_: &views::NextRoom, cx| step_room(Step::Next, cx));
     cx.on_action(|_: &views::PreviousRoom, cx| step_room(Step::Previous, cx));
     cx.on_action(|_: &views::NextUnreadRoom, cx| step_room(Step::NextUnread, cx));
@@ -266,13 +269,14 @@ fn system_key(event: global_hotkey::GlobalHotKeyEvent, cx: &mut gpui::App) {
 /// The app's own shortcuts. GPUI's `secondary-` modifier only parses with an
 /// explicit OS, so the platform modifier is spelled out here.
 fn key_bindings() -> Vec<gpui::KeyBinding> {
-    let quick_search = if cfg!(target_os = "macos") {
-        "cmd-k"
+    let (quick_search, find) = if cfg!(target_os = "macos") {
+        ("cmd-k", "cmd-f")
     } else {
-        "ctrl-k"
+        ("ctrl-k", "ctrl-f")
     };
     vec![
         gpui::KeyBinding::new(quick_search, views::ToggleQuickSearch, None),
+        gpui::KeyBinding::new(find, views::FindMessages, None),
         gpui::KeyBinding::new("alt-down", views::NextRoom, None),
         gpui::KeyBinding::new("alt-up", views::PreviousRoom, None),
         gpui::KeyBinding::new("alt-shift-down", views::NextUnreadRoom, None),
@@ -290,15 +294,24 @@ fn main_window(cx: &App) -> Option<gpui::WindowHandle<views::DiddyRoot>> {
 /// Opens another room of the list, unless the settings, a page or a dialog is
 /// over it.
 fn step_room(step: Step, cx: &mut App) {
+    in_rooms(cx, move |_, _, cx| views::step_room(step, cx));
+}
+
+/// Does what a shortcut for the rooms asks for, unless the settings or a
+/// dialog are over them.
+fn in_rooms(
+    cx: &mut App,
+    run: impl FnOnce(&mut views::DiddyRoot, &mut gpui::Window, &mut gpui::Context<views::DiddyRoot>)
+    + 'static,
+) {
     if let Some(window) = main_window(cx) {
         // The window is busy with this key event until it returns.
         cx.defer(move |cx| {
-            let shown = window.update(cx, |root, window, cx| {
-                root.shows_rooms(cx) && !components::focus::in_dialog(window)
+            let _ = window.update(cx, |root, window, cx| {
+                if root.shows_rooms(cx) && !components::focus::in_dialog(window) {
+                    run(root, window, cx);
+                }
             });
-            if shown.unwrap_or(false) {
-                views::step_room(step, cx);
-            }
         });
     }
 }
@@ -500,14 +513,16 @@ mod tests {
     fn key_bindings_parse() {
         // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
         let bindings = key_bindings();
-        assert_eq!(bindings.len(), 5);
-        let keystroke = &bindings[0].keystrokes()[0];
-        assert_eq!(keystroke.key(), "k");
-        let modifiers = keystroke.modifiers();
-        if cfg!(target_os = "macos") {
-            assert!(modifiers.platform && !modifiers.control);
-        } else {
-            assert!(modifiers.control && !modifiers.platform);
+        assert_eq!(bindings.len(), 6);
+        for (binding, key) in bindings.iter().zip(["k", "f"]) {
+            let keystroke = &binding.keystrokes()[0];
+            assert_eq!(keystroke.key(), key);
+            let modifiers = keystroke.modifiers();
+            if cfg!(target_os = "macos") {
+                assert!(modifiers.platform && !modifiers.control);
+            } else {
+                assert!(modifiers.control && !modifiers.platform);
+            }
         }
     }
 }

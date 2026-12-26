@@ -221,6 +221,11 @@ impl ContextMenu {
         self
     }
 
+    /// Shows the key that does the same at the end of the last row.
+    pub fn shortcut(self, keys: impl Into<SharedString>) -> Self {
+        self.with_last(|item| item.shortcut = Some(keys.into()))
+    }
+
     /// Draws the last row in the accent colour ("Invite").
     pub fn accent(self) -> Self {
         self.with_last(|item| item.tone = Tone::Accent)
