@@ -7,8 +7,11 @@
 //! Emoji selectors are checked against the Emoji property, not the registered
 //! variation-sequence list. Eligibility does not guarantee browser coverage.
 //! Flags accept two regional indicators, not only assigned country codes. ZWJ
-//! support is limited to person/profession pairs and a small explicit allowlist;
-//! tags are limited to the three subdivision flags. Other sequences stay on Cosmic.
+//! sequences need an emoji in every part; tags are limited to the three subdivision
+//! flags. Other sequences stay on Cosmic.
+//!
+//! Diddy patch: every ZWJ sequence of emoji instead of a list of them, and symbols
+//! and letters that need no shaping (`is_unshaped`), see README.md.
 
 use unicode_properties::{EmojiStatus, GeneralCategory, UnicodeEmoji, UnicodeGeneralCategory};
 use unicode_script::{Script, UnicodeScript};
@@ -62,11 +65,77 @@ pub fn classify_canvas_fallback(grapheme: &str) -> Option<CanvasFallback> {
             is_emoji: false,
             emoji_presentation: false,
         })
-    } else {
-        classify_emoji(grapheme).map(|emoji_presentation| CanvasFallback {
+    } else if let Some(emoji_presentation) = classify_emoji(grapheme) {
+        Some(CanvasFallback {
             is_emoji: true,
             emoji_presentation,
         })
+    } else {
+        // Diddy patch: upstream leaves these to the loaded fonts.
+        is_unshaped(grapheme).then_some(CanvasFallback {
+            is_emoji: false,
+            emoji_presentation: false,
+        })
+    }
+}
+
+/// Diddy patch: a symbol, or a letter of a script written one letter after the
+/// other, that looks the same wherever it stands: `𝓗`, `∀`, `⠿`, `꧁`, `Ａ`, `ᴥ`, and
+/// a letter with strokes through it. Not a letter of a script that joins or
+/// reorders its letters: that needs a font.
+fn is_unshaped(grapheme: &str) -> bool {
+    let mut characters = grapheme.chars();
+    let Some(base) = characters.next() else {
+        return false;
+    };
+    let is_alphabet = matches!(
+        base.script(),
+        Script::Latin | Script::Greek | Script::Cyrillic
+    );
+    let mut marks = characters.peekable();
+    if marks.peek().is_some() {
+        return is_alphabet
+            && marks.all(|mark| {
+                matches!(mark, '\u{300}'..='\u{36f}' | '\u{1ab0}'..='\u{1aff}'
+                    | '\u{1dc0}'..='\u{1dff}' | '\u{20d0}'..='\u{20dc}' | '\u{fe20}'..='\u{fe2f}')
+            });
+    }
+    if base.is_emoji_char() {
+        return false;
+    }
+    match base.general_category() {
+        GeneralCategory::MathSymbol
+        | GeneralCategory::CurrencySymbol
+        | GeneralCategory::ModifierSymbol
+        | GeneralCategory::OtherSymbol
+        | GeneralCategory::ConnectorPunctuation
+        | GeneralCategory::DashPunctuation
+        | GeneralCategory::OpenPunctuation
+        | GeneralCategory::ClosePunctuation
+        | GeneralCategory::InitialPunctuation
+        | GeneralCategory::FinalPunctuation
+        | GeneralCategory::OtherPunctuation => true,
+        GeneralCategory::UppercaseLetter
+        | GeneralCategory::LowercaseLetter
+        | GeneralCategory::TitlecaseLetter
+        | GeneralCategory::ModifierLetter
+        | GeneralCategory::OtherLetter
+        | GeneralCategory::DecimalNumber
+        | GeneralCategory::LetterNumber
+        | GeneralCategory::OtherNumber => {
+            is_alphabet
+                || matches!(
+                    base.script(),
+                    Script::Common
+                        | Script::Han
+                        | Script::Hiragana
+                        | Script::Katakana
+                        | Script::Bopomofo
+                        | Script::Runic
+                        | Script::Egyptian_Hieroglyphs
+                )
+        }
+        _ => false,
     }
 }
 
@@ -185,45 +254,17 @@ fn classify_emoji_unit(text: &str) -> Option<bool> {
     characters.next().is_none().then_some(emoji_presentation)
 }
 
+/// Diddy patch: upstream has a list, without shrugging men, beards, `😮‍💨` and more.
+/// The browser draws the parts next to each other when it does not know a sequence.
 fn is_supported_zwj_sequence(grapheme: &str) -> bool {
-    if matches!(
-        grapheme,
-        "👨‍👩‍👧" | "👨‍👩‍👧‍👦"
-            | "👩‍👩‍👧‍👦"
-            | "👨‍👨‍👧‍👦"
-            | "🏳️‍🌈"
-            | "🏳️‍⚧️"
-            | "🏴‍☠️"
-            | "❤️‍🔥"
-            | "❤️‍🩹"
-            | "👁️‍🗨️"
-            | "🐻‍❄️"
-    ) {
-        return true;
-    }
-    let Some((person, profession)) = grapheme.split_once('\u{200d}') else {
-        return false;
-    };
-    matches!(person.chars().next(), Some('👨' | '👩' | '🧑'))
-        && classify_emoji_unit(person) == Some(true)
-        && matches!(
-            profession,
-            "⚕️" | "⚖️"
-                | "✈️"
-                | "🌾"
-                | "🍳"
-                | "🎓"
-                | "🎤"
-                | "🎨"
-                | "🏫"
-                | "🏭"
-                | "💻"
-                | "💼"
-                | "🔧"
-                | "🔬"
-                | "🚀"
-                | "🚒"
-        )
+    grapheme
+        .split('\u{200d}')
+        .all(|part| !part.contains('\u{fe0e}') && is_zwj_part(part))
+}
+
+fn is_zwj_part(part: &str) -> bool {
+    // Hair is an emoji only as part of a sequence.
+    matches!(part, "🦰" | "🦱" | "🦲" | "🦳") || classify_emoji_unit(part).is_some()
 }
 
 #[cfg(test)]
@@ -372,9 +413,6 @@ mod tests {
     fn unsupported_scripts_and_cjk_forms_stay_on_cosmic() {
         for text in [
             "a",
-            "é",
-            "α",
-            "Ж",
             "ش",
             "ש",
             "क",
@@ -412,14 +450,7 @@ mod tests {
             "ᄀ가",
             "\u{3164}",
             "\u{3165}",
-            "⺀",
-            "⼀",
-            "㇀",
-            "㆐",
-            "ㄅ",
             "㐀\u{200d}",
-            "\u{1b000}",
-            "ｶ",
             "！\u{301}",
         ] {
             assert_eq!(classify_canvas_fallback(text), None, "{text:?}");
@@ -445,9 +476,7 @@ mod tests {
             "❤\u{fe0f}\u{fe0f}",
             "😀\u{301}",
             "🦰",
-            "😀‍😀",
             "👩‍",
-            "👩‍💻‍🚀",
             "👩\u{fe0e}‍💻",
             "🏴\u{e0067}",
             "🏴\u{e0061}\u{e0062}\u{e007f}",
