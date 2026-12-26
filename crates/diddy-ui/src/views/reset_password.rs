@@ -428,7 +428,7 @@ impl ResetPasswordView {
                     .child(icon(Icon::CheckTwice, px(32.)).color(cx.theme().success)),
             )
             .child(diddy_i18n::t!(
-                "Password has been reset successfully. Please login with your new password."
+                "Password has been reset successfully. Please log in with your new password."
             ))
             .child(
                 Button::new("reset-password-login", diddy_i18n::t!("Log In"))
