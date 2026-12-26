@@ -284,6 +284,7 @@ fn local_display_names_match_the_sdk_even_after_a_name_is_cleared() {
 }
 
 /// Signs a client in at the mock, syncs the options room and runs `test`.
+#[allow(clippy::disallowed_methods)]
 fn run<T>(server: &MockServer, test: impl AsyncFnOnce(Client) -> T) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
