@@ -237,6 +237,11 @@ fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
     substring
 }
 
+/// A room is known by its name and by its address.
+fn rank_room(name: &str, address: Option<&str>, query: &str) -> Option<u8> {
+    rank(&[name, searched_id(address.unwrap_or(name), query)], query)
+}
+
 fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
     items.sort_by_key(|(rank, _)| *rank);
     items.into_iter().map(|(_, item)| item).collect()
@@ -401,14 +406,23 @@ impl Workspace {
                     .rooms
                     .iter()
                     .filter(|room| !room.is_direct)
-                    .filter_map(|room| rank(&[room.title()], &typed).map(|rank| (rank, room)));
-                for (rank, room) in best(matches, MAX_ITEMS) {
+                    .filter_map(|room| {
+                        let rank = rank_room(room.title(), room.alias.as_deref(), &typed)?;
+                        Some((rank, room))
+                    });
+                for (order, room) in best(matches, MAX_ITEMS) {
                     let label = format!("#{}", room.title());
+                    // If only the address holds what was typed, it stands
+                    // there to say why the room is listed.
+                    let detail = match rank(&[room.title()], &typed) {
+                        Some(_) => room.topic.clone().filter(|topic| !topic.is_empty()),
+                        None => room.alias.clone(),
+                    };
                     items.push((
-                        rank,
+                        order,
                         Candidate {
                             insert: format!("{label} "),
-                            detail: room.topic.clone().filter(|topic| !topic.is_empty()),
+                            detail,
                             mention: Some(Mention {
                                 label: label.clone(),
                                 target: room.id.clone(),
@@ -910,6 +924,17 @@ mod tests {
         assert!(!offers_room_mention("", true));
         assert!(!offers_room_mention("roomy", true));
         assert!(!offers_room_mention("al", true));
+    }
+
+    #[test]
+    fn rooms_are_found_by_their_address_too() {
+        let rank = |query| rank_room("Living room", Some("#lounge:example.org"), query);
+        assert_eq!(rank("liv"), Some(0));
+        assert_eq!(rank("lou"), Some(0));
+        assert_eq!(rank("lounge:ex"), Some(0));
+        // The server alone would find every room on it.
+        assert_eq!(rank("example"), None);
+        assert_eq!(rank_room("Living room", None, "lou"), None);
     }
 
     #[test]

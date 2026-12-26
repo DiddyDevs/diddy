@@ -132,12 +132,13 @@ impl MemberSearchIndex {
     }
 }
 
-/// The part of `user_id` that a search for `typed` looks at. Without a `:`
-/// nobody means the server, and on a big one its name would match everybody.
-pub fn searched_id<'a>(user_id: &'a str, typed: &str) -> &'a str {
-    let id = match user_id.strip_prefix('@') {
-        Some(rest) if !typed.starts_with('@') => rest,
-        _ => user_id,
+/// The part of `address`, a user ID or the address of a room, that a search
+/// for `typed` looks at. Without a `:` nobody means the server, and on a big
+/// one its name would match everybody.
+pub fn searched_id<'a>(address: &'a str, typed: &str) -> &'a str {
+    let id = match address.strip_prefix(['@', '#']) {
+        Some(rest) if !typed.starts_with(['@', '#']) => rest,
+        _ => address,
     };
     if typed.contains(':') {
         return id;
@@ -543,6 +544,8 @@ mod tests {
         assert_eq!(searched_id(id, "@alice:mat"), id);
         assert_eq!(searched_id(id, ":matrix.org"), "alice:matrix.org");
         assert_eq!(searched_id("odd", "o"), "odd");
+        assert_eq!(searched_id("#rust:matrix.org", "mat"), "rust");
+        assert_eq!(searched_id("#rust:matrix.org", "rust:m"), "rust:matrix.org");
 
         let members = members();
         let found = |search: &str| {
