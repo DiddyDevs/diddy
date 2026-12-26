@@ -98,11 +98,11 @@ impl Model for Sorting {
     fn actions(&self, s: &State) -> Vec<Action> {
         let mut actions = Vec::new();
         if s.changes < MOST_CHANGES {
-            for room in 0..ROOMS {
+            for (room, name) in s.pending.iter().enumerate() {
                 actions.extend(
                     [None, Some(Name::Friendly), Some(Name::Rude)]
                         .into_iter()
-                        .filter(|to| *to != s.pending[room])
+                        .filter(|to| to != name)
                         .map(|to| Action::Change { room, to }),
                 );
             }
