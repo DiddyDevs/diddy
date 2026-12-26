@@ -197,7 +197,7 @@ pub use room_notifications::{
 };
 pub use room_permissions::{
     NewRole, PendingPermissions, Permission, PermissionGroup, PermissionItem, ROLE_COLORS, Role,
-    RoomRoles, check_new_role, permission_groups,
+    RoleRemoval, RoomRoles, check_edited_role, check_new_role, permission_groups,
 };
 pub use room_settings::{
     HistorySetting, JoinRuleSetting, RoomChange, RoomSetting, RoomSettings, RoomSettingsWatch,

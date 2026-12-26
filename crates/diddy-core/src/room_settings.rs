@@ -40,7 +40,9 @@ use crate::media_message::{check_upload_size, guess_mime};
 use crate::retention::{RETENTION_EVENT, Retention};
 use crate::room_access::Tombstone;
 use crate::room_address::{AddressChange, PublishedAddresses, change_published};
-use crate::room_permissions::{NewRole, Permission, RoomRoles, with_permissions, with_role};
+use crate::room_permissions::{
+    NewRole, Permission, RoomRoles, with_permissions, with_role, without_role,
+};
 use crate::senders::{POWER_LEVEL_TAGS_EVENT, creators};
 use crate::service::{Core, CoreFuture, may_change_retention};
 
@@ -362,8 +364,10 @@ pub enum RoomChange {
     Directory(bool),
     /// New levels for some permissions, written in one go.
     Permissions(Vec<(Permission, i64)>),
-    /// Names a power level.
-    AddRole(NewRole),
+    /// Names a power level, or gives it another name.
+    SaveRole(NewRole),
+    /// Takes the name of a power level away.
+    RemoveRole(i64),
     /// Keep messages for this many milliseconds, or without a limit.
     Retention(Option<u64>),
 }
@@ -381,7 +385,7 @@ impl RoomChange {
             Self::EverybodyMayCall(_) => RoomSetting::Calls,
             Self::Directory(_) => RoomSetting::Directory,
             Self::Permissions(_) => RoomSetting::Permissions,
-            Self::AddRole(_) => RoomSetting::Roles,
+            Self::SaveRole(_) | Self::RemoveRole(_) => RoomSetting::Roles,
             Self::Retention(_) => RoomSetting::Retention,
         }
     }
@@ -771,17 +775,18 @@ async fn set_permissions(
     Ok(())
 }
 
-async fn add_role(
+/// Writes the names of the power levels, changed by `change`.
+async fn change_roles(
     cache: &RoleTagCache,
     client: &Client,
     room: &Room,
-    role: &NewRole,
+    change: impl FnOnce(&Value) -> Value,
 ) -> Result<()> {
     let failed = t!("The role was not saved.");
     let tags = server_content(client, room, POWER_LEVEL_TAGS_EVENT)
         .await
         .context(failed)?;
-    let next = with_role(&tags, role);
+    let next = change(&tags);
     room.send_state_event_raw(POWER_LEVEL_TAGS_EVENT, "", next.clone())
         .await
         .map_err(crate::tasks::error)
@@ -948,8 +953,13 @@ impl Core {
                 RoomChange::Permissions(changes) => {
                     set_permissions(&client, &room, &changes).await?;
                 }
-                RoomChange::AddRole(role) => {
-                    add_role(core.role_tags(), &client, &room, &role).await?;
+                RoomChange::SaveRole(role) => {
+                    let change = |tags: &Value| with_role(tags, &role);
+                    change_roles(core.role_tags(), &client, &room, change).await?;
+                }
+                RoomChange::RemoveRole(level) => {
+                    let change = |tags: &Value| without_role(tags, level);
+                    change_roles(core.role_tags(), &client, &room, change).await?;
                 }
                 RoomChange::Retention(max) => {
                     core.set_retention(&room, max).await?;
