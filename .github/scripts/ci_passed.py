@@ -18,6 +18,10 @@ NEEDED_BY = {
 }
 
 
+# What `changes` decides about parts of `checks`, which leave them out unless it says `true`.
+PARTS = ("rust", "ios", "planted_bugs", "plugins")
+
+
 def problems(needs):
     """The jobs that keep the check from passing, one line each; empty when it passes."""
     changes = needs.get("changes", {})
@@ -25,10 +29,10 @@ def problems(needs):
         # Without its decision every other job is skipped, which says nothing about the commit.
         return [f"changes: {changes.get('result')}, it has to succeed"]
     outputs = changes.get("outputs", {})
-    # `rust` starts no job here: checks.yml runs only its first one without it, and passes.
+    # A missing word about a part would leave it out, and checks.yml would pass.
     found = [
         f"changes: no decision about {flag}"
-        for flag in sorted({"rust", *NEEDED_BY.values()})
+        for flag in sorted({*PARTS, *NEEDED_BY.values()})
         if outputs.get(flag) not in ("true", "false")
     ]
     for job, need in needs.items():

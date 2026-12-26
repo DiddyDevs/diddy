@@ -8,11 +8,12 @@ name: CI
 #
 # Pull requests always start it, but run only the checks their files need (`changes`, the rule is
 # crates/xtask/src/ci_scope.rs): documentation none, workflows actionlint, Linux-only tooling
-# everything but macOS and Windows. macOS, whose runners are scarce, only for code of macOS and iOS,
-# the dependencies and the checks; everything else is checked there after the merge. A push to main
-# checks everything, unless the pull request's run already passed for the very same tree
-# (crates/xtask/src/ci_reuse.rs): then the Rust checks are skipped, or run on macOS alone if the run
-# left that out. A nightly or release needs main green. A dispatched run always checks everything.
+# everything but macOS and Windows. macOS, whose runners are scarce, and Windows, which takes
+# longest, only for their code, the dependencies and the checks; everything else is checked there
+# after the merge. Bugs are planted and the plugins built only when a file matters to them. A push to
+# main checks everything, unless the pull request's run already passed for the very same tree
+# (crates/xtask/src/ci_reuse.rs): then the Rust checks are skipped, or run only on the systems that
+# run left out. A nightly or release needs main green. A dispatched run always checks everything.
 # The "Protect main" ruleset requires one check, `CI passed`, which passes only when every job the
 # change needs succeeded (.github/scripts/ci_passed.py): keep its name.
 
@@ -48,6 +49,8 @@ jobs:
       rust: ${{ steps.scope.outputs.rust }}
       runners: ${{ steps.scope.outputs.runners }}
       ios: ${{ steps.scope.outputs.ios }}
+      planted_bugs: ${{ steps.scope.outputs.planted_bugs }}
+      plugins: ${{ steps.scope.outputs.plugins }}
       dependencies: ${{ steps.scope.outputs.dependencies }}
       workflows: ${{ steps.scope.outputs.workflows }}
     steps:
@@ -72,6 +75,8 @@ jobs:
       rust: ${{ needs.changes.outputs.rust == 'true' }}
       runners: ${{ needs.changes.outputs.runners }}
       ios: ${{ needs.changes.outputs.ios == 'true' }}
+      planted_bugs: ${{ needs.changes.outputs.planted_bugs == 'true' }}
+      plugins: ${{ needs.changes.outputs.plugins == 'true' }}
 
   # Only main saves Rust caches, and every Cargo.lock or toolchain change saves a new set (2 to
   # 2.5 GB per OS) next to the old one: the repository's 10 GB filled up and GitHub evicted by
@@ -82,7 +87,10 @@ jobs:
     needs: checks
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     continue-on-error: true
-    runs-on: ubuntu-24.04
+    # One core is enough for these two jobs. The image is Ubuntu 24.04 as well, which the prebuilt
+    # xtask needs, and `changes` of this run has saved that. The other jobs with xtask stay on four
+    # cores: without a cached one they compile it.
+    runs-on: ubuntu-slim
     timeout-minutes: 10
     permissions:
       contents: read
@@ -136,7 +144,7 @@ jobs:
     name: CI passed
     needs: [changes, checks, release-inputs, deny]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

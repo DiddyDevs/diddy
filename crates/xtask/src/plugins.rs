@@ -39,6 +39,23 @@ const BUILTINS: [Builtin; 2] = [
     },
 ];
 
+/// What they are built from, below the workspace's own files, and what they are compared with.
+const SOURCES: [&str; 6] = [
+    "assets/plugins/",
+    "crates/diddy-games/",
+    "crates/diddy-games-plugin/",
+    // The interface they are generated from.
+    "crates/diddy-plugins/wit/",
+    "crates/diddy-watch-together/",
+    "crates/diddy-watch-together-plugin/",
+];
+
+/// Whether the plugins are built from this file. The dependencies, the toolchain and this tool
+/// are inputs too: see [`crate::ci_reuse::changes_the_checks`].
+pub fn is_source(path: &str) -> bool {
+    SOURCES.iter().any(|source| path.starts_with(source))
+}
+
 const TARGET: &str = "wasm32-wasip2";
 const PROFILE: &str = "plugin";
 
@@ -172,4 +189,40 @@ fn cargo_home() -> Result<PathBuf> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .context("neither CARGO_HOME nor a home folder is set")?;
     Ok(PathBuf::from(home).join(".cargo"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keeps [`SOURCES`] honest: every crate of ours that a plugin is built with, and the
+    /// directory of its interface.
+    #[test]
+    fn the_sources_name_everything_the_plugins_are_built_from() {
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let mut open: Vec<_> = BUILTINS.iter().map(|b| b.package.to_owned()).collect();
+        while let Some(name) = open.pop() {
+            assert!(is_source(&format!("crates/{name}/src/lib.rs")), "{name}");
+            let manifest = fs::read_to_string(crates.join(&name).join("Cargo.toml")).unwrap();
+            let manifest: toml::Table = toml::from_str(&manifest).unwrap();
+            for kind in ["dependencies", "build-dependencies"] {
+                let table = manifest.get(kind).and_then(toml::Value::as_table);
+                let names = table.into_iter().flat_map(toml::Table::keys);
+                open.extend(names.filter(|name| crates.join(name).is_dir()).cloned());
+            }
+            let library = fs::read_to_string(crates.join(&name).join("src/lib.rs")).unwrap();
+            for line in library.lines() {
+                if let Some(path) = line.trim().strip_prefix("path: \"../") {
+                    let interface = path.trim_end_matches("\",");
+                    assert!(
+                        is_source(&format!("crates/{interface}/x.wit")),
+                        "{interface}"
+                    );
+                }
+            }
+        }
+        assert!(is_source("assets/plugins/games.wasm"));
+        assert!(!is_source("crates/diddy-plugins/src/lib.rs"));
+        assert!(!is_source("crates/diddy-gamesome/src/lib.rs"));
+    }
 }

@@ -4,7 +4,7 @@ description: >-
   The binary comes from the cache, keyed by everything it is built from, so those jobs install no
   toolchain and compile nothing. Without a cached one it is built here, and saved on main. Pull
   requests read main's cache and never write one. Every caller runs on ubuntu-24.04, where the
-  binary was built: an older image may lack its glibc.
+  binary was built, or on ubuntu-slim, which is the same: an older image may lack its glibc.
 
 runs:
   using: composite
