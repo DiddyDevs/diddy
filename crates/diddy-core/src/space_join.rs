@@ -223,7 +223,7 @@ async fn join_room(client: &Client, room: &HierarchyRoom) -> bool {
         .iter()
         .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
         .collect();
-    match client.join_room_by_id_or_alias(&target, &via).await {
+    match crate::other_servers::join(client, &target, &via).await {
         Ok(_) => true,
         Err(err) => {
             warn!("joining {} failed: {err:#}", room.room_id);

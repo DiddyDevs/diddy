@@ -2282,6 +2282,7 @@
     "Signing in took too long. Try again.": "Die Anmeldung hat zu lange gedauert. Versuch es erneut.",
     "Signing in was declined in the browser.": "Die Anmeldung wurde im Browser abgelehnt.",
     "Signing in failed.": "Die Anmeldung ist fehlgeschlagen.",
+    "The server of this room does not answer. Check the address, or try again later.": "Der Server dieses Raums antwortet nicht. Prüfe die Adresse oder versuche es später noch einmal.",
     "The server refused to sign you in: {{reason}}": "Der Server hat deine Anmeldung abgelehnt: {{reason}}",
     "The server refused to sign you in ({{error}}).": "Der Server hat deine Anmeldung abgelehnt ({{error}}).",
     "Could not create the options room of the space.": "Der Options-Raum des Space konnte nicht erstellt werden.",

@@ -52,7 +52,7 @@ impl Core {
             if room.state() != RoomState::Joined
                 && let Err(err) = room.join().await
             {
-                let refusal = JoinRefusal::classify(err.client_api_error_kind(), &err.to_string());
+                let refusal = JoinRefusal::of(&err);
                 bail!(refusal.message(None));
             }
             wait_for_room(&client, room.room_id(), direct).await;
@@ -121,12 +121,11 @@ impl Core {
                 .iter()
                 .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
                 .collect();
-            let room = match client.join_room_by_id_or_alias(&target, &via).await {
+            let room = match crate::other_servers::join(&client, &target, &via).await {
                 Ok(room) => room,
                 Err(err) => {
                     warn!("joining {target} failed: {err:#}");
-                    let refusal =
-                        JoinRefusal::classify(err.client_api_error_kind(), &err.to_string());
+                    let refusal = JoinRefusal::of(&err);
                     // The join rule, if the server will tell, says why.
                     let access = if refusal == JoinRefusal::Forbidden {
                         client

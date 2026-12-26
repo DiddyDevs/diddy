@@ -750,10 +750,7 @@ impl Core {
 /// The plain Matrix profile of `user`; unset fields are `None`. Fails when the
 /// server cannot or will not say.
 async fn matrix_profile(client: &Client, user: &UserId) -> Result<OwnProfile> {
-    match client
-        .send(get_profile::v3::Request::new(user.to_owned()))
-        .await
-    {
+    match crate::other_servers::profile(client, user).await {
         Ok(response) => Ok(OwnProfile {
             display_name: profile_field(&response, "displayname"),
             avatar_url: profile_field(&response, "avatar_url"),

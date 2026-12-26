@@ -166,8 +166,7 @@ async fn join_options_room_of(
         .iter()
         .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
         .collect();
-    client
-        .join_room_by_id_or_alias(&target, &via)
+    crate::other_servers::join(client, &target, &via)
         .await
         .map_err(crate::tasks::error)?;
     info!(space = %space.room_id(), room = %room.room_id, "joined the options room of a space");

@@ -1250,7 +1250,7 @@ impl Core {
             return Ok(None);
         }
         let ts = UInt::new(timestamp_ms).map(MilliSecondsSinceUnixEpoch);
-        match client.media().get_media_preview(url, ts).await {
+        match crate::other_servers::link_preview(&client, url, ts).await {
             Ok(data) => Ok(data.and_then(|json| preview_from_server(json.get(), url))),
             Err(err) => {
                 let status = err
