@@ -214,6 +214,12 @@ impl SelectionHandle {
         state.drop_unused_units();
     }
 
+    /// Text came or went in the middle of the message, which numbers all units
+    /// anew.
+    pub fn forget_units(&self) {
+        self.0.borrow_mut().units = Vec::new();
+    }
+
     pub fn has_selection(&self) -> bool {
         self.0
             .borrow()

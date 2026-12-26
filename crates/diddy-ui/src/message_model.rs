@@ -209,6 +209,12 @@ fn mentions_in_html(html: &str) -> Vec<Mention> {
             Block::Table(rows) => rows.iter().flatten().for_each(|cell| runs_of(cell, out)),
             Block::BlockQuote(blocks) => blocks.iter().for_each(|b| blocks_of(b, out)),
             Block::List { items, .. } => items.iter().flatten().for_each(|b| blocks_of(b, out)),
+            Block::Details {
+                summary, content, ..
+            } => {
+                runs_of(summary, out);
+                content.iter().for_each(|b| blocks_of(b, out));
+            }
             Block::CodeBlock { .. } | Block::HorizontalRule => {}
         }
     }
