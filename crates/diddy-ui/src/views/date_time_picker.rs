@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::rc::Rc;
 
 use chrono::{Datelike, NaiveDateTime, Timelike};
@@ -13,7 +14,45 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 pub type OnPick = Rc<dyn Fn(NaiveDateTime, &mut App)>;
 
 /// The scroll positions of the day, month, year, hour and minute columns.
-pub type PickerScrolls = [ScrollHandle; 5];
+/// Fresh ones show the choice once their column opens.
+pub type PickerScrolls = [ColumnScroll; 5];
+
+/// Where a column is scrolled to.
+#[derive(Default)]
+pub struct ColumnScroll {
+    handle: ScrollHandle,
+    /// The choice it last scrolled to.
+    shown: Cell<Option<usize>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScrollTo {
+    /// This chip becomes the first one in view.
+    Top(usize),
+    /// Only as far as it takes to see this chip.
+    See(usize),
+}
+
+/// How a column follows its choice. It moves only when the choice does: drawn
+/// again after a turn of the wheel, it has to stay where the user left it.
+fn scroll_to(shown: Option<usize>, chosen: usize) -> Option<ScrollTo> {
+    /// Chips above the choice in a column that just opened.
+    const ABOVE: usize = 2;
+    match shown {
+        None => (chosen > ABOVE).then(|| ScrollTo::Top(chosen - ABOVE)),
+        Some(shown) => (shown != chosen).then_some(ScrollTo::See(chosen)),
+    }
+}
+
+impl ColumnScroll {
+    fn follow(&self, chosen: usize) {
+        match scroll_to(self.shown.replace(Some(chosen)), chosen) {
+            Some(ScrollTo::Top(ix)) => self.handle.scroll_to_top_of_item(ix),
+            Some(ScrollTo::See(ix)) => self.handle.scroll_to_item(ix),
+            None => {}
+        }
+    }
+}
 
 const CHIP_HEIGHT: f32 = 28.;
 
@@ -97,26 +136,32 @@ fn column_title(title: &'static str, cx: &App) -> gpui::Div {
         .child(title)
 }
 
-/// One scrollable column of chips with its title.
+/// One scrollable column of chips with its title; the chip at `chosen` is in
+/// view.
 fn column(
     title: &'static str,
-    scroll: &ScrollHandle,
+    scroll: &ColumnScroll,
+    chosen: usize,
     chips: Vec<gpui::Stateful<gpui::Div>>,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    scroll.follow(chosen);
     v_flex()
         .gap(px(4.))
         .child(column_title(title, cx))
         .child(
-            div()
+            // The chips are its direct children: the handle counts those.
+            v_flex()
                 .id(title)
                 .h(px(200.))
+                .p(px(8.))
+                .gap(px(4.))
                 .rounded(px(8.))
                 .bg(theme.surface_variant.opacity(0.5))
-                .track_scroll(scroll)
+                .track_scroll(&scroll.handle)
                 .overflow_y_scroll()
-                .child(v_flex().p(px(8.)).gap(px(4.)).children(chips)),
+                .children(chips),
         )
         .into_any_element()
 }
@@ -170,15 +215,20 @@ pub fn date_columns(
         })
         .collect();
     let [day_scroll, month_scroll, year_scroll, ..] = scrolls;
-    day_scroll.scroll_to_item(value.day() as usize - 1);
-    month_scroll.scroll_to_item(value.month() as usize - 1);
-    year_scroll
-        .scroll_to_item(usize::try_from(value.year() - *range.year_range().start()).unwrap_or(0));
+    let day = value.day0() as usize;
+    let month = value.month0() as usize;
+    let year = usize::try_from(value.year() - *range.year_range().start()).unwrap_or(0);
     h_flex()
         .gap(px(8.))
-        .child(column(diddy_i18n::t!("Day"), day_scroll, days, cx))
-        .child(column(diddy_i18n::t!("Month"), month_scroll, months, cx))
-        .child(column(diddy_i18n::t!("Year"), year_scroll, years, cx))
+        .child(column(diddy_i18n::t!("Day"), day_scroll, day, days, cx))
+        .child(column(
+            diddy_i18n::t!("Month"),
+            month_scroll,
+            month,
+            months,
+            cx,
+        ))
+        .child(column(diddy_i18n::t!("Year"), year_scroll, year, years, cx))
         .into_any_element()
 }
 
@@ -242,19 +292,20 @@ pub fn time_columns(
         })
         .collect();
     let [.., hour_scroll, minute_scroll] = scrolls;
-    hour_scroll.scroll_to_item(
-        hours
-            .iter()
-            .position(|&hour| hour == shown_hour)
-            .unwrap_or(0),
-    );
-    minute_scroll.scroll_to_item(value.minute() as usize);
+    let hour = hours.iter().position(|&hour| hour == shown_hour);
     let mut row = h_flex()
         .gap(px(8.))
-        .child(column(diddy_i18n::t!("Hour"), hour_scroll, hour_chips, cx))
+        .child(column(
+            diddy_i18n::t!("Hour"),
+            hour_scroll,
+            hour.unwrap_or(0),
+            hour_chips,
+            cx,
+        ))
         .child(column(
             diddy_i18n::t!("Minutes"),
             minute_scroll,
+            value.minute() as usize,
             minute_chips,
             cx,
         ));
@@ -288,4 +339,22 @@ pub fn time_columns(
         );
     }
     row.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_column_opens_at_the_choice_with_some_chips_above() {
+        assert_eq!(scroll_to(None, 57), Some(ScrollTo::Top(55)));
+        assert_eq!(scroll_to(None, 1), None, "in view already");
+    }
+
+    #[test]
+    fn a_column_moves_only_with_the_choice() {
+        assert_eq!(scroll_to(Some(8), 8), None);
+        // February has no 31st.
+        assert_eq!(scroll_to(Some(30), 27), Some(ScrollTo::See(27)));
+    }
 }

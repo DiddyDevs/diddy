@@ -9,8 +9,10 @@ use gpui::{
 
 use super::date_time_picker::{OnPick, PickerScrolls, date_columns, time_columns, value_chip};
 use crate::components::{Button, Modal, focus, h_flex, v_flex};
-use crate::jump_to_time_model::{clamp_choice, date_label, earliest, presets, time_label};
-use crate::send_later_model::{PickerRange, picked_ms};
+use crate::jump_to_time_model::{
+    clamp_choice, date_label, earliest, picked_minute, presets, time_label,
+};
+use crate::send_later_model::PickerRange;
 use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs};
@@ -100,13 +102,14 @@ impl JumpToTimeDialog {
     }
 
     fn pick(&mut self, picked: NaiveDateTime, cx: &mut Context<Self>) {
-        if let Some(at) = picked_ms(picked, &Local) {
+        if let Some(at) = picked_minute(picked, &Local) {
             self.set_value(at, cx);
         }
     }
 
     fn toggle_picker(&mut self, kind: PickerKind, cx: &mut Context<Self>) {
         self.open_picker = (self.open_picker != Some(kind)).then_some(kind);
+        self.scrolls = PickerScrolls::default();
         cx.notify();
     }
 

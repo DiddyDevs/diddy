@@ -151,6 +151,7 @@ impl SendLaterDialog {
 
     fn toggle_picker(&mut self, kind: PickerKind, cx: &mut Context<Self>) {
         self.open_picker = (self.open_picker != Some(kind)).then_some(kind);
+        self.scrolls = PickerScrolls::default();
         cx.notify();
     }
 
