@@ -211,10 +211,11 @@ impl Core {
     /// fails with a message fit for the user.
     ///
     /// `audio` is what is muted or deafened from the first moment; if we are
-    /// already in the call it changes nothing.
-    pub fn join_call(&self, room_id: String, audio: CallAudio) -> CoreFuture<()> {
+    /// already in the call it changes nothing. `video` is what a call we start
+    /// is announced as; it does not turn the camera on.
+    pub fn join_call(&self, room_id: String, audio: CallAudio, video: bool) -> CoreFuture<()> {
         let core = self.clone();
-        self.run(async move { core.join_call_inner(room_id, audio).await })
+        self.run(async move { core.join_call_inner(room_id, audio, video).await })
     }
 
     /// Leaves the current call, if any. Also call this when the app quits so
@@ -1064,7 +1065,7 @@ fn room_call_participants(room: &Room) -> Vec<String> {
 
 #[cfg(feature = "livekit")]
 impl Core {
-    async fn join_call_inner(&self, room_id: String, audio: CallAudio) -> Result<()> {
+    async fn join_call_inner(&self, room_id: String, audio: CallAudio, video: bool) -> Result<()> {
         let _lifecycle = self.calls().lifecycle.lock().await;
         if let Some(current) = self.calls().current() {
             if current.room_id() == room_id {
@@ -1145,6 +1146,7 @@ impl Core {
                         legacy_format: plan.legacy_format,
                         direct,
                         announce: plan.announce,
+                        video,
                         input_device: devices.microphone,
                         output_device: devices.speakers,
                         camera_device: devices.camera,
@@ -1298,7 +1300,7 @@ const UNSUPPORTED: CallFailure = CallFailure::Unsupported;
 
 #[cfg(not(feature = "livekit"))]
 impl Core {
-    async fn join_call_inner(&self, _room_id: String, _audio: CallAudio) -> Result<()> {
+    async fn join_call_inner(&self, _room: String, _audio: CallAudio, _video: bool) -> Result<()> {
         warn!("{UNSUPPORTED}");
         bail!(UNSUPPORTED)
     }

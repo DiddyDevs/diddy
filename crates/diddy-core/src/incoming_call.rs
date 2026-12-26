@@ -10,7 +10,8 @@ use web_time::SystemTime;
 
 use diddy_call::CallMember;
 use matrix_rtc_call::{
-    DECLINE_EVENT_TYPES, MAX_RING_LIFETIME_MS, NOTIFICATION_EVENT_TYPE, NotificationType,
+    CALL_INTENT_KEY, CallIntent, DECLINE_EVENT_TYPES, MAX_RING_LIFETIME_MS,
+    NOTIFICATION_EVENT_TYPE, NotificationType,
 };
 use serde_json::Value;
 
@@ -54,6 +55,8 @@ pub struct IncomingCall {
     pub caller_avatar_url: Option<String>,
     /// `None` in a direct chat, where the caller says it all.
     pub room_name: Option<String>,
+    /// The caller started a video call.
+    pub video: bool,
     /// When the invitation lapses. The core ends it then.
     pub expires_at: SystemTime,
 }
@@ -82,6 +85,9 @@ pub(crate) struct Invite {
     pub lifetime_ms: u64,
     pub mentions_room: bool,
     pub mentioned_users: Vec<String>,
+    /// MSC4196: whether it says to be a video call. One that says nothing is
+    /// none, as in Element Call.
+    pub video: bool,
 }
 
 impl Invite {
@@ -157,6 +163,7 @@ pub(crate) fn parse(event_type: &str, content: &Value) -> Option<Signal> {
         notification_type,
         sender_ts: sender_ts.as_u64()?,
         lifetime_ms: field("lifetime")?.as_u64()?,
+        video: field(CALL_INTENT_KEY).and_then(Value::as_str) == Some(CallIntent::Video.as_str()),
         mentions_room: mentions
             .and_then(|mentions| mentions.get("room"))
             .and_then(Value::as_bool)
@@ -489,6 +496,7 @@ mod tests {
             lifetime_ms,
             mentions_room: true,
             mentioned_users: Vec::new(),
+            video: false,
         }
     }
 
@@ -510,6 +518,19 @@ mod tests {
             assert_eq!(invite.notification_type, Some(kind));
             assert_eq!((invite.sender_ts, invite.lifetime_ms), (NOW, 90_000));
             assert!(invite.addresses(ME) && invite.is_legacy_format());
+        }
+    }
+
+    #[test]
+    fn reads_whether_it_is_a_video_call() {
+        let mut config = NotifyConfig::ring();
+        for (intent, video) in [(None, false), (Some("audio"), false), (Some("video"), true)] {
+            config.intent = intent.map(str::to_owned);
+            let content = build_notification_content(&config, "m.call", BOB, "DEV", "$member", NOW);
+            assert_eq!(parsed(&content).video, video, "{intent:?}");
+            // Only where the proposal has it.
+            let nested = json!({ "application": content["application"] });
+            assert_eq!(parsed(&nested).video, video, "{intent:?}");
         }
     }
 

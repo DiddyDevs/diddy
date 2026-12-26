@@ -1314,6 +1314,14 @@ pub fn ping_label(ping_ms: Option<u32>) -> String {
     )
 }
 
+fn incoming_kind(call: &IncomingCall) -> &'static str {
+    if call.video {
+        diddy_i18n::t!("Incoming video call")
+    } else {
+        diddy_i18n::t!("Incoming call")
+    }
+}
+
 /// Title and subtitle of the incoming call banner. In a one-to-one chat the
 /// caller is the title and the subtitle only names the kind; in a group the
 /// room is the title and the subtitle names who is calling.
@@ -1321,12 +1329,13 @@ pub fn incoming_text(call: &IncomingCall) -> (String, String) {
     match (call.kind, call.room_name.as_deref().map(str::trim)) {
         (IncomingCallKind::Notify, Some(room)) if !room.is_empty() && room != call.caller_name => (
             room.to_owned(),
-            diddy_i18n::t!("{{caller}} is calling", caller = call.caller_name),
+            if call.video {
+                diddy_i18n::t!("{{caller}} started a video call", caller = call.caller_name)
+            } else {
+                diddy_i18n::t!("{{caller}} is calling", caller = call.caller_name)
+            },
         ),
-        _ => (
-            call.caller_name.clone(),
-            diddy_i18n::t!("Incoming call").to_owned(),
-        ),
+        _ => (call.caller_name.clone(), incoming_kind(call).to_owned()),
     }
 }
 
@@ -1361,7 +1370,8 @@ pub fn incoming_notification(
         None => call.caller_name.clone(),
     };
     let body = match call.kind {
-        IncomingCallKind::Ring => diddy_i18n::t!("Incoming call"),
+        IncomingCallKind::Ring => incoming_kind(call),
+        IncomingCallKind::Notify if call.video => diddy_i18n::t!("Started a video call"),
         IncomingCallKind::Notify => diddy_i18n::t!("Started a call"),
     };
     (title, body.to_owned())
@@ -1738,6 +1748,7 @@ pub(crate) mod tests {
             caller_name: "Alice".to_owned(),
             caller_avatar_url: None,
             room_name: (kind == IncomingCallKind::Notify).then(|| "Design".to_owned()),
+            video: false,
             expires_at: web_time::SystemTime::UNIX_EPOCH,
         }
     }
@@ -1807,6 +1818,18 @@ pub(crate) mod tests {
             incoming_text(&group),
             ("Design".into(), "Alice is calling".into())
         );
+    }
+
+    #[test]
+    fn a_video_call_says_so() {
+        let mut ring = incoming("!a:x", IncomingCallKind::Ring);
+        let mut group = incoming("!b:x", IncomingCallKind::Notify);
+        (ring.video, group.video) = (true, true);
+        assert_eq!(incoming_text(&ring).1, "Incoming video call");
+        assert_eq!(incoming_text(&group).1, "Alice started a video call");
+        let body = |call| incoming_notification(call, NotificationContent::Full).1;
+        assert_eq!(body(&ring), "Incoming video call");
+        assert_eq!(body(&group), "Started a video call");
     }
 
     #[test]
