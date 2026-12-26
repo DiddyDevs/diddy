@@ -144,6 +144,8 @@ fn arrive(state: &mut State, join: bool) {
     state.spoken_of = listing.iter().map(|(id, _)| *id).collect();
     state.spoken_at = state.clock;
     state.diddy_seen = diddy.iter().copied().collect();
+    // One room a run: the next periodic check takes another one.
+    state.recheck |= diddy.len() > 1;
     if let Some(&first) = diddy.first() {
         if join {
             state.joined.insert(first);
@@ -328,17 +330,21 @@ impl Model for Upkeep {
             Rule::settled(
                 "every options room of the space is joined",
                 "◇□ (renamed ⇒ !old ∈ joined) ∧ (added ⇒ !new ∈ joined)",
-                |_, s| {
+                |_, s: &State| {
                     (!s.renamed || s.joined.contains(OLD))
                         && (s.added.is_none() || s.joined.contains(NEW))
                 },
             ),
-            Rule::always("one wait at a time", "□ waits ≤ 1", |_, s| s.waits <= 1),
-            Rule::always("one run at a time", "□ runs ≤ 1", |_, s| s.runs <= 1),
+            Rule::always("one wait at a time", "□ waits ≤ 1", |_, s: &State| {
+                s.waits <= 1
+            }),
+            Rule::always("one run at a time", "□ runs ≤ 1", |_, s: &State| {
+                s.runs <= 1
+            }),
             Rule::step(
                 "the server is only asked when there may be news",
                 "□ (a new request ⇒ a child it has not spoken of ∨ a Diddy room to join ∨ a day)",
-                |_, before, _, after| {
+                |_, before: &State, _, after: &State| {
                     let new = after.request.as_ref().filter(|request| {
                         request.answer.is_none()
                             && !before
@@ -359,12 +365,12 @@ impl Model for Upkeep {
             Rule::possible(
                 "an options room added while the app is off is joined",
                 "∃◇ added offline ∧ !new ∈ joined",
-                |_, s| s.added_offline && s.joined.contains(NEW),
+                |_, s: &State| s.added_offline && s.joined.contains(NEW),
             ),
             Rule::possible(
                 "a start with nothing new asks nothing",
                 "∃◇ a run after a restart without a request",
-                |_, s| s.quiet_start,
+                |_, s: &State| s.quiet_start,
             ),
         ]
     }
