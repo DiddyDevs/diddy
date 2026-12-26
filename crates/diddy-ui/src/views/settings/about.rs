@@ -25,6 +25,7 @@ use crate::theme::ActiveTheme as _;
 use diddy_i18n::{t, t_mark};
 
 use crate::views::auth::TAGLINE;
+use crate::views::update_banner;
 use crate::views::welcome::{REPO_URL, releases_url};
 
 pub struct AboutState {
@@ -61,14 +62,14 @@ enum UpdateCheck {
     Idle,
     Checking,
     UpToDate,
-    Found(String),
     Failed(String),
 }
 
-/// The line under t!("Check Now"): what the last check found, or that a skipped
-/// version shows up again with it.
-fn update_check_text(check: &UpdateCheck, skipped: &str) -> String {
+/// The line under t!("Check Now"): the newer release there is, what the last
+/// check found, or that a skipped version shows up again with it.
+fn update_check_text(check: &UpdateCheck, known: Option<String>, skipped: &str) -> String {
     match check {
+        UpdateCheck::Idle | UpdateCheck::UpToDate if known.is_some() => known.unwrap_or_default(),
         UpdateCheck::Idle if !skipped.trim().is_empty() => t!(
             "You skipped Diddy {{version}}. Checking now shows it again.",
             version = skipped.trim().trim_start_matches('v')
@@ -76,7 +77,6 @@ fn update_check_text(check: &UpdateCheck, skipped: &str) -> String {
         UpdateCheck::Idle => t!("Look for a newer version right away.").into(),
         UpdateCheck::Checking => t!("Checking…").into(),
         UpdateCheck::UpToDate => t!("Diddy is up to date.").into(),
-        UpdateCheck::Found(version) => t!("Diddy {{version}} is available.", version = version),
         UpdateCheck::Failed(error) => t!("Could not check for updates. {{error}}", error = error),
     }
 }
@@ -358,19 +358,21 @@ impl SettingsView {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.about.update_check = match result {
-                    Ok(Some(diddy_core::CoreEvent::UpdateAvailable {
-                        version,
-                        notes_url,
-                        asset,
-                    })) => {
-                        let found = UpdateCheck::Found(version.clone());
+                    Ok(found) => {
                         this.state.update(cx, |state, cx| {
-                            state.updates.announce(version, notes_url, asset, "", true);
+                            match found {
+                                Some(diddy_core::CoreEvent::UpdateAvailable {
+                                    version,
+                                    notes_url,
+                                    asset,
+                                }) => state.updates.announce(version, notes_url, asset, "", true),
+                                _ => state.updates.up_to_date(),
+                            }
                             cx.notify();
                         });
-                        found
+                        // A release is said by the row itself.
+                        UpdateCheck::UpToDate
                     }
-                    Ok(_) => UpdateCheck::UpToDate,
                     Err(error) => UpdateCheck::Failed(format!("{error:#}")),
                 };
                 cx.notify();
@@ -490,6 +492,16 @@ impl SettingsView {
                 cx.listener(|this, _, _, cx| this.check_for_update_now(cx)),
             )
         };
+        let notice = self.state.read(cx).updates.offered(s.update_channel);
+        let known = notice.map(|notice| update_banner::status_line(&notice.phase, &notice.version));
+        let action = notice.and_then(|notice| {
+            update_banner::action_button("update-settings-action", &self.state, notice)
+        });
+        let latest_controls = h_flex()
+            .gap(px(8.))
+            .child(check)
+            .children(action)
+            .into_any_element();
         section(
             t!("Updates"),
             vec![
@@ -510,11 +522,12 @@ impl SettingsView {
                             Some(
                                 update_check_text(
                                     &self.about.update_check,
+                                    known,
                                     &s.skipped_update_version,
                                 )
                                 .into(),
                             ),
-                            Some(check.into_any_element()),
+                            Some(latest_controls),
                         ),
                         row(
                             cx,
@@ -898,22 +911,29 @@ mod tests {
     #[test]
     fn check_now_says_what_it_found() {
         assert_eq!(
-            update_check_text(&UpdateCheck::Idle, ""),
+            update_check_text(&UpdateCheck::Idle, None, ""),
             "Look for a newer version right away."
         );
         assert_eq!(
-            update_check_text(&UpdateCheck::Idle, "v1.6.0"),
+            update_check_text(&UpdateCheck::Idle, None, "v1.6.0"),
             "You skipped Diddy 1.6.0. Checking now shows it again."
         );
         assert_eq!(
-            update_check_text(&UpdateCheck::UpToDate, "1.6.0"),
+            update_check_text(&UpdateCheck::UpToDate, None, "1.6.0"),
             "Diddy is up to date."
         );
         assert_eq!(
-            update_check_text(&UpdateCheck::Found("1.6.1".into()), ""),
+            update_check_text(
+                &UpdateCheck::UpToDate,
+                Some("Diddy 1.6.1 is available.".into()),
+                ""
+            ),
             "Diddy 1.6.1 is available."
         );
-        assert!(update_check_text(&UpdateCheck::Failed("offline".into()), "").ends_with("offline"));
+        assert!(
+            update_check_text(&UpdateCheck::Failed("offline".into()), None, "")
+                .ends_with("offline")
+        );
     }
 
     #[test]

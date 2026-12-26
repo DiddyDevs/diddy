@@ -25,7 +25,7 @@ use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::recency::Recency;
 use crate::search_model::SearchScope;
 use crate::toast_model::{self, Toast};
-use crate::views::update_banner::Updates;
+use crate::update_model::Updates;
 use crate::waiting_room_model::{Ticket, WaitingRoom};
 use crate::withdraw_model::{self, About, Notified};
 
