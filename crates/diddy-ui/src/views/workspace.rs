@@ -922,7 +922,6 @@ impl Workspace {
                 });
             }))
             .relative()
-            .group("room-drop")
             .child(column)
             .children(chat_column)
             .child(drop_overlay)
