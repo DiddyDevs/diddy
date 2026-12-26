@@ -1302,6 +1302,12 @@ impl Core {
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
             self.spawn(crate::send_retry::watch(client.clone())),
+            self.spawn({
+                let core = self.clone();
+                crate::send_refused::watch(client.clone(), move |what, reason| {
+                    core.emit(CoreEvent::Refused { what, reason });
+                })
+            }),
             #[cfg(feature = "livekit")]
             self.spawn(crate::running_calls::find(
                 client.clone(),
