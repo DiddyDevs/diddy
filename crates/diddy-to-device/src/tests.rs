@@ -186,6 +186,7 @@ impl Server {
     }
 }
 
+#[allow(clippy::disallowed_methods)]
 async fn client(server: &Server, user: &str, device: &str, token: &str) -> Client {
     let client = Client::builder()
         .homeserver_url(&server.url)

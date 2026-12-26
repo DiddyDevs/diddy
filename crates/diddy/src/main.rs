@@ -34,6 +34,9 @@ fn main() -> Result<()> {
             tracing::info!("Forwarded launch to the running Diddy instance");
             return Ok(());
         }
+        Ok(single_instance::Start::Busy) => {
+            anyhow::bail!("another Diddy has this profile and does not answer");
+        }
         Ok(single_instance::Start::First(listener, token)) => Some((listener, token)),
         Err(err) => {
             tracing::warn!(%err, "could not check for a running Diddy");

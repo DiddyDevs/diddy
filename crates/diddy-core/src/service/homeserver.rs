@@ -254,6 +254,7 @@ mod tests {
         assert!(!refuses_connection(&open).await);
     }
 
+    #[allow(clippy::disallowed_methods)]
     #[tokio::test]
     async fn a_local_server_that_is_not_running_fails_at_once_and_plainly() {
         let port = closed_port().await;

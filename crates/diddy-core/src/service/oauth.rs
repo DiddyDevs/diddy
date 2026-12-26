@@ -57,14 +57,15 @@ impl Core {
     /// What the homeserver offers on its login screen. Only fails if the
     /// homeserver cannot be found at all.
     pub fn login_options(&self, homeserver: String) -> CoreFuture<LoginOptions> {
-        #[cfg(not(target_family = "wasm"))]
         let core = self.clone();
         self.run(async move {
             let homeserver = homeserver.trim();
             if homeserver.is_empty() {
                 bail!(diddy_i18n::t!("Enter a homeserver."));
             }
-            let builder = Client::builder().server_name_or_homeserver_url(homeserver);
+            let builder = core
+                .client_builder()
+                .server_name_or_homeserver_url(homeserver);
             let client = super::homeserver::build(builder, homeserver).await?;
             #[cfg(not(target_family = "wasm"))]
             let ids = ClientIds::load(&core.inner.paths.oauth_clients_file());
@@ -377,7 +378,9 @@ impl LoginStore {
         let core = core.clone();
         crate::tasks::spawn(async move {
             let passphrase = session::random_string(32);
-            let builder = Client::builder().server_name_or_homeserver_url(&homeserver);
+            let builder = core
+                .client_builder()
+                .server_name_or_homeserver_url(&homeserver);
             #[cfg(not(target_family = "wasm"))]
             let builder = builder.sqlite_store_with_config_and_cache_path(
                 super::store_config(store.path(), &passphrase),
