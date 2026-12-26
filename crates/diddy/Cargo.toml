@@ -54,6 +54,7 @@ x11rb = "0.13.1"
 
 # For tests/graphics_adapter.rs; GPUI's renderer, patched in the workspace Cargo.toml.
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+emojis = "0.9"
 gpui_renderer_wgpu = "0.3.0"
 
 # `malloc_trim`, see src/memory.rs.
