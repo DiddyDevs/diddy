@@ -1352,12 +1352,11 @@ impl SecurityCenter {
             let state = self.state.read(cx);
             (state.core().clone(), state.encryption)
         };
-        let subject = flow_subject(flow, encryption.device != DeviceVerification::Verified);
-        let text = flow_text(flow, subject);
+        let text = flow_text(flow, encryption.device == DeviceVerification::Verified);
         let id = SharedString::from(format!("verification-{}", flow.flow_id));
         let finished = flow.stage.is_finished();
         let close_id = flow_id.clone();
-        let mut modal = Modal::new(id, flow_title(subject))
+        let mut modal = Modal::new(id, flow_title(flow_subject(flow)))
             .width(px(480.))
             .on_close(cx.listener(move |this, _, _, cx| {
                 if finished {

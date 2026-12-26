@@ -1416,6 +1416,7 @@
     "Only confirm if they are exactly the same. If anything differs, someone may be listening in.": "Only confirm if they are exactly the same. If anything differs, someone may be listening in.",
     "You confirmed the match. {{other}} has to confirm it too.": "You confirmed the match. {{other}} has to confirm it too.",
     "Waiting for {{other}}…": "Waiting for {{other}}…",
+    "This session is verified now.": "This session is verified now.",
     "The comparison succeeded. Check Settings > Devices for this session’s verification status as the signing keys arrive.": "The comparison succeeded. Check Settings > Devices for this session’s verification status as the signing keys arrive.",
     "{{other}} is verified now.": "{{other}} is verified now.",
     "You verified {{other}}.": "You verified {{other}}.",
