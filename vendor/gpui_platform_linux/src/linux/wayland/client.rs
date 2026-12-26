@@ -69,6 +69,9 @@ use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
 use wayland_protocols::xdg::system_bell::v1::client::xdg_system_bell_v1;
+use wayland_protocols::xdg::toplevel_icon::v1::client::{
+    xdg_toplevel_icon_manager_v1, xdg_toplevel_icon_v1,
+};
 use wayland_protocols::{
     wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1},
     xdg::dialog::v1::client::xdg_wm_dialog_v1::{self, XdgWmDialogV1},
@@ -263,6 +266,9 @@ pub struct Globals {
     pub gesture_manager: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
     pub dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
+    /// Diddy patch: the icon of a window in the taskbar, see `toplevel_icon.rs`.
+    pub toplevel_icon_manager:
+        Option<xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1>,
     pub executor: ForegroundExecutor,
     pub frame_ping: Ping,
 }
@@ -314,6 +320,7 @@ impl Globals {
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
+            toplevel_icon_manager: globals.bind(&qh, 1..=1, ()).ok(),
             executor,
             qh,
             frame_ping,
@@ -359,7 +366,7 @@ pub struct Output {
 
 pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
-    globals: Globals,
+    pub(super) globals: Globals,
     pub gpu_context: GpuContext,
     pub compositor_gpu: Option<CompositorGpuHint>,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
@@ -377,7 +384,7 @@ pub(crate) struct WaylandClientState {
     composing: bool,
     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
     // Surface to Window mapping
-    windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
+    pub(super) windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
     // Output to scale mapping
     outputs: FxHashMap<ObjectId, Output>,
     // Kept after each `done`, since outputs only resend the properties that
@@ -1148,6 +1155,8 @@ impl WaylandConnection {
         // From here on, `Drop` removes whatever was registered if a later step fails.
         let client = Self(state);
         let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
+        // Diddy patch: for `set_toplevel_icon`.
+        super::toplevel_icon::remember_client(pointer.clone());
 
         client.register_source(
             handle.insert_source(frame_ping_source, {
@@ -1352,6 +1361,8 @@ impl WaylandConnection {
 
         let appearance = state.common.borrow().appearance;
         let compositor_gpu = state.compositor_gpu.take();
+        // Diddy patch: upstream only has the icon on X11.
+        let icon = params.icon.clone();
 
         let (window, surface_id) = WaylandWindow::new(
             handle,
@@ -1366,8 +1377,13 @@ impl WaylandConnection {
             target_output,
         )?;
 
-        if window.0.toplevel().is_some() {
+        if let Some(toplevel) = window.0.toplevel() {
             state.consume_startup_activation_token(&window.0.surface());
+            // Diddy patch: the first frame brings the commit that shows it.
+            if let Some(icon) = icon {
+                super::toplevel_icon::put_on(&state.globals, &[toplevel], &icon, icon.width())
+                    .log_err();
+            }
         }
         state.windows.insert(surface_id, window.0.clone());
 
@@ -1682,6 +1698,9 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
 
 delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
 delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
+// Diddy patch: the sizes a compositor prefers are ignored, as it scales the one picture we have.
+delegate_noop!(WaylandClientStatePtr: ignore xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1);
+delegate_noop!(WaylandClientStatePtr: ignore xdg_toplevel_icon_v1::XdgToplevelIconV1);
 delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
 delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);

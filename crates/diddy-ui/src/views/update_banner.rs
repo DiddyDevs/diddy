@@ -4,6 +4,7 @@ use gpui::{App, Div, Entity, FontWeight, div, px};
 
 use crate::components::{Button, IconButton, focus, h_flex, v_flex};
 use crate::icons::Icon;
+use crate::outside_link_model::restart_arguments;
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
@@ -105,7 +106,7 @@ pub(crate) fn action_button(
             let path = path.clone();
             button.on_click(move |_, _, cx| {
                 cx.set_restart_path(path.clone());
-                cx.set_restart_arguments(std::env::args_os().skip(1).collect());
+                cx.set_restart_arguments(restart_arguments(std::env::args_os().skip(1).collect()));
                 cx.restart();
             })
         }

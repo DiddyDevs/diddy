@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, FontWeight, PathPromptOptions, SharedString,
-    Window, div, px,
+    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, PathPromptOptions,
+    SharedString, Window, div, px,
 };
 
 use super::SettingsView;
@@ -32,17 +32,34 @@ pub fn file_label(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// What an import brought, which the messages themselves show only later or
+/// not at all.
+fn imported_text(new_keys: u64) -> String {
+    match new_keys {
+        0 => diddy_i18n::t!("There were no new keys in the file.").to_owned(),
+        count => diddy_i18n::tn!(
+            "{{count}} new key was added.",
+            "{{count}} new keys were added.",
+            count
+        ),
+    }
+}
+
 pub struct LocalBackupState {
     export_open: bool,
     password: Entity<TextInput>,
     confirm: Entity<TextInput>,
     exporting: bool,
     export_error: Option<SharedString>,
+    /// What the last export did, until the next one.
+    exported: Option<SharedString>,
     /// The key file picked for import.
     file: Option<PathBuf>,
     import_password: Entity<TextInput>,
     importing: bool,
     import_error: Option<SharedString>,
+    /// What the last import brought, until the next one.
+    imported: Option<SharedString>,
 }
 
 impl LocalBackupState {
@@ -83,18 +100,22 @@ impl LocalBackupState {
             confirm: input(window, cx, diddy_i18n::t!("Confirm Password"), true),
             exporting: false,
             export_error: None,
+            exported: None,
             file: None,
             import_password: input(window, cx, diddy_i18n::t!("Password"), false),
             importing: false,
             import_error: None,
+            imported: None,
         }
     }
 
     pub fn reset(&mut self, window: &mut Window, cx: &mut Context<SettingsView>) {
         self.export_open = false;
         self.export_error = None;
+        self.exported = None;
         self.file = None;
         self.import_error = None;
+        self.imported = None;
         for input in [&self.password, &self.confirm, &self.import_password] {
             input.update(cx, |input, cx| input.set_value("", window, cx));
         }
@@ -110,6 +131,7 @@ impl SettingsView {
         }
         self.local_backup.exporting = true;
         self.local_backup.export_error = None;
+        self.local_backup.exported = None;
         let directory = diddy_core::default_download_dir();
         let prompt = cx.prompt_for_new_path(&directory, Some(diddy_core::KEY_EXPORT_FILE_NAME));
         let core = self.state.read(cx).core().clone();
@@ -141,12 +163,15 @@ impl SettingsView {
                     return;
                 }
             };
+            let name = file_label(&path);
             let result = core.export_room_keys(path, password).await;
             this.update_in(cx, |this, window, cx| {
                 let backup = &mut this.local_backup;
                 backup.exporting = false;
                 match result {
                     Ok(()) => {
+                        backup.exported =
+                            Some(diddy_i18n::t!("Saved as {{file}}.", file = name).into());
                         for input in [&backup.password, &backup.confirm] {
                             input.update(cx, |input, cx| input.set_value("", window, cx));
                         }
@@ -161,21 +186,24 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn pick_key_file(&mut self, cx: &mut Context<Self>) {
+    fn pick_key_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(diddy_i18n::t!("Import").into()),
         });
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let result = picked.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
                             this.local_backup.file = Some(path);
                             this.local_backup.import_error = None;
+                            this.local_backup.imported = None;
+                            let password = &this.local_backup.import_password;
+                            password.focus_handle(cx).focus(window, cx);
                         }
                     }
                     Ok(Err(err)) => {
@@ -214,7 +242,8 @@ impl SettingsView {
                 let backup = &mut this.local_backup;
                 backup.importing = false;
                 match result {
-                    Ok(_) => {
+                    Ok(new_keys) => {
+                        backup.imported = Some(imported_text(new_keys).into());
                         backup.file = None;
                         backup
                             .import_password
@@ -252,8 +281,12 @@ impl SettingsView {
             },
             px(16.),
         ))
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.local_backup.export_open = !this.local_backup.export_open;
+        .on_click(cx.listener(|this, _, window, cx| {
+            let backup = &mut this.local_backup;
+            backup.export_open = !backup.export_open;
+            if backup.export_open {
+                backup.password.focus_handle(cx).focus(window, cx);
+            }
             cx.notify();
         }));
         let password = backup.password.read(cx).value().to_owned();
@@ -292,6 +325,8 @@ impl SettingsView {
                 backup.export_error.clone(),
                 cx,
             )
+            .children(backup.exported.clone().map(|text| done_line(cx, text)))
+            .into_any_element()
         });
         let export_row = row_with(
             cx,
@@ -323,7 +358,7 @@ impl SettingsView {
             None => Button::new("import-keys", diddy_i18n::t!("Import"))
                 .secondary()
                 .after(icon(Icon::ArrowRight, px(16.)))
-                .on_click(cx.listener(|this, _, _, cx| this.pick_key_file(cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.pick_key_file(window, cx)))
                 .into_any_element(),
         };
         let import_form = backup.file.as_ref().map(|_| {
@@ -347,6 +382,7 @@ impl SettingsView {
                 None,
                 cx,
             )
+            .into_any_element()
         });
         // An error of the file dialog shows even without a file.
         let import_below = match import_form {
@@ -355,9 +391,10 @@ impl SettingsView {
                 .child(form)
                 .children(backup.import_error.clone().map(|e| error_line(cx, e)))
                 .into_any_element(),
-            None => match backup.import_error.clone() {
-                Some(error) => error_line(cx, error),
-                None => div().into_any_element(),
+            None => match (backup.import_error.clone(), backup.imported.clone()) {
+                (Some(error), _) => error_line(cx, error),
+                (None, Some(text)) => done_line(cx, text),
+                (None, None) => div().into_any_element(),
             },
         };
         let import_row = row_with(
@@ -416,16 +453,17 @@ impl SettingsView {
             .then(|| diddy_i18n::t!("The passwords do not match.").into());
         let export = Cells::titled(diddy_i18n::t!("Export Messages Data"))
             .cells([new, again, export])
-            .note(diddy_i18n::t!(
-                "Save password protected copy of encryption data on your device to decrypt messages later."
-            ))
+            .note(backup.exported.clone().unwrap_or_else(|| {
+                diddy_i18n::t!("Save password protected copy of encryption data on your device to decrypt messages later.")
+                    .into()
+            }))
             .error(backup.export_error.clone().or(mismatch));
         let file = Cell::new("import-keys-file", diddy_i18n::t!("Choose File…"))
             .color(theme.primary)
             .value(backup.file.as_deref().map(|path| file_label(path).into()))
-            .on_press(cx.listener(|this, _, _, cx| {
+            .on_press(cx.listener(|this, _, window, cx| {
                 if !this.local_backup.importing {
-                    this.pick_key_file(cx)
+                    this.pick_key_file(window, cx)
                 }
             }));
         let mut import = Cells::titled(diddy_i18n::t!("Import Messages Data")).cell(file);
@@ -444,21 +482,34 @@ impl SettingsView {
             });
         }
         let import = import
-            .note(diddy_i18n::t!(
-                "Load password protected copy of encryption data from device to decrypt your messages."
-            ))
+            .note(backup.imported.clone().unwrap_or_else(|| {
+                diddy_i18n::t!("Load password protected copy of encryption data from device to decrypt your messages.")
+                    .into()
+            }))
             .error(backup.import_error.clone());
         vec![export, import]
     }
 }
 
 /// A form below a row: the controls and, under them, the error.
-fn form(controls: gpui::Div, error: Option<SharedString>, cx: &App) -> AnyElement {
+fn form(controls: gpui::Div, error: Option<SharedString>, cx: &App) -> gpui::Div {
     v_flex()
         .w_full()
         .gap(px(4.))
         .child(controls)
         .children(error.map(|error| error_line(cx, error)))
+}
+
+/// Under a row when what it does has worked.
+fn done_line(cx: &App, text: SharedString) -> AnyElement {
+    let color = cx.theme().success;
+    h_flex()
+        .gap(px(6.))
+        .text_size(fs(12.))
+        .line_height(fs(16.))
+        .text_color(color)
+        .child(icon(Icon::Check, px(14.)).color(color))
+        .child(text)
         .into_any_element()
 }
 
@@ -554,6 +605,13 @@ mod tests {
         let long = short_file_label(Path::new("/tmp/element-keys-of-a-very-long-name-2026.txt"));
         assert_eq!(long.chars().count(), 28);
         assert!(long.starts_with("element-keys-o") && long.ends_with("-2026.txt"));
+    }
+
+    #[test]
+    fn an_import_says_what_it_brought() {
+        assert_eq!(imported_text(0), "There were no new keys in the file.");
+        assert_eq!(imported_text(1), "1 new key was added.");
+        assert_eq!(imported_text(12), "12 new keys were added.");
     }
 
     #[test]

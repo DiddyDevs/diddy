@@ -24,8 +24,14 @@ const DRAG_BAND: f32 = 8. + crate::views::sidebar::HEADER_HEIGHT;
 /// How far a held press moves before it drags the window, so that a click that
 /// wobbles stays a click.
 const DRAG_SLOP: f32 = 3.;
-/// The room the traffic lights take at the row's start before the title.
+/// The room the traffic lights take at the start of a row, before its title.
 const TITLE_INSET: f32 = 84.;
+
+/// The room the window's own buttons take at the left end of a bar along the
+/// window's top edge. `None` where the system draws the title bar.
+pub(crate) fn window_buttons_room(overlay: bool) -> Option<f32> {
+    overlay.then_some(TITLE_INSET)
+}
 
 /// Title bar options of the main window: the default one off macOS.
 pub(crate) fn options(title: SharedString) -> TitlebarOptions {
@@ -188,6 +194,14 @@ mod tests {
         assert!(TRAFFIC_LIGHTS.0 + LIGHTS.0 < rail_width(true));
         // The rail's group keeps 8 px above its first tile.
         assert!(TRAFFIC_LIGHTS.1 + LIGHTS.1 < rail_top(true, false) + 8.);
+    }
+
+    #[test]
+    fn a_bar_at_the_top_edge_starts_past_the_traffic_lights() {
+        // Three buttons of at most 14 px, 9 px apart.
+        let lights_end = TRAFFIC_LIGHTS.0 + 3. * 14. + 2. * 9.;
+        assert!(window_buttons_room(true).is_some_and(|room| room > lights_end));
+        assert_eq!(window_buttons_room(false), None);
     }
 
     #[test]

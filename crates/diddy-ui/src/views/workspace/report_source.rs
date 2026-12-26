@@ -217,13 +217,6 @@ impl Workspace {
                                 .child(diddy_i18n::t!("Reason")),
                         )
                         .child(pending.reason.clone())
-                        .when(status == ReportStatus::Failed, |el| {
-                            el.child(
-                                div()
-                                    .text_color(theme.danger)
-                                    .child(diddy_i18n::text(REPORT_FAILED)),
-                            )
-                        })
                         .when(status == ReportStatus::Reported, |el| {
                             el.child(
                                 div()
@@ -231,6 +224,10 @@ impl Workspace {
                                     .child(diddy_i18n::text(REPORTED)),
                             )
                         }),
+                )
+                .error(
+                    (status == ReportStatus::Failed)
+                        .then(|| diddy_i18n::text(REPORT_FAILED).into()),
                 )
                 .footer(cancel)
                 .footer(confirm)

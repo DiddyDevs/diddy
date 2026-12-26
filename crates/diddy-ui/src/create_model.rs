@@ -1,5 +1,7 @@
+use std::collections::HashMap;
+
 use diddy_core::create_options::restricted_supported;
-use diddy_core::{RoomAccess, RoomSummary, UserSuggestion};
+use diddy_core::{MemberSummary, Membership, RoomAccess, RoomSummary, UserSuggestion};
 
 use crate::icons::Icon;
 use crate::name_search::folded;
@@ -233,9 +235,94 @@ pub fn people_targets(chosen: &[&str], typed: &str, own: Option<&str>) -> Vec<St
     targets
 }
 
+/// Who is in a room already, by user ID, and whether as a member or with an
+/// invite that waits. An invite would change nothing for them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Present(HashMap<String, Membership>);
+
+impl Present {
+    /// The members of the room are known now. Who was invited meanwhile stays.
+    pub fn loaded(&mut self, members: &[MemberSummary]) {
+        for member in members {
+            if matches!(member.membership, Membership::Joined | Membership::Invited) {
+                self.0.insert(member.user_id.clone(), member.membership);
+            }
+        }
+    }
+
+    /// These got an invite just now.
+    pub fn invited(&mut self, user_ids: &[String]) {
+        for user_id in user_ids {
+            self.0.insert(user_id.clone(), Membership::Invited);
+        }
+    }
+
+    pub fn has(&self, user_id: &str) -> bool {
+        self.0.contains_key(user_id)
+    }
+
+    /// What is `typed`, unless it is the ID of somebody who is there.
+    pub fn unless_there<'a>(&self, typed: &'a str) -> &'a str {
+        if self.has(typed.trim()) { "" } else { typed }
+    }
+
+    /// What the picker says about the person instead of offering them.
+    pub fn note(&self, user_id: &str) -> Option<&'static str> {
+        Some(match self.0.get(user_id)? {
+            Membership::Joined => diddy_i18n::t!("Already a member"),
+            _ => diddy_i18n::t!("Already invited"),
+        })
+    }
+
+    /// Whom the picker leaves out: the `chosen`, and while nothing is `typed`
+    /// everybody who is there. Whoever is looked for by name is listed, so that
+    /// it can say why they need no invite.
+    pub fn left_out<'a>(&'a self, typed: &str, chosen: &[&'a str]) -> Vec<&'a str> {
+        let mut out = chosen.to_vec();
+        if typed.trim().is_empty() {
+            out.extend(self.0.keys().map(String::as_str));
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_is_in_the_room_is_not_offered_but_explained() {
+        let member = |user_id: &str, membership| MemberSummary {
+            user_id: user_id.into(),
+            display_name: None,
+            avatar_url: None,
+            power_level: 0,
+            membership,
+            since: None,
+            bot: false,
+        };
+        let mut present = Present::default();
+        present.invited(&["@quick:x".into()]);
+        present.loaded(&[
+            member("@in:x", Membership::Joined),
+            member("@waiting:x", Membership::Invited),
+            member("@gone:x", Membership::Left),
+            member("@asked:x", Membership::Knocked),
+        ]);
+        assert_eq!(present.note("@in:x"), Some("Already a member"));
+        assert_eq!(present.note("@waiting:x"), Some("Already invited"));
+        assert_eq!(present.note("@quick:x"), Some("Already invited"));
+        assert!(!present.has("@gone:x") && !present.has("@asked:x"));
+
+        let mut out = present.left_out(" ", &["@chosen:x"]);
+        out.sort_unstable();
+        assert_eq!(out, ["@chosen:x", "@in:x", "@quick:x", "@waiting:x"]);
+        assert_eq!(present.left_out("in", &["@chosen:x"]), ["@chosen:x"]);
+
+        // The ID in the field counts only where an invite does something.
+        assert_eq!(present.unless_there(" @in:x "), "");
+        assert_eq!(present.unless_there("@gone:x"), "@gone:x");
+    }
 
     #[test]
     fn restricted_is_offered_inside_a_space_and_then_preselected() {

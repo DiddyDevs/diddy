@@ -29,6 +29,20 @@
 	<string>public.app-category.social-networking</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<!-- Links to rooms, messages and people, opened by other programs. -->
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>CFBundleURLName</key>
+			<string>app.diddy.Diddy.matrix</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>matrix</string>
+			</array>
+		</dict>
+	</array>
 	<!-- Shown by macOS the first time a call uses the microphone or camera. -->
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Diddy uses the microphone for voice calls.</string>

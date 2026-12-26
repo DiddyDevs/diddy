@@ -795,6 +795,7 @@
     "Local test server": "Lokaler Testserver",
     "Your connections": "Deine Verbindungen",
     "Please enter a valid User ID.": "Gib eine gültige Benutzer-ID ein.",
+    "Already a member": "Bereits Mitglied",
     "Options": "Optionen",
     "End-to-End Encryption": "Ende-zu-Ende-Verschlüsselung",
     "Create": "Erstellen",
@@ -846,6 +847,7 @@
     "Could not load the notifications": "Die Benachrichtigungen konnten nicht geladen werden",
     "Could not load the saved messages": "Die gespeicherten Nachrichten konnten nicht geladen werden",
     "Open the call": "Anruf öffnen",
+    "PNG, JPG, GIF or WebP, several at once if you like. Edit their shortcodes and usage below.": "PNG, JPG, GIF oder WebP, gern mehrere auf einmal. Bearbeite Kurzcodes und Verwendung darunter.",
     "Ignore": "Ignorieren",
     "Matrix for people coming from Discord": "Matrix für Umsteiger von Discord",
     "Welcome to Matrix": "Willkommen bei Matrix",
@@ -1228,8 +1230,6 @@
     "Space Packs": "Pakete aus Spaces",
     "Room Packs": "Pakete aus Räumen",
     "No packs yet.": "Noch keine Pakete.",
-    "Add Image": "Bild hinzufügen",
-    "Upload a PNG, JPG, GIF or WebP. Edit its shortcode and usage below.": "Lade PNG, JPG, GIF oder WebP hoch. Bearbeite Kurzcode und Verwendung darunter.",
     "General": "Allgemein",
     "Permissions": "Berechtigungen",
     "Emojis & Stickers": "Emojis & Sticker",
@@ -1350,6 +1350,7 @@
     "Look for a newer version right away.": "Sofort nach einer neueren Version suchen.",
     "Diddy is up to date.": "Diddy ist auf dem neuesten Stand.",
     "Diddy {{version}} is available.": "Diddy {{version}} ist verfügbar.",
+    "Add Images": "Bilder hinzufügen",
     "Diddy {{version}} is downloading…": "Diddy {{version}} wird heruntergeladen…",
     "Diddy {{version}} couldn’t be installed.": "Diddy {{version}} konnte nicht installiert werden.",
     "Diddy {{version}} is ready. Restart to use it.": "Diddy {{version}} ist bereit. Neu starten, um es zu nutzen.",
@@ -1695,6 +1696,7 @@
     "Device verification": "Geräteverifizierung",
     "Encryption & Recovery": "Verschlüsselung & Wiederherstellung",
     "Device Name": "Gerätename",
+    "Image": "Bild",
     "Device names are visible to public.": "Gerätenamen sind öffentlich sichtbar.",
     "Last activity:": "Letzte Aktivität:",
     "Device ID: {{id}}": "Geräte-ID: {{id}}",
@@ -1722,8 +1724,6 @@
     "Save…": "Speichern…",
     "Save diagnostic report": "Diagnosebericht speichern",
     "This is exactly what will be saved: the current and the previous log file. Nothing is sent anywhere.": "Genau das wird gespeichert: die aktuelle und die vorherige Logdatei. Nichts wird irgendwohin gesendet.",
-    "Add Emoji": "Emoji hinzufügen",
-    "PNG, JPG, GIF or WebP. The file name becomes its shortcode.": "PNG, JPG, GIF oder WebP. Der Dateiname wird sein Kurzcode.",
     "Use new images as": "Neue Bilder nutzen als",
     "No emojis yet.": "Noch keine Emojis.",
     "Loading favorite packs…": "Lieblingspakete werden geladen…",
@@ -1792,6 +1792,12 @@
     "From a folder": "Aus einem Ordner",
     "A folder with plugin.json and the plugin's .wasm file.": "Ein Ordner mit plugin.json und der .wasm-Datei des Plugins.",
     "From a zip file": "Aus einer ZIP-Datei",
+    "There were no new keys in the file.": "In der Datei waren keine neuen Schlüssel.",
+    "{{count}} new keys were added.": {
+      "one": "{{count}} neuer Schlüssel wurde hinzugefügt.",
+      "other": "{{count}} neue Schlüssel wurden hinzugefügt."
+    },
+    "Saved as {{file}}.": "Als {{file}} gespeichert.",
     "The same, packed as a .zip.": "Dasselbe, als ZIP-Datei gepackt.",
     "A plugin is a WebAssembly component. It runs isolated from the app and can only do what you allow when you install it. Only install plugins from people you trust.": "Ein Plugin ist eine WebAssembly-Komponente. Es läuft isoliert von der App und kann nur tun, was du ihm beim Installieren erlaubst. Installiere Plugins nur von Menschen, denen du vertraust.",
     "Switched off after repeated failures: {{reason}}": "Nach wiederholten Fehlschlägen abgeschaltet: {{reason}}",
@@ -1921,6 +1927,7 @@
     "Card theme": "Kartendesign",
     "Keep your card light or dark in every app theme.": "Behalte deine Karte hell oder dunkel in jedem App-Design.",
     "Glass effect": "Glaseffekt",
+    "PNG, JPG, GIF or WebP, several at once if you like. The file name becomes the shortcode.": "PNG, JPG, GIF oder WebP, gern mehrere auf einmal. Der Dateiname wird zum Kurzcode.",
     "Translucent card with blur, in clients that can blur.": "Durchscheinende Karte mit Unschärfe, in Clients, die verwischen können.",
     "Calm card": "Ruhige Karte",
     "No hover animations.": "Keine Hover-Animationen.",
@@ -2261,7 +2268,6 @@
     "Choose a pack name of up to 255 bytes that does not start with @.": "Wähle einen Paketnamen mit höchstens 255 Bytes, der nicht mit @ beginnt.",
     "There is already a pack with this name.": "Ein Paket mit diesem Namen gibt es schon.",
     "The pack no longer exists.": "Das Paket gibt es nicht mehr.",
-    "The upload failed.": "Das Hochladen ist fehlgeschlagen.",
     "There is already an emoji called :{{shortcode}}:.": "Es gibt schon ein Emoji namens :{{shortcode}}:.",
     "The image no longer exists.": "Das Bild gibt es nicht mehr.",
     "You cannot manage emojis and stickers here.": "Du kannst hier keine Emojis und Sticker verwalten.",
@@ -2810,6 +2816,7 @@
     "Snow": "Schnee",
     "Hearts": "Herzen",
     "This room has been replaced and is no longer active.": "Dieser Raum wurde ersetzt und ist nicht mehr aktiv.",
+    "Add Emojis": "Emojis hinzufügen",
     "You do not have permission to post in this room": "Du darfst in diesem Raum nicht schreiben",
     "Failed to join replacement room!": "Beitritt zum Nachfolgeraum fehlgeschlagen!",
     "Enter a name for the address.": "Gib einen Namen für die Adresse ein.",
@@ -2903,6 +2910,7 @@
     "Unignore user. Example: /unignore userId1 userId2": "Person nicht mehr ignorieren. Beispiel: /unignore userId1 userId2",
     "Change nick in current room.": "Spitznamen im aktuellen Raum ändern.",
     "Change profile picture in current room. Example /myroomavatar mxc://xyzabc": "Profilbild im aktuellen Raum ändern. Beispiel: /myroomavatar mxc://xyzabc",
+    "Already invited": "Bereits eingeladen",
     "Convert room to direct message": "Raum in eine Direktnachricht umwandeln",
     "Convert direct message to room": "Direktnachricht in einen Raum umwandeln",
     "Send (╯°□°)╯︵ ┻━┻ as message": "(╯°□°)╯︵ ┻━┻ als Nachricht senden",
@@ -3236,6 +3244,7 @@
     "{{percent}} %": "{{percent}} %",
     "Copy Access Token": "Zugangstoken kopieren",
     "Images": "Bilder",
+    "Use as": "Verwenden als",
     "Return": "Zurück",
     "The call does not work": "Der Anruf funktioniert nicht",
     "{{name}} is in a call": "{{name}} ist in einem Anruf",
@@ -3284,7 +3293,16 @@
       "one": "{{count}} Person wird nicht mehr ignoriert.",
       "other": "{{count}} Personen werden nicht mehr ignoriert."
     },
-    "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.": "{{address}} verschlüsselt Verbindungen nicht. Gib http://{{address}} ein, um den Server trotzdem zu benutzen."
+    "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.": "{{address}} verschlüsselt Verbindungen nicht. Gib http://{{address}} ein, um den Server trotzdem zu benutzen.",
+    "Hide Diddy": "Diddy ausblenden",
+    "Full Screen": "Vollbild",
+    "Select All": "Alles auswählen",
+    "Show All": "Alle einblenden",
+    "Window": "Fenster",
+    "Minimize": "Im Dock ablegen",
+    "Services": "Dienste",
+    "Close Window": "Fenster schließen",
+    "Hide Others": "Andere ausblenden"
   },
   "contexts": {
     "button": {
@@ -3506,6 +3524,9 @@
     },
     "email addresses": {
       "None": "Keine"
+    },
+    "menu": {
+      "View": "Darstellung"
     }
   }
 }

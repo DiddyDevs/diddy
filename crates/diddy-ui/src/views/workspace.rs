@@ -30,6 +30,7 @@ use crate::components::{
 };
 use crate::emoji::{self, BoardTab, EmojiBoard, EmojiBoardEvent};
 use crate::icons::Icon;
+use crate::message_model::ComposerMode;
 use crate::native::FieldKind;
 use crate::phone_model;
 use crate::plugins;
@@ -37,6 +38,7 @@ use crate::settings as prefs;
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
+use crate::unsent_model::{self, Unsent};
 
 mod actions;
 pub(super) mod autocomplete;
@@ -421,6 +423,10 @@ impl Workspace {
         })
         .detach();
 
+        // Messages that could not be sent wait above the composer.
+        let unsent = unsent_model::store(cx);
+        cx.observe(&unsent, |_, _, cx| cx.notify()).detach();
+
         let security = cx.new(|cx| SecurityCenter::new(window, cx));
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
         let timeline = cx.new(|cx| TimelineView::new(window, cx));
@@ -474,7 +480,7 @@ impl Workspace {
                     AttachmentsEvent::SendRequested if this.is_editing() => {
                         if let Some(room_id) = this.state.read(cx).selected_room.clone() {
                             attachments.update(cx, |attachments, cx| {
-                                attachments.send(room_id, None, Vec::new(), None, cx)
+                                attachments.send(room_id, None, Unsent::default(), window, cx)
                             });
                         }
                     }
@@ -482,6 +488,10 @@ impl Workspace {
                     AttachmentsEvent::Sent => this
                         .timeline
                         .update(cx, |timeline, cx| timeline.jump_to_latest(cx)),
+                    AttachmentsEvent::NotSent(unsent) => {
+                        let (place, message) = unsent.as_ref().clone();
+                        this.not_sent(place, message, window, cx)
+                    }
                     // Enter in the composer sends, so it needs the focus after
                     // a drop or the file dialog.
                     AttachmentsEvent::Changed => {
@@ -761,19 +771,14 @@ impl Workspace {
             return;
         }
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let message = autocomplete::outgoing(body, self.take_mentions(), markdown);
-        let send = self.state.read(cx).core().send_message(room_id, message);
-        self.composer
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.stop_typing(cx);
-        self.timeline
-            .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
-        crate::spawn_request(cx, async move {
-            if let Err(err) = send.await {
-                tracing::warn!("sending failed: {err:#}");
-            }
-        })
-        .detach();
+        let written = self.written(cx);
+        let message = autocomplete::outgoing(body, written.mentions.clone(), markdown);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .send_message(room_id.clone(), message);
+        self.send_written(&room_id, written, request, window, cx);
     }
 
     /// Clears the composer once a plugin's slash command succeeded; keeps
@@ -1334,12 +1339,14 @@ impl Workspace {
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return false;
         };
-        let text = emoji::replace_shortcodes(self.composer.read(cx).value().trim(), &self.mentions);
+        let written = self.written(cx);
+        let text = emoji::replace_shortcodes(written.text.trim(), &written.mentions);
         let caption = (!text.is_empty()).then_some(text);
-        let reply_to = self.take_reply_target();
-        let mentions = self.take_mentions();
+        self.notice = None;
+        self.message_ui.mode = ComposerMode::Send;
+        self.clear_mentions();
         self.attachments.update(cx, |attachments, cx| {
-            attachments.send(room_id, caption, mentions, reply_to, cx)
+            attachments.send(room_id, caption, written, window, cx)
         });
         self.composer
             .update(cx, |input, cx| input.set_value("", window, cx));

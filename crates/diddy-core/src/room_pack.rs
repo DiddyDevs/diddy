@@ -16,9 +16,9 @@ use tokio::sync::Mutex;
 use crate::account_lists::fetch;
 use crate::service::packs::{Contents, is_pack};
 use crate::service::{Core, CoreFuture};
-use crate::stickers::{EMOTE_ROOMS, PackUsage, ROOM_EMOTES, StickerInfo, global_pack_refs};
+use crate::stickers::{EMOTE_ROOMS, PackUsage, ROOM_EMOTES, global_pack_refs};
 use crate::user_pack::{
-    PackImage, pack_images, shortcode_problem, upload_image, with_image, without_image,
+    PackImage, Uploaded, pack_images, upload_images, with_edited, with_images, without_image,
 };
 
 static WRITES: Mutex<()> = Mutex::const_new(());
@@ -49,8 +49,7 @@ pub enum PackChange {
     Rename(String),
     Delete,
     Add {
-        shortcode: String,
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         usage: PackUsage,
     },
     Edit {
@@ -88,7 +87,7 @@ fn changed_pack(
     current: &Value,
     key: &str,
     change: &PackChange,
-    upload: Option<&(String, StickerInfo)>,
+    uploaded: &[Uploaded],
 ) -> Result<Value> {
     match change {
         PackChange::Create => {
@@ -130,45 +129,18 @@ fn changed_pack(
             );
             Ok(json!({}))
         }
-        PackChange::Add {
-            shortcode, usage, ..
-        } => {
+        PackChange::Add { usage, .. } => {
             ensure!(
                 is_pack(current),
                 diddy_i18n::t!("The pack no longer exists.")
             );
-            let (uri, info) = upload.context(diddy_i18n::t!("The upload failed."))?;
-            let mut next = with_image(current, shortcode, uri, info).map_err(anyhow::Error::msg)?;
-            next["images"][shortcode]["usage"] = usage.json();
-            Ok(next)
+            with_images(current, uploaded, *usage).map_err(anyhow::Error::msg)
         }
         PackChange::Edit {
             old,
             shortcode,
             usage,
-        } => {
-            if let Some(problem) = shortcode_problem(shortcode) {
-                bail!("{problem}");
-            }
-            let mut next = current.clone();
-            let images = next["images"]
-                .as_object_mut()
-                .context(diddy_i18n::t!("The pack no longer exists."))?;
-            ensure!(
-                old == shortcode || !images.contains_key(shortcode),
-                diddy_i18n::t!(
-                    "There is already an emoji called :{{shortcode}}:.",
-                    shortcode = shortcode
-                )
-            );
-            let mut image = images
-                .remove(old)
-                .filter(Value::is_object)
-                .context(diddy_i18n::t!("The image no longer exists."))?;
-            image["usage"] = usage.json();
-            images.insert(shortcode.to_owned(), image);
-            Ok(next)
-        }
+        } => with_edited(current, old, shortcode, *usage).map_err(anyhow::Error::msg),
         PackChange::Remove(code) => {
             without_image(current, code).context(diddy_i18n::t!("The image no longer exists."))
         }
@@ -260,38 +232,30 @@ impl Core {
                 can_edit(&room).await,
                 diddy_i18n::t!("You cannot manage emojis and stickers here.")
             );
-            let upload = match &change {
-                PackChange::Add {
-                    path, shortcode, ..
-                } => {
-                    let before = fetch_pack(&room, &key).await?;
+            let (uploaded, failed) = match &change {
+                PackChange::Add { paths, .. } => {
                     ensure!(
-                        is_pack(&before),
+                        is_pack(&fetch_pack(&room, &key).await?),
                         diddy_i18n::t!("The pack no longer exists.")
                     );
-                    ensure!(
-                        before["images"].get(shortcode).is_none(),
-                        diddy_i18n::t!(
-                            "There is already an emoji called :{{shortcode}}:.",
-                            shortcode = shortcode
-                        )
-                    );
-                    if let Some(problem) = shortcode_problem(shortcode) {
-                        bail!("{problem}");
-                    }
-                    Some(upload_image(&client, path.clone()).await?)
+                    upload_images(&client, paths).await
                 }
-                _ => None,
+                _ => Default::default(),
             };
+            if uploaded.is_empty()
+                && let Some(failed) = &failed
+            {
+                bail!("{failed}");
+            }
             let _guard = WRITES.lock().await;
             let current = fetch_pack(&room, &key).await?;
-            let next = changed_pack(&current, &key, &change, upload.as_ref())?;
+            let next = changed_pack(&current, &key, &change, &uploaded)?;
             let sent = room
                 .send_state_event_raw(ROOM_EMOTES, &key, next.clone())
                 .await
                 .map_err(crate::tasks::error)?;
             core.pack_sent(&room, key, &sent.event_id, next).await;
-            Ok(())
+            failed.map_or(Ok(()), |failed| Err(anyhow::Error::msg(failed)))
         })
     }
 
@@ -352,6 +316,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stickers::StickerInfo;
 
     #[test]
     fn favourites_preserve_other_rooms_keys_and_extensions() {
@@ -374,7 +339,7 @@ mod tests {
     #[test]
     fn packs_are_created_empty_and_never_overwrite_an_existing_key() {
         let mut contents = Contents::new();
-        let create = |key| changed_pack(&Value::Null, key, &PackChange::Create, None);
+        let create = |key| changed_pack(&Value::Null, key, &PackChange::Create, &[]);
         assert!(create(" ").is_err());
         assert!(create("@reserved").is_err());
         contents.insert("Zoo".into(), create("Zoo").unwrap());
@@ -385,13 +350,13 @@ mod tests {
             packs.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
             ["Animals", "Zoo"]
         );
-        assert!(changed_pack(&contents["Zoo"], "Zoo", &PackChange::Create, None).is_err());
+        assert!(changed_pack(&contents["Zoo"], "Zoo", &PackChange::Create, &[]).is_err());
     }
 
     #[test]
     fn a_new_name_keeps_the_rest_of_the_pack() {
         let rename = |pack: &Value, name: &str| {
-            changed_pack(pack, "cats", &PackChange::Rename(name.into()), None)
+            changed_pack(pack, "cats", &PackChange::Rename(name.into()), &[])
         };
         let start = json!({
             "pack": {"display_name": "Cats", "attribution": "me"},
@@ -414,7 +379,7 @@ mod tests {
     #[test]
     fn a_deleted_pack_is_gone_and_its_name_is_free_again() {
         let start = json!({"pack": {"display_name": "Cats"}, "images": {}});
-        let change = |pack: &Value, change| changed_pack(pack, "Cats", &change, None);
+        let change = |pack: &Value, change| changed_pack(pack, "Cats", &change, &[]);
         let deleted = change(&start, PackChange::Delete).unwrap();
         let contents = Contents::from([("Cats".to_owned(), deleted.clone())]);
         assert!(editable_packs(&contents, "Room").is_empty());
@@ -427,17 +392,15 @@ mod tests {
         let start =
             json!({"pack":{"usage":["sticker"]},"images":{"old":{"url":"mxc://s/o","x":1}}});
         let add = PackChange::Add {
-            shortcode: "new".into(),
-            path: PathBuf::new(),
+            paths: Vec::new(),
             usage: PackUsage::Emoji,
         };
-        let added = changed_pack(
-            &start,
-            "",
-            &add,
-            Some(&("mxc://s/n".into(), StickerInfo::default())),
-        )
-        .unwrap();
+        let uploaded = Uploaded {
+            name: "new.png".into(),
+            uri: "mxc://s/n".into(),
+            info: StickerInfo::default(),
+        };
+        let added = changed_pack(&start, "", &add, &[uploaded]).unwrap();
         assert_eq!(pack_images(&added)[0].usage, PackUsage::Emoji);
         assert_eq!(pack_images(&added)[1].usage, PackUsage::Sticker);
         let rename = |name: &str| {
@@ -449,7 +412,7 @@ mod tests {
                     shortcode: name.into(),
                     usage: PackUsage::Both,
                 },
-                None,
+                &[],
             )
         };
         assert!(rename("new").is_err());
@@ -458,7 +421,7 @@ mod tests {
         assert_eq!(renamed["images"]["other"]["x"], 1);
         assert_eq!(pack_images(&renamed)[1].usage, PackUsage::Both);
         assert_eq!(
-            changed_pack(&added, "", &PackChange::Remove("new".into()), None).unwrap(),
+            changed_pack(&added, "", &PackChange::Remove("new".into()), &[]).unwrap(),
             start
         );
     }

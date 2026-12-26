@@ -64,47 +64,56 @@ pub fn run() {
         tracing::warn!("calls may have no sound: {err}");
     }
     background::before_launch();
-    gpui_platform::application()
-        .with_assets(diddy_ui::DiddyAssets)
-        .run(move |cx| {
-            cx.set_global(diddy_ui::audio::Audio::new(root.data_dir()));
-            // Before the settings are read: some of them are the system's.
-            cx.set_global(system::native());
-            cx.set_global(crate::share::sharing());
-            form_fields::init(cx);
-            if let Some(folder) = system::sound_folder() {
-                cx.set_global(diddy_ui::phone_alerts::SoundFolder(folder));
+    let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
+    let (opened, links) = async_channel::unbounded();
+    app.on_open_urls(move |urls| {
+        let _ = opened.try_send(diddy_ui::launch_arguments(urls));
+    });
+    app.run(move |cx| {
+        cx.set_global(diddy_ui::audio::Audio::new(root.data_dir()));
+        // Before the settings are read: some of them are the system's.
+        cx.set_global(system::native());
+        cx.set_global(crate::share::sharing());
+        form_fields::init(cx);
+        if let Some(folder) = system::sound_folder() {
+            cx.set_global(diddy_ui::phone_alerts::SoundFolder(folder));
+        }
+        cx.set_global(diddy_ui::AskForScreen(system::ask_for_screen));
+        cx.set_global(diddy_ui::PhotoLibrary(|several| {
+            let picked = gpui_platform_ios::ios::pick_photos(several);
+            Box::pin(async move { picked.await.unwrap_or(Ok(None)) })
+        }));
+        let phone = core.clone();
+        cx.on_app_lifecycle(move |phase, _| {
+            // The camera pauses there; the computer this phone works for shows it.
+            phone.set_in_background(matches!(phase, AppLifecyclePhase::Background));
+        })
+        .detach();
+        #[cfg(feature = "test-control")]
+        if let Ok(server) = std::env::var("DIDDY_TEST_HOMESERVER") {
+            cx.set_global(diddy_ui::DefaultHomeserver(server));
+        }
+        diddy_ui::init(
+            core,
+            events,
+            root.settings_file(),
+            root.window_state_file(),
+            cx,
+        );
+        background::init(cx);
+        diddy_ui::open_main_window(cx);
+        cx.spawn(async move |cx| {
+            while let Ok(args) = links.recv().await {
+                cx.update(|cx| diddy_ui::outside_link_launch(&args, cx));
             }
-            cx.set_global(diddy_ui::AskForScreen(system::ask_for_screen));
-            cx.set_global(diddy_ui::PhotoLibrary(|several| {
-                let picked = gpui_platform_ios::ios::pick_photos(several);
-                Box::pin(async move { picked.await.unwrap_or(Ok(None)) })
-            }));
-            let phone = core.clone();
-            cx.on_app_lifecycle(move |phase, _| {
-                // The camera pauses there; the computer this phone works for shows it.
-                phone.set_in_background(matches!(phase, AppLifecyclePhase::Background));
-            })
-            .detach();
-            #[cfg(feature = "test-control")]
-            if let Ok(server) = std::env::var("DIDDY_TEST_HOMESERVER") {
-                cx.set_global(diddy_ui::DefaultHomeserver(server));
-            }
-            diddy_ui::init(
-                core,
-                events,
-                root.settings_file(),
-                root.window_state_file(),
-                cx,
-            );
-            background::init(cx);
-            diddy_ui::open_main_window(cx);
-            diddy_ui::follow_theme(cx, |dark| {
-                gpui_platform_ios::ios::set_status_bar_style(if dark {
-                    StatusBarContentStyle::Light
-                } else {
-                    StatusBarContentStyle::Dark
-                });
+        })
+        .detach();
+        diddy_ui::follow_theme(cx, |dark| {
+            gpui_platform_ios::ios::set_status_bar_style(if dark {
+                StatusBarContentStyle::Light
+            } else {
+                StatusBarContentStyle::Dark
             });
         });
+    });
 }

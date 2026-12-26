@@ -35,6 +35,7 @@ use crate::viewer_gallery_model::{Gallery, find, picture_key};
 use crate::views::phone;
 use crate::views::thread_panel::ThreadPanel;
 use crate::views::timeline::TimelineView;
+use crate::views::titlebar;
 use on_phone::OnPhone;
 
 pub enum ViewerEvent {
@@ -181,55 +182,72 @@ pub(super) fn bar_button(
         .tooltip(move |_, cx| Tooltip::text(tooltip, cx))
 }
 
-/// The bar at the top of a viewer: what it shows and who sent it on the left,
-/// what one can do with it on the right. A click on it does not close the
-/// viewer.
+/// The bar at the top of a viewer: what it shows and who sent it, and what one
+/// can do with it on the right. Where the window's buttons sit on the bar's
+/// left end, the name is centred between them and the actions, else it starts
+/// at the left. A click on the bar does not close the viewer.
 pub(super) fn top_bar(
     title: String,
     credit: String,
     status: Option<(String, Hsla)>,
     actions: Vec<AnyElement>,
 ) -> Div {
+    let buttons = titlebar::window_buttons_room(titlebar::OVERLAY);
+    let name = v_flex()
+        .min_w_0()
+        .map(|el| match buttons {
+            Some(_) => el.text_center(),
+            None => el.flex_1(),
+        })
+        .child(
+            div()
+                .truncate()
+                .text_size(fs(14.))
+                .line_height(fs(19.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .when(!credit.is_empty(), |el| {
+            el.child(
+                div()
+                    .truncate()
+                    .text_size(fs(font_size::CAPTION))
+                    .line_height(fs(16.))
+                    .text_color(ON_DARK_SOFT)
+                    .child(credit),
+            )
+        })
+        .children(status.map(|(text, color)| {
+            div()
+                .truncate()
+                .text_size(fs(font_size::CAPTION))
+                .text_color(color)
+                .child(text)
+        }));
     h_flex()
         .flex_none()
         .min_h(fs(56.))
-        .pl(px(20.))
         .pr(px(12.))
         .py(px(8.))
         .gap(px(4.))
         .text_color(ON_DARK)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
+        .map(|el| match buttons {
+            // Both ends grow alike, which keeps the name in the middle of the
+            // window until it needs their room.
+            Some(room) => el
+                .pl(px(12.))
+                .child(div().flex_1().min_w(px(room - 12.)))
+                .child(name)
                 .child(
-                    div()
-                        .truncate()
-                        .text_size(fs(14.))
-                        .line_height(fs(19.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(title),
-                )
-                .when(!credit.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .truncate()
-                            .text_size(fs(font_size::CAPTION))
-                            .line_height(fs(16.))
-                            .text_color(ON_DARK_SOFT)
-                            .child(credit),
-                    )
-                })
-                .children(status.map(|(text, color)| {
-                    div()
-                        .truncate()
-                        .text_size(fs(font_size::CAPTION))
-                        .text_color(color)
-                        .child(text)
-                })),
-        )
-        .children(actions)
+                    h_flex()
+                        .flex_1()
+                        .justify_end()
+                        .gap(px(4.))
+                        .children(actions),
+                ),
+            None => el.pl(px(20.)).child(name).children(actions),
+        })
 }
 
 /// What a save of the file says, for the bar.

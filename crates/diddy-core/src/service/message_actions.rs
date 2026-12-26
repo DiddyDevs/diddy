@@ -12,6 +12,7 @@ use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
 use matrix_sdk::Room;
+use matrix_sdk::config::RequestConfig;
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::room::{IncludeRelations, RelationsOptions};
 use matrix_sdk::ruma::api::Direction;
@@ -26,6 +27,7 @@ use matrix_sdk_ui::timeline::{
 };
 use serde_json::{Map, Value};
 use tracing::{debug, warn};
+use web_time::Duration;
 
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
@@ -137,6 +139,20 @@ impl Threads {
     }
 }
 
+/// How long the server has to hand out a message in [`look_up`], twice.
+const LOOK_UP_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Makes sure that the message an answer or an edit is about can be had. The SDK asks for it while
+/// it builds the event, and goes on for minutes if the server is down. Until then what was written
+/// is nowhere to be seen: not in the composer any more and not in the timeline yet.
+pub(crate) async fn look_up(room: &Room, event_id: &EventId) -> Result<()> {
+    let config = RequestConfig::new().retry_limit(2).timeout(LOOK_UP_TIMEOUT);
+    room.load_or_fetch_event(event_id, Some(config))
+        .await
+        .map_err(crate::tasks::error)?;
+    Ok(())
+}
+
 fn without_relation(message: Outgoing) -> RoomMessageEventContentWithoutRelation {
     text_content(message).into()
 }
@@ -173,8 +189,10 @@ impl Core {
             let timeline = core
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
+            let in_reply_to = EventId::parse(&in_reply_to)?;
+            look_up(timeline.room(), &in_reply_to).await?;
             timeline
-                .send_reply(without_relation(message), EventId::parse(&in_reply_to)?)
+                .send_reply(without_relation(message), in_reply_to)
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
@@ -195,7 +213,9 @@ impl Core {
             let timeline = core
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
-            let id = TimelineEventItemId::EventId(EventId::parse(&event_id)?);
+            let event_id = EventId::parse(&event_id)?;
+            look_up(timeline.room(), &event_id).await?;
+            let id = TimelineEventItemId::EventId(event_id);
             timeline
                 .edit(&id, EditedContent::RoomMessage(without_relation(message)))
                 .await

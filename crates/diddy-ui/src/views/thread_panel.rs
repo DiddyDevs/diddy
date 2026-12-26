@@ -33,6 +33,7 @@ use super::thread_list::{PANEL_WIDTH, drawer_header};
 use super::timeline::reveal::{reveal_row, shows_end};
 use super::timeline::{self, sender};
 use super::trust_mark;
+use super::unsent_bar::unsent_bar;
 use super::workspace::autocomplete::{Completes, Completion, outgoing, writes_a_message};
 use crate::components::bounce::bounce;
 use crate::components::focus;
@@ -43,9 +44,8 @@ use crate::icons::Icon;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
-    last_editable, message_text, newest_reply, outgoing_text, quote_warning,
-    thread_panel_reply_count, thread_reply_count_label,
+    Available, ComposerMode, edit_mentions, edit_outgoing, is_for_me, last_editable, message_text,
+    newest_reply, outgoing_text, quote_warning, thread_panel_reply_count, thread_reply_count_label,
 };
 use crate::native::FieldKind;
 use crate::phone_model::drawer_width;
@@ -59,6 +59,7 @@ use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
     apply_diff, is_group_start, is_shown, neighbours,
 };
+use crate::unsent_model::{self, Place, Unsent};
 
 const OVERDRAW: Pixels = px(400.);
 const AVATAR_SIZE: Pixels = px(28.);
@@ -104,7 +105,7 @@ pub struct ThreadPanel {
     completion: Completion,
     /// The text and the cursor the menu and the pills are for.
     seen_composer: (u64, usize),
-    /// Why the last edit failed, above the composer until the next send.
+    /// Why the last message or edit failed, above the composer until the next send.
     error: Option<SharedString>,
     permissions: RoomPermissions,
     /// Power tags, bots and via servers of the room.
@@ -260,6 +261,8 @@ impl ThreadPanel {
         });
         let saved = crate::saved_store::store(cx);
         cx.observe(&saved, |_, _, cx| cx.notify()).detach();
+        let unsent = unsent_model::store(cx);
+        cx.observe(&unsent, |_, _, cx| cx.notify()).detach();
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -722,48 +725,49 @@ impl ThreadPanel {
             ComposerMode::Edit { original, .. } => Some(original.clone()),
             _ => None,
         };
-        let value = self.composer.read(cx).value().to_owned();
-        let Some(text) = outgoing_text(&value, original.as_deref()) else {
-            if original.is_some() && !value.trim().is_empty() {
+        let written = Unsent {
+            text: self.composer.read(cx).value().to_owned(),
+            mentions: self.mentions().to_vec(),
+            mode: self.writing.mode().clone(),
+            ..Unsent::default()
+        };
+        let Some(text) = outgoing_text(&written.text, original.as_deref()) else {
+            if original.is_some() && !written.text.trim().is_empty() {
                 // Nothing changed: leave edit mode without sending.
                 self.cancel_mode(window, cx);
             }
             return;
         };
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let mentions = self.mentions().to_vec();
-        let body = emoji::replace_shortcodes(&text, &mentions);
+        let body = emoji::replace_shortcodes(&text, &written.mentions);
+        let message = match written.mode {
+            ComposerMode::Edit { .. } => edit_outgoing(body, written.mentions.clone(), markdown),
+            _ => outgoing(body, written.mentions.clone(), markdown),
+        };
         let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
-        self.error = None;
-        match self.writing.mode().clone() {
-            ComposerMode::Send => {
-                let message = outgoing(body, mentions, markdown);
-                Self::detach(cx, self.core.send_in_thread(room, root, message), "sending");
-            }
+        let request = match written.mode.clone() {
+            ComposerMode::Send => self.core.send_in_thread(room, root, message),
             ComposerMode::Reply { event_id, .. } => {
-                let message = outgoing(body, mentions, markdown);
-                let request = self.core.send_reply(room, Some(root), event_id, message);
-                Self::detach(cx, request, "sending the reply");
+                self.core.send_reply(room, Some(root), event_id, message)
             }
-            ComposerMode::Edit { event_id, original } => {
-                let message = edit_outgoing(body, mentions.clone(), markdown);
-                let request = self
-                    .core
-                    .edit_message(room, Some(root), event_id.clone(), message);
-                let mode = ComposerMode::Edit { event_id, original };
-                cx.spawn_in(window, async move |this, cx| {
-                    let Err(err) = request.await else {
-                        return;
-                    };
-                    tracing::warn!("editing the message failed: {err:#}");
-                    this.update_in(cx, |this, window, cx| {
-                        this.edit_failed(mode, value, mentions, &err, window, cx)
-                    })
-                    .ok();
-                })
-                .detach();
+            ComposerMode::Edit { event_id, .. } => {
+                self.core.edit_message(room, Some(root), event_id, message)
             }
-        }
+        };
+        self.error = None;
+        let place = self.place(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(err) = request.await else {
+                return;
+            };
+            tracing::warn!("sending in the thread failed: {err:#}");
+            let message = Unsent {
+                error: format!("{err:#}"),
+                ..written
+            };
+            unsent_model::give_back(&this, place, message, cx, Self::not_sent);
+        })
+        .detach();
         let next = self.writing.sent();
         self.composer
             .update(cx, |input, cx| input.set_value(next, window, cx));
@@ -885,24 +889,43 @@ impl ThreadPanel {
         }
     }
 
-    /// A failed edit comes back into the composer with its error, unless
-    /// the composer is busy with something else by now (then only the error).
-    fn edit_failed(
+    /// Where the composer's messages belong.
+    fn place(&self, cx: &App) -> Place {
+        Place::new(&self.room_id, Some(&self.root_event_id), cx)
+    }
+
+    /// `message` was not sent and has no place in the thread: it goes back into
+    /// the composer. If that is busy with something else by now, it waits above
+    /// it.
+    fn not_sent(
         &mut self,
-        mode: ComposerMode,
-        text: String,
-        mentions: Vec<diddy_core::Mention>,
-        err: &anyhow::Error,
+        place: Place,
+        message: Unsent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.error = Some(edit_failed_text(&format!("{err:#}")).into());
-        if !self.writing.is_editing() {
-            self.writing
-                .begin_edit(mode, mentions, self.composer.read(cx).value());
-            self.composer
-                .update(cx, |input, cx| input.set_value(&text, window, cx));
+        self.error = Some(message.error_text().into());
+        if self.writing.takes(&message, self.composer.read(cx).value()) {
+            self.put_back(message, window, cx);
+        } else {
+            unsent_model::keep(place, message, cx);
         }
+        cx.notify();
+    }
+
+    fn put_back(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(message.mode, ComposerMode::Edit { .. }) {
+            for mention in &message.mentions {
+                if !self.mentions.contains(mention) {
+                    self.mentions.push(mention.clone());
+                }
+            }
+        }
+        let text = self
+            .writing
+            .put_back(message, self.composer.read(cx).value());
+        self.composer
+            .update(cx, |input, cx| input.set_value(text, window, cx));
         cx.notify();
     }
 
@@ -1647,6 +1670,23 @@ impl Render for ThreadPanel {
             )
         });
 
+        // An edit would get the text of another message.
+        let unsent = (!self.writing.is_editing())
+            .then(|| {
+                let view = cx.weak_entity();
+                unsent_bar(
+                    &self.place(cx),
+                    move |message, window, cx| {
+                        view.update(cx, |this, cx| {
+                            this.put_back(message, window, cx);
+                            this.composer.focus_handle(cx).focus(window, cx);
+                        })
+                        .ok();
+                    },
+                    cx,
+                )
+            })
+            .flatten();
         let composer = self.render_composer(mode_bar, window, cx);
         let phone = crate::state::on_phone(cx);
         let completion = self.render_autocomplete(px(if phone { 10. } else { 12. }), cx);
@@ -1722,6 +1762,7 @@ impl Render for ThreadPanel {
                             el.p_3()
                         }
                     })
+                    .children(unsent)
                     .children(completion)
                     .child(composer),
             )

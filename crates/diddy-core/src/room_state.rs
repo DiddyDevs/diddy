@@ -1,10 +1,10 @@
 //! Reads rooms and spaces from the local store into plain data.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 
 use futures_util::stream::{self, StreamExt as _};
-use matrix_sdk::deserialized_responses::SyncOrStrippedState;
+use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, SyncOrStrippedState};
 use matrix_sdk::latest_events::LatestEventValue;
 use matrix_sdk::ruma::events::{SyncStateEvent, space::child::SpaceChildEventContent};
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UserId};
@@ -12,7 +12,6 @@ use matrix_sdk::store::StateStoreExt as _;
 use matrix_sdk::sync::{JoinedRoomUpdate, State};
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
-use tracing::trace;
 
 use crate::direct;
 use crate::events::{CoreEvent, RoomSummary, SpaceSummary};
@@ -97,20 +96,26 @@ pub(crate) async fn load(
 ) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
+    let mut successors = BTreeMap::new();
     let joined = client.joined_rooms();
-    let joined_ids: HashSet<&RoomId> = joined.iter().map(|room| room.room_id()).collect();
-    reads.retain(|room_id| joined_ids.contains(&room_id));
+    let joined_ids: HashSet<OwnedRoomId> = joined
+        .iter()
+        .map(|room| room.room_id().to_owned())
+        .collect();
+    reads.retain(|room_id| joined_ids.contains(room_id));
     reads.fetch_missing(&joined).await;
     let now_ms = retention::now_ms();
     for room in joined {
         let name = room_name(&room).await;
         if room.is_space() {
+            let children = reads.space_children(&room).await;
             raw_spaces.push(RawSpace {
                 id: room.room_id().to_string(),
                 name,
                 avatar_url: room.avatar_url().map(|url| url.to_string()),
                 topic: room.topic().filter(|topic| !topic.trim().is_empty()),
-                children: reads.space_children(&room).await,
+                children: children.listed,
+                removed: children.removed,
             });
             continue;
         }
@@ -119,11 +124,28 @@ pub(crate) async fn load(
         {
             continue;
         }
-        let counts = select_counts(
-            room.encryption_state().is_encrypted(),
-            stale.in_force(room.room_id(), server_counts(&room)),
-            client_counts(&room),
-        );
+        let successor = room.successor_room().map(|new| new.room_id);
+        let is_replaced = successor.as_deref().is_some_and(|new| {
+            // Both rooms have to say so: anybody could name a room of ours.
+            joined_ids.contains(new)
+                && client
+                    .get_room(new)
+                    .and_then(|new| new.predecessor_room())
+                    .is_some_and(|old| old.room_id == room.room_id())
+        });
+        if let Some(new) = successor {
+            successors.insert(room.room_id().to_string(), new.to_string());
+        }
+        let counts = if is_replaced {
+            // Nobody finds what is unread in a room that is not listed.
+            BadgeCounts::default()
+        } else {
+            select_counts(
+                room.encryption_state().is_encrypted(),
+                stale.in_force(room.room_id(), server_counts(&room)),
+                client_counts(&room),
+            )
+        };
         let is_direct = direct::is_direct_chat(
             room.is_direct().await.unwrap_or(false),
             room.active_members_count(),
@@ -158,12 +180,18 @@ pub(crate) async fn load(
             is_favourite: room.is_favourite(),
             // Set by the core, which keeps the closed direct chats.
             is_closed: false,
+            is_replaced,
             latest: reads.latest(room.room_id(), now_ms).map(Box::new),
             alias: room.canonical_alias().map(|alias| alias.to_string()),
         });
     }
 
     let room_ids: HashSet<String> = rooms.iter().map(|room| room.id.clone()).collect();
+    spaces::keep_places(
+        &mut raw_spaces,
+        |id| RoomId::parse(id).is_ok_and(|id| joined_ids.contains(&id)),
+        &successors,
+    );
     let spaces = spaces::build_spaces(raw_spaces, &room_ids);
     let mut parents: HashMap<&str, Vec<String>> = spaces::parent_spaces_of(&spaces);
     for room in &mut rooms {
@@ -277,7 +305,7 @@ pub(crate) struct ClientCounts {
 
 /// The counts a room's badge shows. `highlights` are the mentions, and they
 /// are part of `notifications`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BadgeCounts {
     pub notifications: u64,
     pub highlights: u64,
@@ -416,30 +444,46 @@ pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
 
 /// `None` on a store error.
 pub(crate) async fn read_space_children(space: &Room) -> Option<Vec<RawChild>> {
+    Some(read_children(space).await?.listed)
+}
+
+/// What the `m.space.child` events of a space say.
+#[derive(Clone, Default)]
+struct SpaceChildren {
+    listed: Vec<RawChild>,
+    /// Those with an event that lists them no more.
+    removed: Vec<String>,
+}
+
+fn state_key(event: &RawSyncOrStrippedState<SpaceChildEventContent>) -> Option<String> {
+    match event {
+        RawSyncOrStrippedState::Sync(raw) => raw.get_field("state_key").ok()?,
+        RawSyncOrStrippedState::Stripped(raw) => raw.get_field("state_key").ok()?,
+    }
+}
+
+/// `None` on a store error.
+async fn read_children(space: &Room) -> Option<SpaceChildren> {
     let events = space
         .get_state_events_static::<SpaceChildEventContent>()
         .await
         .ok()?;
-    let children = events
-        .into_iter()
-        .filter_map(|event| match event.deserialize() {
-            // An empty `via` is how a child gets removed.
+    let mut children = SpaceChildren::default();
+    for event in events {
+        match event.deserialize() {
             Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(e)))
                 if !e.content.via.is_empty() =>
             {
-                Some(RawChild {
+                children.listed.push(RawChild {
                     id: e.state_key.to_string(),
                     order: e.content.order.as_ref().map(|o| o.as_str().to_owned()),
                     sent: u64::from(e.origin_server_ts.0),
-                })
+                });
             }
-            Ok(_) => None,
-            Err(err) => {
-                trace!(room_id = %space.room_id(), "skipping malformed m.space.child: {err}");
-                None
-            }
-        })
-        .collect();
+            // An event without `via` is how a child gets removed.
+            _ => children.removed.extend(state_key(&event)),
+        }
+    }
     Some(children)
 }
 
@@ -464,7 +508,7 @@ struct MemberProfile {
 pub(crate) struct RoomReads {
     /// The other person of a direct chat and their local profile in it.
     dm_partners: HashMap<OwnedRoomId, (OwnedUserId, MemberProfile)>,
-    space_children: HashMap<OwnedRoomId, Vec<RawChild>>,
+    space_children: HashMap<OwnedRoomId, SpaceChildren>,
     latest: HashMap<OwnedRoomId, Latest>,
 }
 
@@ -567,7 +611,7 @@ impl RoomReads {
         // A store error is not kept: the next rebuild tries again.
         let children: Vec<_> = stream::iter(spaces)
             .map(|space| async move {
-                let children = read_space_children(&space).await?;
+                let children = read_children(&space).await?;
                 Some((space.room_id().to_owned(), children))
             })
             .buffer_unordered(CONCURRENT_READS)
@@ -672,13 +716,13 @@ impl RoomReads {
         (Some(user.to_string()), member)
     }
 
-    async fn space_children(&mut self, space: &Room) -> Vec<RawChild> {
+    async fn space_children(&mut self, space: &Room) -> SpaceChildren {
         if let Some(children) = self.space_children.get(space.room_id()) {
             return children.clone();
         }
         // A store error is not kept: the next rebuild tries again.
-        let Some(children) = read_space_children(space).await else {
-            return Vec::new();
+        let Some(children) = read_children(space).await else {
+            return SpaceChildren::default();
         };
         self.space_children
             .insert(space.room_id().to_owned(), children.clone());
@@ -784,7 +828,7 @@ mod tests {
                     },
                 ),
             );
-            reads.space_children.insert(room, Vec::new());
+            reads.space_children.insert(room, SpaceChildren::default());
         }
         reads
     }

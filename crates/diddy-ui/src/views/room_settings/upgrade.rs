@@ -328,7 +328,6 @@ impl RoomSettingsDialog {
                                     .child(confirm_text(is_space)),
                             )
                     }))
-                    .children(dialog.error.clone().map(|error| kit::error_line(cx, error)))
                     .into_any_element()
             }
         };
@@ -368,6 +367,7 @@ impl RoomSettingsDialog {
                     cx.notify();
                 }))
                 .child(body)
+                .error(dialog.error.clone())
                 .footer(cancel)
                 .footer(confirm)
                 .into_any_element(),

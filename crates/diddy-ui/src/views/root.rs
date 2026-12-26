@@ -413,6 +413,28 @@ impl DiddyRoot {
         cx.notify();
     }
 
+    /// Follows the link another program opened once the rooms are on screen. The settings make way
+    /// for it; the introduction and the dialogs over the rooms are finished first.
+    fn follow_outside_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = self.intro.is_some()
+            || self.connections.is_some()
+            || self.myinstants.is_some()
+            || self.workspace.read(cx).in_unfinished_dialog(cx);
+        let uncovered = self.workspace_shown && !covered;
+        let link = self
+            .state
+            .update(cx, |state, _| state.take_outside_link(uncovered));
+        let Some(link) = link else {
+            return;
+        };
+        if self.settings_open {
+            self.close_settings(cx);
+        }
+        self.workspace.update(cx, |workspace, cx| {
+            workspace.open_outside_link(link, window, cx)
+        });
+    }
+
     /// Lets the closed settings go once nothing on them is unfinished.
     fn drop_settings_later(&mut self, cx: &mut Context<Self>) {
         self.settings_drop = Some(cx.spawn(async move |this, cx| {
@@ -627,6 +649,12 @@ impl Render for DiddyRoot {
         {
             // Held for it: shortcuts and typing go to the workspace again.
             cx.defer_in(window, |this, window, cx| this.focus_what_shows(window, cx));
+        }
+        // Whatever a link waits for is drawn when it comes.
+        if self.state.read(cx).has_outside_link() {
+            cx.defer_in(window, |this, window, cx| {
+                this.follow_outside_link(window, cx)
+            });
         }
         let narrow = self.state.read(cx).phone;
         // The settings of a phone slide over the rest, which moves aside.

@@ -44,8 +44,9 @@ pub use status_menu::{
     panel_status,
 };
 pub use text_input::{
-    InputEvent, Left as InputLeft, MoveDown as InputDown, MoveUp as InputUp, Right as InputRight,
-    TextInput,
+    Copy as InputCopy, Cut as InputCut, InputEvent, Left as InputLeft, MoveDown as InputDown,
+    MoveUp as InputUp, Paste as InputPaste, Redo as InputRedo, Right as InputRight,
+    SelectAll as InputSelectAll, TextInput, Undo as InputUndo,
 };
 pub use toggle::Toggle;
 pub use tooltip::{Tooltip, cover as cover_tooltips};

@@ -115,6 +115,12 @@ pub(crate) fn remember<T: 'static>(window: &mut Window, cx: &mut Context<T>) {
     });
 }
 
+/// What the close button of the window does.
+pub fn close_window(window: &mut Window, cx: &mut App) {
+    save_now(window, cx);
+    window.remove_window();
+}
+
 fn save_now(window: &Window, cx: &App) {
     if let Some(file) = cx.try_global::<StateFile>() {
         write(&file.0, &current(window));

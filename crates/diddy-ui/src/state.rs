@@ -7,7 +7,7 @@ use diddy_core::accounts::keep_in_background;
 use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
-    IncomingCallKind, InviteSummary, LeftRoomSummary, NotificationDefaults, Presence,
+    IncomingCallKind, InviteSummary, LeftRoomSummary, MatrixLink, NotificationDefaults, Presence,
     PresenceSettings, RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount,
     SyncState, UserPresence, UserProfile, VerificationFlow,
 };
@@ -21,12 +21,14 @@ use crate::components::IdleTracker;
 use crate::desktop::{self, Alert};
 use crate::idle;
 use crate::membership_model::{Standing, standing};
+use crate::outside_link_model::OutsideLink;
 use crate::phone_alerts;
 use crate::presence_watch::{self, PresenceWatch};
 use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::recency::Recency;
 use crate::search_model::SearchScope;
 use crate::toast_model::{self, Toast};
+use crate::unsent_model::{Place, Unsent};
 use crate::update_model::Updates;
 use crate::waiting_room_model::{Ticket, WaitingRoom};
 use crate::withdraw_model::{self, About, Notified};
@@ -116,6 +118,8 @@ pub struct AppState {
     rail_views: HashMap<RailSelection, RailView>,
     /// The room or space to open as soon as it is listed, until the user goes elsewhere.
     waiting_room: WaitingRoom,
+    /// The link another program opened, until its account is there.
+    outside_link: OutsideLink,
     pub invites: Vec<InviteSummary>,
     /// Rooms where someone else is typing right now.
     pub typing_rooms: HashSet<String>,
@@ -417,6 +421,7 @@ impl AppState {
             rail: RailSelection::default(),
             rail_views: HashMap::new(),
             waiting_room: WaitingRoom::default(),
+            outside_link: OutsideLink::default(),
             event_target: None,
             invites: Vec::new(),
             typing_rooms: HashSet::new(),
@@ -1218,7 +1223,7 @@ impl AppState {
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
-        self.rail = selection;
+        self.move_rail(selection);
         self.you_tab = false;
         self.page = None;
         self.uncover_lists();
@@ -1228,6 +1233,11 @@ impl AppState {
     /// Opens a rail entry the way its tile does: it shows again the room or
     /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
     pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
+        self.show_rail(selection);
+        self.user_moved(cx);
+    }
+
+    fn show_rail(&mut self, selection: RailSelection) {
         self.remember_rail_view();
         self.you_tab = false;
         // On a phone the room would cover the list the user asked for.
@@ -1259,7 +1269,6 @@ impl AppState {
                 self.page = Some(Page::Lobby(space));
             }
         }
-        self.user_moved(cx);
     }
 
     /// Opens the Inbox on `page`.
@@ -1269,6 +1278,14 @@ impl AppState {
         self.you_tab = false;
         self.selected_room = None;
         self.open_page(page, cx);
+    }
+
+    /// Selects the rail entry that lists the room which is opened next.
+    fn move_rail(&mut self, selection: RailSelection) {
+        if self.rail != selection {
+            self.remember_rail_view();
+            self.rail = selection;
+        }
     }
 
     /// Keeps what the current rail entry shows, for when the user comes back.
@@ -1501,6 +1518,24 @@ impl AppState {
         }
     }
 
+    /// Another program opened `link`. The window follows it, see [`Self::take_outside_link`].
+    pub fn follow_outside_link(&mut self, link: MatrixLink, cx: &mut Context<Self>) {
+        self.outside_link
+            .arrived(link, &self.core.account_id(), &self.session);
+        cx.notify();
+    }
+
+    pub fn has_outside_link(&self) -> bool {
+        self.outside_link.is_waiting()
+    }
+
+    /// The link to follow now, once. `uncovered`: the rooms are on screen with nothing over them.
+    pub fn take_outside_link(&mut self, uncovered: bool) -> Option<MatrixLink> {
+        let ready = uncovered && !self.session_expired;
+        self.outside_link
+            .take(&self.core.account_id(), &self.session, ready)
+    }
+
     /// Selects `room_id`, or as soon as the core reports it if it is new.
     pub fn select_room_when_available(&mut self, room_id: String, cx: &mut Context<Self>) {
         let listed = self.rooms.iter().any(|room| room.id == room_id);
@@ -1510,7 +1545,8 @@ impl AppState {
     }
 
     /// Opens a room or space that was just joined: moves the rail to where it
-    /// is listed and selects it, now or once the core reports it.
+    /// is listed and selects it, now or once the core reports it. A space opens
+    /// as from its tile.
     pub fn reveal_room(&mut self, room_id: String, cx: &mut Context<Self>) {
         let space = self.spaces.iter().any(|space| space.id == room_id);
         let room = self.rooms.iter().find(|room| room.id == room_id);
@@ -1521,9 +1557,9 @@ impl AppState {
             return;
         }
         if space {
-            self.select_rail(RailSelection::Space(room_id), cx);
+            self.open_rail(RailSelection::Space(room_id), cx);
         } else if let Some(room) = room {
-            self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+            self.move_rail(rail::selection_showing(room, &self.rail, &self.spaces));
             self.select_room(room_id, cx);
         }
     }
@@ -1681,6 +1717,36 @@ impl AppState {
                 room_id: Some(over.room_id),
                 title,
                 body: text.to_owned(),
+                highlight: false,
+                stamp: 0,
+            },
+            cx,
+        );
+    }
+
+    /// A toast about a message that was not sent, written where the user no
+    /// longer is.
+    pub(crate) fn tell_not_sent(
+        &mut self,
+        place: &Place,
+        message: &Unsent,
+        cx: &mut Context<Self>,
+    ) {
+        let same_account = self.own_user_id() == Some(&place.account);
+        let room = self
+            .rooms
+            .iter()
+            .find(|room| same_account && room.id == place.room_id);
+        let title = room.map_or_else(
+            || diddy_i18n::t!("Not sent").to_owned(),
+            |room| room.title().to_owned(),
+        );
+        self.push_toast(
+            Toast {
+                key: format!("{}{}", toast_model::NOT_SENT_KEY, place.room_id),
+                room_id: room.map(|room| room.id.clone()),
+                title,
+                body: message.error_text(),
                 highlight: false,
                 stamp: 0,
             },
@@ -1933,9 +1999,7 @@ impl AppState {
                     .take_space(|id| self.spaces.iter().any(|space| space.id == id))
                 {
                     // As `reveal_room` opens one that is listed.
-                    self.rail = RailSelection::Space(id);
-                    self.page = None;
-                    self.uncover_lists();
+                    self.show_rail(RailSelection::Space(id));
                     self.update_focused_room();
                 }
             }
@@ -2016,7 +2080,7 @@ impl AppState {
                     if (wanted.reveal || self.rail == RailSelection::Inbox)
                         && let Some(room) = rooms.iter().find(|room| room.id == wanted.id)
                     {
-                        self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+                        self.move_rail(rail::selection_showing(room, &self.rail, &self.spaces));
                     }
                     self.selected_room = Some(wanted.id);
                     self.page = None;

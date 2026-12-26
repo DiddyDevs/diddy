@@ -49,8 +49,9 @@ tempfile = "3"
 [target.'cfg(target_os = "linux")'.dependencies]
 ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
 zbus = { version = "5", default-features = false, features = ["async-io"] }
-# `_NET_WM_ICON` of the window when the app icon changes.
+# `_NET_WM_ICON` of the window when the app icon changes, and what Wayland has for it.
 x11rb = "0.13.1"
+gpui_platform_linux = "0.3.0"
 
 # For tests/graphics_adapter.rs; GPUI's renderer, patched in the workspace Cargo.toml.
 # `url` is for tests/file_list.rs.

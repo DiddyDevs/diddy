@@ -375,12 +375,6 @@ impl Workspace {
         self.mentions.clear();
         self.mentions_aside.clear();
     }
-
-    /// The mentions of a message that is sent now.
-    pub(super) fn take_mentions(&mut self) -> Vec<Mention> {
-        self.mentions_aside.clear();
-        std::mem::take(&mut self.mentions)
-    }
 }
 
 /// A view with a composer and the menu above it.
@@ -527,7 +521,7 @@ pub trait Completes: Sized + 'static {
                 let matches = state
                     .rooms
                     .iter()
-                    .filter(|room| !room.is_direct)
+                    .filter(|room| !room.is_direct && !room.is_replaced)
                     .filter_map(|room| {
                         let rank = rank_room(room.title(), room.alias.as_deref(), &typed)?;
                         Some((rank, room))

@@ -48,11 +48,11 @@ pub struct Conversations<'a> {
 }
 
 /// Picks them from `rooms`, which come most recent first. Closed direct chats
-/// stay closed. `all_unread` lists every unread one instead of the first few.
+/// stay closed, and replaced rooms gone. `all_unread` lists every unread one instead of the first few.
 pub fn conversations(rooms: &[RoomSummary], all_unread: bool) -> Conversations<'_> {
     let (mut unread, recent): (Vec<_>, Vec<_>) = rooms
         .iter()
-        .filter(|room| !room.is_closed)
+        .filter(|room| room.is_listed())
         .partition(|room| !Unread::of(room).is_empty());
     let unread_total = unread.len();
     unread.sort_by_key(|room| (room.unread_highlights == 0, !room.is_direct));
