@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use crate::theme::img;
+use diddy_core::visible_text::clean_name;
 use diddy_core::{FetchFormat, MediaSourceRef};
 use gpui::{ImageSource, ObjectFit};
 
@@ -108,6 +109,30 @@ impl RichText {
 
     pub fn emoji_only(&self) -> bool {
         self.document.emoji_only
+    }
+
+    /// Whether there is nothing to see: no text but spaces and characters that
+    /// take no room, no picture and no line.
+    pub fn is_blank(&self) -> bool {
+        fn text(text: &str) -> bool {
+            clean_name(Some(text)).is_none()
+        }
+        fn runs(runs: &[InlineRun]) -> bool {
+            runs.iter()
+                .all(|run| run.image.is_none() && text(&run.text))
+        }
+        fn blank(block: &Block) -> bool {
+            match block {
+                Block::Paragraph(content) | Block::Heading { content, .. } => runs(content),
+                Block::CodeBlock { text: code, .. } => text(code),
+                Block::BlockQuote(blocks) => blocks.iter().all(blank),
+                Block::List { items, .. } => items.iter().flatten().all(blank),
+                Block::Table(rows) => rows.iter().flatten().all(|cell| runs(cell)),
+                // Something to open.
+                Block::Details { .. } | Block::HorizontalRule => false,
+            }
+        }
+        self.document.blocks.iter().all(blank)
     }
 
     /// The users and rooms the message mentions, each once, in order.
@@ -891,6 +916,31 @@ mod tests {
             start: 1,
             items: vec![vec![paragraph_block()]],
         }
+    }
+
+    #[test]
+    fn a_message_without_anything_to_see_is_blank() {
+        for text in ["", " ", "\n\n", "\u{200B}", "\u{202E} \u{2060}"] {
+            assert!(RichText::from_plain(text).is_blank(), "{text:?}");
+        }
+        for html in [
+            "",
+            "<p></p><p> </p>",
+            "<br><br>",
+            "<ul><li></li></ul>",
+            "<b> </b>",
+        ] {
+            assert!(RichText::from_html(html).is_blank(), "{html:?}");
+        }
+        for html in [
+            "a",
+            "<hr>",
+            "<blockquote>a</blockquote>",
+            "<pre><code>a</code></pre>",
+        ] {
+            assert!(!RichText::from_html(html).is_blank(), "{html:?}");
+        }
+        assert!(!RichText::from_html("<img src=\"mxc://a.org/b\">").is_blank());
     }
 
     #[test]

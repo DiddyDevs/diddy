@@ -135,6 +135,9 @@ impl Bodies {
         };
         if *style == MessageStyle::Emote {
             rich = rich.emote(&event.sender.name);
+        } else if rich.is_blank() {
+            // An empty bubble looks like a mistake of ours.
+            rich = RichText::default().with_note(diddy_i18n::t!("Empty message"));
         }
         if *edited {
             rich = rich.with_note(note);
