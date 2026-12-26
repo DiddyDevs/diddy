@@ -1860,6 +1860,9 @@ impl AppState {
                     self.update_focused_room();
                 }
             }
+            CoreEvent::Refused { what, reason } => {
+                self.show_notice("refused", what.title().to_owned(), reason, cx);
+            }
             CoreEvent::OptionsRoomJoined { ref space_name, .. } => {
                 // Joined by the upkeep in the background: tell, do not ask.
                 if !self.session_expired {

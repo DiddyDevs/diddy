@@ -94,6 +94,7 @@ mod running_calls;
 pub mod saved_messages;
 pub mod scheduled;
 pub mod search;
+mod send_refused;
 mod send_retry;
 pub mod senders;
 pub mod server_acl;
@@ -209,6 +210,7 @@ pub use scheduled::{
     ScheduledRow,
 };
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
+pub use send_refused::Refused;
 pub use senders::{PowerTag, RoomSenders};
 pub use service::{
     BackgroundAccount, CacheSizes, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
