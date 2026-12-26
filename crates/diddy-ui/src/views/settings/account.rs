@@ -639,7 +639,7 @@ fn email_value(contact: Option<&Result<Vec<ThirdPartyId>, SharedString>>) -> Sha
                 .map(|id| id.address.as_str())
                 .collect();
             if emails.is_empty() {
-                diddy_i18n::t!("None").into()
+                diddy_i18n::tc!("email addresses", "None").into()
             } else {
                 emails.join(", ").into()
             }

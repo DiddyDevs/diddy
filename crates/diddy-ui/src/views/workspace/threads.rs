@@ -43,6 +43,7 @@ impl Workspace {
 
     pub(super) fn toggle_thread_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.message_ui.thread_list.take().is_some() {
+            self.sync_member_panel(window, cx);
             cx.notify();
             return;
         }
@@ -72,7 +73,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
-            ThreadListEvent::Close => self.close_thread_panel(cx),
+            ThreadListEvent::Close => {
+                self.close_thread_panel(cx);
+                self.sync_member_panel(window, cx);
+            }
             ThreadListEvent::Open { root_event_id } => {
                 self.open_thread(root_event_id.clone(), window, cx)
             }

@@ -8,6 +8,8 @@ use diddy_core::{
     MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults, SpaceSummary,
 };
 
+use crate::membership_model::searched_id;
+use crate::name_search::{folded, ranges_of};
 use crate::rail::{self, ListEntry, RailSelection, Unread};
 
 /// Whether Escape in a search page's field clears the search instead of
@@ -50,7 +52,7 @@ impl SwitchKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchQuery {
     pub kind: Option<SwitchKind>,
-    /// Trimmed and lowercased; empty lists the recent entries.
+    /// Trimmed and [`folded`]; empty lists the recent entries.
     pub text: String,
 }
 
@@ -65,7 +67,7 @@ pub fn parse_switch_query(input: &str) -> SwitchQuery {
     };
     SwitchQuery {
         kind,
-        text: text.trim().to_lowercase(),
+        text: folded(text.trim()),
     }
 }
 
@@ -79,6 +81,9 @@ pub struct SwitchItem {
     pub username: Option<String>,
     /// Their server, shown at the end of the row.
     pub server: Option<String>,
+    /// The address of the room, when what was typed is only in that and not in
+    /// its name.
+    pub address: Option<String>,
     /// The space that lists the room, shown after its name when it is not
     /// [`Self::top_space`].
     pub parent: Option<String>,
@@ -128,10 +133,14 @@ impl Target<'_> {
                 {
                     return name.max(match_score(split_user_id(id).0, query));
                 }
-                name
+                name.max(address_score(room, query))
             }
         }
     }
+}
+
+fn address_score(room: &RoomSummary, query: &str) -> Option<MatchScore> {
+    match_score(searched_id(room.alias.as_deref()?, query), query)
 }
 
 fn switch_items<'a>(
@@ -175,6 +184,7 @@ fn switch_items<'a>(
                     name: room.title().to_owned(),
                     username,
                     server,
+                    address: None,
                     parent: if room.is_direct {
                         None
                     } else {
@@ -198,6 +208,7 @@ fn switch_items<'a>(
                 name: space.name.clone(),
                 username: None,
                 server: None,
+                address: None,
                 parent: space.parent_ids.iter().find_map(|id| space_name(id)),
                 top_space: top_space(&space.parent_ids),
                 avatar_url: space.avatar_url.clone(),
@@ -247,7 +258,20 @@ pub fn switch_results(
         scored.truncate(RESULT_LIMIT);
     }
     scored.sort_unstable_by(compare);
-    switch_items(scored.into_iter().map(|(_, _, target)| target), spaces)
+    let found_by_address: Vec<_> = scored
+        .iter()
+        .map(|(_, _, target)| match target {
+            Target::Room(room) if match_score(room.title(), &query.text).is_none() => {
+                room.alias.clone().filter(|_| !room.is_direct)
+            }
+            _ => None,
+        })
+        .collect();
+    let mut items = switch_items(scored.into_iter().map(|(_, _, target)| target), spaces);
+    for (item, address) in items.iter_mut().zip(found_by_address) {
+        item.address = address;
+    }
+    items
 }
 
 /// What the quick switcher can do besides opening a room.
@@ -443,7 +467,8 @@ pub fn entry_row(headings: &[(usize, Section)], index: usize) -> usize {
     index + headings.iter().filter(|(at, _)| *at <= index).count()
 }
 
-/// The quiet text after a name: where a room is, or who a person is.
+/// The quiet text after a name: where a room is, or who a person is. For a room
+/// found by its address that address, as nothing else says why it is listed.
 pub fn switch_subtitle(item: &SwitchItem) -> Option<String> {
     if item.kind == SwitchKind::Direct {
         let username = item.username.as_ref()?;
@@ -451,6 +476,9 @@ pub fn switch_subtitle(item: &SwitchItem) -> Option<String> {
             Some(server) => format!("@{username}:{server}"),
             None => format!("@{username}"),
         });
+    }
+    if item.address.is_some() {
+        return item.address.clone();
     }
     match (&item.top_space, &item.parent) {
         (Some(top), Some(parent)) if top != parent => Some(format!("{top} › {parent}")),
@@ -467,9 +495,9 @@ struct MatchScore {
     shorter: std::cmp::Reverse<usize>,
 }
 
-/// `None` if `target` does not contain `query` (lowercase).
+/// `None` if `target` does not contain `query` ([`folded`]).
 fn match_score(target: &str, query: &str) -> Option<MatchScore> {
-    let target = target.to_lowercase();
+    let target = folded(target);
     let mut best: Option<MatchScore> = None;
     for (at, _) in target.match_indices(query) {
         let before = target[..at].chars().next_back();
@@ -486,29 +514,16 @@ fn match_score(target: &str, query: &str) -> Option<MatchScore> {
     best
 }
 
-/// Byte ranges of `text` that contain one of `needles`, case-insensitively,
-/// sorted and merged, for marking matches.
+/// Byte ranges of `text` that contain one of `needles`, compared as names are
+/// ([`crate::name_search`]), sorted and merged, for marking matches.
 pub fn match_ranges<'a>(
     text: &str,
     needles: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Range<usize>> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let folded: Vec<char> = chars.iter().map(|(_, c)| fold(*c)).collect();
-    let mut ranges = Vec::new();
-    for needle in needles {
-        let needle: Vec<char> = needle.chars().map(fold).collect();
-        if needle.is_empty() || needle.len() > folded.len() {
-            continue;
-        }
-        for start in 0..=folded.len() - needle.len() {
-            if folded[start..start + needle.len()] == needle[..] {
-                let end = start + needle.len();
-                let from = chars[start].0;
-                let to = chars.get(end).map_or(text.len(), |(at, _)| *at);
-                ranges.push(from..to);
-            }
-        }
-    }
+    let mut ranges: Vec<Range<usize>> = needles
+        .into_iter()
+        .flat_map(|needle| ranges_of(text, needle))
+        .collect();
     ranges.sort_by_key(|range| (range.start, range.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
     for range in ranges {
@@ -518,15 +533,6 @@ pub fn match_ranges<'a>(
         }
     }
     merged
-}
-
-/// Lowercases one character to one character, so indices stay aligned.
-fn fold(c: char) -> char {
-    let mut lower = c.to_lowercase();
-    match (lower.next(), lower.next()) {
-        (Some(single), None) => single,
-        _ => c,
-    }
 }
 
 /// Moves the keyboard selection of a list of `len` entries by `delta`,
@@ -664,7 +670,7 @@ pub fn base_label<'a>(base: &SearchBase, spaces: &'a [SpaceSummary]) -> &'a str 
 
 pub fn order_label(order: SearchOrder) -> &'static str {
     match order {
-        SearchOrder::Recent => diddy_i18n::t!("Recent"),
+        SearchOrder::Recent => diddy_i18n::tc!("search order", "Recent"),
         SearchOrder::Relevance => diddy_i18n::t!("Relevance"),
     }
 }
@@ -1164,6 +1170,36 @@ mod tests {
             names(&results),
             ["rust", "The Rust room", "Rustaceans", "Trust and safety"]
         );
+    }
+
+    #[test]
+    fn rooms_are_found_by_their_address_too() {
+        let mut lounge = in_space(room("!1", "Living room"), "!s");
+        lounge.alias = Some("#lounge:example.org".into());
+        let rooms = [lounge, room("!2", "Kitchen")];
+        let spaces = [space("!s", "House", &["!1"])];
+        let subtitles = |typed: &str| -> Vec<Option<String>> {
+            switch_results(&rooms, &spaces, &parse_switch_query(typed))
+                .iter()
+                .map(switch_subtitle)
+                .collect()
+        };
+        let address = Some("#lounge:example.org".to_owned());
+        assert_eq!(subtitles("lounge"), std::slice::from_ref(&address));
+        assert_eq!(subtitles("#lounge:example.org"), [address]);
+        // Found by its name, a room says where it is.
+        assert_eq!(subtitles("living"), [Some("House".to_owned())]);
+        // The server alone would find every room on it.
+        assert!(subtitles("example").is_empty());
+    }
+
+    #[test]
+    fn names_are_found_without_their_accents_and_lettering() {
+        for (name, typed) in [("Café", "CAFE"), ("Cafe", "café"), ("𝓖𝓪𝓻𝓭𝓮𝓷", "garden")]
+        {
+            let query = parse_switch_query(typed);
+            assert!(match_score(name, &query.text).is_some_and(|score| score.whole_word));
+        }
     }
 
     #[test]

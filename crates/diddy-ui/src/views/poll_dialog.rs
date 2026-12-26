@@ -71,7 +71,7 @@ impl PollDialog {
     pub fn open(&mut self, room_id: String, window: &mut Window, cx: &mut Context<Self>) {
         let question = self.input(diddy_i18n::t!("Question"), window, cx);
         let answers = (0..MIN_ANSWERS)
-            .map(|_| self.input(diddy_i18n::t!("Answer"), window, cx))
+            .map(|_| self.input(diddy_i18n::tc!("poll", "Answer"), window, cx))
             .collect();
         let max_selections = self.input("1", window, cx);
         max_selections.update(cx, |input, cx| input.set_value("1", window, cx));
@@ -98,7 +98,7 @@ impl PollDialog {
     }
 
     fn add_answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = self.input(diddy_i18n::t!("Answer"), window, cx);
+        let input = self.input(diddy_i18n::tc!("poll", "Answer"), window, cx);
         if let Some(form) = &mut self.form
             && form.answers.len() < MAX_ANSWERS
         {
@@ -221,8 +221,8 @@ impl PollDialog {
         let results = SegmentedControl::new(
             "poll-results",
             vec![
-                diddy_i18n::t!("Open").into(),
-                diddy_i18n::t!("Hidden").into(),
+                diddy_i18n::tc!("poll results", "Open").into(),
+                diddy_i18n::tc!("poll results", "Hidden").into(),
             ],
             if form.disclosed { 0 } else { 1 },
         )

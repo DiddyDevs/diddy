@@ -425,12 +425,37 @@ pub fn problem_at(problem: &Option<Problem>, field: Field) -> Option<SharedStrin
         .map(|problem| problem.message.clone())
 }
 
-/// The core's "Could not connect to …" message, whichever address it names.
+/// Whether `error` is one of the core's messages about an address, whichever
+/// it names; `message` is that message with `\0` for the address.
+fn is_about_address(error: &str, message: &str) -> bool {
+    let mut parts = message.split('\u{0}');
+    let first = parts.next().unwrap_or_default();
+    let Some(mut rest) = error.strip_prefix(first) else {
+        return false;
+    };
+    parts.all(|part| match rest.find(part) {
+        Some(at) => {
+            rest = &rest[at + part.len()..];
+            true
+        }
+        None => false,
+    })
+}
+
+/// The core's "Could not connect to …" message.
 fn is_could_not_connect(error: &str) -> bool {
     let named = diddy_i18n::t!("Could not connect to {{address}}.", address = "\u{0}");
-    let prefix = named.split('\u{0}').next().unwrap_or_default();
     error == diddy_i18n::t!("Could not connect to the homeserver.")
-        || (!prefix.is_empty() && error.starts_with(prefix))
+        || is_about_address(error, &named)
+}
+
+/// The core's message about a server without encryption.
+fn is_not_encrypted(error: &str) -> bool {
+    let named = diddy_i18n::t!(
+        "{{address}} does not encrypt connections. Enter http://{{address}} to use it anyway.",
+        address = "\u{0}"
+    );
+    is_about_address(error, &named)
 }
 
 /// What a failed request to `server` means: a server that cannot be reached or
@@ -444,6 +469,9 @@ pub fn request_problem(error: &str, server: &str) -> Problem {
                 error = error
             ),
         );
+    }
+    if is_not_encrypted(error) {
+        return Problem::new(Field::Server, error.to_owned());
     }
     if error.starts_with("homeserver not found") {
         return Problem::new(
@@ -540,6 +568,10 @@ mod tests {
             assert_eq!(problem.field, Field::Server, "{error}");
             assert!(problem.message.starts_with(error));
         }
+        let plain = "10.0.0.2:8008 does not encrypt connections. \
+                     Enter http://10.0.0.2:8008 to use it anyway.";
+        let problem = login_problem(plain, "10.0.0.2:8008");
+        assert_eq!(problem, Problem::new(Field::Server, plain));
         let missing = login_problem("homeserver not found: nope", "exmaple.org");
         assert_eq!(missing.field, Field::Server);
         assert!(missing.message.contains("exmaple.org"));

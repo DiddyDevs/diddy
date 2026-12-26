@@ -680,10 +680,7 @@ async fn load_roles(room: &Room, tags: &Value) -> RoomRoles {
 }
 
 async fn load(room: &Room, role_tags: &Value, retention: Option<Retention>) -> RoomSettings {
-    let display_name = match room.display_name().await {
-        Ok(name) => name.to_string(),
-        Err(_) => room.room_id().to_string(),
-    };
+    let display_name = crate::room_state::room_name(room).await;
     let encrypted = match room.latest_encryption_state().await {
         Ok(state) if !state.is_unknown() => Some(state.is_encrypted()),
         _ => None,

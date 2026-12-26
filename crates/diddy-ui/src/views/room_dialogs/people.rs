@@ -277,7 +277,7 @@ impl Render for PeoplePicker {
         let heading: SharedString = if typed {
             diddy_i18n::t!("People").into()
         } else {
-            diddy_i18n::t!("Recent").into()
+            diddy_i18n::tc!("people", "Recent").into()
         };
         let highlighted = self.search.highlighted();
         let list = (!rows.is_empty()).then(|| {

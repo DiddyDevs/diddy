@@ -552,7 +552,7 @@ impl RoomDialogs {
 const JOIN_EXAMPLES: [&str; 3] = [
     "#community:server",
     "https://matrix.to/#/#community:server",
-    "https://matrix.to/#/!xYzAj?via=server",
+    "https://matrix.to/#/!xYzAj:server?via=server",
 ];
 
 fn join_address_error(err: AddressError) -> Option<&'static str> {

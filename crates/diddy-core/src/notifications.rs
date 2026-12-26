@@ -162,11 +162,7 @@ impl Notifications {
                     let room_name = if room.is_direct().await.unwrap_or(false) {
                         None
                     } else {
-                        Some(
-                            room.display_name()
-                                .await
-                                .map_or_else(|_| room_id.to_owned(), |name| name.to_string()),
-                        )
+                        Some(crate::room_state::room_name(&room).await)
                     };
                     let is_marked = marked
                         .lock()
