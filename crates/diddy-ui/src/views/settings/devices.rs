@@ -26,6 +26,8 @@ use crate::timeline_model::{local_clock_label, local_day_label};
 pub struct DevicesState {
     /// `None` while loading.
     devices: Option<Result<Vec<DeviceInfo>, SharedString>>,
+    /// Counts the requests for the list: only the answer to the last one counts.
+    asked: usize,
     /// The device whose details are open.
     expanded: Option<String>,
     error: Option<SharedString>,
@@ -60,6 +62,21 @@ impl DevicesState {
         self.rename_busy = false;
         self.rename_error = None;
         self.cancel_sign_out();
+        self.load(state, cx);
+    }
+
+    /// Asks for the list again, because it is shown or has changed. What is on
+    /// the page stays there meanwhile.
+    pub fn reload(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
+        // Without a list the first one is on its way.
+        if self.devices.is_some() {
+            self.load(state, cx);
+        }
+    }
+
+    fn load(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
+        self.asked += 1;
+        let asked = self.asked;
         let core = state.read(cx).core();
         let request = core.devices();
         let dashboard = core.device_account_url(DeviceAccountAction::List, None);
@@ -67,13 +84,36 @@ impl DevicesState {
             let result = request.await;
             let dashboard = dashboard.await.ok().flatten();
             this.update(cx, |this, cx| {
-                this.devices_page.devices = Some(result.map_err(|e| format!("{e:#}").into()));
-                this.devices_page.dashboard = dashboard;
+                let page = &mut this.devices_page;
+                if page.asked != asked {
+                    return;
+                }
+                page.arrived(result.map_err(|e| format!("{e:#}").into()));
+                page.dashboard = dashboard;
                 cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// The answer to the last request. One that failed leaves the list as it was.
+    fn arrived(&mut self, answer: Result<Vec<DeviceInfo>, SharedString>) {
+        if answer.is_err() && matches!(self.devices, Some(Ok(_))) {
+            return;
+        }
+        // The server refuses to log out a device that is gone.
+        if let Ok(devices) = &answer
+            && !self.deleting
+            && !self.selected.is_empty()
+        {
+            self.selected
+                .retain(|id| devices.iter().any(|device| &device.device_id == id));
+            if self.selected.is_empty() {
+                self.cancel_sign_out();
+            }
+        }
+        self.devices = Some(answer);
     }
 
     fn cancel_sign_out(&mut self) {
@@ -1204,6 +1244,35 @@ fn device_name(device: &DeviceInfo) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn device(id: &str) -> DeviceInfo {
+        DeviceInfo {
+            device_id: id.to_owned(),
+            display_name: None,
+            last_seen_ts: None,
+            last_seen_ip: None,
+            is_current: false,
+            verified: None,
+        }
+    }
+
+    #[test]
+    fn a_newer_list_leaves_the_page_as_it_was() {
+        let mut page = DevicesState::default();
+        page.arrived(Ok(vec![device("A"), device("B")]));
+        page.expanded = Some("A".into());
+        page.selected = vec!["A".into(), "B".into()];
+        // One device is new, one is gone.
+        page.arrived(Ok(vec![device("A"), device("C")]));
+        assert_eq!(page.selected, ["A"]);
+        assert_eq!(page.expanded.as_deref(), Some("A"));
+        page.arrived(Err("offline".into()));
+        assert!(matches!(&page.devices, Some(Ok(devices)) if devices.len() == 2));
+        // Not while they are being logged out.
+        page.deleting = true;
+        page.arrived(Ok(vec![]));
+        assert_eq!(page.selected, ["A"]);
+    }
 
     #[test]
     fn security_actions_follow_key_availability() {

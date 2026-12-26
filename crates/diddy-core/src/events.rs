@@ -179,6 +179,8 @@ pub enum CoreEvent {
     PhoneRole(crate::companion_phone::PhoneRoleView),
     /// End-to-end encryption state of this session changed.
     Encryption(EncryptionStatus),
+    /// The user signed in on another device, or one of theirs was verified.
+    OwnDevicesChanged,
     /// A verification flow started or advanced; replaces the flow with the same id.
     Verification(VerificationFlow),
     /// A live message that matched the user's Matrix push rules.
