@@ -7,6 +7,7 @@ use gpui::{
     Window, div, point, px, relative,
 };
 
+use super::autocomplete::Completes as _;
 use super::header::record_bounds;
 use super::{Workspace, formatting, send_later};
 use crate::components::press::rounded_press_mark;
@@ -256,7 +257,7 @@ impl Workspace {
                     .max_w(px(COMPOSER_COLUMN_WIDTH))
                     .mx_auto()
                     .px(px(if phone { PHONE_MARGIN } else { 16. }))
-                    .children(self.render_autocomplete(cx))
+                    .children(self.render_autocomplete(px(16.), cx))
                     .child(self.send_later.bar.clone())
                     .children(self.render_unsent(cx))
                     .child(card)
