@@ -9,7 +9,9 @@
 //!
 //! The rules (shortcodes, the JSON changes) are pure functions with tests.
 
-use anyhow::{Context as _, Result, bail};
+use std::path::PathBuf;
+
+use anyhow::{Context as _, Result};
 use matrix_sdk::Client;
 use serde_json::{Map, Value, json};
 
@@ -180,10 +182,65 @@ pub fn without_image(content: &Value, shortcode: &str) -> Option<Value> {
     Some(Value::Object(object))
 }
 
-pub(crate) async fn upload_image(
+/// A picture that is on the server but in no pack yet.
+#[derive(Clone, Debug)]
+pub(crate) struct Uploaded {
+    /// Of the file it comes from.
+    pub name: String,
+    pub uri: String,
+    pub info: StickerInfo,
+}
+
+/// The content with new pictures, each under a shortcode from its file's name
+/// that is still free. One that is in the pack already is not added again, so
+/// the change can be repeated.
+pub(crate) fn with_images(
+    content: &Value,
+    images: &[Uploaded],
+    usage: PackUsage,
+) -> Result<Value, String> {
+    let mut next = content.clone();
+    for image in images {
+        let there = next["images"].as_object();
+        let known = |entry: &Value| entry["url"].as_str() == Some(&image.uri);
+        if there.is_some_and(|there| there.values().any(known)) {
+            continue;
+        }
+        let taken: Vec<&str> = there
+            .into_iter()
+            .flat_map(Map::keys)
+            .map(|k| &**k)
+            .collect();
+        let shortcode = suggest_shortcode(&image.name, &taken);
+        next = with_image(&next, &shortcode, &image.uri, &image.info)?;
+        next["images"][&shortcode]["usage"] = usage.json();
+    }
+    Ok(next)
+}
+
+/// Uploads the pictures one after the other. One that cannot be uploaded does
+/// not stop the others: the second value says what was wrong, for the user.
+pub(crate) async fn upload_images(
     client: &Client,
-    path: std::path::PathBuf,
-) -> Result<(String, StickerInfo)> {
+    paths: &[PathBuf],
+) -> (Vec<Uploaded>, Option<String>) {
+    let mut uploaded = Vec::new();
+    let mut failed = Vec::new();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        match upload_image(client, path.clone()).await {
+            Ok((uri, info)) => uploaded.push(Uploaded {
+                name: name.into_owned(),
+                uri,
+                info,
+            }),
+            Err(err) => failed.push(format!("{name}: {err:#}")),
+        }
+    }
+    (uploaded, (!failed.is_empty()).then(|| failed.join("\n")))
+}
+
+async fn upload_image(client: &Client, path: PathBuf) -> Result<(String, StickerInfo)> {
     let image = crate::tasks::task::spawn_blocking(move || ImageUpload::read(&path))
         .await
         .map_err(crate::tasks::error)
@@ -211,38 +268,20 @@ impl Core {
         })
     }
 
-    /// Adds the picture at `path` to the user's own emoji pack (#80).
-    pub fn add_user_pack_image(
-        &self,
-        shortcode: String,
-        path: std::path::PathBuf,
-        usage: PackUsage,
-    ) -> CoreFuture<()> {
+    /// Adds pictures to the user's own emoji pack (#80).
+    pub fn add_user_pack_images(&self, paths: Vec<PathBuf>, usage: PackUsage) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            if let Some(problem) = shortcode_problem(&shortcode) {
-                bail!("{problem}");
-            }
             let client = core.client().await?;
-            // Checked before the upload, so a taken shortcode uploads nothing.
-            if fetch(&client, USER_EMOTES).await?["images"]
-                .get(&shortcode)
-                .is_some()
-            {
-                bail!(diddy_i18n::t!(
-                    "There is already an emoji called :{{shortcode}}:.",
-                    shortcode = shortcode
-                ));
+            let (images, failed) = upload_images(&client, &paths).await;
+            if !images.is_empty() {
+                let add = move |current: &Value| {
+                    let next = with_images(current, &images, usage).map_err(anyhow::Error::msg)?;
+                    Ok((next != *current).then_some(next))
+                };
+                core.change_account_list(&client, USER_EMOTES, add).await?;
             }
-            let (uri, info) = upload_image(&client, path).await?;
-            let add = move |current: &Value| {
-                let mut next =
-                    with_image(current, &shortcode, &uri, &info).map_err(anyhow::Error::msg)?;
-                next["images"][&shortcode]["usage"] = usage.json();
-                Ok(Some(next))
-            };
-            core.change_account_list(&client, USER_EMOTES, add).await?;
-            Ok(())
+            failed.map_or(Ok(()), |failed| Err(anyhow::Error::msg(failed)))
         })
     }
 
@@ -272,6 +311,45 @@ mod tests {
         assert!(shortcode_problem("a:b").is_some());
         assert!(shortcode_problem("a b").is_some());
         assert!(shortcode_problem("a\tb").is_some());
+    }
+
+    #[test]
+    fn several_pictures_get_free_shortcodes_and_are_added_once() {
+        let image = |name: &str, id: &str| Uploaded {
+            name: name.into(),
+            uri: format!("mxc://s/{id}"),
+            info: StickerInfo::default(),
+        };
+        let pack = json!({ "images": { "cat": { "url": "mxc://s/old" } }, "x": 1 });
+        let images = [
+            image("cat.png", "1"),
+            image("cat.gif", "2"),
+            image("dog.png", "3"),
+        ];
+        let next = with_images(&pack, &images, PackUsage::Sticker).unwrap();
+        let added: Vec<_> = pack_images(&next)
+            .into_iter()
+            .map(|image| (image.mxc_uri, image.shortcode, image.usage))
+            .collect();
+        let sticker = |uri: &str, code: &str| (uri.into(), code.into(), PackUsage::Sticker);
+        assert_eq!(
+            added,
+            [
+                ("mxc://s/old".into(), "cat".into(), PackUsage::Both),
+                sticker("mxc://s/1", "cat_2"),
+                sticker("mxc://s/2", "cat_3"),
+                sticker("mxc://s/3", "dog"),
+            ]
+        );
+        assert_eq!(next["x"], 1);
+        // Written once more, for example because the server had an older one.
+        assert_eq!(
+            with_images(&next, &images, PackUsage::Sticker).unwrap(),
+            next
+        );
+        // The first pictures of a pack that does not exist yet.
+        let first = with_images(&Value::Null, &images[..1], PackUsage::Both).unwrap();
+        assert_eq!(pack_images(&first).len(), 1);
     }
 
     #[test]
