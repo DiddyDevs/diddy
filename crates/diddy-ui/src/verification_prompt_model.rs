@@ -2,7 +2,7 @@
 //! verifying say. Pure, so the rules are tested without a homeserver;
 //! `views/security.rs` only draws them.
 
-use diddy_core::{EncryptionStatus, RecoveryStatus};
+use diddy_core::{DeviceVerification, EncryptionStatus, RecoveryStatus};
 
 /// Whether to open the choice of how to verify on its own, right after a
 /// login or a start. Asked once per session and app start, only when the
@@ -20,6 +20,14 @@ pub fn should_prompt(
         && !something_open
         && status.needs_verification()
         && status.has_identity
+}
+
+/// Whether the choice of how to verify has nothing left to do: the session was
+/// verified from another one while it was open. A choice the user opened may
+/// also be there for the signing keys, which a verified session can lack.
+pub fn choice_is_over(status: &EncryptionStatus, prompted: bool) -> bool {
+    status.device == DeviceVerification::Verified
+        && (prompted || status.cross_signing.is_complete())
 }
 
 /// One of the ways to verify, as the choice sheet offers it.
@@ -134,7 +142,6 @@ pub fn dismiss_label(prompted: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::DeviceVerification;
 
     fn unverified() -> EncryptionStatus {
         EncryptionStatus {
@@ -168,6 +175,22 @@ mod tests {
         let mut status = unverified();
         status.has_identity = false;
         assert!(!should_prompt(&status, false, false, false));
+    }
+
+    #[test]
+    fn the_choice_is_over_once_the_session_is_verified() {
+        let mut status = unverified();
+        assert!(!choice_is_over(&status, true));
+        status.device = DeviceVerification::Verified;
+        assert!(choice_is_over(&status, true));
+        // "Continue" in the settings: the signing keys are still missing.
+        assert!(!choice_is_over(&status, false));
+        status.cross_signing = diddy_core::CrossSigningStatus {
+            has_master: true,
+            has_self_signing: true,
+            has_user_signing: true,
+        };
+        assert!(choice_is_over(&status, false));
     }
 
     #[test]
