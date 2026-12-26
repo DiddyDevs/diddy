@@ -1,0 +1,57 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "survey-new-child-counts-as-known"
+file = "space_survey.rs"
+find = "answer.children.get(&child.id) == Some(&Covered::of(child))"
+plant = "true"
+rule = "every options room of the space is joined"
+
+[[bug]]
+name = "survey-keeps-what-the-server-had-not-got-yet"
+file = "space_survey.rs"
+find = "listed(&child.id) || now.saturating_sub(child.sent) >= SETTLING_MS"
+plant = "true"
+rule = "every options room of the space is joined"
+
+[[bug]]
+name = "survey-answers-never-age"
+file = "space_survey.rs"
+find = "now.abs_diff(answer.at) < MAX_AGE_MS"
+plant = "true"
+rule = "every options room of the space is joined"
+
+[[bug]]
+name = "survey-failed-join-is-forgotten"
+file = "space_survey.rs"
+find = "answer.diddy.iter().any(|id| wanted(id))"
+plant = "false"
+rule = "every options room of the space is joined"
+
+[[bug]]
+name = "survey-remembers-nothing"
+file = "space_survey.rs"
+find = "now.abs_diff(answer.at) < MAX_AGE_MS"
+plant = "false"
+rule = "the server is only asked when there may be news"
+
+[[bug]]
+name = "upkeep-change-during-a-run-is-lost"
+file = "options_rooms.rs"
+find = "std::mem::take(&mut self.again) && self.start()"
+plant = "false"
+rule = "every options room of the space is joined"
+
+[[bug]]
+name = "upkeep-every-change-arms-a-wait"
+file = "options_rooms.rs"
+find = "!std::mem::replace(&mut self.waiting, true)"
+plant = "true"
+rule = "one wait at a time"
+
+[[bug]]
+name = "upkeep-runs-overlap"
+file = "options_rooms.rs"
+find = "!busy"
+plant = "true"
+rule = "one run at a time"

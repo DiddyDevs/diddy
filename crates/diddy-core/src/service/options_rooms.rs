@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tracing::{debug, info, warn};
 
 use super::profiles::options_room_request;
+use super::space_survey::Surveyed;
 use super::{Core, CoreFuture};
 use crate::events::CoreEvent;
 use crate::options_rooms::{
@@ -24,6 +25,7 @@ use crate::options_rooms::{
     parse_auto_created, should_auto_create,
 };
 use crate::profile::{self, OPTIONS_ROOM_NAME};
+use crate::space_survey::OpenChild;
 
 const MAX_PAGES: usize = 5;
 const PAGE_SIZE: u32 = 50;
@@ -146,23 +148,69 @@ fn joined_spaces(client: &Client) -> Vec<Room> {
         .collect()
 }
 
+/// The children of a space that need no look for an options room to join:
+/// the user is in them, banned from them or left them on purpose.
+fn settled(left: &[String]) -> impl Fn(&str, Option<RoomState>) -> bool {
+    |id, state| {
+        matches!(state, Some(RoomState::Joined | RoomState::Banned))
+            || left.iter().any(|known| known == id)
+    }
+}
+
+/// [`space_rooms`], kept for the next look.
+async fn ask_about(
+    surveyed: &mut Surveyed,
+    client: &Client,
+    space_id: &RoomId,
+    asked: &[OpenChild],
+) -> Result<(Vec<SpaceRoom>, bool)> {
+    let (rooms, complete) = space_rooms(client, space_id).await?;
+    let listed = rooms.iter().map(|room| {
+        (
+            room.room_id.as_str(),
+            room.name.as_deref(),
+            room.topic.as_deref(),
+        )
+    });
+    surveyed.answered(client, space_id, asked, listed).await;
+    Ok((rooms, complete))
+}
+
 /// Joins the options room of `space`, if it has one the user is not in.
 async fn join_options_room_of(
+    core: &Core,
     client: &Client,
     space: &Room,
     left: &[String],
 ) -> Result<Option<String>> {
-    let (rooms, _) = space_rooms(client, space.room_id()).await?;
-    let Some(room) = options_room_to_join(
-        &rooms,
-        space.room_id().as_str(),
-        |id| membership(client, id),
-        left,
-    ) else {
+    let room = {
+        let mut surveyed = core.inner.space_survey.lock().await;
+        let wanted = |id: &str| {
+            membership(client, id) == Membership::Outside && !left.iter().any(|l| l == id)
+        };
+        let Some(asked) = surveyed
+            .question(client, space, settled(left), wanted)
+            .await
+        else {
+            return Ok(None);
+        };
+        let (rooms, _) = ask_about(&mut surveyed, client, space.room_id(), &asked).await?;
+        let found = options_room_to_join(
+            &rooms,
+            space.room_id().as_str(),
+            |id| match surveyed.is_joined(client, id) {
+                true => Membership::Joined,
+                false => membership(client, id),
+            },
+            left,
+        );
+        found.cloned()
+    };
+    let Some(room) = room else {
         return Ok(None);
     };
     let target = OwnedRoomOrAliasId::try_from(room.room_id.as_str())?;
-    let via: Vec<OwnedServerName> = join_via(room)
+    let via: Vec<OwnedServerName> = join_via(&room)
         .iter()
         .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
         .collect();
@@ -180,6 +228,7 @@ async fn create_options_room_if_missing(
     core: &Core,
     client: &Client,
     space: &Room,
+    left: &[String],
 ) -> Result<Option<String>> {
     let own = client.user_id().context("not logged in")?;
     let space_id = space.room_id().to_string();
@@ -195,13 +244,8 @@ async fn create_options_room_if_missing(
         claimed: false,
         has_diddy_room: Some(false),
     };
-    let claims = parse_auto_created(
-        &account_data(client, AUTO_CREATED_EVENT)
-            .await?
-            .unwrap_or(Value::Null),
-    );
-    facts.claimed = claims.contains_key(&space_id);
-    // The cheap checks first: only spaces that may get a room are listed.
+    // What this device knows first: only a space that may get a room costs
+    // requests.
     if !should_auto_create(facts) {
         return Ok(None);
     }
@@ -220,7 +264,32 @@ async fn create_options_room_if_missing(
     {
         return Ok(None);
     }
-    facts.has_diddy_room = match space_rooms(client, space.room_id()).await {
+    if core
+        .inner
+        .space_survey
+        .lock()
+        .await
+        .lists_diddy_room(client, space, settled(left))
+        .await
+    {
+        return Ok(None);
+    }
+    let claims = parse_auto_created(
+        &account_data(client, AUTO_CREATED_EVENT)
+            .await?
+            .unwrap_or(Value::Null),
+    );
+    facts.claimed = claims.contains_key(&space_id);
+    if !should_auto_create(facts) {
+        return Ok(None);
+    }
+    let listing = {
+        let mut surveyed = core.inner.space_survey.lock().await;
+        // A room is only made on a fresh answer, whatever an earlier one said.
+        let asked = surveyed.snapshot(client, space, settled(left)).await;
+        ask_about(&mut surveyed, client, space.room_id(), &asked).await
+    };
+    facts.has_diddy_room = match listing {
         Ok((rooms, complete)) => {
             let found = has_diddy_room(&rooms, &space_id);
             (found || complete).then_some(found)
@@ -328,7 +397,7 @@ impl Core {
             let mut done = OptionsUpkeep::default();
             let spaces = joined_spaces(&client);
             for space in &spaces {
-                match join_options_room_of(&client, space, &lists.left).await {
+                match join_options_room_of(&core, &client, space, &lists.left).await {
                     Ok(Some(room_id)) => {
                         core.emit(CoreEvent::OptionsRoomJoined {
                             room_id: room_id.clone(),
@@ -345,7 +414,7 @@ impl Core {
             }
             if create {
                 for space in &spaces {
-                    match create_options_room_if_missing(&core, &client, space).await {
+                    match create_options_room_if_missing(&core, &client, space, &lists.left).await {
                         Ok(Some(room_id)) => {
                             done.created.push((space.room_id().to_string(), room_id))
                         }
@@ -357,6 +426,12 @@ impl Core {
                     }
                 }
             }
+            core.inner
+                .space_survey
+                .lock()
+                .await
+                .save(&client, &spaces)
+                .await;
             if !done.joined.is_empty() || !done.created.is_empty() {
                 core.emit_room_state(&client).await;
             }

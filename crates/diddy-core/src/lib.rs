@@ -109,6 +109,7 @@ pub mod soundboard_sync;
 pub mod space_hierarchy;
 pub mod space_join;
 pub mod space_order;
+mod space_survey;
 mod spaces;
 pub mod state_text;
 pub mod stickers;
