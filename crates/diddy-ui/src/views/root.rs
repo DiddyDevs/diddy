@@ -129,6 +129,10 @@ impl DiddyRoot {
                 this.close_settings(cx);
                 this.settings = None;
                 this.workspace = cx.new(|cx| Workspace::new(window, cx));
+                // It takes the keyboard by itself only the first time it shows.
+                cx.on_next_frame(window, |this, window, cx| {
+                    this.login.update(cx, |login, cx| login.focus(window, cx));
+                });
             }
             this.was_logged_in = logged_in;
             if logged_in {
