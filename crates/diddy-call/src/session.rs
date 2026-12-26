@@ -25,7 +25,8 @@ use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
-use crate::camera;
+use crate::camera::{self, CameraInput};
+use crate::early_camera::EarlyCamera;
 use crate::failure::{CallBlock, CallFailure, CallNotice};
 use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
 use crate::microphone::{self, MicCommand};
@@ -162,6 +163,13 @@ pub async fn join(
         let (processing, frames) = (processing.clone(), frames_tx.clone());
         move || open_devices(input.as_deref(), output.as_deref(), &processing, frames)
     });
+    // The camera as well. The host turns it on once the call is up.
+    let early_camera = if options.video {
+        let id = options.camera_device.clone();
+        EarlyCamera::of(id.clone(), camera_track::Opening::start(id))
+    } else {
+        EarlyCamera::default()
+    };
     let memberships = Memberships::install(&room_id);
     let joined = LiveKitCall::join(
         &room,
@@ -281,6 +289,7 @@ pub async fn join(
         system_sound: None,
         system_sound_error: None,
         camera_device: options.camera_device,
+        early_camera,
         camera: None,
         camera_notice: None,
         screen_notice: None,
@@ -403,6 +412,8 @@ struct Actor {
     /// Why the current share has no sound although the switch is on.
     system_sound_error: Option<(String, Option<CallFailure>)>,
     camera_device: Option<String>,
+    /// Opened with the join and not turned on yet.
+    early_camera: EarlyCamera<camera_track::Opening>,
     camera: Option<CameraTrack>,
     camera_notice: Option<CallNotice>,
     /// Why our screen share ended by itself.
@@ -941,11 +952,21 @@ impl Actor {
 
     async fn set_camera(&mut self, on: bool) -> Result<()> {
         self.camera_notice = None;
+        let early = self.early_camera.take();
         if on && self.camera.is_none() {
             let call = self.call.as_ref().context(CallFailure::CallEnded)?;
-            self.camera = Some(CameraTrack::start(call, self.camera_device.as_deref()).await?);
-        } else if !on && let Some(camera) = self.camera.take() {
-            camera.stop(self.call.as_ref()).await;
+            let input = match early {
+                Some(early) => early.input().await?,
+                None => CameraInput::open(self.camera_device.as_deref()).await?,
+            };
+            self.camera = Some(CameraTrack::start(call, input).await?);
+        } else if !on {
+            if let Some(early) = early {
+                early.close().await;
+            }
+            if let Some(camera) = self.camera.take() {
+                camera.stop(self.call.as_ref()).await;
+            }
         }
         Ok(())
     }
@@ -953,6 +974,9 @@ impl Actor {
     async fn switch_camera(&mut self, id: Option<String>) -> Result<()> {
         if self.camera_device == id {
             return Ok(());
+        }
+        if let Some(stale) = self.early_camera.choose(&id) {
+            stale.close().await;
         }
         if self.camera.is_some() {
             self.set_camera(false).await?;

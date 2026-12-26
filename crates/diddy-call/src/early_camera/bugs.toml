@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "camera-of-the-device-before-is-kept"
+file = "early_camera.rs"
+find = "held != device"
+plant = "false"
+rule = "only the chosen camera is open, and only while it is wanted"
+
+[[bug]]
+name = "camera-opened-ahead-is-never-used"
+file = "early_camera.rs"
+find = "self.0.take().map(|(_, camera)| camera)"
+plant = "None"
+rule = "only the chosen camera is open, and only while it is wanted"
