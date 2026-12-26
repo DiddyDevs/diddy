@@ -290,6 +290,19 @@ fn main_window(cx: &App) -> Option<gpui::WindowHandle<views::DiddyRoot>> {
         .and_then(|window| window.downcast::<views::DiddyRoot>())
 }
 
+/// Closes the settings and whatever else lies over the rooms: a call or a
+/// notification opens one.
+pub(crate) fn uncover_rooms(cx: &mut App) {
+    // The window is busy with the click until it returns.
+    cx.defer(|cx| {
+        if let Some(window) = main_window(cx) {
+            window
+                .update(cx, |root, _, cx| root.close_what_covers_rooms(cx))
+                .ok();
+        }
+    });
+}
+
 /// Opens another room of the list, unless the settings, a page or a dialog is
 /// over it.
 fn step_room(step: Step, cx: &mut App) {

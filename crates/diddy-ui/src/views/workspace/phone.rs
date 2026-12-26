@@ -369,6 +369,17 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Closes what was opened to look at, for a room that opens by itself.
+    /// Dialogs stay: something may be written in them.
+    pub(crate) fn close_what_covers_rooms(&mut self, cx: &mut Context<Self>) {
+        self.quick_search = None;
+        self.viewer = None;
+        self.text_viewer = None;
+        self.pdf_viewer = None;
+        self.profile_card = None;
+        cx.notify();
+    }
+
     fn close_top_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open = screens(self.open_over_lists(cx));
         match open.last() {
