@@ -363,6 +363,7 @@
     "Loading results … ({{count}})": "Ergebnisse werden geladen … ({{count}})",
     "Importing {{number}} of {{count}} …": "Importiere {{number}} von {{count}} …",
     "Stop preview of {{name}}": "Vorschau von {{name}} stoppen",
+    "Stop {{name}}": "{{name}} stoppen",
     "Preview {{name}}": "Vorschau von {{name}}",
     "Preview failed: {{reason}}": "Vorschau fehlgeschlagen: {{reason}}",
     "Stopped": "Beendet",

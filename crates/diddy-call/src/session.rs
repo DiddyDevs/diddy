@@ -36,7 +36,7 @@ use crate::reactions::{self, Reactions};
 use crate::screen::{self, ScreenCapture};
 use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
-use crate::soundboard;
+use crate::soundboard::{self, ClipPlaying};
 use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, MediaDevice, MicProblem,
     ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
@@ -136,8 +136,9 @@ enum Command {
     PlayClip {
         samples: Vec<f32>,
         local_gain: f32,
-        reply: oneshot::Sender<Result<()>>,
+        reply: oneshot::Sender<Result<ClipPlaying>>,
     },
+    StopClip,
     /// Raise (`true`) or lower our hand.
     Hand {
         raised: bool,
@@ -258,7 +259,7 @@ impl CallHandle {
 
     /// Plays a soundboard clip into the call, mixed into the microphone,
     /// and to us on the call's speakers.
-    pub async fn play_clip(&self, clip: ClipAudio) -> Result<()> {
+    pub async fn play_clip(&self, clip: ClipAudio) -> Result<ClipPlaying> {
         let samples =
             soundboard::prepare_clip(&clip.samples, clip.channels, clip.sample_rate, clip.volume);
         let local_gain = f32::from(clip.local_volume.min(100)) / 100.0;
@@ -268,6 +269,11 @@ impl CallHandle {
             reply,
         })
         .await
+    }
+
+    /// Ends the soundboard clip that is playing, for everybody.
+    pub fn stop_clip(&self) -> Result<()> {
+        self.send(Command::StopClip)
     }
 
     /// Raises or lowers our hand. The roster shows it once the SDK took it.
@@ -294,10 +300,10 @@ impl CallHandle {
             .map_err(|_| anyhow::Error::new(CallFailure::CallEnded))
     }
 
-    async fn request(
+    async fn request<T>(
         &self,
-        command: impl FnOnce(oneshot::Sender<Result<()>>) -> Command,
-    ) -> Result<()> {
+        command: impl FnOnce(oneshot::Sender<Result<T>>) -> Command,
+    ) -> Result<T> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(command(reply))
@@ -1082,6 +1088,9 @@ impl Actor {
                         reply,
                     });
                 }
+            }
+            Command::StopClip => {
+                let _ = self.mic_commands.try_send(MicCommand::StopClip);
             }
             Command::Hand { raised, reply } => {
                 let _ = reply.send(self.set_hand(raised).await);
