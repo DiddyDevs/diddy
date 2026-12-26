@@ -8,6 +8,7 @@ use gpui::{Context, KeyDownEvent, Keystroke, Window};
 use serde::{Deserialize, Serialize};
 
 use super::Workspace;
+use crate::components::InputEvent;
 use crate::message_model::ComposerMode;
 
 /// The most rooms that keep a draft; the oldest are forgotten beyond that.
@@ -402,6 +403,7 @@ impl Workspace {
         input.update(cx, |input, cx| match &key {
             RoomKey::Paste => input.paste_clipboard(window, cx),
             RoomKey::Type(text) => input.insert(text, window, cx),
+            RoomKey::EditLast => cx.emit(InputEvent::PressUp),
             RoomKey::MarkRead => {}
         });
         cx.stop_propagation();
@@ -445,6 +447,8 @@ struct Keyboard {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RoomKey {
     MarkRead,
+    /// The arrow up of the message field: edits the last message if nothing is typed.
+    EditLast,
     /// Goes into the message field, like [`Type`](Self::Type).
     Paste,
     Type(String),
@@ -464,6 +468,9 @@ fn room_key(keystroke: &Keystroke, keyboard: Keyboard) -> Option<RoomKey> {
     let modifiers = keystroke.modifiers;
     if keystroke.key == "v" && (modifiers.control || modifiers.platform) {
         return Some(RoomKey::Paste);
+    }
+    if keystroke.key == "up" && !modifiers.modified() {
+        return Some(RoomKey::EditLast);
     }
     typed_text(
         keystroke.key_char.as_deref(),
@@ -707,6 +714,8 @@ mod tests {
             room_key(&pressed("escape"), IN_ROOM),
             Some(RoomKey::MarkRead)
         );
+        assert_eq!(room_key(&pressed("up"), IN_ROOM), Some(RoomKey::EditLast));
+        assert_eq!(room_key(&pressed("alt-up"), IN_ROOM), None);
         assert_eq!(room_key(&pressed("ctrl-k"), IN_ROOM), None);
         assert_eq!(room_key(&pressed("enter"), IN_ROOM), None);
     }
@@ -738,7 +747,8 @@ mod tests {
             },
         ];
         for keyboard in elsewhere {
-            for key in [typed("a", "a"), pressed("ctrl-v"), pressed("escape")] {
+            let keys = ["ctrl-v", "up", "escape"].map(pressed);
+            for key in keys.into_iter().chain([typed("a", "a")]) {
                 assert_eq!(room_key(&key, keyboard), None, "{key:?} {keyboard:?}");
             }
         }
@@ -752,6 +762,7 @@ mod tests {
         };
         assert_eq!(room_key(&typed("a", "a"), hidden), None);
         assert_eq!(room_key(&pressed("ctrl-v"), hidden), None);
+        assert_eq!(room_key(&pressed("up"), hidden), None);
         // A room one may not write in can still be marked read.
         assert_eq!(
             room_key(&pressed("escape"), hidden),
