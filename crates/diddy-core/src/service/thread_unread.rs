@@ -24,6 +24,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use crate::tasks::spawn;
 use crate::tasks::task::JoinHandle;
 use crate::tasks::time::Instant;
 use futures_util::StreamExt as _;
@@ -45,7 +46,7 @@ use matrix_sdk_base::serde_helpers::extract_relation;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{Timeline, TimelineItem, TimelineItemContent};
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tracing::warn;
 
 use super::{Core, CoreEvent, CoreFuture};
@@ -346,7 +347,7 @@ impl Core {
                     Ok(_) | Err(RecvError::Lagged(_)) => {}
                     Err(RecvError::Closed) => break,
                 },
-                Some(()) = watch.changes().next() => {}
+                () = watch.counts_changed.notified() => {}
                 command = commands.recv() => match command {
                     Some(Command::LoadMore) => {
                         if loading.is_none() {
@@ -511,15 +512,39 @@ struct Tracked {
     marked_ms: Option<u64>,
 }
 
+/// Notifies `changed` whenever one of the streams in `new` has something.
+///
+/// Has to run in a task of its own. The SDK wakes a listener to a thread's
+/// counts by handing it a read lock on them, and that lock is held until the
+/// listener is polled. A watcher that listened itself, and then asked the event
+/// cache for something, kept that lock while it waited for a sync that waited
+/// for the lock: nothing was sent or shown in any thread again.
+async fn follow_counts(
+    mut new: mpsc::UnboundedReceiver<BoxStream<'static, ()>>,
+    changed: Arc<Notify>,
+) {
+    let mut counts = SelectAll::new();
+    loop {
+        tokio::select! {
+            thread = new.recv() => match thread {
+                Some(thread) => counts.push(thread),
+                None => return,
+            },
+            Some(()) = counts.next() => changed.notify_one(),
+        }
+    }
+}
+
 struct Watch {
     room: Room,
     room_cache: RoomEventCache,
     /// Keeps the event cache's tasks alive.
     _drop_handles: Arc<matrix_sdk::event_cache::EventCacheDropHandles>,
     threads: BTreeMap<OwnedEventId, Tracked>,
-    /// Fires whenever the SDK updates the counts of a tracked thread. In a
-    /// mutex only because the streams are not `Sync`; it is never locked.
-    changes: Mutex<SelectAll<BoxStream<'static, ()>>>,
+    /// The changes of the SDK's counts of each tracked thread, for
+    /// [`follow_counts`].
+    counts: mpsc::UnboundedSender<BoxStream<'static, ()>>,
+    counts_changed: Arc<Notify>,
     names: NameCache,
     /// The reply the last receipt of [`Watch::clear_badge`] went to, so it is
     /// not sent again while sync has not echoed it.
@@ -536,21 +561,20 @@ impl Watch {
                 return None;
             }
         };
+        let (counts, new) = mpsc::unbounded_channel();
+        let counts_changed = Arc::new(Notify::new());
+        // Ends when the watch, and `counts` with it, is dropped.
+        spawn(follow_counts(new, counts_changed.clone()));
         Some(Self {
             names: NameCache::new(room.clone()),
             room,
             room_cache,
             _drop_handles: drop_handles,
             threads: BTreeMap::new(),
-            changes: Mutex::default(),
+            counts,
+            counts_changed,
             caught_up: None,
         })
-    }
-
-    fn changes(&mut self) -> &mut SelectAll<BoxStream<'static, ()>> {
-        self.changes
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn track(&mut self, root: &EventId) -> Option<&mut Tracked> {
@@ -565,7 +589,10 @@ impl Watch {
                 }
             };
             match cache.subscribe_to_thread_info().await {
-                Ok(info) => self.changes().push(info.map(|_| ()).boxed()),
+                Ok(info) => {
+                    // Fails only if the task that listens is gone, with the app.
+                    let _ = self.counts.send(info.map(|_| ()).boxed());
+                }
                 Err(err) => warn!(%root, "watching a thread failed: {err:#}"),
             }
             self.threads.insert(
@@ -911,7 +938,29 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use matrix_sdk::SharedObservable;
     use matrix_sdk::ruma::serde::Raw;
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn listening_to_counts_never_holds_up_a_sync() {
+        let soon = Duration::from_secs(5);
+        let counts = SharedObservable::new_async(0);
+        let (threads, new) = mpsc::unbounded_channel();
+        let changed = Arc::new(Notify::new());
+        spawn(follow_counts(new, changed.clone()));
+        let listener = counts.subscribe().await;
+        threads.send(listener.map(|_| ()).boxed()).unwrap();
+        // This test is the watcher, busy with something else all along.
+        for count in 1..4 {
+            let sync = timeout(soon, counts.write()).await.expect("a free lock");
+            // The listener is in the queue when the sync is done.
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            drop(sync);
+            timeout(soon, counts.set(count)).await.expect("a free lock");
+        }
+        timeout(soon, changed.notified()).await.expect("a change");
+    }
 
     #[test]
     fn thread_replies_are_detected_in_sync_timeline_events() {
