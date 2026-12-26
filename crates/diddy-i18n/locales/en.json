@@ -1020,6 +1020,8 @@
     "Public": "Public",
     "Anyone with the address can join.": "Anyone with the address can join.",
     "This address is already taken. Please select a different one.": "This address is already taken. Please select a different one.",
+    "Already a member": "Already a member",
+    "Already invited": "Already invited",
     "Custom": "Custom",
     "Nameplate": "Nameplate",
     "The background other people see behind your name in member lists and direct messages.": "The background other people see behind your name in member lists and direct messages.",

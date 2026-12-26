@@ -261,6 +261,19 @@ impl RoomDialogs {
             PeopleEvent::Escape => this.close(cx),
         })
         .detach();
+        // Until they are known, or if they cannot be loaded, everybody is
+        // offered, and the server says who needs no invite.
+        let members = self.state.read(cx).core().room_members(room_id.clone());
+        let picker = people.downgrade();
+        cx.spawn(async move |_, cx| match members.await {
+            Ok(room) => {
+                picker
+                    .update(cx, |people, cx| people.members_loaded(&room.members, cx))
+                    .ok();
+            }
+            Err(err) => tracing::warn!("loading the members for the invite failed: {err:#}"),
+        })
+        .detach();
         let reason = self.input(diddy_i18n::t!("Reason"), window, cx);
         people.focus_handle(cx).focus(window, cx);
         self.show(
