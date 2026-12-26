@@ -464,8 +464,8 @@ impl Workspace {
         .detach();
 
         let voice = cx.new(VoiceRecorderButton::new);
-        cx.subscribe(&voice, |this, _, event: &VoiceEvent, cx| {
-            this.on_voice_event(event, cx)
+        cx.subscribe_in(&voice, window, |this, _, event: &VoiceEvent, window, cx| {
+            this.on_voice_event(event, window, cx)
         })
         .detach();
 
@@ -1374,25 +1374,17 @@ impl Workspace {
 
     /// Sends a finished voice recording, as a reply if one is being written
     /// in its room, or shows why recording failed.
-    fn on_voice_event(&mut self, event: &VoiceEvent, cx: &mut Context<Self>) {
+    fn on_voice_event(&mut self, event: &VoiceEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             VoiceEvent::Recorded { room_id, clip } => {
                 let current = self.state.read(cx).selected_room.as_deref() == Some(room_id);
-                let reply_to = if current {
-                    self.take_reply_target()
-                } else {
-                    None
+                let mode = match &self.message_ui.mode {
+                    ComposerMode::Reply { .. } if current => {
+                        std::mem::take(&mut self.message_ui.mode)
+                    }
+                    _ => ComposerMode::Send,
                 };
-                self.notice = None;
-                let request = self.state.read(cx).core().send_voice_message(
-                    room_id.clone(),
-                    None,
-                    clip.clone(),
-                    reply_to,
-                );
-                self.show_notice_on_error(request, cx);
-                self.timeline
-                    .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
+                self.send_voice(room_id, clip.clone(), mode, window, cx);
             }
             // A notice about the recording is stale with it.
             VoiceEvent::Started | VoiceEvent::Discarded => self.clear_voice_failure(cx),

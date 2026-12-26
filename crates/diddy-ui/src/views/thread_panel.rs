@@ -8,8 +8,8 @@ use web_time::Instant;
 
 use diddy_core::retention::now_ms;
 use diddy_core::{
-    Core, CoreEvent, EventContent, EventItem, ItemKind, RoomPermissions, RoomSenders, SendState,
-    SyncState, TimelineFilter, TimelineItem, TimelineUpdate,
+    Core, CoreEvent, CoreFuture, EventContent, EventItem, ItemKind, RoomPermissions, RoomSenders,
+    SendState, SyncState, TimelineFilter, TimelineItem, TimelineUpdate, VoiceClip,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -377,8 +377,8 @@ impl ThreadPanel {
         )
         .detach();
         let voice = cx.new(VoiceRecorderButton::new);
-        cx.subscribe(&voice, |this, _, event: &VoiceEvent, cx| {
-            this.on_voice_event(event, cx)
+        cx.subscribe_in(&voice, window, |this, _, event: &VoiceEvent, window, cx| {
+            this.on_voice_event(event, window, cx)
         })
         .detach();
         cx.observe(&voice, |_, _, cx| cx.notify()).detach();
@@ -817,37 +817,71 @@ impl ThreadPanel {
 
     /// Sends a finished recording, as a reply if one is being written, or says
     /// why there is none.
-    fn on_voice_event(&mut self, event: &VoiceEvent, cx: &mut Context<Self>) {
+    fn on_voice_event(&mut self, event: &VoiceEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.error = None;
         match event {
             VoiceEvent::Recorded { clip, .. } => {
-                let reply_to = self.writing.answered();
-                if reply_to.is_some() {
+                let mode = match self.writing.mode() {
+                    mode @ ComposerMode::Reply { .. } => mode.clone(),
+                    _ => ComposerMode::Send,
+                };
+                if !mode.is_send() {
                     // What is typed was not sent with it.
                     self.writing.cancel();
                 }
-                let request = self.core.send_voice_message(
-                    self.room_id.clone(),
-                    Some(self.root_event_id.clone()),
-                    clip.clone(),
-                    reply_to,
-                );
-                cx.spawn(async move |this, cx| {
-                    if let Err(err) = request.await {
-                        this.update(cx, |this, cx| {
-                            this.error = Some(format!("{err:#}").into());
-                            cx.notify();
-                        })
-                        .ok();
-                    }
-                })
-                .detach();
-                self.follow_end(cx);
+                self.send_voice(clip.clone(), mode, window, cx);
             }
             VoiceEvent::Started | VoiceEvent::Discarded => {}
             VoiceEvent::Failed(why) => self.error = Some(why.clone().into()),
         }
         cx.notify();
+    }
+
+    /// Sends a voice message, which answers the one in `mode`.
+    fn send_voice(
+        &mut self,
+        clip: VoiceClip,
+        mode: ComposerMode,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.error = None;
+        let request = self.core.send_voice_message(
+            self.room_id.clone(),
+            Some(self.root_event_id.clone()),
+            clip.clone(),
+            mode.reply_id(),
+        );
+        let written = Unsent {
+            mode,
+            voice: Some(clip),
+            ..Unsent::default()
+        };
+        self.give_back_unless_sent(written, request, window, cx);
+        self.follow_end(cx);
+    }
+
+    /// Waits for `request`, which sends what was `written` here.
+    fn give_back_unless_sent(
+        &self,
+        written: Unsent,
+        request: CoreFuture<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let place = self.place(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Err(err) = request.await else {
+                return;
+            };
+            tracing::warn!("sending in the thread failed: {err:#}");
+            let message = Unsent {
+                error: format!("{err:#}"),
+                ..written
+            };
+            unsent_model::give_back(&this, place, message, cx, Self::not_sent);
+        })
+        .detach();
     }
 
     /// Asks for files; first where from, if there is a choice.
@@ -938,19 +972,7 @@ impl ThreadPanel {
                 self.core.edit_message(room, Some(root), event_id, message)
             }
         };
-        let place = self.place(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let Err(err) = request.await else {
-                return;
-            };
-            tracing::warn!("sending in the thread failed: {err:#}");
-            let message = Unsent {
-                error: format!("{err:#}"),
-                ..written
-            };
-            unsent_model::give_back(&this, place, message, cx, Self::not_sent);
-        })
-        .detach();
+        self.give_back_unless_sent(written, request, window, cx);
         self.clear_composer(window, cx);
         self.follow_end(cx);
     }
@@ -1120,10 +1142,11 @@ impl ThreadPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.error = Some(message.error_text().into());
         let staged = self.attachments.read(cx).has_staged();
         let typed = self.composer.read(cx).value();
         if self.writing.takes(&message, typed, staged) {
+            // The bar of a message that waits tells the reason itself.
+            self.error = Some(message.error_text().into());
             self.put_back(message, window, cx);
         } else {
             unsent_model::keep(place, message, cx);
@@ -1132,6 +1155,10 @@ impl ThreadPanel {
     }
 
     fn put_back(&mut self, mut message: Unsent, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(clip) = message.voice.take() {
+            self.send_voice(clip, message.mode, window, cx);
+            return;
+        }
         let files = std::mem::take(&mut message.files);
         if !files.is_empty() {
             self.attachments
