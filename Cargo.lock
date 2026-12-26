@@ -2210,6 +2210,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tray-icon",
+ "url",
  "windows 0.62.2",
  "winresource",
  "x11rb",
@@ -2494,6 +2495,7 @@ dependencies = [
  "sysinfo",
  "tempfile",
  "tracing",
+ "unicode-normalization",
  "unicode-segmentation",
  "web-sys",
  "web-time",
@@ -3925,8 +3927,6 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "661f1ddbc3dd778f083f4bdffc931dfc13ad02c6d4c1b6b434c4b85dbcf12f51"
 dependencies = [
  "accesskit",
  "accesskit_unix",

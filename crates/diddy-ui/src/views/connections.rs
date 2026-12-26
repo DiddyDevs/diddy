@@ -64,6 +64,10 @@ impl ConnectionsView {
             },
         )
         .detach();
+        // Whoever comes here without the menu wants to add an account.
+        if !menu {
+            focus::offer(&server.focus_handle(cx), window, cx);
+        }
         let mut view = Self {
             menu: menu.then(|| window.mouse_position()),
             profiles: None,

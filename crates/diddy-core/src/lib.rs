@@ -13,6 +13,7 @@ mod asked_state;
 mod bot_announcements;
 pub mod bot_card;
 pub mod bot_commands;
+mod broken_message;
 mod call;
 mod call_permissions;
 pub mod call_volumes;
@@ -51,6 +52,7 @@ pub mod link_preview;
 pub mod log_file;
 pub mod log_redact;
 pub mod matrix_id;
+pub mod matrix_link;
 pub mod media;
 pub mod media_fetch;
 pub mod media_message;
@@ -105,6 +107,7 @@ mod send_refused;
 mod send_retry;
 pub mod senders;
 pub mod server_acl;
+mod server_words;
 mod service;
 mod session;
 mod session_end;
@@ -168,6 +171,7 @@ pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use latest_message::LatestMessage;
 pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
 pub use matrix_id::leading_matrix_id;
+pub use matrix_link::{MatrixLink, RoomLink, parse_matrix_link};
 pub use media_message::{
     AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
@@ -222,6 +226,7 @@ pub use scheduled::{
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use send_refused::Refused;
 pub use senders::{PowerTag, RoomSenders};
+pub use server_words::server_words;
 pub use service::{
     BackgroundAccount, CacheSizes, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
     OAuthLoginRequest, PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand,

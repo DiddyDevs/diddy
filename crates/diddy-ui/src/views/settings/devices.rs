@@ -88,11 +88,11 @@ impl DevicesState {
 fn sign_out_summary(selected: usize, error: Option<&str>) -> String {
     match error {
         Some(error) => diddy_i18n::t!(
-            "Failed to logout devices! Please try again. {{error}}",
+            "Failed to log out devices! Please try again. {{error}}",
             error = error
         ),
         None => diddy_i18n::t!(
-            "Logout from selected devices. ({{selected}} selected)",
+            "Log out selected devices. ({{selected}} selected)",
             selected = selected
         ),
     }
@@ -1243,11 +1243,11 @@ mod tests {
     fn sign_out_bar_names_the_count_or_the_error() {
         assert_eq!(
             sign_out_summary(2, None),
-            "Logout from selected devices. (2 selected)"
+            "Log out selected devices. (2 selected)"
         );
         assert_eq!(
             sign_out_summary(1, Some("Wrong password.")),
-            "Failed to logout devices! Please try again. Wrong password."
+            "Failed to log out devices! Please try again. Wrong password."
         );
     }
 }

@@ -188,10 +188,7 @@ impl Core {
         let room_name = if kind == IncomingCallKind::Ring || is_one_to_one(is_direct, members) {
             None
         } else {
-            let name = room
-                .display_name()
-                .await
-                .map_or_else(|_| room_id.to_owned(), |name| name.to_string());
+            let name = crate::room_state::room_name(room).await;
             Some(single_line(&name, NAME_LIMIT))
         };
         let call = IncomingCall {

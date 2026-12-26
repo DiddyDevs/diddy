@@ -19,7 +19,8 @@ use matrix_sdk::ruma::events::space::child::SpaceChildEventContent;
 use matrix_sdk::ruma::events::space::parent::SpaceParentEventContent;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{
-    OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, RoomVersionId, UserId, assign,
+    OwnedRoomAliasId, OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId,
+    RoomVersionId, UserId, assign,
 };
 use matrix_sdk::{Client, Room, RoomMemberships, RoomState};
 use serde_json::json;
@@ -36,6 +37,8 @@ use crate::membership::{
 };
 use crate::room_address::{RoomAddress, parse_room_address};
 
+/// How long a click on an alias waits for the server to say which room it is.
+const RESOLVE_WAIT: Duration = Duration::from_secs(3);
 /// How long a command waits for sync to describe a room we just entered.
 const SYNC_WAIT: Duration = Duration::from_secs(10);
 const SYNC_POLL: Duration = Duration::from_millis(100);
@@ -94,6 +97,30 @@ impl Core {
                     ))?;
             }
             Ok(())
+        })
+    }
+
+    /// The ID of the room at `room` (alias or ID) if the user is in it. An alias
+    /// that is not published in the room is known to the server only.
+    pub fn joined_room_at(&self, room: String) -> CoreFuture<Option<String>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let target = RoomOrAliasId::parse(&room)?;
+            if let Some(room) = joined_room(&client, &target) {
+                return Ok(Some(room.room_id().to_string()));
+            }
+            let Ok(alias) = <&RoomAliasId>::try_from(&*target) else {
+                return Ok(None);
+            };
+            let resolved =
+                crate::tasks::time::timeout(RESOLVE_WAIT, client.resolve_room_alias(alias))
+                    .await?
+                    .map_err(crate::tasks::error)?;
+            Ok(client
+                .get_room(&resolved.room_id)
+                .filter(|room| room.state() == RoomState::Joined)
+                .map(|room| room.room_id().to_string()))
         })
     }
 
@@ -570,11 +597,28 @@ async fn has_asked(client: &Client, target: &RoomOrAliasId) -> bool {
 
 fn joined_room(client: &Client, target: &RoomOrAliasId) -> Option<Room> {
     client.joined_rooms().into_iter().find(|room| {
-        room.room_id().as_str() == target.as_str()
-            || room
-                .canonical_alias()
-                .is_some_and(|alias| alias.as_str() == target.as_str())
+        is_called(
+            target,
+            room.room_id(),
+            room.canonical_alias().as_deref(),
+            &room.alt_aliases(),
+        )
     })
+}
+
+/// Whether `target` is the room's ID, its main address or another one published
+/// in it.
+fn is_called(
+    target: &RoomOrAliasId,
+    room_id: &RoomId,
+    main: Option<&RoomAliasId>,
+    others: &[OwnedRoomAliasId],
+) -> bool {
+    target.as_str() == room_id.as_str()
+        || main
+            .into_iter()
+            .chain(others.iter().map(|alias| &**alias))
+            .any(|alias| alias.as_str() == target.as_str())
 }
 
 pub(super) async fn may_add_children(space: &Room) -> bool {
@@ -606,4 +650,29 @@ pub(super) async fn wait_for_room(client: &Client, room_id: &RoomId, direct: boo
         }
     };
     let _ = crate::tasks::time::timeout(SYNC_WAIT, described).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::{owned_room_alias_id, room_alias_id, room_id};
+
+    use super::*;
+
+    #[test]
+    fn a_room_goes_by_its_id_and_every_address_published_in_it() {
+        let is_called = |target: &str| {
+            is_called(
+                <&RoomOrAliasId>::try_from(target).unwrap(),
+                room_id!("!r:a.org"),
+                Some(room_alias_id!("#main:a.org")),
+                &[owned_room_alias_id!("#old:a.org")],
+            )
+        };
+        for target in ["!r:a.org", "#main:a.org", "#old:a.org"] {
+            assert!(is_called(target), "{target}");
+        }
+        for target in ["!r:b.org", "#main:b.org", "#other:a.org"] {
+            assert!(!is_called(target), "{target}");
+        }
+    }
 }

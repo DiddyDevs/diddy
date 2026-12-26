@@ -4,7 +4,7 @@
 use diddy_core::{
     EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, ReactionGroup,
     ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem, TrustWarning, UserRef,
-    can_delete_message, media_summary, strip_reply_fallback, warning_at,
+    can_delete_message, media_summary, parse_matrix_link, strip_reply_fallback, warning_at,
 };
 
 use crate::rich_text::{self, Block, InlineRun, LinkTarget};
@@ -188,20 +188,20 @@ fn mentions_in_html(html: &str) -> Vec<Mention> {
                 continue;
             }
             let target = match &run.link {
-                Some(LinkTarget::Mention(rich_text::Mention::User(id)))
-                | Some(LinkTarget::Mention(rich_text::Mention::Room(id))) => Some(id),
+                Some(LinkTarget::Mention(rich_text::Mention::User(id))) => Some(id.clone()),
+                Some(LinkTarget::Mention(rich_text::Mention::Room(link))) => Some(link.path()),
                 _ => None,
             };
             match (target, current.as_mut()) {
                 // A pill styled in parts is one mention.
-                (Some(id), Some(mention)) if mention.target == *id => {
+                (Some(id), Some(mention)) if mention.target == id => {
                     mention.label.push_str(&run.text)
                 }
                 (Some(id), _) => {
                     out.extend(current.take());
                     current = Some(Mention {
                         label: run.text.clone(),
-                        target: id.clone(),
+                        target: id,
                     });
                 }
                 (None, _) => out.extend(current.take()),
@@ -228,7 +228,11 @@ fn mentions_in_html(html: &str) -> Vec<Mention> {
     for block in &rich_text::from_html(html).blocks {
         blocks_of(block, &mut out);
     }
-    out.retain(|mention| !mention.label.trim().is_empty());
+    // A link that is written out stays one without a mention.
+    out.retain(|mention| {
+        let label = mention.label.trim();
+        !label.is_empty() && parse_matrix_link(label).is_none()
+    });
     let mut seen = std::collections::HashSet::new();
     out.retain(|mention| seen.insert((mention.label.clone(), mention.target.clone())));
     out
@@ -649,6 +653,18 @@ pub(crate) mod tests {
         assert!(mentions_in_html("<p>no pills</p>").is_empty());
         // A number is no room: linked, everyone would get a dead link.
         assert!(mentions_in_html("<strong>see</strong> #123 @ noon, !important").is_empty());
+        // A link to a message keeps the message and the servers that know the
+        // room; one that is written out is no name to look for in the text.
+        assert_eq!(
+            mentions_in_html(
+                "<a href='https://matrix.to/#/!r:x/$e?via=x&amp;via=y'>the plan</a> \
+                 <a href='https://matrix.to/#/@alice:x'>https://matrix.to/#/@alice:x</a>"
+            ),
+            [Mention {
+                label: "the plan".into(),
+                target: "!r:x/$e?via=x&via=y".into()
+            }]
+        );
         let outgoing = edit_outgoing("Alice: fixed".into(), mentions.clone(), false);
         assert!(outgoing.plain);
         assert_eq!(outgoing.mentions, mentions);

@@ -13,11 +13,11 @@ use diddy_i18n::{t, tc};
 pub enum MemberStanding {
     Joined,
     Invited,
-    /// Left by themselves, or was kicked.
+    /// Left by themselves, was kicked or never was in the room.
     Left,
     Banned,
     Knocked,
-    /// Never was in the room, or the server does not tell.
+    /// The server does not tell.
     #[default]
     Unknown,
 }
@@ -300,8 +300,27 @@ impl MemberModeration {
     }
 
     /// The member's tag, "Founder" for creators.
-    pub fn target_tag(&self) -> PowerTag {
+    fn target_tag(&self) -> PowerTag {
         self.senders.tag_of(&self.user_id)
+    }
+
+    /// What the card says of the member's role, and its colour. Whoever is not
+    /// in the room is no "Member" of it, but keeps the role they were given.
+    pub fn role(&self) -> (String, Option<String>) {
+        let away = !matches!(
+            self.standing,
+            MemberStanding::Joined | MemberStanding::Unknown
+        );
+        if away && self.senders.is_ordinary(&self.user_id) {
+            let text = if self.is_space {
+                t!("Not in this space")
+            } else {
+                t!("Not in this room")
+            };
+            return (text.to_owned(), None);
+        }
+        let tag = self.target_tag();
+        (tag.label(), tag.color)
     }
 
     /// The levels of the power picker, highest first, with their tags.
@@ -419,6 +438,39 @@ mod tests {
             m.menu_actions(),
             [ModerationAction::Kick, ModerationAction::Ban]
         );
+    }
+
+    #[test]
+    fn only_members_are_called_members() {
+        use MemberStanding::*;
+
+        let senders = |levels| {
+            RoomSenders::new(
+                &levels,
+                &serde_json::Value::Null,
+                Default::default(),
+                Default::default(),
+                Vec::new(),
+            )
+        };
+        let bob = |standing| MemberModeration {
+            senders: senders(serde_json::json!({})),
+            ..member(0, 0, standing)
+        };
+        let role = |standing| bob(standing).role().0;
+        assert_eq!(role(Joined), "Member");
+        for away in [Invited, Left, Banned, Knocked] {
+            assert_eq!(role(away), "Not in this room", "{away:?}");
+        }
+        // Nothing is claimed while the server does not tell.
+        assert_eq!(role(Unknown), "Member");
+
+        let mut left = bob(Left);
+        left.is_space = true;
+        assert_eq!(left.role(), ("Not in this space".to_owned(), None));
+        // The role of somebody who left waits for them.
+        left.senders = senders(serde_json::json!({ "users": { "@bob:x": 50 } }));
+        assert_eq!(left.role().0, "Moderator");
     }
 
     #[test]

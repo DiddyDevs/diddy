@@ -1,6 +1,7 @@
 use std::{borrow::Cow, ops::Range};
 
-use diddy_core::leading_matrix_id;
+pub use diddy_core::MatrixLink as Mention;
+use diddy_core::{leading_matrix_id, parse_matrix_link};
 use ruma_html::{Html, NodeData, NodeRef, SanitizerConfig};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -16,12 +17,6 @@ pub struct RunStyle {
     pub muted: bool,
     pub foreground: Option<String>,
     pub background: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Mention {
-    User(String),
-    Room(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -609,8 +604,8 @@ fn safe_link(s: &str) -> Option<LinkTarget> {
     if s.len() > MAX_LINK_LEN {
         return None;
     }
-    if let Some(id) = matrix_uri_mention(s) {
-        return Some(LinkTarget::Mention(id));
+    if let Some(mention) = parse_matrix_link(s) {
+        return Some(LinkTarget::Mention(mention));
     }
     let lower = s.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") {
@@ -620,50 +615,11 @@ fn safe_link(s: &str) -> Option<LinkTarget> {
     }
 }
 
-fn matrix_uri_mention(s: &str) -> Option<Mention> {
-    if let Some(rest) = s
-        .strip_prefix("https://matrix.to/#/")
-        .or_else(|| s.strip_prefix("http://matrix.to/#/"))
-    {
-        let token = rest.split(['?', '&']).next().unwrap_or(rest);
-        return mention_from_identifier(token);
-    }
-    if let Some(rest) = s.strip_prefix("matrix:") {
-        let rest = rest.trim_start_matches("//");
-        let token = rest.split(['?', '&']).next().unwrap_or(rest);
-        if let Some(id) = token
-            .strip_prefix("u/")
-            .or_else(|| token.strip_prefix("user/"))
-        {
-            return mention_from_identifier(id);
-        }
-        if let Some(id) = token
-            .strip_prefix("r/")
-            .or_else(|| token.strip_prefix("roomid/"))
-            .or_else(|| token.strip_prefix("room/"))
-        {
-            return mention_from_identifier(id);
-        }
-        return mention_from_identifier(token);
-    }
-    None
-}
-
-fn mention_from_identifier(raw: &str) -> Option<Mention> {
-    let value = raw
-        .replace("%40", "@")
-        .replace("%21", "!")
-        .replace("%23", "#")
-        .replace("%3A", ":")
-        .replace("%3a", ":");
-    (leading_matrix_id(&value) == Some(&value)).then(|| mention_of(&value))
-}
-
 fn mention_of(id: &str) -> Mention {
     if id.starts_with('@') {
         Mention::User(id.to_owned())
     } else {
-        Mention::Room(id.to_owned())
+        Mention::Room(id.into())
     }
 }
 
@@ -712,16 +668,16 @@ fn detect_links(text: &str) -> Vec<(Range<usize>, LinkTarget)> {
         let token = &text[i..end];
         // Cheap checks first: the others read the whole token.
         if token.len() <= MAX_LINK_LEN
-            && ["http://", "https://", "@", "!", "#"]
+            && ["http://", "https://", "matrix:", "@", "!", "#"]
                 .iter()
                 .any(|start| token.starts_with(start))
             && is_token_boundary(text, i)
         {
-            let found_here = if token.starts_with("http") {
-                let url = trim_url_punctuation(token);
-                Some((url.len(), LinkTarget::Url(url.to_owned())))
-            } else {
+            let found_here = if token.starts_with(['@', '!', '#']) {
                 leading_matrix_id(token).map(|id| (id.len(), LinkTarget::Mention(mention_of(id))))
+            } else {
+                let link = trim_url_punctuation(token);
+                safe_link(link).map(|target| (link.len(), target))
             };
             if let Some((n, target)) = found_here {
                 found.push((i..i + n, target));
@@ -1180,6 +1136,54 @@ mod tests {
                 "#rust:example.org".into()
             )))
         );
+    }
+
+    #[test]
+    fn a_link_leads_to_the_same_in_html_and_in_plain_text() {
+        let message = Mention::Room(diddy_core::RoomLink {
+            event_id: Some("$event".into()),
+            via: vec!["example.org".into()],
+            ..diddy_core::RoomLink::from("!r:example.org")
+        });
+        for (link, target) in [
+            (
+                "https://matrix.to/#/!r:example.org/$event?via=example.org",
+                message.clone(),
+            ),
+            (
+                "matrix:roomid/r:example.org/e/event?via=example.org",
+                message,
+            ),
+            (
+                "matrix:r/lounge:example.org",
+                Mention::Room("#lounge:example.org".into()),
+            ),
+            (
+                "matrix:u/ava:example.org?action=chat",
+                Mention::User("@ava:example.org".into()),
+            ),
+        ] {
+            for d in [
+                from_plain(&format!("Look: {link}.")),
+                from_html(&format!("Look: {link}.")),
+                from_html(&format!("<a href='{link}'>Look</a>")),
+            ] {
+                let links: Vec<_> = all_runs(&d.blocks)
+                    .iter()
+                    .filter_map(|run| run.link.clone())
+                    .collect();
+                assert_eq!(links, [LinkTarget::Mention(target.clone())], "{link}");
+            }
+        }
+        for text in [
+            "matrix: a protocol",
+            "matrix:",
+            "matrix:x",
+            "dot-matrix:r/a:b.org",
+        ] {
+            let d = from_plain(text);
+            assert!(all_runs(&d.blocks).iter().all(|run| run.link.is_none()));
+        }
     }
 
     #[test]

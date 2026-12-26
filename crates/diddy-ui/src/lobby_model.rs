@@ -3,6 +3,7 @@
 //! client has them (`NativeLobby.tsx`, `NativeHierarchyItemMenu.tsx`,
 //! `NativeAddExistingModal.tsx`).
 
+use crate::name_search::folded;
 use std::collections::{HashMap, HashSet};
 
 use diddy_core::{RoomSummary, SpaceMove, SpaceSummary};
@@ -139,9 +140,9 @@ pub fn candidates(
         .find(|space| space.id == parent)
         .map(|space| space.children.iter().map(String::as_str).collect())
         .unwrap_or_default();
-    let query = query.trim().to_lowercase();
+    let query = folded(query.trim());
     let wanted = |id: &str, name: &str| {
-        id != parent && !listed.contains(id) && name.to_lowercase().contains(&query)
+        id != parent && !listed.contains(id) && folded(name).contains(&query)
     };
     let mut found: Vec<Candidate> = if want_spaces {
         let above = above(spaces, parent);

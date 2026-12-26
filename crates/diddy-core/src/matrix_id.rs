@@ -27,6 +27,10 @@ pub fn leading_matrix_id(text: &str) -> Option<&str> {
     (known && written).then_some(id)
 }
 
+pub(crate) fn is_matrix_id(text: &str) -> bool {
+    leading_matrix_id(text) == Some(text)
+}
+
 /// The specification's limit, which the SDK has the parser not check.
 const MAX_ID_BYTES: usize = 255;
 
@@ -82,10 +86,6 @@ fn ends_here(rest: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn is_matrix_id(text: &str) -> bool {
-        leading_matrix_id(text) == Some(text)
-    }
 
     const HASHED: &str = "!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogLM";
 
