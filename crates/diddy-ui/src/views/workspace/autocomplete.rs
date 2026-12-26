@@ -572,7 +572,7 @@ impl Workspace {
                     Visual::Image(mxc) => div()
                         .size(px(24.))
                         .flex_none()
-                        .children(crate::images::thumbnail(mxc, 24, view, cx).map(|image| {
+                        .children(crate::images::emoticon(mxc, 24, view, cx).map(|image| {
                             crate::theme::img(gpui::ImageSource::from(image)).size(px(24.))
                         }))
                         .into_any_element(),

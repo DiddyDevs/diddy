@@ -36,7 +36,9 @@ enum Entry {
 pub enum Variant {
     /// A square picture fetched at this many physical pixels.
     Square(u32),
-    /// Scaled down with its own aspect ratio, for profile banners.
+    /// Scaled down with its own aspect ratio to this many physical pixels.
+    Whole(u32),
+    /// The same for profile banners.
     Banner,
 }
 
@@ -107,6 +109,19 @@ pub fn animated_thumbnail(
     (failed || known).then(|| load(mxc_uri, still, view, cx))?
 }
 
+/// The picture of a custom emoji or sticker at `size` logical pixels: all of it,
+/// as wide ones are not cropped, and moving if the file does.
+pub fn emoticon(
+    mxc_uri: &str,
+    size: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let pixels = fetch_pixels(size);
+    animations::emoticon(mxc_uri, pixels, view, cx)
+        .or_else(|| load(mxc_uri, Variant::Whole(pixels), view, cx))
+}
+
 /// The profile banner at `mxc_uri`, or `None` while it loads or if it
 /// failed. `view` as for [`thumbnail`].
 pub fn banner(mxc_uri: &str, view: Option<EntityId>, cx: &mut App) -> Option<Arc<RenderImage>> {
@@ -157,6 +172,10 @@ fn load(
     let core = AppState::global(cx).read(cx).core();
     let (request, side) = match variant {
         Variant::Square(pixels) => (core.fetch_thumbnail(key.0.clone(), pixels, pixels), pixels),
+        Variant::Whole(pixels) => (
+            core.fetch_scaled_thumbnail(key.0.clone(), pixels, pixels),
+            pixels,
+        ),
         Variant::Banner => (
             core.fetch_scaled_thumbnail(key.0.clone(), BANNER_SIZE.0, BANNER_SIZE.1),
             BANNER_SIZE.0,

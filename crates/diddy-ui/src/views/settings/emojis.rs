@@ -222,7 +222,7 @@ impl SettingsView {
             }
             Some(Ok(images)) => {
                 for (index, image) in images.clone().into_iter().enumerate() {
-                    let picture = crate::images::thumbnail(
+                    let picture = crate::images::emoticon(
                         &image.mxc_uri,
                         PICTURE as u32,
                         Some(cx.entity_id()),
@@ -707,7 +707,7 @@ impl SettingsView {
 
     fn pack_image_cell(&self, index: usize, image: PackImage, cx: &mut Context<Self>) -> Cell {
         let picture =
-            crate::images::thumbnail(&image.mxc_uri, PICTURE as u32, Some(cx.entity_id()), cx);
+            crate::images::emoticon(&image.mxc_uri, PICTURE as u32, Some(cx.entity_id()), cx);
         let picture = picture.map(|picture| img(ImageSource::from(picture)).size(px(PICTURE)));
         let name = format!(":{}:", image.shortcode);
         let title = name.clone();

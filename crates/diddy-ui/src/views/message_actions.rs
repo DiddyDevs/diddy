@@ -319,12 +319,12 @@ pub fn action_bar(
 
 /// A reaction key as the chip shows it: the emoji, or the picture of a custom
 /// emoji (an `mxc://` key) as tall as the text. `view` is redrawn once the
-/// picture is there ([`images::thumbnail`]).
+/// picture is there and when it moves ([`images::emoticon`]).
 pub fn reaction_key_element(key: &str, view: Option<EntityId>, cx: &mut App) -> AnyElement {
     if !is_custom_reaction(key) {
         return div().child(key.to_owned()).into_any_element();
     }
-    match images::thumbnail(key, 20, view, cx) {
+    match images::emoticon(key, 20, view, cx) {
         Some(image) => img(image)
             .h(fs(font_size::CALLOUT))
             .max_w(px(150.))

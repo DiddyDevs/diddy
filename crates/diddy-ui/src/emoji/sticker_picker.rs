@@ -374,7 +374,7 @@ fn cell(
 ) -> AnyElement {
     let theme = cx.theme();
     let (hover, pressed, chosen) = (theme.ghost_hover, theme.ghost_active, theme.list_active);
-    let picture = crate::images::thumbnail(&sticker.mxc_uri, PICTURE as u32, Some(view), cx);
+    let picture = crate::images::emoticon(&sticker.mxc_uri, PICTURE as u32, Some(view), cx);
     let hover_picker = picker.clone();
     div()
         .id(("sticker", at))
