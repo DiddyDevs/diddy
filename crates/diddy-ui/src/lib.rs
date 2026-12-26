@@ -28,6 +28,7 @@ mod download_mark;
 pub mod emoji;
 mod emoji_font_model;
 pub mod explore_model;
+mod failed_action;
 mod film_model;
 mod hidden_window;
 pub mod home_model;
