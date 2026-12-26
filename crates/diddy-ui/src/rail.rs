@@ -195,6 +195,7 @@ pub fn is_valid(selection: &RailSelection, spaces: &[SpaceSummary]) -> bool {
 /// Rooms that belong to Home: no direct chats, not in any joined space.
 fn is_home_room(room: &RoomSummary, known_spaces: &HashSet<&str>) -> bool {
     !room.is_direct
+        && room.is_listed()
         && !room
             .parent_space_ids
             .iter()
@@ -217,13 +218,14 @@ fn home_sort_key(room: &RoomSummary) -> String {
 }
 
 /// A direct chat that the room list shows: every one but those the user
-/// closed ("Close DM", #501) that have had no new message since.
+/// closed ("Close DM", #501) that have had no new message since, and those
+/// that were replaced.
 fn is_listed_dm(room: &RoomSummary) -> bool {
-    room.is_direct && !room.is_closed
+    room.is_direct && room.is_listed()
 }
 
 fn is_home_favourite(room: &RoomSummary) -> bool {
-    room.is_favourite && !room.is_direct
+    room.is_favourite && !room.is_direct && room.is_listed()
 }
 
 pub fn home_favourites<'a>(
@@ -441,7 +443,7 @@ fn push_category<'a>(
         .children
         .iter()
         .filter_map(|id| lookup.rooms.get(id.as_str()).copied())
-        .filter(|(_, room)| !room.is_direct && seen.insert(room.id.as_str()))
+        .filter(|(_, room)| !room.is_direct && room.is_listed() && seen.insert(room.id.as_str()))
         .collect();
     if rooms.is_empty() {
         return;
@@ -482,7 +484,7 @@ fn rooms_below<'a>(
     while let Some(space) = pending.pop() {
         for id in space.children.iter().map(String::as_str) {
             if let Some(&room) = rooms.get(id) {
-                if !room.is_direct && seen_rooms.insert(id) {
+                if !room.is_direct && room.is_listed() && seen_rooms.insert(id) {
                     below.push(room);
                 }
             } else if let Some(&sub) = spaces.get(id)
@@ -511,9 +513,9 @@ pub fn empty_list(
     match selection {
         RailSelection::Home => {
             let known = known_spaces(spaces);
-            let empty = !rooms
-                .iter()
-                .any(|room| is_listed_dm(room) || room.is_favourite || is_home_room(room, &known));
+            let empty = !rooms.iter().any(|room| {
+                is_listed_dm(room) || is_home_favourite(room) || is_home_room(room, &known)
+            });
             empty.then_some(EmptyList::Home)
         }
         RailSelection::Space(_) | RailSelection::Inbox => None,
@@ -574,7 +576,7 @@ pub fn unread_rooms(
     rooms_of(selection, rooms, spaces)
         .into_iter()
         .filter(|room| {
-            !room.is_closed
+            room.is_listed()
                 && (room.unread_highlights > 0
                     || (room.unread_notifications > 0 && !room.is_muted()))
         })
@@ -1336,6 +1338,43 @@ mod tests {
         );
         // The favourite direct chats keep Home from looking empty.
         assert_eq!(empty_list(&RailSelection::Home, &rooms[6..], &spaces), None);
+    }
+
+    #[test]
+    fn a_replaced_room_is_listed_nowhere() {
+        let home = RailSelection::Home;
+        let in_space = RailSelection::Space("!s".into());
+        let spaces = [space("!s", &[], &["!there", "!new"])];
+        let mut rooms = vec![
+            room("!home", &[], false, (1, 0)),
+            room("!favourite", &[], false, (1, 0)),
+            room("!chat", &[], true, (1, 0)),
+            room("!there", &["!s"], false, (1, 0)),
+        ];
+        rooms[1].is_favourite = true;
+        let listed = |rooms: &[RoomSummary]| {
+            let kept = Kept::default();
+            let toggled = HashSet::new();
+            let rows = |rail| {
+                room_list(rail, rooms, &spaces, &toggled, kept)
+                    .iter()
+                    .filter(|entry| matches!(entry, ListEntry::Room { .. }))
+                    .count()
+            };
+            rows(&home)
+                + rows(&in_space)
+                + home_favourites(rooms, false, kept).len()
+                + home_direct_messages(rooms, false, kept).len()
+        };
+        let counted = |rooms: &[RoomSummary]| {
+            unread_rooms(&home, rooms, &spaces) + unread_rooms(&in_space, rooms, &spaces)
+        };
+        assert_eq!((listed(&rooms), counted(&rooms)), (4, 4));
+        for room in &mut rooms {
+            room.is_replaced = true;
+        }
+        assert_eq!((listed(&rooms), counted(&rooms)), (0, 0));
+        assert_eq!(empty_list(&home, &rooms, &spaces), Some(EmptyList::Home));
     }
 
     #[test]

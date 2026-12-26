@@ -89,6 +89,9 @@ pub struct RoomSummary {
     /// A direct chat the user closed ("Close DM", #501) that has had no new
     /// activity since: it stays joined but is left out of the room list.
     pub is_closed: bool,
+    /// The room was replaced by another one, which the user has joined: like a
+    /// closed chat it is left out of the room list, the new room leads to it.
+    pub is_replaced: bool,
     /// The last message, if one is known.
     pub latest: Option<Box<LatestMessage>>,
     /// The room's main address, `#name:example.org`.
@@ -114,6 +117,11 @@ impl RoomSummary {
     /// What to show in lists: the partner's name for direct chats.
     pub fn title(&self) -> &str {
         self.dm_display_name.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Whether the room list and its counts have the room.
+    pub fn is_listed(&self) -> bool {
+        !self.is_closed && !self.is_replaced
     }
 
     pub fn is_muted(&self) -> bool {

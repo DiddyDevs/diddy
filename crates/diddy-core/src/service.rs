@@ -1985,6 +1985,7 @@ mod tests {
             is_call_room: false,
             is_favourite: false,
             is_closed: false,
+            is_replaced: false,
             latest: None,
         }
     }

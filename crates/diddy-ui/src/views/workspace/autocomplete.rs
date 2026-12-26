@@ -369,7 +369,7 @@ impl Workspace {
                 let matches = state
                     .rooms
                     .iter()
-                    .filter(|room| !room.is_direct)
+                    .filter(|room| !room.is_direct && !room.is_replaced)
                     .filter_map(|room| rank(&[room.title()], &typed).map(|rank| (rank, room)));
                 for (rank, room) in best(matches, MAX_ITEMS) {
                     let label = format!("#{}", room.title());
