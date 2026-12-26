@@ -4,7 +4,9 @@ use diddy_i18n::t_mark;
 
 pub struct Entry {
     pub page: Page,
-    /// Extra words that find the page.
+    /// Extra words that find the page, besides those of its titles. A translation need not match
+    /// word for word: it lists what people type in that language, also the second half of a
+    /// compound, since only the start of a word is found.
     pub keywords: &'static str,
     /// Titles of the settings on the page, shown under it while searching.
     pub titles: &'static [&'static str],
@@ -24,7 +26,9 @@ pub fn title_shown(title: &str, show_planned: bool) -> bool {
 pub const INDEX: [Entry; 12] = [
     Entry {
         page: Page::Chat,
-        keywords: "language editor messages media links privacy time date layout timeline preview encryption keys verified unverified verification cross-signing msc4153 trust",
+        keywords: t_mark!(
+            "language editor messages media links privacy time date layout timeline preview encryption keys verified unverified verification cross-signing msc4153 trust"
+        ),
         titles: &[
             t_mark!("Chat"),
             t_mark!("Messages"),
@@ -52,7 +56,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Calls,
-        keywords: diddy_i18n::t_mark!(
+        keywords: t_mark!(
             "call voice audio sound microphone encryption keys verified unverified verification cross-signing msc4153 trust quiet loud gain agc agent dictation video camera webcam ptt push to talk voice activity hold key soundboard clip myinstants download automatically not downloaded"
         ),
         titles: &[
@@ -113,7 +117,9 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Appearance,
-        keywords: "theme dark light colour color font emoji app icon dock taskbar tray wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance",
+        keywords: t_mark!(
+            "theme dark light colour color font emoji app icon dock taskbar tray wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance"
+        ),
         titles: &[
             t_mark!("Language"),
             t_mark!("Translate Diddy"),
@@ -152,7 +158,9 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Privacy,
-        keywords: "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs",
+        keywords: t_mark!(
+            "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs"
+        ),
         titles: &[
             t_mark!("Privacy"),
             t_mark!("What Diddy shares and stores"),
@@ -172,7 +180,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Notifications,
-        keywords: "sound mention keyword push alert",
+        keywords: t_mark!("sound mention keyword push alert"),
         titles: &[
             t_mark!("Notifications"),
             t_mark!("System"),
@@ -200,7 +208,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Profile,
-        keywords: "avatar picture name colour color banner badge card bio links pronouns",
+        keywords: t_mark!("avatar picture name colour color banner badge card bio links pronouns"),
         titles: &[
             t_mark!("Preview"),
             t_mark!("Display name"),
@@ -214,7 +222,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Account,
-        keywords: "matrix id email password contact ignored users",
+        keywords: t_mark!("matrix id email password contact ignored users"),
         titles: &[
             t_mark!("Account"),
             t_mark!("Accounts"),
@@ -231,7 +239,9 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Devices,
-        keywords: "sessions verification encryption backup keys security recovery secret storage",
+        keywords: t_mark!(
+            "sessions verification encryption backup keys security recovery secret storage"
+        ),
         titles: &[
             t_mark!("Devices"),
             t_mark!("Security"),
@@ -252,7 +262,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Emojis,
-        keywords: "emoji sticker pack image",
+        keywords: t_mark!("emoji sticker pack image"),
         titles: &[
             t_mark!("Emojis & Stickers"),
             t_mark!("Default Pack"),
@@ -263,7 +273,9 @@ pub const INDEX: [Entry; 12] = [
     Entry {
         page: Page::Plugins,
         // Watch together and Games ship with Diddy as plugins; they are found here.
-        keywords: "plugin extension add-on addon webassembly wasm slash command watch together youtube video sponsorblock sponsor games play poker last card blackjack roulette",
+        keywords: t_mark!(
+            "plugin extension add-on addon webassembly wasm slash command watch together youtube video sponsorblock sponsor games play poker last card blackjack roulette"
+        ),
         titles: &[
             t_mark!("Plugins"),
             t_mark!("Installed Plugins"),
@@ -274,7 +286,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Developer,
-        keywords: "debug account data developer token json event editor ram performance",
+        keywords: t_mark!("debug account data developer token json event editor ram performance"),
         titles: &[
             t_mark!("Developer Tools"),
             t_mark!("Enable Developer Tools"),
@@ -289,7 +301,7 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::About,
-        keywords: diddy_i18n::t_mark!(
+        keywords: t_mark!(
             "version cache reload credits source sync devices licenses third-party notices log diagnostic report privacy redact update channel stable nightly"
         ),
         titles: &[
