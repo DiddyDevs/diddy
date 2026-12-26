@@ -193,6 +193,18 @@ fn count_folded(rows: &mut [Row]) {
     }
 }
 
+/// How often the room of the row at `ix` is listed above it: 1 for the second
+/// row of a room that is in two categories.
+pub fn listed_above(rows: &[Row], ix: usize) -> usize {
+    let Some(Row::Room { room, .. }) = rows.get(ix) else {
+        return 0;
+    };
+    rows[..ix]
+        .iter()
+        .filter(|row| matches!(row, Row::Room { room: above, .. } if above.id == room.id))
+        .count()
+}
+
 /// Where a shortcut goes from the open room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -202,34 +214,45 @@ pub enum Step {
     PreviousUnread,
 }
 
-/// The room `step` opens, of those listed. The plain steps end at the ends of
-/// the list; those to unread rooms go around, so that they find every one.
-pub fn step_room<'a>(rows: &'a [Row], selected: Option<&str>, step: Step) -> Option<&'a str> {
-    let mut rooms: Vec<&RoomSummary> = rows
+/// The row of the room `step` opens. The plain steps end at the ends of the
+/// list; those to unread rooms go around, so that they find every one.
+///
+/// A room that is in two categories is listed twice. `cursor`, the row the
+/// keyboard is on, says from which of its rows to go on.
+pub fn step_room(
+    rows: &[Row],
+    selected: Option<&str>,
+    cursor: Option<usize>,
+    step: Step,
+) -> Option<usize> {
+    let mut rooms: Vec<(usize, &RoomSummary)> = rows
         .iter()
-        .filter_map(|row| match row {
-            Row::Room { room, .. } => Some(room),
+        .enumerate()
+        .filter_map(|(ix, row)| match row {
+            Row::Room { room, .. } => Some((ix, room)),
             _ => None,
         })
         .collect();
     if matches!(step, Step::Previous | Step::PreviousUnread) {
         rooms.reverse();
     }
+    let is_open = |room: &RoomSummary| selected == Some(room.id.as_str());
     let at = rooms
         .iter()
-        .position(|room| selected == Some(room.id.as_str()));
+        .position(|(ix, room)| cursor == Some(*ix) && is_open(room))
+        .or_else(|| rooms.iter().position(|(_, room)| is_open(room)));
     let (before, after) = match at {
         Some(at) => (&rooms[..at], &rooms[at + 1..]),
         None => (&rooms[..0], &rooms[..]),
     };
+    let mut others = after.iter().filter(|(_, room)| !is_open(room));
     let found = match step {
-        Step::Next | Step::Previous => after.first(),
-        Step::NextUnread | Step::PreviousUnread => after
-            .iter()
-            .chain(before)
-            .find(|room| !Unread::of(room).is_empty()),
+        Step::Next | Step::Previous => others.next(),
+        Step::NextUnread | Step::PreviousUnread => others
+            .chain(before.iter().filter(|(_, room)| !is_open(room)))
+            .find(|(_, room)| !Unread::of(room).is_empty()),
     };
-    found.map(|room| room.id.as_str())
+    found.map(|(ix, _)| *ix)
 }
 
 /// What a key does while the list has the keyboard.
@@ -281,7 +304,17 @@ pub fn keep_stop(old: &[Row], new: &[Row], current: usize) -> Option<usize> {
         (Some(Row::Invites(_)), Row::Invites(_)) => true,
         _ => false,
     };
-    new.iter().position(same)
+    same_place(old, new, current, same)
+}
+
+/// Where the row at `at` of `old` is in `new`, by the rows that are the `same`
+/// as it. A room in two categories has two of them: the second one stays the
+/// second one, as long as there are two.
+fn same_place<T>(old: &[T], new: &[T], at: usize, same: impl Fn(&T) -> bool) -> Option<usize> {
+    let above = old.iter().take(at).filter(|row| same(row)).count();
+    let mut places = (0..new.len()).filter(|ix| same(&new[*ix]));
+    let first = places.next()?;
+    Some(places.take(above).last().unwrap_or(first))
 }
 
 /// The row the keyboard is on when it comes to the list: the open room, or
@@ -313,7 +346,7 @@ pub fn anchor(old: &[String], new: &[String], top: usize, same_list: bool) -> Op
         return None;
     }
     let key = old.get(top)?;
-    new.iter().position(|candidate| candidate == key)
+    same_place(old, new, top, |candidate| candidate == key)
 }
 
 #[cfg(test)]
@@ -543,10 +576,23 @@ mod tests {
         })
     }
 
+    /// The room `step` opens.
+    fn step_from<'a>(
+        rows: &'a [Row],
+        selected: Option<&str>,
+        cursor: Option<usize>,
+        step: Step,
+    ) -> Option<&'a str> {
+        match &rows[step_room(rows, selected, cursor, step)?] {
+            Row::Room { room, .. } => Some(&room.id),
+            _ => None,
+        }
+    }
+
     #[test]
     fn the_shortcuts_go_through_the_listed_rooms() {
         let rows = listed();
-        let step = |from: &str, step| step_room(&rows, Some(from), step);
+        let step = |from: &str, step| step_from(&rows, Some(from), None, step);
         assert_eq!(step("!b", Step::Next), Some("!c"));
         assert_eq!(step("!b", Step::Previous), Some("!a"));
         assert_eq!(step("!d", Step::Next), None);
@@ -557,9 +603,9 @@ mod tests {
         assert_eq!(step("!b", Step::PreviousUnread), Some("!a"));
         assert_eq!(step("!a", Step::PreviousUnread), Some("!d"));
         // From a page or a room that is not listed: the ends.
-        assert_eq!(step_room(&rows, None, Step::Next), Some("!a"));
+        assert_eq!(step_from(&rows, None, None, Step::Next), Some("!a"));
         assert_eq!(step("!gone", Step::Previous), Some("!d"));
-        assert_eq!(step_room(&[], None, Step::Next), None);
+        assert_eq!(step_room(&[], None, None, Step::Next), None);
     }
 
     #[test]
@@ -568,7 +614,60 @@ mod tests {
             entries: vec![Entry::Room(unread("!a", 1, 0)), Entry::Room(summary("!b"))],
             ..Default::default()
         });
-        assert_eq!(step_room(&rows, Some("!a"), Step::NextUnread), None);
+        assert_eq!(step_room(&rows, Some("!a"), None, Step::NextUnread), None);
+    }
+
+    /// `!a` is in both categories.
+    fn listed_twice() -> Vec<Row> {
+        rows(Parts {
+            entries: vec![
+                Entry::Header(header("one", false)),
+                Entry::Room(unread("!a", 1, 0)),
+                Entry::Room(summary("!b")),
+                Entry::Header(header("two", true)),
+                Entry::Room(unread("!a", 1, 0)),
+                Entry::Room(summary("!c")),
+            ],
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn the_shortcuts_get_past_a_room_that_is_listed_twice() {
+        let rows = listed_twice();
+        let step = |open: &str, at, step| step_room(&rows, Some(open), Some(at), step);
+        assert_eq!(step("!a", 1, Step::Next), Some(2));
+        assert_eq!(step("!b", 2, Step::Next), Some(4));
+        assert_eq!(step("!a", 4, Step::Next), Some(5));
+        assert_eq!(step("!c", 5, Step::Previous), Some(4));
+        assert_eq!(step("!a", 4, Step::Previous), Some(2));
+        // The keyboard is on another row than the open room.
+        assert_eq!(step("!a", 5, Step::Next), Some(2));
+        // The other row of the open room is not another unread room.
+        assert_eq!(step("!a", 1, Step::NextUnread), None);
+        assert_eq!(step("!a", 4, Step::NextUnread), None);
+    }
+
+    #[test]
+    fn two_rows_of_a_room_can_be_told_apart() {
+        let rows = listed_twice();
+        let above: Vec<usize> = (0..rows.len()).map(|ix| listed_above(&rows, ix)).collect();
+        assert_eq!(above, [0, 0, 0, 0, 1, 0]);
+        assert_eq!(listed_above(&rows, 9), 0);
+    }
+
+    #[test]
+    fn a_room_that_is_listed_twice_keeps_its_place() {
+        let old = listed_twice();
+        let mut new = old.clone();
+        new.insert(0, Row::Invites(1));
+        assert_eq!(keep_stop(&old, &new, 1), Some(2));
+        assert_eq!(keep_stop(&old, &new, 4), Some(5));
+        assert_eq!(anchor(&keys(&old), &keys(&new), 1, true), Some(2));
+        assert_eq!(anchor(&keys(&old), &keys(&new), 4, true), Some(5));
+        // Only one is left.
+        assert_eq!(keep_stop(&old, &old[..4], 4), Some(1));
+        assert_eq!(anchor(&keys(&old), &keys(&old[..4]), 4, true), Some(1));
     }
 
     #[test]

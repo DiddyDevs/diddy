@@ -20,7 +20,7 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::rail::{self, RailSelection, Unread};
-use crate::room_list_rows::{Add, Header, Row};
+use crate::room_list_rows::{self, Add, Header, Row};
 use crate::room_preview::preview_line;
 use crate::state::Page;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -70,6 +70,8 @@ impl Sidebar {
         };
         let theme = cx.theme().clone();
         let focused = self.keyboard_row(window) == Some(index);
+        let is_room = matches!(row, Row::Room { .. });
+        let listed_above = room_list_rows::listed_above(&self.list_rows, index);
         let content = match row {
             Row::Inbox => self.render_inbox_nav(&theme, cx),
             Row::Invites(count) => self.render_invites_row(*count, focused, &theme, cx),
@@ -85,8 +87,19 @@ impl Sidebar {
         // slow. Rows hear the wheel before the list does.
         let line_height = window.line_height();
         v_flex()
+            // Two rows of one room need two ids: of two with the same, only
+            // the first hears a click.
+            .id(("room-list-row", listed_above))
             .w_full()
             .child(content)
+            // The shortcuts go on from the row that was clicked, also when the
+            // room is in the list twice.
+            .when(is_room, |el| {
+                el.on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, _, _| this.cursor = Some(index)),
+                )
+            })
             .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
                 this.list.scroll_by(-event.delta.pixel_delta(line_height).y);
                 cx.stop_propagation();
