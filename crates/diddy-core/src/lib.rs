@@ -13,6 +13,7 @@ mod asked_state;
 mod bot_announcements;
 pub mod bot_card;
 pub mod bot_commands;
+mod broken_message;
 mod call;
 mod call_permissions;
 pub mod call_volumes;
