@@ -136,7 +136,7 @@ impl Sidebar {
             .children((!badge.is_empty()).then(|| room_badge(badge, theme)))
     }
 
-    fn render_invites_row(
+    pub(super) fn render_invites_row(
         &self,
         count: usize,
         focused: bool,
