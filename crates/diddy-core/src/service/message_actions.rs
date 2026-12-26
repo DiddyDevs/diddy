@@ -20,6 +20,7 @@ use matrix_sdk::ruma::api::client::room::get_room_event;
 use matrix_sdk::ruma::events::relation::RelationType;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContentWithoutRelation;
 use matrix_sdk::ruma::events::room::pinned_events::RoomPinnedEventsEventContent;
+use matrix_sdk::ruma::events::{MessageLikeEventType, StateEventType};
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, default_event_filter,
@@ -310,21 +311,7 @@ impl Core {
             let room = client
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
-            let me = room.own_user_id();
-            let levels = room.power_levels().await.map_err(crate::tasks::error)?;
-            Ok(RoomPermissions {
-                can_redact_own: levels.user_can_redact_own_event(me),
-                can_redact_other: levels.user_can_redact_event_of_other(me),
-                can_send_message: levels.user_can_send_message(
-                    me,
-                    matrix_sdk::ruma::events::MessageLikeEventType::RoomMessage,
-                ),
-                can_notify_room: levels.user_can_trigger_room_notification(me),
-                can_pin: levels.user_can_send_state(
-                    me,
-                    matrix_sdk::ruma::events::StateEventType::RoomPinnedEvents,
-                ),
-            })
+            Ok(permissions_in(&room).await)
         })
     }
 
@@ -638,6 +625,28 @@ impl Core {
     }
 }
 
+/// What the power levels of `room` allow us. Like the composer, a room without
+/// any is taken for one with the defaults, where everybody may write.
+async fn permissions_in(room: &Room) -> RoomPermissions {
+    let me = room.own_user_id();
+    let levels = room.power_levels_or_default().await;
+    let can_send = |kind| levels.user_can_send_message(me, kind);
+    RoomPermissions {
+        can_redact_own: levels.user_can_redact_own_event(me),
+        can_redact_other: levels.user_can_redact_event_of_other(me),
+        can_send_message: can_send(MessageLikeEventType::RoomMessage),
+        can_react: can_send(MessageLikeEventType::Reaction),
+        // Polls have a type from before they were in the specification, which
+        // most still use. Rooms that say anything about them say the same twice.
+        can_vote: can_send(MessageLikeEventType::UnstablePollResponse)
+            && can_send(MessageLikeEventType::PollResponse),
+        can_end_poll: can_send(MessageLikeEventType::UnstablePollEnd)
+            && can_send(MessageLikeEventType::PollEnd),
+        can_notify_room: levels.user_can_trigger_room_notification(me),
+        can_pin: levels.user_can_send_state(me, StateEventType::RoomPinnedEvents),
+    }
+}
+
 /// The event as the server holds it: still encrypted for an encrypted event.
 async fn server_json(room: &Room, event_id: &EventId) -> Option<String> {
     let request = get_room_event::v3::Request::new(room.room_id().to_owned(), event_id.to_owned());
@@ -723,5 +732,38 @@ mod tests {
         slot.fill(ticket, || 1);
         assert_eq!(slot.request("b").1, Some(1));
         assert_eq!(slot.get(&"b"), None);
+    }
+
+    /// A room that says nothing about rights lets everybody write, and one for
+    /// announcements may still let everybody react.
+    #[tokio::test]
+    async fn what_a_room_accepts_follows_its_power_levels() {
+        use crate::trust::server_tests::{ROOM, sync_room};
+
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let state = |kind: &str, content: serde_json::Value| {
+            serde_json::json!({
+                "type": kind,
+                "state_key": "",
+                "event_id": format!("${kind}"),
+                "sender": "@alice:example.org",
+                "origin_server_ts": 1,
+                "content": content,
+            })
+        };
+        let created = state("m.room.create", serde_json::json!({ "room_version": "10" }));
+        sync_room(&server, &client, "1", &[created]).await;
+        let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
+        let open = permissions_in(&room).await;
+        assert!(open.can_send_message && open.can_react && open.can_vote && open.can_end_poll);
+        assert!(!open.can_redact_other && !open.can_pin);
+
+        let levels = serde_json::json!({ "events_default": 50, "events": { "m.reaction": 0 } });
+        let levels = state("m.room.power_levels", levels);
+        sync_room(&server, &client, "2", &[levels]).await;
+        let news = permissions_in(&room).await;
+        assert!(!news.can_send_message && !news.can_vote && !news.can_end_poll);
+        assert!(news.can_react);
     }
 }

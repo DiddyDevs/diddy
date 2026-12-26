@@ -64,6 +64,8 @@ impl ComposerMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Available {
     pub react: bool,
+    /// Vote in it, if it is a poll. Not in a menu: the answers are buttons.
+    pub vote: bool,
     pub reply: bool,
     pub thread: bool,
     pub edit: bool,
@@ -104,16 +106,20 @@ impl Available {
                 EventContent::Redacted { .. } | EventContent::State(_)
             );
         let replyable = present && event.relations.can_reply;
+        let reply = replyable && permissions.can_send_message;
         Self {
-            react: replyable,
-            reply: replyable,
-            thread: replyable && !in_thread && event.relations.thread_root.is_none(),
-            edit: present && event.relations.can_edit,
+            react: replyable && permissions.can_react,
+            vote: replyable && permissions.can_vote,
+            reply,
+            thread: reply && !in_thread && event.relations.thread_root.is_none(),
+            // An edit is a message as well.
+            edit: present && event.relations.can_edit && permissions.can_send_message,
             delete: present && can_delete_message(event.is_own, permissions),
             copy: is_message || is_state,
             report: settled && !event.is_own && !is_state,
             source: false,
             end_poll: present
+                && permissions.can_end_poll
                 && matches!(&event.content, EventContent::Poll(poll) if !poll.ended)
                 && (event.is_own || permissions.can_redact_other),
             // The thread panel does not track the room's pins.
@@ -1049,6 +1055,9 @@ pub(crate) mod tests {
         own.relations.can_reply = true;
         let member = RoomPermissions {
             can_redact_own: true,
+            can_send_message: true,
+            can_react: true,
+            can_end_poll: true,
             ..RoomPermissions::default()
         };
         let actions = Available::for_event(&own, member, false);
@@ -1084,6 +1093,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_room_to_read_offers_only_what_it_accepts() {
+        let mut news = event_of(event("a", false, false));
+        news.relations.can_reply = true;
+        let offered = |event: &EventItem, permissions| {
+            let actions = Available::for_event(event, permissions, false);
+            assert!(!actions.reply && !actions.thread && !actions.edit && !actions.end_poll);
+            assert!(actions.copy && actions.link && actions.report != event.is_own);
+            (actions.react, actions.vote)
+        };
+        let reader = RoomPermissions::default();
+        assert_eq!(offered(&news, reader), (false, false));
+        // Often everybody may react, and polls have a level of their own.
+        let react = RoomPermissions {
+            can_react: true,
+            ..reader
+        };
+        assert_eq!(offered(&news, react), (true, false));
+        let vote = RoomPermissions {
+            can_vote: true,
+            ..reader
+        };
+        assert_eq!(offered(&news, vote), (false, true));
+        // What we wrote there before we lost the right to.
+        let mut own = event_of(event("b", true, true));
+        own.relations.can_reply = true;
+        assert_eq!(offered(&own, reader), (false, false));
+    }
+
+    #[test]
     fn unsent_and_deleted_messages_offer_little() {
         let ItemKind::Event(mut pending) = event("a", true, true).kind else {
             unreachable!()
@@ -1094,6 +1132,9 @@ pub(crate) mod tests {
             can_redact_own: true,
             can_redact_other: true,
             can_send_message: true,
+            can_react: true,
+            can_vote: true,
+            can_end_poll: true,
             can_notify_room: true,
             can_pin: true,
         };
@@ -1126,6 +1167,9 @@ pub(crate) mod tests {
             can_redact_own: true,
             can_redact_other: true,
             can_send_message: true,
+            can_react: true,
+            can_vote: true,
+            can_end_poll: true,
             can_notify_room: true,
             can_pin: true,
         };
@@ -1153,7 +1197,11 @@ pub(crate) mod tests {
 
     #[test]
     fn thread_replies_in_the_room_offer_no_reply_in_thread() {
-        let member = RoomPermissions::default();
+        let member = RoomPermissions {
+            can_send_message: true,
+            can_react: true,
+            ..RoomPermissions::default()
+        };
         let mut reply = event_of(event("r", false, false));
         reply.relations.can_reply = true;
         assert!(Available::for_event(&reply, member, false).thread);

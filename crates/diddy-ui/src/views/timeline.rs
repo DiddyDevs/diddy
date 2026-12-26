@@ -221,7 +221,7 @@ impl TimelineView {
     /// The files of the messages shown, for the viewers' names, dates and
     /// arrows.
     pub fn viewer_entries(&self) -> Vec<super::image_viewer::ViewerEntry> {
-        super::image_viewer::viewer_entries(&self.items, &self.filter)
+        super::image_viewer::viewer_entries(&self.items, &self.filter, self.permissions())
     }
 
     /// Begins a reply to one of the messages, as its menu does.
@@ -405,6 +405,16 @@ impl TimelineView {
         last_editable(&self.items, self.filter.expired_before_ms).cloned()
     }
 
+    /// What the room accepts from us. One that was replaced has no composer to
+    /// answer in, whatever its power levels say.
+    fn permissions(&self) -> RoomPermissions {
+        let read_only = self.read_only.is_some() && self.read_only == self.room_id;
+        RoomPermissions {
+            can_send_message: self.permissions.can_send_message && !read_only,
+            ..self.permissions
+        }
+    }
+
     fn load_permissions(&self, room_id: String, cx: &mut Context<Self>) {
         let request = self.state.read(cx).core().room_permissions(room_id.clone());
         cx.spawn(async move |this, cx| match request.await {
@@ -496,13 +506,12 @@ impl TimelineView {
             .editing
             .as_ref()
             .is_some_and(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()));
-        let read_only = self.read_only.is_some() && self.read_only == self.room_id;
-        !edited && !read_only && self.available(event).reply
+        !edited && self.available(event).reply
     }
 
     /// What the hover bar and the menu offer for `event`.
     fn available(&self, event: &EventItem) -> Available {
-        let mut available = Available::for_event(event, self.permissions, false);
+        let mut available = Available::for_event(event, self.permissions(), false);
         available.pinned = is_pinned(event.event_id.as_deref(), &self.pinned);
         available
     }
@@ -896,7 +905,7 @@ impl TimelineView {
                             _ => None,
                         });
                 if let Some(event) = event
-                    .filter(|event| Available::for_event(event, self.permissions, false).delete)
+                    .filter(|event| Available::for_event(event, self.permissions(), false).delete)
                 {
                     cx.emit(MessageIntent::Delete {
                         event: Box::new(event),
@@ -1912,7 +1921,7 @@ impl TimelineView {
                 id: ElementId::named_usize("poll", ix),
                 poll,
                 me: self.state.read(cx).own_user_id(),
-                can_vote: available.react,
+                can_vote: available.vote,
                 failed: event
                     .event_id
                     .as_ref()
