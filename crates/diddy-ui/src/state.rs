@@ -1223,7 +1223,7 @@ impl AppState {
     }
 
     pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
-        self.rail = selection;
+        self.move_rail(selection);
         self.you_tab = false;
         self.page = None;
         self.uncover_lists();
@@ -1233,6 +1233,11 @@ impl AppState {
     /// Opens a rail entry the way its tile does: it shows again the room or
     /// lobby it showed when the user left it (see [`rail::view_to_restore`]).
     pub fn open_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
+        self.show_rail(selection);
+        self.user_moved(cx);
+    }
+
+    fn show_rail(&mut self, selection: RailSelection) {
         self.remember_rail_view();
         self.you_tab = false;
         // On a phone the room would cover the list the user asked for.
@@ -1264,7 +1269,6 @@ impl AppState {
                 self.page = Some(Page::Lobby(space));
             }
         }
-        self.user_moved(cx);
     }
 
     /// Opens the Inbox on `page`.
@@ -1274,6 +1278,14 @@ impl AppState {
         self.you_tab = false;
         self.selected_room = None;
         self.open_page(page, cx);
+    }
+
+    /// Selects the rail entry that lists the room which is opened next.
+    fn move_rail(&mut self, selection: RailSelection) {
+        if self.rail != selection {
+            self.remember_rail_view();
+            self.rail = selection;
+        }
     }
 
     /// Keeps what the current rail entry shows, for when the user comes back.
@@ -1533,7 +1545,8 @@ impl AppState {
     }
 
     /// Opens a room or space that was just joined: moves the rail to where it
-    /// is listed and selects it, now or once the core reports it.
+    /// is listed and selects it, now or once the core reports it. A space opens
+    /// as from its tile.
     pub fn reveal_room(&mut self, room_id: String, cx: &mut Context<Self>) {
         let space = self.spaces.iter().any(|space| space.id == room_id);
         let room = self.rooms.iter().find(|room| room.id == room_id);
@@ -1544,9 +1557,9 @@ impl AppState {
             return;
         }
         if space {
-            self.select_rail(RailSelection::Space(room_id), cx);
+            self.open_rail(RailSelection::Space(room_id), cx);
         } else if let Some(room) = room {
-            self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+            self.move_rail(rail::selection_showing(room, &self.rail, &self.spaces));
             self.select_room(room_id, cx);
         }
     }
@@ -1986,9 +1999,7 @@ impl AppState {
                     .take_space(|id| self.spaces.iter().any(|space| space.id == id))
                 {
                     // As `reveal_room` opens one that is listed.
-                    self.rail = RailSelection::Space(id);
-                    self.page = None;
-                    self.uncover_lists();
+                    self.show_rail(RailSelection::Space(id));
                     self.update_focused_room();
                 }
             }
@@ -2069,7 +2080,7 @@ impl AppState {
                     if (wanted.reveal || self.rail == RailSelection::Inbox)
                         && let Some(room) = rooms.iter().find(|room| room.id == wanted.id)
                     {
-                        self.rail = rail::selection_showing(room, &self.rail, &self.spaces);
+                        self.move_rail(rail::selection_showing(room, &self.rail, &self.spaces));
                     }
                     self.selected_room = Some(wanted.id);
                     self.page = None;
