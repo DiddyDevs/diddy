@@ -37,6 +37,7 @@ use crate::components::bounce::bounce;
 use crate::components::focus;
 use crate::components::{Avatar, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::emoji::{self, EmojiPickerEvent};
+use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::event_permalink;
@@ -903,7 +904,12 @@ impl ThreadPanel {
             Some(self.root_event_id.clone()),
             event_id,
         );
-        Self::detach(cx, request, "ending the poll");
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = request.await {
+                cx.update(|cx| FailedAction::EndPoll.tell(&err, cx));
+            }
+        })
+        .detach();
     }
 
     fn on_message_action(

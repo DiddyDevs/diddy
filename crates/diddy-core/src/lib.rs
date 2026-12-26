@@ -97,6 +97,7 @@ pub mod search;
 mod send_retry;
 pub mod senders;
 pub mod server_acl;
+mod server_words;
 mod service;
 mod session;
 mod session_end;
@@ -210,6 +211,7 @@ pub use scheduled::{
 };
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use senders::{PowerTag, RoomSenders};
+pub use server_words::server_words;
 pub use service::{
     BackgroundAccount, CacheSizes, Core, CoreFuture, EmailField, LoginRequest, OAuthAuthorization,
     OAuthLoginRequest, PAGINATION_BATCH, RedactReport, RegistrationAction, RegistrationCommand,

@@ -3,6 +3,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, ClipboardItem, Pixels, Point, Window, div, px};
 
 use crate::components::{ContextMenu, v_flex};
+use crate::failed_action::FailedAction;
 use crate::rail::RailSelection;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs};
@@ -120,7 +121,7 @@ pub(super) fn message_user(user_id: String, cx: &mut App) {
         Ok(room_id) => state.update(cx, |state, cx| {
             state.show_asked_room(ticket, RailSelection::Home, room_id, cx)
         }),
-        Err(err) => tracing::warn!("opening the direct chat failed: {err:#}"),
+        Err(err) => cx.update(|cx| FailedAction::OpenChat.tell(&err, cx)),
     })
     .detach();
 }

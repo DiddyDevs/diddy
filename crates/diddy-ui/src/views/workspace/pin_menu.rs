@@ -14,6 +14,7 @@ use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, IconButtonSize, h_flex, motion, skeleton, v_flex,
 };
+use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
@@ -201,7 +202,7 @@ impl Workspace {
                 this.update(cx, |this, cx| this.pins_changed(&room_id, ids, cx))
                     .ok();
             }
-            Err(err) => tracing::warn!("unpinning a message failed: {err:#}"),
+            Err(err) => cx.update(|cx| FailedAction::Unpin.tell(&err, cx)),
         })
         .detach();
     }
