@@ -53,8 +53,8 @@ use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
-    self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
-    is_group_start, is_shown, neighbours,
+    self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
+    apply_diff, is_group_start, is_shown, neighbours,
 };
 
 const OVERDRAW: Pixels = px(400.);
@@ -453,10 +453,11 @@ impl ThreadPanel {
                 self.loaded = true;
             }
             TimelineUpdate::Diffs(diffs) => {
+                let mut batch = IndexBatch::default();
                 for diff in diffs {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         timeline::sync_event_rcs(&mut self.event_rcs, &change);
-                        self.index.on_change(&self.items, &change);
+                        batch.note(&change, self.items.len());
                         self.hover.rows_changed(&change);
                         match &change {
                             RowChange::Splice { range, count } => {
@@ -470,6 +471,7 @@ impl ThreadPanel {
                         }
                     }
                 }
+                self.index.update(&self.items, batch);
             }
         }
         if matches!(

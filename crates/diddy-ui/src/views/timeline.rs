@@ -60,8 +60,8 @@ use crate::rich_text::{MentionContext, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
-    self as model, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex, apply_diff,
-    is_group_start, jump_offset, neighbours, unread_chips_visible, wants_newer_page,
+    self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
+    apply_diff, is_group_start, jump_offset, neighbours, unread_chips_visible, wants_newer_page,
 };
 
 mod cover;
@@ -1371,6 +1371,9 @@ impl TimelineView {
                     // to delete other people's messages.
                     self.load_permissions(room_id, cx);
                 }
+                let mut batch = IndexBatch::default();
+                // Looked up in the index, so remeasured once it is up to date.
+                let mut thread_roots = HashSet::new();
                 for diff in diffs {
                     if !refresh_runs {
                         refresh_runs =
@@ -1378,10 +1381,14 @@ impl TimelineView {
                     }
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         sync_event_rcs(&mut self.event_rcs, &change);
-                        self.index.on_change(&self.items, &change);
+                        batch.note(&change, self.items.len());
                         self.invalidate_readers();
-                        self.update_rows(&change);
+                        self.update_rows(&change, &mut thread_roots);
                     }
+                }
+                self.index.update(&self.items, batch);
+                for root in &thread_roots {
+                    self.remeasure_event(Some(root));
                 }
             }
         }
@@ -1403,7 +1410,7 @@ impl TimelineView {
 
     /// Tells the list which rows must be measured again. Neighbours too, since
     /// whether a row shows a header depends on the row above it.
-    fn update_rows(&mut self, change: &RowChange) {
+    fn update_rows(&mut self, change: &RowChange, thread_roots: &mut HashSet<String>) {
         self.hover.rows_changed(change);
         match change {
             RowChange::Splice { range, count } => self.list.splice(range.clone(), *count),
@@ -1422,7 +1429,7 @@ impl TimelineView {
             if let ItemKind::Event(event) = &item.kind
                 && let Some(root) = &event.relations.thread_root
             {
-                self.remeasure_event(Some(root));
+                thread_roots.insert(root.clone());
             }
         }
     }
