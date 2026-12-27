@@ -33,6 +33,11 @@ use crate::visible_text;
 
 /// Largest side of the thumbnail we upload next to an image.
 const THUMBNAIL_MAX: (u32, u32) = (800, 600);
+/// JPEG quality of the thumbnail of a photo or a video.
+const PHOTO_QUALITY: u8 = 80;
+/// The same for a picture with an alpha channel, which mostly is a screenshot: at 80 there are
+/// smudges around its text, at 90 one has to enlarge it to find any.
+const SCREENSHOT_QUALITY: u8 = 90;
 /// Images this small are previewed from the original instead of a server-made
 /// thumbnail: the request is cheap and the picture is not downscaled twice.
 const SMALL_IMAGE: u64 = 512 * 1024;
@@ -748,8 +753,7 @@ fn is_animated_webp(bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
-/// Pictures with transparency stay PNG; everything else is JPEG, which is
-/// much smaller for photos. Skipped if it would not be smaller than the original.
+/// Skipped if it would not be smaller than the original.
 fn encode_thumbnail(picture: &image::DynamicImage, original_len: usize) -> Option<Thumbnail> {
     thumbnail_of(
         &picture.thumbnail(THUMBNAIL_MAX.0, THUMBNAIL_MAX.1),
@@ -757,20 +761,34 @@ fn encode_thumbnail(picture: &image::DynamicImage, original_len: usize) -> Optio
     )
 }
 
+/// The JPEG quality for a thumbnail. `None` if one can see through it somewhere: it stays PNG,
+/// which is much bigger. The format of the pixels does not tell, since most screenshots have an
+/// alpha channel and nothing in it.
+fn jpeg_quality(scaled: &image::DynamicImage) -> Option<u8> {
+    if !scaled.color().has_alpha() {
+        return Some(PHOTO_QUALITY);
+    }
+    let opaque = scaled
+        .to_rgba8()
+        .pixels()
+        .all(|pixel| pixel.0[3] == u8::MAX);
+    opaque.then_some(SCREENSHOT_QUALITY)
+}
+
 /// A picture that is small enough already, as a thumbnail to upload.
 fn thumbnail_of(scaled: &image::DynamicImage, original_len: usize) -> Option<Thumbnail> {
     let mut data = Vec::new();
-    let content_type = if scaled.color().has_alpha() {
+    let content_type = if let Some(quality) = jpeg_quality(scaled) {
+        let rgb = scaled.to_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, quality)
+            .encode_image(&rgb)
+            .ok()?;
+        mime::IMAGE_JPEG
+    } else {
         scaled
             .write_to(&mut Cursor::new(&mut data), image::ImageFormat::Png)
             .ok()?;
         mime::IMAGE_PNG
-    } else {
-        let rgb = scaled.to_rgb8();
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut data, 80)
-            .encode_image(&rgb)
-            .ok()?;
-        mime::IMAGE_JPEG
     };
     if data.len() >= original_len {
         return None;
@@ -1802,6 +1820,29 @@ mod tests {
         assert!(u64::from(thumbnail.width) <= 800 && u64::from(thumbnail.height) <= 600);
         assert_eq!(u64::from(thumbnail.width), 800);
         assert_eq!(u64::from(thumbnail.height), 400);
+    }
+
+    #[test]
+    fn only_a_thumbnail_one_can_see_through_is_a_png() {
+        use image::DynamicImage::{ImageRgb8, ImageRgba8};
+
+        let photo = image::RgbImage::from_pixel(80, 60, image::Rgb([20, 40, 60]));
+        let screenshot = image::RgbaImage::from_pixel(80, 60, image::Rgba([20, 40, 60, 255]));
+        let mut cut_out = screenshot.clone();
+        cut_out.put_pixel(79, 59, image::Rgba([20, 40, 60, 254]));
+        for (picture, quality, content_type) in [
+            (ImageRgb8(photo), Some(PHOTO_QUALITY), mime::IMAGE_JPEG),
+            (
+                ImageRgba8(screenshot),
+                Some(SCREENSHOT_QUALITY),
+                mime::IMAGE_JPEG,
+            ),
+            (ImageRgba8(cut_out), None, mime::IMAGE_PNG),
+        ] {
+            assert_eq!(jpeg_quality(&picture), quality);
+            let thumbnail = thumbnail_of(&picture, usize::MAX).expect("thumbnail");
+            assert_eq!(thumbnail.content_type, content_type);
+        }
     }
 
     #[test]
