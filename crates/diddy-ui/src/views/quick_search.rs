@@ -26,7 +26,7 @@ use crate::search_model::{
     ActionContext, QuickAction, QuickEntry, QuickList, SearchScope, SwitchItem, SwitchKind,
     entry_row, match_ranges, quick_list, shortcut_label, step_selection, switch_subtitle,
 };
-use crate::state::{AppState, Page};
+use crate::state::{AppState, Page, StateChange};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
 actions!(
@@ -59,12 +59,11 @@ impl QuickSearch {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         let rooms_spaces_revision = state.read(cx).rooms_spaces_revision;
-        cx.observe(&state, |this, state, cx| {
-            let revision = state.read(cx).rooms_spaces_revision;
-            if this.rooms_spaces_revision != revision {
-                this.rooms_spaces_revision = revision;
-                this.list.take();
-                cx.notify();
+        cx.observe(&state, |this, _, cx| this.rooms_changed(cx))
+            .detach();
+        cx.subscribe(&state, |this, _, change: &StateChange, cx| {
+            if *change == StateChange::RoomActivity {
+                this.rooms_changed(cx);
             }
         })
         .detach();
@@ -104,6 +103,15 @@ impl QuickSearch {
             list: OnceCell::new(),
             rooms_spaces_revision,
             scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// Searches again if the rooms or spaces are others than those searched.
+    fn rooms_changed(&mut self, cx: &mut Context<Self>) {
+        let revision = self.state.read(cx).rooms_spaces_revision;
+        if std::mem::replace(&mut self.rooms_spaces_revision, revision) != revision {
+            self.list.take();
+            cx.notify();
         }
     }
 
