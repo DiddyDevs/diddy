@@ -51,7 +51,7 @@ fn busy_lanes_never_stop_a_lower_one() {
             ran.push(lane);
         });
     }
-    for ten in ran.chunks_exact(10) {
+    for ten in ran.as_chunks::<10>().0 {
         let count = |lane: Lane| ten.iter().filter(|ran| **ran == lane).count();
         assert_eq!(
             [Lane::High, Lane::Medium, Lane::Low].map(count),
