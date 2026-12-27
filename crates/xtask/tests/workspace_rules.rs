@@ -4,8 +4,7 @@
 //! - `diddy-core` stays platform-neutral so mobile clients can reuse it: no desktop crates and
 //!   no `target_os` branches. The self-updater predates the rule and is the one exception.
 //! - `diddy-audio` and `diddy-call` know nothing of GPUI.
-//! - One copy each of `matrix-sdk` (or the `Client`/`Room` types of matrix-rust-rtc and ours
-//!   differ) and `gpui`.
+//! - One copy each of `matrix-sdk` (the `Client`/`Room` types of two copies differ) and `gpui`.
 //! - One license policy: what CI checks (`deny.toml`) is what the release can attribute
 //!   (`about.toml`).
 
