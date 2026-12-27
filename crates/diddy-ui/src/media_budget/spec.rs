@@ -48,9 +48,11 @@ impl std::fmt::Debug for Sorted {
         }
         let mut visible: Vec<_> = self.0.visible.values().flatten().collect();
         visible.sort_unstable();
+        let mut near: Vec<_> = self.0.near.values().flatten().collect();
+        near.sort_unstable();
         let mut left: Vec<_> = self.0.left.iter().collect();
         left.sort_unstable();
-        write!(f, "{visible:?} {left:?} {}", self.0.hidden)
+        write!(f, "{visible:?} {near:?} {left:?} {}", self.0.hidden)
     }
 }
 
@@ -242,4 +244,181 @@ impl Model for Rooms {
 #[test]
 fn pictures_stay_as_long_as_they_are_needed() {
     check(&Rooms);
+}
+
+/// A room with a photo in every row. One row is on screen, and the next two are
+/// read ahead.
+struct Scrolled;
+
+/// Three fit.
+const SCROLLED_PHOTO: usize = MAX_BYTES / 3;
+const ROWS: usize = 4;
+const PAUSES: u8 = 2;
+
+#[derive(Clone, Debug)]
+struct Scroll {
+    now: Duration,
+    pauses: u8,
+    ledger: Sorted,
+    loading: [bool; ROWS],
+    row: usize,
+    down: bool,
+    /// When it was rendered last.
+    rendered: Duration,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Turn {
+    Scroll { down: bool },
+    Render,
+    Arrive(usize),
+    Wait(Duration),
+}
+
+impl Scroll {
+    fn has(&self, row: usize) -> bool {
+        self.ledger.0.entries.contains_key(&row)
+    }
+
+    fn row_after(&self, rows: usize, down: bool) -> Option<usize> {
+        if down {
+            Some(self.row + rows).filter(|row| *row < ROWS)
+        } else {
+            self.row.checked_sub(rows)
+        }
+    }
+
+    fn next(&self) -> Vec<usize> {
+        let next = |rows| self.row_after(rows, self.down);
+        [1, 2].into_iter().filter_map(next).collect()
+    }
+
+    fn render(&mut self) {
+        let next = self.next();
+        let ledger = &mut self.ledger.0;
+        ledger.clear_view(&0, self.now);
+        ledger.visible.entry(0).or_default();
+        ledger.draw(&self.row, Some(0), self.now);
+        let mut load = ledger.read_ahead(0, next, SCROLLED_PHOTO, self.now);
+        if !self.has(self.row) {
+            load.push(self.row);
+        }
+        for row in load {
+            self.loading[row] = true;
+        }
+        self.rendered = self.now;
+    }
+}
+
+impl Model for Scrolled {
+    type State = Scroll;
+    type Action = Turn;
+
+    fn start(&self) -> Scroll {
+        let mut scroll = Scroll {
+            now: Duration::ZERO,
+            pauses: 0,
+            ledger: Sorted(Ledger::default()),
+            loading: [false; ROWS],
+            row: 0,
+            down: true,
+            rendered: Duration::ZERO,
+        };
+        scroll.render();
+        scroll
+    }
+
+    fn actions(&self, s: &Scroll) -> Vec<Turn> {
+        let mut actions = vec![Turn::Render];
+        let ways = [true, false].into_iter();
+        let ways = ways.filter(|down| s.row_after(1, *down).is_some());
+        actions.extend(ways.map(|down| Turn::Scroll { down }));
+        let coming = (0..ROWS).filter(|row| s.loading[*row]);
+        actions.extend(coming.map(Turn::Arrive));
+        if s.pauses < PAUSES {
+            actions.extend([STILL_WANTED, KEEP_PIXELS].map(Turn::Wait));
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &Turn) -> bool {
+        matches!(action, Turn::Arrive(_) | Turn::Wait(_))
+    }
+
+    fn apply(&self, s: &mut Scroll, action: &Turn) {
+        match *action {
+            Turn::Scroll { down } => {
+                s.row = s.row_after(1, down).expect("a row there");
+                s.down = down;
+                s.render();
+            }
+            Turn::Render => s.render(),
+            Turn::Arrive(row) => {
+                s.loading[row] = false;
+                let ledger = &mut s.ledger.0;
+                if !ledger.scrolled_past(&row, Some(0), s.now) {
+                    ledger.insert(row, SCROLLED_PHOTO, s.now);
+                    ledger.trim(s.now);
+                }
+            }
+            Turn::Wait(time) => {
+                s.now += time;
+                s.pauses += 1;
+                if s.ledger.0.next_sweep(s.now) == Some(Duration::ZERO) {
+                    s.ledger.0.sweep(s.now);
+                }
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::always(
+                "the photo on screen stays",
+                "□ (row = r ⇒ pixels(r) ∨ loading(r))",
+                |_, s: &Scroll| s.has(s.row) || s.loading[s.row],
+            ),
+            Rule::always(
+                "photos off screen keep to the budget",
+                "□ bytes ≤ MAX_BYTES",
+                |_, s: &Scroll| s.ledger.0.bytes <= MAX_BYTES,
+            ),
+            Rule::step(
+                "a photo that is read ahead is kept",
+                "□ (Arrive(r) ∧ r ∈ next ⇒ pixels′(r))",
+                |_, s: &Scroll, action, t: &Scroll| match action {
+                    Turn::Arrive(row) => !s.next().contains(row) || t.has(*row),
+                    _ => true,
+                },
+            ),
+            Rule::step(
+                "a photo that was on screen a moment ago is kept if it fits in",
+                "□ (Arrive(r) ∧ now − left(r) < STILL_WANTED ∧ bytes + PHOTO ≤ MAX_BYTES ⇒ pixels′(r))",
+                |_, s: &Scroll, action, t: &Scroll| {
+                    let Turn::Arrive(row) = action else {
+                        return true;
+                    };
+                    let left = s.ledger.0.left.get(row);
+                    let recent = left.is_some_and(|left| s.now - *left < STILL_WANTED);
+                    let fits = s.ledger.0.bytes + SCROLLED_PHOTO <= MAX_BYTES;
+                    !recent || !fits || t.has(*row)
+                },
+            ),
+            Rule::step(
+                "scrolling on finds the photo there",
+                "□ (Scroll(way) ∧ loading = ∅ ∧ now − rendered < KEEP_PIXELS ⇒ pixels′(row′))",
+                |_, s: &Scroll, action, t: &Scroll| {
+                    let on = matches!(action, Turn::Scroll { down } if *down == s.down);
+                    let loaded = s.loading == [false; ROWS];
+                    let recent = s.now - s.rendered < KEEP_PIXELS;
+                    !on || !loaded || !recent || t.has(t.row)
+                },
+            ),
+        ]
+    }
+}
+
+#[test]
+fn scrolling_on_meets_photos() {
+    check(&Scrolled);
 }

@@ -95,6 +95,8 @@ struct Ledger<K, V> {
     seq: u64,
     /// What each view that tells ([`begin`]) shows, requested pictures too.
     visible: HashMap<V, HashSet<K>>,
+    /// What each of them shows next when it is scrolled on ([`read_ahead`]).
+    near: HashMap<V, HashSet<K>>,
     /// When the pictures that have not come yet were last in [`Self::visible`].
     left: HashMap<K, Duration>,
     hidden: bool,
@@ -108,6 +110,7 @@ impl<K, V> Default for Ledger<K, V> {
             small_bytes: 0,
             seq: 0,
             visible: HashMap::new(),
+            near: HashMap::new(),
             left: HashMap::new(),
             hidden: false,
         }
@@ -184,6 +187,35 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
     fn leave(&mut self, view: &V, now: Duration) {
         self.clear_view(view, now);
         self.left.clear();
+        self.near.remove(view);
+    }
+
+    /// `view` shows `next` when it is scrolled on, the nearest first. As many as
+    /// fit in next to what is on screen, each of up to `biggest` bytes, make way
+    /// only after all others from now on. Returns the ones to load: each just
+    /// once while it is near, or one that had to make way would come and go
+    /// with every render.
+    fn read_ahead(&mut self, view: V, mut next: Vec<K>, biggest: usize, now: Duration) -> Vec<K> {
+        let on_screen: usize = self
+            .entries
+            .iter()
+            .filter(|(key, entry)| !entry.small() && self.shown(key))
+            .map(|(_, entry)| entry.bytes)
+            .sum();
+        next.truncate(MAX_BYTES.saturating_sub(on_screen) / biggest.max(1));
+        for key in &next {
+            if let Some(entry) = self.entries.get_mut(key) {
+                entry.seen = now;
+            }
+        }
+        let before = self.near.insert(view, next.iter().cloned().collect());
+        let before = before.unwrap_or_default();
+        next.retain(|key| !before.contains(key) && !self.entries.contains_key(key));
+        next
+    }
+
+    fn is_near(&self, key: &K) -> bool {
+        self.near.values().any(|keys| keys.contains(key))
     }
 
     /// Some view that tells says it shows `key`.
@@ -193,7 +225,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
 
     /// Whether only rows off screen wait for `key`, as far as is known.
     fn is_off_screen(&self, key: &K) -> bool {
-        self.left.contains_key(key) && !self.shown(key)
+        (self.left.contains_key(key) || self.is_near(key)) && !self.shown(key)
     }
 
     fn in_use(&self, key: &K, entry: &Entry, now: Duration) -> bool {
@@ -205,6 +237,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         let long_ago = |left: &Duration| now.saturating_sub(*left) >= STILL_WANTED;
         view.is_some_and(|id| self.visible.contains_key(&id))
             && !self.shown(key)
+            && !self.is_near(key)
             && self.left.get(key).is_none_or(long_ago)
     }
 
@@ -237,21 +270,22 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         with_texture.map(|entry| entry.bytes).sum()
     }
 
-    /// Takes out what has to go for the budget, the longest unseen first.
+    /// Takes out what has to go for the budget, the longest unseen first and
+    /// what is about to be seen last.
     fn trim(&mut self, now: Duration) -> Vec<K> {
         let mut freed = Vec::new();
         for (small, limit) in [(false, MAX_BYTES), (true, MAX_SMALL_BYTES)] {
             if *self.shelf(small) <= limit {
                 continue;
             }
-            let mut idle: Vec<(u64, K)> = self
+            let mut idle: Vec<(bool, u64, K)> = self
                 .entries
                 .iter()
                 .filter(|(key, entry)| entry.small() == small && !self.in_use(key, entry, now))
-                .map(|(key, entry)| (entry.seq, key.clone()))
+                .map(|(key, entry)| (self.is_near(key), entry.seq, key.clone()))
                 .collect();
-            idle.sort_unstable_by_key(|(seq, _)| *seq);
-            for (_, key) in idle {
+            idle.sort_unstable_by_key(|(near, seq, _)| (*near, *seq));
+            for (_, _, key) in idle {
                 if *self.shelf(small) <= limit {
                     break;
                 }
@@ -280,6 +314,10 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
             }
             if self.hidden || too_old {
                 self.remove(&key);
+                // To be read ahead again.
+                for near in self.near.values_mut() {
+                    near.remove(&key);
+                }
                 freed.push(Freed::Pixels(key));
             } else if idle >= KEEP_TEXTURE && entry.texture {
                 self.entries.get_mut(&key).expect("just found").texture = false;
@@ -403,6 +441,15 @@ pub fn draw(key: &Key, view: Option<EntityId>, cx: &mut App) {
     let media = cx.default_global::<Media>();
     let now = media.now();
     media.ledger.draw(key, view, now);
+}
+
+/// `view`, which tells ([`begin`]), shows `next` when it is scrolled on, the
+/// nearest first. Returns those to load now, at most `side` pixels long.
+pub fn read_ahead(view: EntityId, next: Vec<Key>, side: u32, cx: &mut App) -> Vec<Key> {
+    let media = cx.default_global::<Media>();
+    let now = media.now();
+    let biggest = side as usize * side as usize * 4;
+    media.ledger.read_ahead(view, next, biggest, now)
 }
 
 /// Whether a view that tells ([`begin`]) shows `key`.
@@ -676,6 +723,38 @@ mod tests {
         assert_eq!(ledger.left.len(), 1);
         ledger.clear_view(&1, later(3));
         assert!(ledger.left.is_empty());
+    }
+
+    #[test]
+    fn pictures_are_read_ahead_once_and_only_as_many_as_fit() {
+        let mut ledger = Ledger::default();
+        ledger.visible.entry(1).or_default();
+        ledger.draw(&0, Some(1), NOW);
+        ledger.insert(0, PHOTO, NOW);
+        let fit = MAX_BYTES / PHOTO - 1;
+        let next: Vec<usize> = (1..100).collect();
+        let load = ledger.read_ahead(1, next.clone(), PHOTO, NOW);
+        assert_eq!(load, next[..fit]);
+        for photo in &next[..fit] {
+            assert!(!ledger.scrolled_past(photo, Some(1), NOW));
+            ledger.insert(*photo, PHOTO, NOW);
+        }
+        assert_eq!(ledger.trim(NOW), []);
+        assert!(ledger.scrolled_past(&99, Some(1), NOW));
+        // What another view shows comes before them. They do not come again
+        // with the next render, but once they were near again.
+        ledger.insert(100, PHOTO, NOW);
+        assert_eq!(ledger.trim(NOW), [1]);
+        assert_eq!(ledger.read_ahead(1, next.clone(), PHOTO, NOW), []);
+        assert_eq!(ledger.read_ahead(1, Vec::new(), PHOTO, NOW), []);
+        assert_eq!(ledger.read_ahead(1, next.clone(), PHOTO, NOW), [1]);
+        // Those that were freed because nobody scrolled on do too.
+        ledger.sweep(NOW + KEEP_PIXELS);
+        assert_eq!(ledger.entries.len(), 1);
+        let load = ledger.read_ahead(1, next.clone(), PHOTO, NOW);
+        assert_eq!(load, next[1..fit]);
+        ledger.leave(&1, NOW);
+        assert!(ledger.scrolled_past(&1, Some(1), NOW));
     }
 
     #[test]

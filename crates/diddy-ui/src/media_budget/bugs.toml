@@ -41,3 +41,24 @@ file = "media_budget.rs"
 find = "self.entries.get_mut(&shown)"
 plant = "self.entries.get_mut(&shown).filter(|_| false)"
 rule = "a room left a moment ago shows its picture at once"
+
+[[bug]]
+name = "budget-drops-what-is-read-ahead"
+file = "media_budget.rs"
+find = "self.near.values().any(|keys| keys.contains(key))"
+plant = "false"
+rule = "a photo that is read ahead is kept"
+
+[[bug]]
+name = "budget-forgets-the-rows-around-the-screen"
+file = "media_budget.rs"
+find = "self.left.get(key).is_none_or(long_ago)"
+plant = "true"
+rule = "a photo that was on screen a moment ago is kept if it fits in"
+
+[[bug]]
+name = "budget-frees-what-comes-next-like-the-rest"
+file = "media_budget.rs"
+find = "(self.is_near(key), entry.seq, key.clone())"
+plant = "(false, entry.seq, key.clone())"
+rule = "scrolling on finds the photo there"

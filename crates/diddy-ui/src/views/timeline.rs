@@ -36,6 +36,7 @@ use super::messenger;
 use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
+use super::read_ahead;
 use super::trust_mark;
 use crate::failed_action::FailedAction;
 use crate::message_hover_model::{MessageHover, Part};
@@ -58,6 +59,7 @@ use crate::components::{
 };
 use crate::emoji;
 use crate::icons::Icon;
+use crate::read_ahead_model::Way;
 use crate::rich_text::{MentionContext, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
@@ -160,6 +162,8 @@ pub struct TimelineView {
     typing: Entity<TypingPill>,
     /// The first visible row, for the unread chips.
     first_visible: usize,
+    /// Which way it is scrolled, for the pictures read ahead.
+    way: Way,
     /// The message whose action bar shows.
     hover: MessageHover,
     /// The message a finger drags aside to reply.
@@ -347,6 +351,7 @@ impl TimelineView {
             typing: cx.new(|_| TypingPill::default()),
             under: Default::default(),
             first_visible: 0,
+            way: Way::default(),
             hover: MessageHover::default(),
             swipe: Swipe::default(),
             read_only: None,
@@ -1239,6 +1244,7 @@ impl TimelineView {
         self.last_read_event = None;
         self.typing.update(cx, |typing, cx| typing.clear(cx));
         self.first_visible = 0;
+        self.way = Way::default();
         self.hover.clear();
         self.unseen.clear();
         self.jumping_to_unread = false;
@@ -2414,6 +2420,15 @@ impl TimelineView {
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        read_ahead::after_render(
+            |this: &mut Self| read_ahead::Rows {
+                items: &this.items,
+                filter: &this.filter,
+                list: &this.list,
+                way: &mut this.way,
+            },
+            cx,
+        );
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
         #[cfg(target_family = "wasm")]

@@ -32,6 +32,7 @@ use super::messenger;
 use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
+use super::read_ahead;
 use super::thread_list::{PANEL_WIDTH, drawer_header};
 use super::timeline::reveal::{reveal_row, shows_end};
 use super::timeline::{self, sender};
@@ -57,6 +58,7 @@ use crate::messenger_model;
 use crate::native::FieldKind;
 use crate::phone_model::drawer_width;
 use crate::phone_model::swipe::Swipe;
+use crate::read_ahead_model::Way;
 use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
@@ -91,6 +93,8 @@ pub struct ThreadPanel {
     index: TimelineIndex,
     time_labels: TimeLabelCache<SharedString>,
     list: ListState,
+    /// Which way it is scrolled, for the pictures read ahead.
+    way: Way,
     loaded: bool,
     paginating: bool,
     reached_start: bool,
@@ -413,6 +417,7 @@ impl ThreadPanel {
             index: TimelineIndex::default(),
             time_labels: TimeLabelCache::default(),
             list,
+            way: Way::default(),
             loaded: false,
             paginating: false,
             reached_start: false,
@@ -1921,6 +1926,15 @@ pub fn cached(panel: &Entity<ThreadPanel>, width: Pixels) -> impl IntoElement {
 impl Render for ThreadPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        read_ahead::after_render(
+            |this: &mut Self| read_ahead::Rows {
+                items: &this.items,
+                filter: &this.filter,
+                list: &this.list,
+                way: &mut this.way,
+            },
+            cx,
+        );
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
         self.time_labels.sync(TimeContext::now());

@@ -152,6 +152,35 @@ fn still(
     }
     let ui = cx.default_global::<MediaUi>();
     ui.previews_waiting.wait(key.clone(), view);
+    load_still(key, side, view, cx, fetch);
+    None
+}
+
+/// Loads the [`preview`] of a row of `view` that is about to come on screen
+/// ([`media_budget::read_ahead`]). Nothing is redrawn for it.
+pub fn read_ahead(preview: &MediaPreview, view: EntityId, cx: &mut App) {
+    let key = (preview.source.clone(), preview.format);
+    if cx.default_global::<MediaUi>().previews.contains_key(&key) {
+        return;
+    }
+    let (picture, view) = (Key::Preview(key.clone()), Some(view));
+    if picture_retry::may_load(&picture, view, cx) {
+        let side = crate::preview_shrink::side();
+        load_still(key, side, view, cx, |core| {
+            core.fetch_preview(preview.clone())
+        });
+    }
+}
+
+/// Loads the picture `key` for `view`.
+fn load_still(
+    key: Source,
+    side: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>>,
+) {
+    let ui = cx.default_global::<MediaUi>();
     ui.previews.insert(key.clone(), Entry::Loading);
     let request = fetch(AppState::global(cx).read(cx).core());
     cx.spawn(async move |cx| {
@@ -208,7 +237,6 @@ fn still(
         });
     })
     .detach();
-    None
 }
 
 pub(crate) fn evict_preview(source: &Source, cx: &mut App) {

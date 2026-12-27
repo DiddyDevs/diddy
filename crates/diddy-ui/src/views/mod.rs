@@ -43,6 +43,7 @@ mod profile_card;
 pub mod profile_decor;
 mod quick_search;
 mod reaction_viewer;
+mod read_ahead;
 mod register;
 mod reset_password;
 mod room_dialogs;
