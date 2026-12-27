@@ -10,7 +10,8 @@ use matrix_sdk::ruma::{OwnedUserId, UserId};
 use super::{Core, CoreFuture};
 use crate::account_lists::fetch;
 use crate::ignored_users::{
-    IGNORED_USERS_TYPE, change_content, ignored_user_ids, parse_list, with_user, without_user,
+    IGNORED_USERS_TYPE, change_content, ignored_user_ids, parse_list, with_user, with_users,
+    without_user,
 };
 
 impl Core {
@@ -37,6 +38,21 @@ impl Core {
                 return Err(anyhow!(diddy_i18n::t!("You cannot block yourself.")));
             }
             core.change_ignored_users(&client, move |list| with_user(list, user.clone()))
+                .await
+        })
+    }
+
+    /// [`Core::ignore_user`] for several people, in one change of the list.
+    pub fn ignore_users(&self, user_ids: Vec<String>) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let mut users = user_ids
+                .iter()
+                .map(|user_id| parse_user(user_id))
+                .collect::<Result<Vec<_>>>()?;
+            users.retain(|user| client.user_id() != Some(&**user));
+            core.change_ignored_users(&client, move |list| with_users(list, &users))
                 .await
         })
     }

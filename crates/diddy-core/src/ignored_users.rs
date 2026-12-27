@@ -54,6 +54,19 @@ pub fn with_user(
     Some(list)
 }
 
+/// [`with_user`] for several: `None` if all of them are there.
+pub fn with_users(
+    mut list: IgnoredUserListEventContent,
+    users: &[OwnedUserId],
+) -> Option<IgnoredUserListEventContent> {
+    let before = list.ignored_users.len();
+    for user in users {
+        let entry = list.ignored_users.entry(user.clone());
+        entry.or_insert(IgnoredUser::new());
+    }
+    (list.ignored_users.len() > before).then_some(list)
+}
+
 /// The list without `user`, or `None` if it was not on it.
 pub fn without_user(
     mut list: IgnoredUserListEventContent,
@@ -81,6 +94,21 @@ mod tests {
         );
         // Never written over.
         assert!(change_content(&json!({ "ignored_users": 4 }), block).is_err());
+    }
+
+    #[test]
+    fn several_are_blocked_in_one_change() {
+        let bob = owned_user_id!("@bob:x");
+        let eve = owned_user_id!("@eve:x");
+        let mal = owned_user_id!("@mal:x");
+        let list = with_user(IgnoredUserListEventContent::default(), bob.clone()).unwrap();
+        // Bob is there already, and somebody may have sent two invites.
+        let users = [eve.clone(), bob.clone(), mal, eve];
+        let all = with_users(list, &users).unwrap();
+        assert_eq!(ignored_user_ids(&all), ["@bob:x", "@eve:x", "@mal:x"]);
+        // Nothing to send.
+        assert!(with_users(all.clone(), &users).is_none());
+        assert!(with_users(all, &[]).is_none());
     }
 
     #[test]

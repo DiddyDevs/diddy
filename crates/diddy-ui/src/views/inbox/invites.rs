@@ -6,7 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use diddy_core::InviteSummary;
+use diddy_core::{CoreFuture, InviteSummary};
+use futures_util::StreamExt as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, FontWeight, Hsla, SharedString, Window, anchored, deferred, div,
@@ -28,6 +29,9 @@ use crate::views::page_kit::{Tone, card, chip, note, page_body, page_column, pag
 
 // A bulk action of the Public or Spam tab.
 use crate::inbox_model::BulkAction as Bulk;
+
+/// Requests of a bulk action that are under way at the same time.
+const AT_ONCE: usize = 4;
 
 pub struct InvitesView {
     state: Entity<AppState>,
@@ -251,21 +255,16 @@ impl InvitesView {
         self.bulk_error = None;
         let core = self.state.read(cx).core().clone();
         cx.spawn(async move |this, cx| {
-            let mut first_error = None;
-            let targets = if bulk == Bulk::Block { blocked } else { rooms };
-            for target in targets {
-                let result = match bulk {
-                    Bulk::Decline => core.decline_invite(target, false).await,
-                    Bulk::Report => {
-                        core.report_room(target, SPAM_REPORT_REASON.to_owned())
-                            .await
-                    }
-                    Bulk::Block => core.ignore_user(target).await,
-                };
-                if let Err(err) = result {
-                    first_error.get_or_insert_with(|| format!("{err:#}"));
+            let result = match bulk {
+                Bulk::Decline => each(rooms, |room| core.decline_invite(room, false)).await,
+                Bulk::Report => {
+                    let report = |room| core.report_room(room, SPAM_REPORT_REASON.to_owned());
+                    each(rooms, report).await
                 }
-            }
+                // They all go on one list, which is written once.
+                Bulk::Block => core.ignore_users(blocked).await,
+            };
+            let first_error = result.err().map(|err| format!("{err:#}"));
             this.update(cx, |this, cx| {
                 this.bulk = None;
                 match (&first_error, bulk) {
@@ -667,6 +666,22 @@ impl InvitesView {
             })
             .into_any_element()
     }
+}
+
+/// Makes `request` for each of `rooms`, a few at a time. One that fails stops no
+/// other; the error is that of the first room that has one.
+async fn each(
+    rooms: Vec<String>,
+    request: impl Fn(String) -> CoreFuture<()>,
+) -> anyhow::Result<()> {
+    let mut answers = futures_util::stream::iter(rooms)
+        .map(request)
+        .buffered(AT_ONCE);
+    let mut result = Ok(());
+    while let Some(answer) = answers.next().await {
+        result = result.and(answer);
+    }
+    result
 }
 
 /// The count after a filter chip's label.
