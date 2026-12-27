@@ -119,6 +119,21 @@ impl Bodies {
         }
     }
 
+    /// The items have other ids now, from the first to the second of each pair.
+    pub fn rename(&mut self, ids: &[(&str, &str)]) {
+        // Taken out first: the ids are numbers, and one may be another's from before.
+        let bodies: Vec<_> = ids
+            .iter()
+            .map(|(old, _)| self.bodies.remove(*old))
+            .collect();
+        for ((_, new), body) in ids.iter().zip(bodies) {
+            match body {
+                Some(body) => self.bodies.insert((*new).to_owned(), body),
+                None => self.bodies.remove(*new),
+            };
+        }
+    }
+
     /// Whether one of the texts mentions `user_id`.
     pub fn mention(&self, user_id: &str) -> bool {
         self.bodies.values().any(|body| {
@@ -355,5 +370,23 @@ mod tests {
         let mut left: Vec<_> = bodies.bodies.keys().map(String::as_str).collect();
         left.sort_unstable();
         assert_eq!(left, ["3", "4"]);
+    }
+
+    #[test]
+    fn texts_stay_with_their_messages_when_those_are_counted_anew() {
+        let mut bodies = Bodies::default();
+        draw(&mut bodies, 0..4);
+        let text = |bodies: &Bodies, id: &str| {
+            let body = bodies.bodies.get(id)?;
+            Some(Rc::as_ptr(&body.cached.rich))
+        };
+        let [first, second] = ["1", "2"].map(|id| text(&bodies, id));
+        assert!(first.is_some());
+        // One takes the place of the other, and one was never read.
+        bodies.rename(&[("1", "2"), ("2", "3"), ("9", "0")]);
+        assert_eq!(text(&bodies, "2"), first);
+        assert_eq!(text(&bodies, "3"), second);
+        assert_eq!(text(&bodies, "1"), None);
+        assert_eq!(text(&bodies, "0"), None);
     }
 }

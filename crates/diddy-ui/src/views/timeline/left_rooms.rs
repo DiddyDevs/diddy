@@ -2,7 +2,7 @@
 //! of those likely opened next: opening one shows its messages in the same frame,
 //! while the core opens the room and brings what is new.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use diddy_core::{
     ItemKind, RoomIntroInfo, RoomMessages, RoomPermissions, RoomSenders, TimelineItem,
@@ -137,6 +137,43 @@ fn has_event(items: &[TimelineItem], event: &str) -> bool {
     items.iter().any(|item| event_id(item) == Some(event))
 }
 
+/// The rows that two lists of the same room have in common: `len` of them, from `old` on in the one
+/// and from `new` on in the other.
+#[derive(Debug, PartialEq, Eq)]
+struct Common {
+    old: usize,
+    new: usize,
+    len: usize,
+}
+
+/// Lays `new` over `old` where the last message of `old` that is still there says. What is the same
+/// message in both is in the same place then, unless one was put in between.
+fn common(old: &[TimelineItem], new: &[TimelineItem]) -> Option<Common> {
+    let places: HashMap<&str, usize> = new
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, item)| Some((event_id(item)?, ix)))
+        .collect();
+    let (old_ix, new_ix) = (old.iter().enumerate().rev())
+        .find_map(|(ix, item)| Some((ix, *places.get(event_id(item)?)?)))?;
+    let before = old_ix.min(new_ix);
+    let after = (old.len() - old_ix).min(new.len() - new_ix);
+    Some(Common {
+        old: old_ix - before,
+        new: new_ix - before,
+        len: before + after,
+    })
+}
+
+/// The rows to measure again if only the `same` ones are as before. How high a row is also depends
+/// on the ones next to it, and what is next to the first and the last one may be new.
+fn changed_rows(same: &[bool]) -> impl Iterator<Item = usize> {
+    let is_same = |ix: Option<usize>| ix.and_then(|ix| same.get(ix)).copied().unwrap_or(false);
+    (0..same.len()).filter(move |&ix| {
+        !(is_same(ix.checked_sub(1)) && is_same(Some(ix)) && is_same(Some(ix + 1)))
+    })
+}
+
 /// Where the row `row` of `old` is in `new`. Item ids do not tell: a timeline that is built again
 /// counts them from the start. Messages are found by their event, and a row without one (a date,
 /// an unsent message) by its distance to the next message.
@@ -237,12 +274,12 @@ impl TimelineView {
         let anchor = (!self.at_bottom)
             .then(|| row_in(items, &self.items, top.item_ix))
             .flatten();
-        self.items = items.to_vec();
+        let old = std::mem::replace(&mut self.items, items.to_vec());
         self.hover.clear();
         self.event_rcs = vec![None; self.items.len()];
         self.index.rebuild(&self.items);
         self.invalidate_readers();
-        self.list.reset(self.items.len());
+        self.replace_rows(&old);
         if let Some(target) = target {
             self.at_bottom = false;
             self.scroll_to_event(&target, cx);
@@ -253,6 +290,33 @@ impl TimelineView {
             });
         }
         cx.notify();
+    }
+
+    /// The items have taken the place of `old`: measures and reads only what is new. Most of it is
+    /// not, and all of it is on screen in the next frame.
+    fn replace_rows(&mut self, old: &[TimelineItem]) {
+        let Some(common) = common(old, &self.items) else {
+            self.list.reset(self.items.len());
+            return;
+        };
+        let end = common.new + common.len;
+        self.list
+            .splice(common.old + common.len..old.len(), self.items.len() - end);
+        self.list.splice(0..common.old, common.new);
+        let mut same = Vec::with_capacity(common.len);
+        let mut renamed = Vec::new();
+        for ix in 0..common.len {
+            let (old, new) = (&old[common.old + ix], &self.items[common.new + ix]);
+            same.push(old.kind == new.kind);
+            if old.id != new.id {
+                renamed.push((old.id.as_str(), new.id.as_str()));
+            }
+        }
+        self.rich.rename(&renamed);
+        for ix in changed_rows(&same) {
+            self.list
+                .remeasure_items(common.new + ix..common.new + ix + 1);
+        }
     }
 }
 
@@ -318,6 +382,33 @@ mod tests {
         assert_eq!(row_in(&new, &old, 1), Some(0));
         assert_eq!(row_in(&items(0, &["$9"]), &old, 1), None);
         assert_eq!(row_in(&new, &old, 9), None);
+    }
+
+    #[test]
+    fn what_a_room_has_in_common_with_how_it_was_kept() {
+        let old = items(0, &["-", "$1", "$2", "$3"]);
+        let common = |new: &[&str]| common(&old, &items(50, new));
+        let expected = |old, new, len| Some(Common { old, new, len });
+        // Older and newer ones came along.
+        let new = ["$a", "-", "$1", "$2", "$3", "$4"];
+        assert_eq!(common(&new), expected(0, 1, 4));
+        // The core has fewer.
+        assert_eq!(common(&["$2", "$3", "$4", "$5"]), expected(2, 0, 2));
+        // The last one was deleted for good.
+        assert_eq!(common(&["$1", "$2"]), expected(1, 0, 2));
+        assert_eq!(common(&["-", "$7"]), None);
+        assert_eq!(common(&[]), None);
+    }
+
+    #[test]
+    fn rows_are_measured_again_with_the_ones_around_a_change() {
+        let changed = |same: &[bool]| changed_rows(same).collect::<Vec<_>>();
+        assert_eq!(changed(&[true; 6]), [0, 5]);
+        assert_eq!(
+            changed(&[true, true, true, false, true, true, true]),
+            [0, 2, 3, 4, 6]
+        );
+        assert!(changed(&[]).is_empty());
     }
 
     #[test]
