@@ -1,0 +1,15 @@
+[global]
+server_name = "localhost"
+database_path = "/home/claude/work/hsdata"
+address = ["127.0.0.1"]
+port = 8110
+allow_registration = true
+registration_token = "diddy-e2e-token"
+allow_federation = false
+allow_encryption = true
+allow_check_for_updates = false
+new_user_displayname_suffix = ""
+log = "warn"
+max_request_size = 104857600
+trusted_servers = []
+allow_public_room_directory_over_federation = false
