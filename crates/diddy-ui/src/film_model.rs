@@ -27,12 +27,13 @@ pub fn plays(reduce_motion: bool, window_active: bool, covered: bool) -> bool {
 /// Thirty times a second.
 const TOGETHER_MS: u64 = 33;
 
-/// How long a view sleeps whose small pictures are due in `wait_ms`. Each of them has a pace of its
-/// own, and every one that turns alone draws the whole view, a list with all its rows: so they turn
-/// on a beat that all share. A picture that comes a little late keeps its pace, see [`Film::play`].
-pub fn sleep_together(now_ms: u64, wait_ms: u64) -> u64 {
+/// How long a view sleeps whose small picture is due in `wait_ms`, with a frame that lasts
+/// `frame_ms`. Each picture has a pace of its own, and every one that turns alone draws the whole
+/// view, a list with all its rows: so they turn on a beat that all share. A picture that comes a
+/// little late keeps its pace, see [`Film::play`].
+pub fn sleep_together(now_ms: u64, wait_ms: u64, frame_ms: u32) -> u64 {
     // One that is faster than the beat would fall behind.
-    if wait_ms <= TOGETHER_MS {
+    if u64::from(frame_ms) <= TOGETHER_MS {
         return wait_ms;
     }
     (now_ms + wait_ms).next_multiple_of(TOGETHER_MS) - now_ms
@@ -80,6 +81,11 @@ impl<F: Clone> Film<F> {
 
     pub fn shown(&self) -> &F {
         &self.shown.0
+    }
+
+    /// How long the frame shown stays.
+    pub fn lasts_ms(&self) -> u32 {
+        self.shown.1
     }
 
     fn due_ms(&self) -> u64 {
@@ -200,7 +206,7 @@ mod tests {
                     film.arrived(next, *delay, now);
                 }
                 let wait = turn.wake_ms.unwrap_or(1);
-                sleep = sleep.min(sleep_together(now, wait));
+                sleep = sleep.min(sleep_together(now, wait, film.lasts_ms()));
             }
             draws += 1;
             now += sleep;
@@ -215,9 +221,10 @@ mod tests {
 
     #[test]
     fn a_picture_faster_than_the_beat_keeps_its_own() {
-        assert_eq!(sleep_together(1000, 20), 20);
-        assert_eq!(sleep_together(1000, 40), 56);
-        assert_eq!(sleep_together(990, 66), 66);
+        assert_eq!(sleep_together(1000, 20, 20), 20);
+        assert_eq!(sleep_together(1000, 40, 40), 56);
+        assert_eq!(sleep_together(1000, 10, 40), 23);
+        assert_eq!(sleep_together(990, 66, 66), 66);
     }
 
     #[test]

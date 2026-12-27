@@ -175,7 +175,7 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
                 }
                 _ => {}
             }
-            let shown = film.shown().clone();
+            let (shown, lasts) = (film.shown().clone(), film.lasts_ms());
             if let Some((id, next)) = asked {
                 ask(reel.clone(), id, next, cx);
             }
@@ -185,7 +185,7 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
             match (turn.wake_ms, view) {
                 (Some(wait), Some(view)) => {
                     let wait = if is_small(reel) {
-                        sleep_together(now, wait)
+                        sleep_together(now, wait, lasts)
                     } else {
                         wait
                     };
