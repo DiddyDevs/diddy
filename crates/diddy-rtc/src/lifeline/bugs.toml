@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "lifeline-joins-before-its-leave-is-ready"
+file = "lifeline.rs"
+find = "self.delay.is_none() || self.schedule_failures > 0"
+plant = "true"
+rule = "while we are in the call, a leave is ready"
+
+[[bug]]
+name = "lifeline-joins-under-an-old-leave"
+file = "lifeline.rs"
+find = "guarded && self.replaced.is_empty()"
+plant = "guarded"
+rule = "a leave of an earlier join never removes a later one"
+
+[[bug]]
+name = "lifeline-leaves-while-joining"
+file = "lifeline.rs"
+find = "self.in_room && self.event_request.is_none()"
+plant = "self.in_room"
+rule = "whoever leaves is gone, with nothing of theirs still to come"
+
+[[bug]]
+name = "lifeline-takes-a-sent-leave-for-a-lost-one"
+file = "lifeline.rs"
+find = "overdue && self.in_room"
+plant = "false"
+rule = "whoever does not leave is in the call"
