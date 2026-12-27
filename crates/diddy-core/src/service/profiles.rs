@@ -335,22 +335,25 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let own = client.user_id().context("not logged in")?.to_owned();
-            let mut profile = UserProfile {
-                user_id: own.to_string(),
-                ..UserProfile::default()
-            };
-            let matrix = matrix_profile(&client, &own)
+            core.read_own_profile(&client, &own)
                 .await
-                .context(diddy_i18n::t!("Could not load your profile."))?;
-            profile.display_name = crate::visible_text::clean_name(matrix.display_name.as_deref());
-            profile.avatar_url = matrix.avatar_url;
-            profile.matrix_loaded = true;
-            profile.diddy = core
-                .read_own_diddy(&client, own.as_str())
-                .await
-                .context(diddy_i18n::t!("Could not load your profile."))?;
-            Ok(profile)
+                .context(diddy_i18n::t!("Could not load your profile."))
         })
+    }
+
+    async fn read_own_profile(&self, client: &Client, own: &UserId) -> Result<UserProfile> {
+        let (matrix, diddy) = at_once(
+            matrix_profile(client, own),
+            self.read_own_diddy(client, own.as_str()),
+        )
+        .await?;
+        let mut profile = UserProfile {
+            user_id: own.to_string(),
+            diddy,
+            ..UserProfile::default()
+        };
+        set_matrix_profile(&mut profile, matrix);
+        Ok(profile)
     }
 
     /// The signed-in user's display name and profile picture.
@@ -770,6 +773,17 @@ impl Core {
         }
         Ok(SaveOutcome { shared_rooms })
     }
+}
+
+/// Runs both at the same time and fails as if `second` came after `first`: an
+/// error of `first` ends both, one of `second` waits for `first` to be done.
+async fn at_once<A, B>(
+    first: impl Future<Output = Result<A>>,
+    second: impl Future<Output = Result<B>>,
+) -> Result<(A, B)> {
+    let second = async { anyhow::Ok(second.await) };
+    let (first, second) = futures_util::future::try_join(first, second).await?;
+    Ok((first, second?))
 }
 
 /// The plain Matrix profile of `user`; unset fields are `None`. Fails when the

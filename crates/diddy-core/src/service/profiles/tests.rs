@@ -207,6 +207,64 @@ fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
 }
 
 #[test]
+fn both_halves_of_the_own_profile_are_asked_for_at_once() {
+    let server = MockServer::start(RoomKind::default());
+    server.set_profile(Some(json!({"displayname": "Ava"})));
+    server.set_history(vec![event(
+        PROFILE_EVENT,
+        ME,
+        Some(ME),
+        1_000,
+        json!({"v": 1, "bio": "hi"}),
+    )]);
+    let profile = run_core(&server, async |core, client| {
+        server.answer_together(2, |request| {
+            request.contains("/profile/") || request.contains("/account_data/")
+        });
+        core.read_own_profile(&client, user_id!("@me:mock"))
+            .await
+            .unwrap()
+    });
+    assert_eq!(profile.name(), "Ava");
+    assert!(profile.matrix_loaded);
+    assert_eq!(profile.diddy.unwrap().bio.as_deref(), Some("hi"));
+}
+
+#[tokio::test]
+async fn at_once_fails_like_one_after_the_other() {
+    use crate::tasks::task::yield_now;
+    use std::future::{pending, ready};
+
+    let no = |what: &'static str| ready(Err::<(), _>(anyhow::anyhow!(what)));
+
+    // The second never ends.
+    let err = at_once(no("first"), pending::<Result<()>>()).await;
+    assert_eq!(err.unwrap_err().to_string(), "first");
+
+    // The second fails right away, the first carries on.
+    let done = std::cell::Cell::new(false);
+    let first = async {
+        yield_now().await;
+        done.set(true);
+        anyhow::Ok(())
+    };
+    let err = at_once(first, no("second")).await;
+    assert_eq!(err.unwrap_err().to_string(), "second");
+    assert!(done.get());
+
+    // Both fail, the second one sooner.
+    let first = async {
+        yield_now().await;
+        no("first").await
+    };
+    let err = at_once(first, no("second")).await;
+    assert_eq!(err.unwrap_err().to_string(), "first");
+
+    let both = at_once(ready(anyhow::Ok(1)), ready(anyhow::Ok(2))).await;
+    assert_eq!(both.unwrap(), (1, 2));
+}
+
+#[test]
 fn the_user_keeps_their_name_until_the_server_answers() {
     let server = MockServer::start(RoomKind::default());
     let named = |name: &str| Some(json!({"displayname": name, "avatar_url": "mxc://mock/a"}));
@@ -335,6 +393,14 @@ fn local_display_names_match_the_sdk_even_after_a_name_is_cleared() {
     });
 }
 
+/// [`run`] with a core. It owns a runtime of its own, which must not be dropped
+/// inside another one.
+fn run_core<T>(server: &MockServer, test: impl AsyncFnOnce(&Core, Client) -> T) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    run(server, async |client| test(&core, client).await)
+}
+
 /// Signs a client in at the mock, syncs the options room and runs `test`.
 #[allow(clippy::disallowed_methods)]
 fn run<T>(server: &MockServer, test: impl AsyncFnOnce(Client) -> T) -> T {
@@ -409,6 +475,18 @@ struct ServerState {
     sent: Value,
     /// Everybody's Matrix profile; it is refused without one.
     profile: Option<Value>,
+    /// The requests since [`MockServer::answer_together`], as `GET /path`.
+    asked: Vec<String>,
+    together: Option<(usize, fn(&str) -> bool)>,
+}
+
+impl ServerState {
+    fn waits_for_another(&self, request: &str) -> bool {
+        self.together.is_some_and(|(count, picked)| {
+            let asked = self.asked.iter().filter(|request| picked(request));
+            picked(request) && asked.count() < count
+        })
+    }
 }
 
 struct MockServer {
@@ -444,6 +522,14 @@ impl MockServer {
         self.state.lock().unwrap().profile = profile;
     }
 
+    /// The requests that `picked` picks are only answered once there are `count`
+    /// of them. Whoever waits for one before asking the next gets a refusal.
+    fn answer_together(&self, count: usize, picked: fn(&str) -> bool) {
+        let mut state = self.state.lock().unwrap();
+        state.asked.clear();
+        state.together = Some((count, picked));
+    }
+
     /// Changing requests about the profile, without the transaction ids.
     fn writes(&self) -> Vec<String> {
         self.state.lock().unwrap().writes.clone()
@@ -477,7 +563,21 @@ fn serve(stream: TcpStream, kind: RoomKind, state: &Mutex<ServerState>) -> Optio
     reader.read_exact(&mut body).ok()?;
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
 
-    let (status, response) = answer(&method, &target, body, kind, state);
+    let request = format!("{method} {}", target.path());
+    state.lock().unwrap().asked.push(request.clone());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut alone = state.lock().unwrap().waits_for_another(&request);
+    while alone && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        alone = state.lock().unwrap().waits_for_another(&request);
+    }
+
+    let (status, response) = if alone {
+        let error = json!({"errcode": "M_FORBIDDEN", "error": "asked alone"});
+        ("403 Forbidden", error)
+    } else {
+        answer(&method, &target, body, kind, state)
+    };
     let response = response.to_string();
     write!(
         reader.get_mut(),
