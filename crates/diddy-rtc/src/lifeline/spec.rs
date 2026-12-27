@@ -55,6 +55,8 @@ struct State {
     was_removed: bool,
     /// It did so while our membership was still on its way there.
     overtaken: bool,
+    /// Leaving took so long that we no longer wait for what is on its way.
+    gave_up: bool,
     /// We joined while a leave that we had given up was still to come.
     under_old_leave: bool,
 }
@@ -196,6 +198,7 @@ impl Model for Call {
             left_at: None,
             was_removed: false,
             overtaken: false,
+            gave_up: false,
             under_old_leave: false,
         };
         act(&mut state, Lifeline::time);
@@ -228,7 +231,7 @@ impl Model for Call {
             }
         }
         let quiet = s.requests.is_empty() && s.answers.is_empty() && s.heard == s.up;
-        if self.must_happen_in(s) && quiet || s.clocks < self.clocks && s.left_at.is_none() {
+        if self.must_happen_in(s) && quiet || s.clocks < self.clocks {
             actions.push(Action::Clock);
         }
         actions
@@ -289,6 +292,8 @@ impl Model for Call {
                 let next = due.chain(s.lifeline.next_change()).min();
                 pass(s, next.unwrap_or(s.now).max(s.now));
                 act(s, Lifeline::time);
+                s.gave_up |=
+                    s.lifeline.is_over() && !(s.requests.is_empty() && s.answers.is_empty());
             }
             Action::Leave => {
                 s.left_at = Some(s.now);
@@ -301,9 +306,10 @@ impl Model for Call {
         vec![
             Rule::settled(
                 "whoever leaves is gone, with nothing of theirs still to come",
-                "◇□ (left ⇒ ¬up ∧ held = ∅ ∧ over)",
+                "◇□ (left ∧ answered in time ⇒ ¬up ∧ held = ∅ ∧ over)",
                 |_, s: &State| {
                     s.left_at.is_none()
+                        || s.gave_up
                         || (s.up.is_none() && s.held.is_empty() && s.lifeline.is_over())
                 },
             ),
@@ -334,11 +340,14 @@ impl Model for Call {
                 "□ (join′ ⇒ ∀ h ∈ held: h = armed ∨ ¬known(h))",
                 |_, s: &State| !s.under_old_leave,
             ),
-            Rule::always(
+            Rule::step(
                 "leaving ends in time",
-                "□ (left ∧ now ≥ left_at + 45 s ⇒ over)",
-                |_, s: &State| {
-                    s.left_at.is_none_or(|left| s.now < left + LEAVE_WITHIN) || s.lifeline.is_over()
+                "□ (left ∧ ¬over ⇒ now′ ≤ left_at + 45 s)",
+                |_, before: &State, _, after: &State| {
+                    before.lifeline.is_over()
+                        || before
+                            .left_at
+                            .is_none_or(|left| after.now <= left + LEAVE_WITHIN)
                 },
             ),
         ]
@@ -384,7 +393,6 @@ fn a_membership_comes_back_after_sleep() {
     check(&Call {
         losses: 1,
         sleeps: 1,
-        clocks: 0,
         ..PLAIN
     });
 }
@@ -396,7 +404,14 @@ fn a_membership_changes_and_its_leave_is_renewed() {
         losses: 1,
         changes: 1,
         newcomers: 1,
-        clocks: 0,
+        ..PLAIN
+    });
+    // Answers that take longer than the pauses in between.
+    check(&Call {
+        format: Format::Sticky,
+        changes: 1,
+        newcomers: 1,
+        clocks: 1,
         ..PLAIN
     });
 }

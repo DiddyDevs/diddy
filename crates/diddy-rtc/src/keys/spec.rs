@@ -102,6 +102,8 @@ enum Action {
     /// With whom the message does not reach.
     Arrive(usize, Option<DeviceAddress>),
     Clock,
+    /// The clock is faster than the messages.
+    SlowMessages,
     Wait,
 }
 
@@ -181,6 +183,9 @@ impl Model for Call {
         }
         if s.waits < self.waits {
             actions.push(Action::Wait);
+            if !s.on_the_way.is_empty() {
+                actions.push(Action::SlowMessages);
+            }
         }
         actions
     }
@@ -211,7 +216,8 @@ impl Model for Call {
                 let result = Ok(Reply::Delivered { failed });
                 run(s, |ours, now| ours.answer(message.id, result, now));
             }
-            Action::Clock => {
+            Action::Clock | Action::SlowMessages => {
+                s.waits += u8::from(matches!(action, Action::SlowMessages));
                 s.now = s.ours.next_change().unwrap_or(s.now).max(s.now);
                 run(s, OurKeys::time);
             }
@@ -264,16 +270,17 @@ impl Model for Call {
             ),
             Rule::step(
                 "nobody loses us when the key changes",
-                "□ (used′ ≠ used ⇒ ∀ p: in(p) ∧ used ∈ keys(p) ∧ lost = 0 ⇒ used′ ∈ keys(p))",
-                |_, before: &State, action, after: &State| {
+                "□ (used′ ≠ used ⇒ ∀ p: in(p) ∧ used ∈ keys(p) ∧ lost = 0 ∧ in time ⇒ used′ ∈ keys(p))",
+                |_, before: &State, _, after: &State| {
                     // Sending that takes too long does not hold up the change.
+                    let made_at = after.ours.0.as_ref().map(|ours| ours.in_use.made_at);
+                    let in_time = made_at.is_some_and(|made| after.now < made + SENT_WITHIN);
                     let (Some(old), Some(new)) = (before.used, after.used) else {
                         return true;
                     };
                     old == new
                         || after.lost > 0
-                        || matches!(action, Action::Wait)
-                        || after.waits > 0
+                        || !in_time
                         || !after.people.iter().any(|person| {
                             person.is_in
                                 && person.moves == 0

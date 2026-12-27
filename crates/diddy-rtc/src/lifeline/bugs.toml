@@ -22,8 +22,8 @@ plant = "self.in_room"
 rule = "whoever leaves is gone, with nothing of theirs still to come"
 
 [[bug]]
-name = "lifeline-takes-a-sent-leave-for-a-lost-one"
+name = "lifeline-leaves-for-too-long"
 file = "lifeline.rs"
-find = "overdue && self.in_room"
-plant = "false"
-rule = "whoever does not leave is in the call"
+find = "now.running + LEAVE_WITHIN"
+plant = "now.running + LEAVE_WITHIN * 2"
+rule = "leaving ends in time"
