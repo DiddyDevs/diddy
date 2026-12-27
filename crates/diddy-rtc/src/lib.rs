@@ -12,6 +12,7 @@
 //! |---|---|
 //! | [`names`] | event types and field names, today's and the final ones |
 //! | [`members`] | who is in the call, in both formats of memberships |
+//! | [`hold`] | who stays in the call although their membership lapsed, as they still send |
 //! | [`identity`] | which participant of a media server is which member |
 //! | [`lifeline`] | our own membership and the delayed leave that outlives a crash |
 //! | [`keys`] | when our media key changes, who gets it, whose keys we take |
@@ -21,6 +22,7 @@
 //! | [`media`] | pictures, sound and what we ask to receive of it |
 
 pub mod hands;
+pub mod hold;
 pub mod identity;
 pub mod keys;
 pub mod lifeline;

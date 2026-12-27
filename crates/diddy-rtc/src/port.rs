@@ -289,10 +289,23 @@ pub enum LinkEvent {
     },
 }
 
+/// Names a wish that somebody waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct WishId(pub u32);
+
+/// Why a wish was not granted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Denied {
+    /// The room does not have us in the call yet, or no longer.
+    NotInCall,
+    /// Our last reaction still shows.
+    TooSoon,
+    Failed(Failure),
+}
+
 /// What a person asks of a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wish {
-    Leave,
     RaiseHand(bool),
     React {
         emoji: String,
@@ -317,7 +330,9 @@ pub enum Input {
     Key(KeyMessage),
     Answer(RequestId, Result<Reply, Failure>),
     Link(LinkId, LinkEvent),
-    Wish(Wish),
+    /// Answered by [`Output::Granted`] or [`Output::Denied`].
+    Wish(WishId, Wish),
+    Leave,
     /// Time has passed: [`Session::wake_at`](crate::session::Session::wake_at) is reached.
     Time,
 }
@@ -352,5 +367,7 @@ pub enum Output {
     PublishOn {
         link: LinkId,
     },
+    Granted(WishId),
+    Denied(WishId, Denied),
     Tell(CallEvent),
 }

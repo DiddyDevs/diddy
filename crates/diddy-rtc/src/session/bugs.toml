@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "call-publishes-before-its-key-is-used"
+file = "session.rs"
+find = "let steps = self.our_keys.identities(self.links.our_identities());"
+plant = "let steps = self.our_keys.identities(BTreeSet::new());"
+rule = "nothing is published before our key is set and in use"
+
+[[bug]]
+name = "call-left-with-its-connections-open"
+file = "session.rs"
+find = "let steps = self.links.close();"
+plant = "let steps = Vec::new();"
+rule = "whoever hangs up leaves nothing behind"
+
+[[bug]]
+name = "call-waits-forever-with-a-membership-that-was-never-sent"
+file = "session.rs"
+find = "let steps = self.lifeline.answer(ask, never, now);"
+plant = "let steps = { let _ = (ask, never); Vec::new() };"
+rule = "whoever hangs up leaves nothing behind"
+
+[[bug]]
+name = "call-connects-only-once-the-key-is-delivered"
+file = "session.rs"
+find = "session.link_steps(first, &mut out);"
+plant = "drop(first);"
+rule = "we connect while our membership and key are still on their way (#1000)"

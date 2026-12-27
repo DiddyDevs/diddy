@@ -48,6 +48,8 @@ pub enum EndReason {
     NoMediaServer,
     /// Our membership could not be written into the room.
     NotAllowed,
+    /// The room has no call yet, and we may not open one.
+    MayNotStart,
 }
 
 /// Why a media key was not taken.
