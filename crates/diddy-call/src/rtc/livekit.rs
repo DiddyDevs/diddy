@@ -27,7 +27,10 @@ mod sending;
 mod sending_key;
 
 pub use receiving::RemoteTrack;
-pub use sending::{LocalTrack, PublishError, TrackError};
+pub use sending::{LocalTrack, PublishError};
+// Until the microphone and the pictures are fed through it.
+#[allow(unused_imports)]
+pub use sending::TrackError;
 
 use link::Link;
 use sending::Sent;

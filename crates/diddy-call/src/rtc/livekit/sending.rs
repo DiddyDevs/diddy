@@ -300,7 +300,15 @@ impl Call {
             .find(|sent| native_id(&sent.track) == id)
             .cloned();
         match sent {
-            Some(sent) => self.set_key_of(&sent),
+            Some(sent) => {
+                self.set_key_of(&sent);
+                // LiveKit switches on whatever it publishes again.
+                match &sent.track {
+                    NativeTrack::Audio(track) if track.is_muted() => track.disable(),
+                    NativeTrack::Video(track) if track.is_muted() => track.disable(),
+                    _ => {}
+                }
+            }
             // It was unpublished in the meantime.
             None => {
                 let _ = room

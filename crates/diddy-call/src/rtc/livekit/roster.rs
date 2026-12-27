@@ -58,8 +58,10 @@ pub fn speaking(everybody: Vec<(String, bool, f32)>) -> Vec<(String, f32)> {
     let mut speaking: Vec<_> = everybody
         .into_iter()
         .filter(|(_, speaks, _)| *speaks)
-        // Not a number counts as silent.
-        .map(|(identity, _, level)| (identity, level.max(0.0).min(1.0)))
+        .map(|(identity, _, level)| {
+            let level = if level.is_nan() { 0.0 } else { level };
+            (identity, level.clamp(0.0, 1.0))
+        })
         .collect();
     speaking.sort_by(|(a, a_level), (b, b_level)| b_level.total_cmp(a_level).then(a.cmp(b)));
     speaking

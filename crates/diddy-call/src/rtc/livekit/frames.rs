@@ -2,7 +2,6 @@
 
 use diddy_rtc::media::{AudioFrame, I420Buffer, VideoFrame, VideoRotation};
 use livekit::webrtc::audio_frame::AudioFrame as NativeAudioFrame;
-use livekit::webrtc::video_frame::native::VideoFrameBufferExt as _;
 use livekit::webrtc::video_frame::{
     BoxVideoFrame, I420Buffer as NativeBuffer, VideoFrame as NativeVideoFrame,
     VideoRotation as NativeRotation,

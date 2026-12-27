@@ -2,13 +2,14 @@
 
 use diddy_rtc::media::{Demand, PublishOptions, SendLayer, StreamKind};
 use diddy_rtc::view::Undecryptable;
+use livekit::DisconnectReason;
 use livekit::e2ee::key_provider::{KeyDerivationAlgorithm, KeyProvider, KeyProviderOptions};
 use livekit::e2ee::{E2eeOptions, EncryptionType};
 use livekit::options::{
     AudioEncoding, TrackPublishOptions, VideoCodec, VideoEncoding, audio,
     compute_appropriate_encoding,
 };
-use livekit::prelude::{DisconnectReason, RoomOptions, TrackKind, TrackSource};
+use livekit::prelude::{RoomOptions, TrackKind, TrackSource};
 use livekit::webrtc::native::frame_cryptor::EncryptionState;
 use livekit::webrtc::stats::RtcStats;
 use matrix_sdk::ruma::serde::Base64;
