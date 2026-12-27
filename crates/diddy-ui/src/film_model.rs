@@ -189,7 +189,7 @@ mod tests {
     #[test]
     fn small_pictures_of_any_pace_share_one_beat() {
         // Three avatars and an emoji in one list, for ten seconds.
-        let mut films = [40, 50, 70, 110].map(|delay| (delay, Film::new(0, delay, 0)));
+        let mut films = [40, 50, 70, 110].map(|delay: u32| (delay, Film::new(0_u32, delay, 0)));
         let (mut now, mut draws) = (0, 0);
         while now < 10_000 {
             let mut sleep = u64::MAX;
