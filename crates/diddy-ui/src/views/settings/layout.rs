@@ -29,6 +29,7 @@ pub enum Setting {
     EmojiFont,
     MessageLayout,
     MessageSpacing,
+    ReplySwipe,
     LegacyColor,
     MessageTrust,
     EnterNewline,
@@ -82,6 +83,7 @@ impl Setting {
             Self::EmojiFont => t_mark!("Emoji"),
             Self::MessageLayout => t_mark!("Message Layout"),
             Self::MessageSpacing => t_mark!("Message Spacing"),
+            Self::ReplySwipe => t_mark!("Swipe to Reply"),
             Self::LegacyColor => t_mark!("Legacy Username Color"),
             Self::MessageTrust | Self::CallTrust => t_mark!("Only verified devices"),
             Self::EnterNewline => t_mark!("ENTER for Newline"),
@@ -605,6 +607,7 @@ impl Screen {
                         &[
                             Set(S::MessageLayout),
                             Set(S::MessageSpacing),
+                            Set(S::ReplySwipe),
                             Set(S::DateFormat),
                             Set(S::LegacyColor),
                         ],

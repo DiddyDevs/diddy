@@ -2999,6 +2999,8 @@
     "Quieter": "Leiser",
     "Louder": "Lauter",
     "How names, pictures and messages are arranged. Messenger shows your own messages on the right.": "Wie Namen, Bilder und Nachrichten angeordnet sind. „Messenger“ zeigt deine eigenen Nachrichten rechts.",
+    "Swipe to Reply": "Zum Antworten ziehen",
+    "Which way a finger drags a message to reply to it. Automatic is to the right in Messenger and to the left in the other layouts.": "In welche Richtung ein Finger eine Nachricht zieht, um darauf zu antworten. „Automatisch“ heißt in „Messenger“ nach rechts und in den anderen Layouts nach links.",
     "The room between messages.": "Der Abstand zwischen Nachrichten.",
     "Colors names by their user ID, as other Matrix apps do.": "Färbt Namen nach ihrer Benutzer-ID, wie andere Matrix-Apps.",
     "Turns **bold**, lists and code you type into formatted text.": "Macht aus **fett**, Listen und Code, die du tippst, formatierten Text.",
@@ -3338,6 +3340,11 @@
       "Compact": "Kompakt",
       "Bubble": "Blasen",
       "Messenger": "Messenger"
+    },
+    "reply swipe": {
+      "Automatic": "Automatisch",
+      "To the Left": "Nach links",
+      "To the Right": "Nach rechts"
     },
     "message spacing": {
       "None": "Keiner",

@@ -1,5 +1,6 @@
 //! A finger on messages that moves any way, lifts, is taken away and leaves momentum, while
-//! sheets come and go, the message is deleted and frames are drawn, in every order.
+//! sheets come and go, the message is deleted, the setting turns the swipe around and frames are
+//! drawn, in every order.
 
 use diddy_spec::{Model, Rule, check};
 use web_time::Instant;
@@ -17,6 +18,9 @@ struct Phone;
 struct State {
     swipe: Swipe,
     layers: u64,
+    /// The setting: messages are dragged to the right, and it has been changed.
+    right: bool,
+    turned: bool,
     /// The message the finger came down on is still there.
     deleted: bool,
     finger: bool,
@@ -40,6 +44,8 @@ struct State {
 struct Seen {
     /// It came down on a message, away from the edge.
     on_message: bool,
+    /// The way to swipe when it came down.
+    right: bool,
     /// How it moved first.
     swipes: Option<bool>,
     travel: f32,
@@ -71,6 +77,8 @@ enum Action {
     /// Something is laid over the screen or goes away.
     Layer,
     Delete,
+    /// The setting changes, here or on another device.
+    Turn,
     Frame,
 }
 
@@ -91,9 +99,10 @@ impl State {
 
     fn move_by(&mut self, by: (f32, f32)) {
         if self.finger {
-            self.seen.swipes.get_or_insert(-by.0 > by.1.abs());
+            let along = if self.seen.right { by.0 } else { -by.0 };
+            self.seen.swipes.get_or_insert(along > by.1.abs());
             if self.seen.swipes == Some(true) {
-                self.seen.travel -= by.0;
+                self.seen.travel += along;
                 if self.seen.travel < THRESHOLD - DISARM_MARGIN {
                     self.seen.ticked = false;
                 }
@@ -143,6 +152,9 @@ impl Model for Phone {
         if !s.deleted {
             actions.push(Action::Delete);
         }
+        if !s.turned {
+            actions.push(Action::Turn);
+        }
         let more = s.events < EVENTS;
         if s.finger {
             if more {
@@ -186,12 +198,14 @@ impl Model for Phone {
                 s.finger = true;
                 s.seen = Seen {
                     on_message: on_message && !at_edge,
+                    right: s.right,
                     layers: s.layers,
                     ..Seen::default()
                 };
                 let from_left = if at_edge { EDGE } else { 100. };
                 let under = on_message.then(|| "$a".to_owned());
-                s.swipe.start(under, from_left, s.layers);
+                let toward = if s.right { Toward::Right } else { Toward::Left };
+                s.swipe.start(under, from_left, toward, s.layers);
             }
             Action::Right => {
                 s.events += 1;
@@ -235,6 +249,10 @@ impl Model for Phone {
             }
             Action::Layer => s.layers += 1,
             Action::Delete => s.deleted = true,
+            Action::Turn => {
+                s.right = !s.right;
+                s.turned = true;
+            }
             Action::Frame => {
                 s.swipe.frame(Instant::now(), true);
             }

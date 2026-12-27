@@ -162,8 +162,8 @@ mod tests {
             50,
         );
         let shared = Shared::from_content(&content);
-        // The accent is ours alone.
-        assert_eq!(shared.values.len(), SYNCED_KEYS.len() - 1);
+        // The accent and the way to swipe are ours alone.
+        assert_eq!(shared.values.len(), SYNCED_KEYS.len() - 2);
         assert!(shared.at.values().all(|ts| *ts == 50));
 
         // Each is stored as it is, and none was the default already.

@@ -102,6 +102,31 @@ impl MessageLayout {
     }
 }
 
+/// Which way a finger drags a message to reply to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplySwipe {
+    Left,
+    Right,
+    /// As it suits the message layout. Last, because `serde(other)` must be;
+    /// unknown values map here.
+    #[default]
+    #[serde(other)]
+    Automatic,
+}
+
+impl ReplySwipe {
+    pub const ALL: [ReplySwipe; 3] = [Self::Automatic, Self::Left, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Automatic => tc!("reply swipe", "Automatic"),
+            Self::Left => tc!("reply swipe", "To the Left"),
+            Self::Right => tc!("reply swipe", "To the Right"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MessageSpacing {
@@ -398,6 +423,7 @@ pub struct Settings {
     // Chat
     pub message_layout: MessageLayout,
     pub message_spacing: MessageSpacing,
+    pub reply_swipe: ReplySwipe,
     pub legacy_username_color: bool,
     pub hide_membership_events: bool,
     pub hide_profile_events: bool,
@@ -569,6 +595,7 @@ impl Default for Settings {
             app_icon: APP_ICON_DEFAULT.into(),
             message_layout: MessageLayout::default(),
             message_spacing: MessageSpacing::default(),
+            reply_swipe: ReplySwipe::default(),
             legacy_username_color: false,
             hide_membership_events: false,
             hide_profile_events: true,
@@ -1091,6 +1118,7 @@ mod tests {
             font_scale: 120,
             message_layout: MessageLayout::Bubble,
             message_spacing: MessageSpacing::Large,
+            reply_swipe: ReplySwipe::Right,
             theme: "butter".into(),
             date_format: "YYYY-MM-DD".into(),
             send_typing_notifications: false,

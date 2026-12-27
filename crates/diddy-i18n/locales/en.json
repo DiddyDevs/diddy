@@ -2675,6 +2675,7 @@
     "Formatting": "Formatting",
     "How names, pictures and messages are arranged. Messenger shows your own messages on the right.": "How names, pictures and messages are arranged. Messenger shows your own messages on the right.",
     "The room between messages.": "The room between messages.",
+    "Which way a finger drags a message to reply to it. Automatic is to the right in Messenger and to the left in the other layouts.": "Which way a finger drags a message to reply to it. Automatic is to the right in Messenger and to the left in the other layouts.",
     "Colors names by their user ID, as other Matrix apps do.": "Colors names by their user ID, as other Matrix apps do.",
     "Turns **bold**, lists and code you type into formatted text.": "Turns **bold**, lists and code you type into formatted text.",
     "Underline misspelled words while you type.": "Underline misspelled words while you type.",
@@ -2784,6 +2785,7 @@
     "Profile frames": "Profile frames",
     "Message Layout": "Message Layout",
     "Message Spacing": "Message Spacing",
+    "Swipe to Reply": "Swipe to Reply",
     "Legacy Username Color": "Legacy Username Color",
     "Only verified devices": "Only verified devices",
     "ENTER for Newline": "ENTER for Newline",
@@ -3500,6 +3502,11 @@
       "Compact": "Compact",
       "Bubble": "Bubble",
       "Messenger": "Messenger"
+    },
+    "reply swipe": {
+      "Automatic": "Automatic",
+      "To the Left": "To the Left",
+      "To the Right": "To the Right"
     },
     "message spacing": {
       "None": "None",

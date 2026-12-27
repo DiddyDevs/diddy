@@ -1,4 +1,4 @@
-//! Dragging a message to the left answers it, see [`crate::phone_model::swipe`].
+//! Dragging a message aside answers it, see [`crate::phone_model::swipe`].
 //!
 //! GPUI sends a finger that moves as a pan locked to one axis. A sideways one over a message is
 //! taken before the list hears of it; everything else, taps and long presses included, goes its
@@ -18,7 +18,7 @@ use super::layers;
 use crate::components::icon;
 use crate::icons::Icon;
 use crate::native::{Haptic, haptic};
-use crate::phone_model::swipe::{Pose, Swipe};
+use crate::phone_model::swipe::{Pose, Swipe, Toward};
 use crate::theme::Theme;
 
 /// How large the circle around the reply arrow is.
@@ -94,7 +94,9 @@ fn step<V: Swipes>(view: &WeakEntity<V>, event: &ScrollEvent, window: &mut Windo
         let step = match event.touch_phase {
             TouchPhase::Started => {
                 let under = under.filter(|id| this.may_swipe(id));
-                this.swipe().start(under, f32::from(at.x), layers);
+                let settings = crate::settings::get(cx);
+                let toward = Toward::of(settings.reply_swipe, settings.message_layout);
+                this.swipe().start(under, f32::from(at.x), toward, layers);
                 this.swipe().moved(by, layers)
             }
             TouchPhase::Moved => this.swipe().moved(by, layers),
@@ -128,11 +130,14 @@ fn step<V: Swipes>(view: &WeakEntity<V>, event: &ScrollEvent, window: &mut Windo
 /// The row of a message that can be answered: it moves under the finger, and the reply arrow
 /// comes out beside it.
 pub fn swipeable(id: String, pose: Option<Pose>, theme: &Theme, row: Stateful<Div>) -> Div {
-    let offset = pose.map_or(0., |pose| pose.offset);
+    let right = pose.map_or(0., |pose| match pose.toward {
+        Toward::Left => -pose.offset,
+        Toward::Right => pose.offset,
+    });
     div()
         .relative()
         .w_full()
-        .child(row.left(px(-offset)))
+        .child(row.left(px(right)))
         .children(pose.map(|pose| arrow(pose, theme)))
         .child(
             canvas(
@@ -155,11 +160,11 @@ pub fn swipeable(id: String, pose: Option<Pose>, theme: &Theme, row: Stateful<Di
 fn arrow(pose: Pose, theme: &Theme) -> Div {
     let size = ARROW * (0.5 + 0.5 * pose.progress);
     // With less motion the row stays, and the arrow lies on it.
-    let right = if pose.offset > 0. {
+    let aside = px(if pose.offset > 0. {
         pose.offset - ARROW - GAP
     } else {
         GAP
-    };
+    });
     let (fill, ink) = if pose.armed {
         (theme.primary, theme.primary_foreground)
     } else {
@@ -169,7 +174,10 @@ fn arrow(pose: Pose, theme: &Theme) -> Div {
         .absolute()
         .top_0()
         .bottom_0()
-        .right(px(right))
+        .map(|el| match pose.toward {
+            Toward::Left => el.right(aside),
+            Toward::Right => el.left(aside),
+        })
         .w(px(ARROW))
         .flex()
         .items_center()
