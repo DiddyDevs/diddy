@@ -28,8 +28,7 @@ use serde_json::Value;
 use web_time::SystemTime;
 
 pub use self::listen::Listener;
-#[allow(unused_imports)] // Until the observer uses them.
-pub use self::listen::{Watch, snapshot, watch};
+pub use self::listen::{snapshot, watch};
 use self::rules::{DelayLimit, Refusal, check_delay, delay_limit, failure, room_event};
 
 /// Which devices media keys are exchanged with, chosen per call.
@@ -85,10 +84,14 @@ impl Matrix {
         }
     }
 
-    /// Tells what happens in the room and to its keys, from now on and for as long as the result
-    /// is held. Call it before our membership goes out: nothing is replayed.
-    pub fn listen(&self) -> Listener {
-        listen::listen(self.room.clone(), self.trust)
+    /// The room as it stands, and what happens there and to its keys from now on, for as long as
+    /// the result is held. Call it before our membership goes out: nothing is replayed.
+    /// `with_slots` asks the server for the slots, which calls in the current format have.
+    pub async fn listen(
+        &self,
+        with_slots: bool,
+    ) -> anyhow::Result<(Listener, diddy_rtc::port::CallRoom)> {
+        listen::listen(self.room.clone(), self.trust, with_slots).await
     }
 
     /// Does what `request` asks.

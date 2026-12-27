@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use diddy_rtc::media::{Demand, StreamKind};
+use diddy_rtc::members::Format;
 use diddy_rtc::port::{
     Denied, Failure, Input, LinkEvent, LinkId, MediaKey, Now, Output, Reply, Request, RequestId,
     Token, Wish, WishId,
@@ -21,7 +22,7 @@ use tokio::sync::{broadcast, oneshot, watch};
 use tracing::{debug, info};
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
-use super::matrix::{self, KeyTrust, Listener, Matrix};
+use super::matrix::{KeyTrust, Listener, Matrix};
 
 /// Every request is answered, if only with this: the session counts on it.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
@@ -82,8 +83,8 @@ impl<M: Media> Call<M> {
     ) -> Result<Self, JoinError> {
         let matrix = Matrix::new(room.clone(), trust);
         // Before anything is sent, as nothing is replayed.
-        let listener = matrix.listen();
-        let picture = matrix::snapshot(room)
+        let (listener, picture) = matrix
+            .listen(config.format == Format::Sticky)
             .await
             .map_err(|error| JoinError::Room(error.to_string()))?;
         let clock = Clock(Instant::now());

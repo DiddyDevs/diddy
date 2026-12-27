@@ -183,7 +183,7 @@ async fn next_room(listener: &Listener) -> diddy_rtc::port::CallRoom {
 async fn the_room_is_told_at_once_and_after_changes() {
     let (server, matrix) = setup().await;
     let client = matrix.room.client();
-    let listener = matrix.listen();
+    let (listener, _) = matrix.listen(false).await.unwrap();
     assert!(next_room(&listener).await.events.is_empty());
 
     let member = json!({
@@ -199,4 +199,20 @@ async fn the_room_is_told_at_once_and_after_changes() {
     assert_eq!(room.events[0].event_id, event_id!("$member").as_str());
     assert_eq!(room.events[0].content["application"], "m.call");
     assert!(room.joined.is_some_and(|joined| joined.contains("@a:x")));
+}
+
+#[tokio::test]
+async fn a_slot_comes_from_the_server_as_the_sync_leaves_it_out() {
+    let (server, matrix) = setup().await;
+    let slot = json!({
+        "type": "org.matrix.msc4143.rtc.slot", "state_key": "m.call#ROOM", "event_id": "$slot",
+        "sender": "@ben:x", "origin_server_ts": 1, "content": { "status": "open" },
+    });
+    let at = "/state/org.matrix.msc4143.rtc.slot/m.call%23ROOM";
+    mount(&server, "GET", at, 200, slot).await;
+    let (_listener, room) = matrix.listen(true).await.unwrap();
+    let ids: Vec<_> = room.events.iter().map(|it| it.event_id.as_str()).collect();
+    assert_eq!(ids, ["$slot"]);
+    let (_listener, room) = matrix.listen(false).await.unwrap();
+    assert!(room.events.is_empty());
 }
