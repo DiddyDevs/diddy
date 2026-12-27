@@ -30,9 +30,6 @@ const MAX_AGE: Duration = Duration::from_secs(10 * 60);
 /// How long to wait after the server could not be asked.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a list waits for the server about a room nothing is known about,
-/// so that it does not show expired messages: nothing would take them away.
-const FIRST_ANSWER: Duration = Duration::from_secs(3);
 /// An answer or a request this young is as good as a new one for what asks
 /// anew when it opens.
 const JUST_NOW: Duration = REQUEST_TIMEOUT;
@@ -233,13 +230,14 @@ impl RetentionCache {
     }
 
     /// What is known already, while the server is asked for the next time. Of
-    /// a room nothing is known about its answer, if it comes soon.
+    /// a room nothing is known about its answer, if there is one.
     async fn known_while_asking(&self, room: &Room, max_age: Duration) -> Option<Value> {
         let mut request = self.ask(room, max_age);
         if let Some(content) = self.known(room).await {
             return Some(content);
         }
-        let _ = crate::tasks::time::timeout(FIRST_ANSWER, answered(&mut request)).await;
+        // Or the list would show expired messages, and nothing would take them away.
+        answered(&mut request).await;
         self.known(room).await
     }
 }
