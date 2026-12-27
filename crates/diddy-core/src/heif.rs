@@ -8,12 +8,11 @@
 //! AVIF files have the same container and are not taken for HEIC.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::OnceLock;
+use std::sync::atomic::Ordering;
 use web_time::{Duration, Instant};
 
-use heic::{DecoderConfig, ImageInfo, PixelLayout, Stop, StopReason};
+use heifer::{DecodeControl, Options};
 use image::RgbaImage;
-use moxcms::{ColorProfile, Layout, TransformOptions};
 
 use crate::image_limits::{MAX_DECODED_BYTES, MAX_SIDE};
 
@@ -98,7 +97,7 @@ pub fn file_is_photo(mimetype: Option<&str>, filename: &str, size: Option<u64>) 
 /// The width and height the picture is shown at, read from the headers.
 /// `None` if they cannot be read.
 pub(crate) fn dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    let info = guarded(|| ImageInfo::from_bytes(bytes).ok())?;
+    let info = guarded(|| heifer::read_info(bytes).ok())?;
     Some((info.width, info.height))
 }
 
@@ -112,38 +111,64 @@ pub fn decode(bytes: &[u8]) -> Option<RgbaImage> {
 
 fn decode_within(bytes: &[u8], time: Duration) -> Option<RgbaImage> {
     guarded(|| {
-        let info = ImageInfo::from_bytes(bytes)
+        let info = heifer::read_info(bytes)
             .map_err(|error| tracing::debug!("reading a HEIC header failed: {error}"))
             .ok()?;
         if !fits(info.width, info.height) {
             tracing::debug!("a HEIC of {}x{} is too big", info.width, info.height);
             return None;
         }
-        let mut limits = heic::Limits::default();
-        limits.max_width = Some(u64::from(MAX_SIDE));
-        limits.max_height = Some(u64::from(MAX_SIDE));
-        limits.max_pixels = Some(MAX_PIXELS);
-        // Its own estimate counts the coded planes next to the pixels.
-        limits.max_memory_bytes = Some(2 * MAX_DECODED_BYTES);
-        let deadline = Deadline {
-            time,
-            end: OnceLock::new(),
-        };
-        let output = DecoderConfig::new()
-            .decode_request(bytes)
-            .with_output_layout(PixelLayout::Rgba8)
-            .with_limits(&limits)
+        let options = Options::new()
             .with_max_threads(THREADS)
-            .with_stop(&deadline)
-            .decode()
-            .map_err(|error| tracing::debug!("decoding a HEIC failed: {error}"))
-            .ok()?;
-        let mut picture = RgbaImage::from_raw(output.width, output.height, output.data)?;
-        if let Some(profile) = source_profile(info.icc_profile.as_deref(), info.color_primaries) {
-            to_srgb(&mut picture, &profile);
+            .with_max_pixels(MAX_PIXELS)
+            // The pixels, and as much again for the tiles they are made of.
+            .with_max_memory_bytes(2 * MAX_DECODED_BYTES)
+            // Colours that cannot be converted are shown as they are.
+            .with_fallback_to_coded_color(true);
+        let picture = within(time, |control| {
+            heifer::decode_srgb_rgba8_with_control(bytes, &options, control)
+        })
+        .map_err(|error| tracing::debug!("decoding a HEIC failed: {error}"))
+        .ok()?;
+        // The decoder has no limit for a side of its own.
+        if !fits(picture.width, picture.height) {
+            return None;
         }
-        Some(picture)
+        RgbaImage::from_raw(picture.width, picture.height, picture.data)
     })
+}
+
+/// Runs `work` with a control that cancels it once `time` is up. Natively a
+/// thread watches the clock, and is gone as soon as `work` is. The browser
+/// client has no threads: there the clock is only looked at between the tiles
+/// of a photo (which is what iPhones write), and one coded in a single piece
+/// is decoded to its end, however long that takes.
+fn within<T>(time: Duration, work: impl FnOnce(&DecodeControl) -> T) -> T {
+    let start = Instant::now();
+    let control = DecodeControl::new();
+    let cancel = control.cancel_flag();
+    let control = control.with_progress(move |_| {
+        if start.elapsed() >= time {
+            cancel.store(true, Ordering::Release);
+        }
+    });
+    if time.is_zero() {
+        control.cancel();
+    }
+    #[cfg(not(target_family = "wasm"))]
+    return std::thread::scope(|scope| {
+        // Dropped when `work` returns or panics, which wakes the thread.
+        let (_done, wait) = std::sync::mpsc::channel::<()>();
+        let watched = control.clone();
+        scope.spawn(move || {
+            if wait.recv_timeout(time) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                watched.cancel();
+            }
+        });
+        work(&control)
+    });
+    #[cfg(target_family = "wasm")]
+    work(&control)
 }
 
 fn fits(width: u32, height: u32) -> bool {
@@ -153,59 +178,6 @@ fn fits(width: u32, height: u32) -> bool {
 /// A panic of the decoder costs the one picture, not the app.
 fn guarded<T>(read: impl FnOnce() -> Option<T>) -> Option<T> {
     catch_unwind(AssertUnwindSafe(read)).ok().flatten()
-}
-
-/// Stops the decoder once `time` has passed since it first asked.
-struct Deadline {
-    time: Duration,
-    end: OnceLock<Instant>,
-}
-
-impl Stop for Deadline {
-    fn check(&self) -> Result<(), StopReason> {
-        let now = Instant::now();
-        let end = *self.end.get_or_init(|| now + self.time);
-        if now < end {
-            Ok(())
-        } else {
-            Err(StopReason::TimedOut)
-        }
-    }
-}
-
-/// The colour space the pixels have to be converted from, if it is not sRGB or
-/// close to it: the ICC profile of the file (iPhones embed Display P3), else
-/// Display P3 when only the colour box names it.
-fn source_profile(icc: Option<&[u8]>, primaries: u16) -> Option<ColorProfile> {
-    /// The code of Display P3's primaries in the colour box.
-    const DISPLAY_P3: u16 = 12;
-    match icc {
-        Some(icc) => ColorProfile::new_from_slice(icc).ok(),
-        None => (primaries == DISPLAY_P3).then(ColorProfile::new_display_p3),
-    }
-}
-
-/// Converts the pixels from `profile` to sRGB, a row at a time. A profile that
-/// cannot be used for RGB pixels leaves them as they are.
-fn to_srgb(picture: &mut RgbaImage, profile: &ColorProfile) {
-    let Ok(transform) = profile.create_transform_8bit(
-        Layout::Rgba,
-        &ColorProfile::new_srgb(),
-        Layout::Rgba,
-        TransformOptions::default(),
-    ) else {
-        return;
-    };
-    let stride = picture.width() as usize * 4;
-    if stride == 0 {
-        return;
-    }
-    let mut converted = vec![0; stride];
-    for row in picture.chunks_exact_mut(stride) {
-        if transform.transform(row, &mut converted).is_ok() {
-            row.copy_from_slice(&converted);
-        }
-    }
 }
 
 #[cfg(test)]
@@ -442,5 +414,24 @@ mod tests {
     #[test]
     fn a_decoder_that_takes_too_long_is_stopped() {
         assert!(decode_within(GRID, Duration::ZERO).is_none());
+    }
+
+    #[test]
+    fn the_time_limit_cancels_work_that_is_still_running() {
+        let cancelled = within(Duration::from_millis(10), |control| {
+            let start = Instant::now();
+            while !control.is_cancelled() && start.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            control.is_cancelled()
+        });
+        assert!(cancelled);
+    }
+
+    #[test]
+    fn the_time_limit_is_not_waited_for() {
+        let start = Instant::now();
+        assert!(within(TIME_LIMIT, |control| !control.is_cancelled()));
+        assert!(start.elapsed() < TIME_LIMIT / 2);
     }
 }
