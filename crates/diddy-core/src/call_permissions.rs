@@ -267,7 +267,7 @@ mod tests {
     fn the_event_types_are_the_ones_on_the_wire() {
         assert_eq!(LegacyMember.name(), "org.matrix.msc3401.call.member");
         assert_eq!(Slot.name(), "org.matrix.msc4143.rtc.slot");
-        assert_eq!(Member.name(), "org.matrix.msc4143.rtc.member");
+        assert_eq!(Member.name(), "m.rtc.member");
     }
 
     #[test]
