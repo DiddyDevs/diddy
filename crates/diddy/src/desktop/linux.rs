@@ -28,7 +28,7 @@ impl ksni::Tray for DiddyTray {
         diddy_i18n::t!("Diddy").into()
     }
 
-    fn activate(&mut self, _: i32, _: i32) {
+    fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
         let _ = self.actions.try_send(TrayAction::Show);
     }
 
@@ -44,7 +44,7 @@ impl ksni::Tray for DiddyTray {
         vec![
             StandardItem {
                 label: diddy_i18n::t!("Show Diddy").into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _| {
                     let _ = tray.actions.try_send(TrayAction::Show);
                 }),
                 ..Default::default()
@@ -52,7 +52,7 @@ impl ksni::Tray for DiddyTray {
             .into(),
             StandardItem {
                 label: diddy_i18n::t!("Quit").into(),
-                activate: Box::new(|tray: &mut Self| {
+                activate: Box::new(|tray: &mut Self, _| {
                     let _ = tray.actions.try_send(TrayAction::Quit);
                 }),
                 ..Default::default()
@@ -61,14 +61,14 @@ impl ksni::Tray for DiddyTray {
         ]
     }
 
-    fn watcher_online(&self) {
+    fn tray_available(&self) {
         self.watcher_available.store(true, Ordering::Relaxed);
         let _ = self.actions.try_send(TrayAction::Available(true));
     }
 
     /// The panel restarts, or is not there yet after the login. The service
     /// goes on: it shows the icon again as soon as there is a panel.
-    fn watcher_offline(&self, _: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _: ksni::Error) -> bool {
         self.watcher_available.store(false, Ordering::Relaxed);
         let _ = self.actions.try_send(TrayAction::Available(false));
         true
@@ -194,7 +194,7 @@ async fn send_launcher_count(bus: &Connection, count: u64) -> zbus::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use ksni::{OfflineReason, Tray as _};
+    use ksni::{Error, Tray as _};
 
     use super::*;
 
@@ -215,10 +215,10 @@ mod tests {
             unread_icon: icon(),
             has_unread: false,
         };
-        assert!(tray.watcher_offline(OfflineReason::No));
+        assert!(tray.tray_unavailable(Error::NoHost));
         assert!(matches!(sent.try_recv(), Ok(TrayAction::Available(false))));
         assert!(!tray.watcher_available.load(Ordering::Relaxed));
-        tray.watcher_online();
+        tray.tray_available();
         assert!(matches!(sent.try_recv(), Ok(TrayAction::Available(true))));
         assert!(tray.watcher_available.load(Ordering::Relaxed));
     }
