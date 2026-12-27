@@ -361,6 +361,7 @@ impl Drop for Inner {
 
 struct Active {
     client: Client,
+    media: crate::media::MediaStore,
     stored: StoredSession,
     sync: Arc<SyncService>,
     /// The only way to start and stop `sync`.
@@ -1126,6 +1127,12 @@ impl Core {
         Ok(active.as_ref().context("not logged in")?.client.clone())
     }
 
+    /// Where the session keeps downloaded files.
+    pub(crate) async fn media_store(&self) -> Result<crate::media::MediaStore> {
+        let active = self.inner.active.lock().await;
+        Ok(active.as_ref().context("not logged in")?.media.clone())
+    }
+
     async fn restore_inner(&self) -> Result<bool> {
         let session_path = self.inner.paths.session_file();
         let Some(stored) = crate::tasks::task::spawn_blocking(move || session::load(&session_path))
@@ -1444,6 +1451,7 @@ impl Core {
             device_id: stored.session.meta().device_id.to_string(),
         };
         *self.inner.active.lock().await = Some(Active {
+            media: crate::media::MediaStore::new(client.clone()),
             client,
             stored,
             sync,
@@ -1685,6 +1693,8 @@ impl Core {
         for task in &active.tasks {
             task.abort();
         }
+        // Its store is closed or deleted next.
+        active.media.close().await;
         // What one of them has built since then belongs to the old session.
         self.inner.timelines.clear();
         self.reset_call_observation();

@@ -1,0 +1,64 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "media-writes-find-takes-any-file"
+file = "media_writes.rs"
+find = "file.key == key"
+plant = "true"
+rule = "nobody gets the bytes of another file"
+
+[[bug]]
+name = "media-writes-known-file-waits-again"
+file = "media_writes.rs"
+find = "known || self.closed"
+plant = "self.closed"
+rule = "no file waits twice"
+
+[[bug]]
+name = "media-writes-go-on-after-signing-out"
+file = "media_writes.rs"
+find = "known || self.closed"
+plant = "known"
+rule = "nothing is written once the store is deleted"
+
+[[bug]]
+name = "media-writes-without-a-limit"
+file = "media_writes.rs"
+find = "waiting + file.bytes.len() <= self.limit"
+plant = "true"
+rule = "what waits stays within the limit"
+
+[[bug]]
+name = "media-writes-every-picture-waits-for-the-one-before"
+file = "media_writes.rs"
+find = "waiting + file.bytes.len() <= self.limit"
+plant = "false"
+rule = "a picture is shown as soon as its bytes are there"
+
+[[bug]]
+name = "media-writes-two-at-a-time"
+file = "media_writes.rs"
+find = "self.files.len() == 1"
+plant = "true"
+rule = "one file is written at a time, as long as any waits"
+
+[[bug]]
+name = "media-writes-stop-after-one-file"
+file = "media_writes.rs"
+find = "self.files.front().cloned()"
+plant = "None"
+rule = "what was downloaded is there after a restart"
+
+[[bug]]
+name = "media-writes-forget-what-is-being-written"
+file = "media_writes.rs"
+find = "self.files.truncate(1)"
+plant = "self.files.clear()"
+rule = "nothing is written once the store is deleted"
+
+[[bug]]
+name = "media-writes-signing-out-waits-for-all"
+file = "media_writes.rs"
+find = "self.files.truncate(1)"
+plant = "()"
+rule = "signing out waits for one file at most"

@@ -1,4 +1,5 @@
 //! Authenticated Matrix media requests and a bounded process-wide byte cache.
+use crate::media_writes::{File, Offer, Writes};
 use crate::service::{Core, CoreFuture};
 use anyhow::{Result, bail};
 use matrix_sdk::{
@@ -324,64 +325,162 @@ pub(crate) fn validate_encrypted_url(uri: &str) -> Result<()> {
 /// are skipped before cloning `bytes`, avoiding a 2× memory peak.
 pub(crate) const MAX_STORED_MEDIA_BYTES: usize = 20 * 1024 * 1024;
 
+/// Downloaded files that wait to be written take no more memory than this;
+/// beyond it a download waits for the disk.
+const MAX_UNWRITTEN_BYTES: usize = 32 * 1024 * 1024;
+
+/// The media store of one session. What goes in is there at once and written
+/// behind that, see [`crate::media_writes`].
+#[derive(Clone)]
+pub(crate) struct MediaStore {
+    client: Client,
+    writes: watch::Sender<Writes>,
+}
+
+impl MediaStore {
+    pub(crate) fn new(client: Client) -> Self {
+        Self {
+            client,
+            writes: watch::Sender::new(Writes::new(MAX_UNWRITTEN_BYTES)),
+        }
+    }
+
+    pub(crate) fn client(&self) -> &Client {
+        &self.client
+    }
+
+    /// The bytes of `request`, if they are here.
+    pub(crate) async fn get(&self, request: &MediaRequestParameters) -> Option<Arc<Vec<u8>>> {
+        // First what waits: it leaves there only once it is in the store.
+        let waiting = self.writes.borrow().find(request);
+        if waiting.is_some() {
+            return waiting;
+        }
+        let store = self.client.media_store().lock().await.ok()?;
+        let bytes = store.get_media_content(request).await.ok().flatten();
+        bytes.map(Arc::new)
+    }
+
+    /// Keeps the `bytes` of `request` for the next time. Call within the
+    /// runtime: a task writes them.
+    pub(crate) async fn keep(&self, request: &MediaRequestParameters, bytes: &Arc<Vec<u8>>) {
+        if bytes.len() > MAX_STORED_MEDIA_BYTES {
+            return;
+        }
+        let file = File::new(request, bytes.clone());
+        loop {
+            let mut offer = Offer::Refused;
+            self.writes
+                .send_modify(|writes| offer = writes.offer(&file));
+            match offer {
+                Offer::Write => {
+                    crate::tasks::spawn(self.clone().write(file));
+                    return;
+                }
+                Offer::Queued | Offer::Refused => return,
+                Offer::Full => {
+                    let mut changes = self.writes.subscribe();
+                    let _ = changes.wait_for(|writes| writes.has_room(&file)).await;
+                }
+            }
+        }
+    }
+
+    /// Writes `first` and then what waits. One after the other, so that whoever
+    /// looks something up in the meantime waits for one file at most.
+    async fn write(self, first: File) {
+        let mut next = Some(first);
+        while let Some(file) = next.take() {
+            let client = self.client.clone();
+            // In a task of its own: if it panics, the others are still written.
+            let written = crate::tasks::spawn(async move { write_file(&client, &file).await })
+                .await
+                .map_err(crate::tasks::error)
+                .and_then(|result| result);
+            if let Err(err) = written {
+                tracing::debug!("a file could not be stored: {err:#}");
+            }
+            self.writes.send_modify(|writes| next = writes.written());
+        }
+    }
+
+    /// For the end of the session: gives up what waits, which can be downloaded
+    /// again, and returns once nothing is being written. Nothing is kept after
+    /// this.
+    pub(crate) async fn close(&self) {
+        self.writes.send_modify(Writes::close);
+        let mut changes = self.writes.subscribe();
+        let _ = changes.wait_for(Writes::is_idle).await;
+    }
+}
+
+async fn write_file(client: &Client, file: &File) -> Result<()> {
+    let store = client
+        .media_store()
+        .lock()
+        .await
+        .map_err(crate::tasks::error)?;
+    store
+        .add_media_content(
+            &file.request,
+            file.bytes.to_vec(),
+            IgnoreMediaRetentionPolicy::No,
+        )
+        .await
+        .map_err(crate::tasks::error)
+}
+
 /// The bytes of `request` in the account's media store, or what `fetch` gets,
 /// which is then stored there.
 pub(crate) async fn stored(
-    client: Option<&Client>,
+    store: Option<&MediaStore>,
     request: &MediaRequestParameters,
     fetch: impl Future<Output = Result<Vec<u8>>>,
-) -> Result<Vec<u8>> {
-    if let Some(client) = client
-        && let Ok(store) = client.media_store().lock().await
-        && let Ok(Some(bytes)) = store.get_media_content(request).await
+) -> Result<Arc<Vec<u8>>> {
+    if let Some(store) = store
+        && let Some(bytes) = store.get(request).await
     {
         return Ok(bytes);
     }
-    let bytes = fetch.await?;
-    if let Some(client) = client
-        && bytes.len() <= MAX_STORED_MEDIA_BYTES
-    {
-        let stored = async {
-            let store = client
-                .media_store()
-                .lock()
-                .await
-                .map_err(crate::tasks::error)?;
-            store
-                .add_media_content(request, bytes.clone(), IgnoreMediaRetentionPolicy::No)
-                .await
-                .map_err(crate::tasks::error)?;
-            anyhow::Ok(())
-        };
-        if let Err(err) = stored.await {
-            tracing::debug!("a file could not be stored: {err:#}");
-        }
+    let bytes = Arc::new(fetch.await?);
+    if let Some(store) = store {
+        store.keep(request, &bytes).await;
     }
     Ok(bytes)
 }
 
-/// Downloads `request` through the SDK's media store.
+/// Downloads `request`, or takes it from the media store.
 ///
 /// That store knows a file by its URL alone and answers before the file is
 /// decrypted and its hash checked. So an encrypted file never goes in or comes
 /// out under its URL, where a plain message could have put anything: it is
 /// kept under a name that covers its key, IV and hash.
-async fn media_content(client: &Client, request: &MediaRequestParameters) -> Result<Vec<u8>> {
-    let download = |use_store| async move {
-        client
+async fn media_content(
+    store: &MediaStore,
+    request: &MediaRequestParameters,
+) -> Result<Arc<Vec<u8>>> {
+    let download = async {
+        store
+            .client()
             .media()
-            .get_media_content(request, use_store)
+            // Our own store is asked before and filled after this.
+            .get_media_content(request, false)
             .await
             .map_err(crate::tasks::error)
     };
-    if matches!(request.source, MediaSource::Plain(_)) {
-        return download(true).await;
-    }
-    let own = MediaRequestParameters {
-        source: MediaSource::Plain(crate::media_stream::source_name(&request.source)?.into()),
-        format: MediaFormat::File,
+    let name = match &request.source {
+        // Not uploaded yet: the SDK reads it from the store, where it has to
+        // stay just as the send queue has put it.
+        MediaSource::Plain(uri) if server_of(uri.as_str()) == Some(LOCAL_SERVER) => {
+            return download.await.map(Arc::new);
+        }
+        MediaSource::Plain(_) => request.clone(),
+        MediaSource::Encrypted(_) => MediaRequestParameters {
+            source: MediaSource::Plain(crate::media_stream::source_name(&request.source)?.into()),
+            format: MediaFormat::File,
+        },
     };
-    stored(Some(client), &own, download(false)).await
+    stored(Some(store), &name, download).await
 }
 
 impl Core {
@@ -528,8 +627,8 @@ impl Core {
         };
 
         let request = MediaRequestParameters { source, format };
-        let fetched = match self.client().await {
-            Ok(client) => media_content(&client, &request).await.map(Arc::new),
+        let fetched = match self.media_store().await {
+            Ok(store) => media_content(&store, &request).await,
             Err(err) => Err(err),
         };
 
@@ -715,14 +814,110 @@ mod tests {
             source: source(&hash),
             format: MediaFormat::File,
         };
-        // Downloaded once, then read from our own place in the store.
-        for _ in 0..2 {
-            let bytes = media_content(&client, &encrypted).await.unwrap();
-            assert_eq!(bytes, b"Alice's picture");
+        let store = MediaStore::new(client);
+        // Downloaded once, then found on its way to the store, then read from
+        // our own place there.
+        for written in [false, false, true] {
+            if written {
+                all_written(&store).await;
+            }
+            let bytes = media_content(&store, &encrypted).await.unwrap();
+            assert_eq!(*bytes, b"Alice's picture");
         }
         // And what it decrypted to is not what the plain URL gives.
-        let bytes = media_content(&client, &plain).await.unwrap();
-        assert_eq!(bytes, b"the server's");
+        let bytes = media_content(&store, &plain).await.unwrap();
+        assert_eq!(*bytes, b"the server's");
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn plain(uri: &str) -> MediaRequestParameters {
+        MediaRequestParameters {
+            source: MediaSource::Plain(uri.into()),
+            format: MediaFormat::File,
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn all_written(store: &MediaStore) {
+        let mut changes = store.writes.subscribe();
+        changes.wait_for(Writes::is_idle).await.unwrap();
+    }
+
+    /// What is in the store itself.
+    #[cfg(not(target_family = "wasm"))]
+    async fn on_disk(store: &MediaStore, request: &MediaRequestParameters) -> Option<Vec<u8>> {
+        let store = store.client.media_store().lock().await.unwrap();
+        store.get_media_content(request).await.unwrap()
+    }
+
+    /// The tests run in one thread, so the task that writes starts at the first
+    /// pause after the bytes came back.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_download_does_not_wait_for_the_disk() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let store = MediaStore::new(server.client_builder().build().await);
+        let picture = plain("mxc://example.org/picture");
+        let bytes = stored(Some(&store), &picture, async { Ok(b"picture".to_vec()) });
+        assert_eq!(*bytes.await.unwrap(), b"picture");
+        assert!(!store.writes.borrow().is_idle());
+        // Nobody downloads it again, neither now nor later.
+        for _ in 0..2 {
+            let again = stored(Some(&store), &picture, async {
+                Err(anyhow::anyhow!("downloaded again"))
+            });
+            assert_eq!(*again.await.unwrap(), b"picture");
+            all_written(&store).await;
+        }
+        assert_eq!(on_disk(&store, &picture).await, Some(b"picture".to_vec()));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn nothing_is_written_after_the_session() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let store = MediaStore::new(server.client_builder().build().await);
+        let [first, second, late] =
+            ["first", "second", "late"].map(|id| plain(&format!("mxc://example.org/{id}")));
+        store.keep(&first, &Arc::new(b"first".to_vec())).await;
+        store.keep(&second, &Arc::new(b"second".to_vec())).await;
+        store.close().await;
+        // A download that was under way.
+        let bytes = stored(Some(&store), &late, async { Ok(b"late".to_vec()) });
+        assert_eq!(*bytes.await.unwrap(), b"late");
+        assert!(store.writes.borrow().is_idle());
+        assert_eq!(on_disk(&store, &first).await, Some(b"first".to_vec()));
+        assert_eq!(on_disk(&store, &second).await, None);
+        assert_eq!(on_disk(&store, &late).await, None);
+    }
+
+    /// Written again, it could be cleaned up before it is uploaded.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_file_that_is_not_uploaded_yet_stays_as_it_is() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let waiting = plain(&format!("mxc://{LOCAL_SERVER}/waiting"));
+        client
+            .media_store()
+            .lock()
+            .await
+            .unwrap()
+            .add_media_content(&waiting, b"photo".to_vec(), IgnoreMediaRetentionPolicy::Yes)
+            .await
+            .unwrap();
+        let store = MediaStore::new(client);
+        let bytes = media_content(&store, &waiting).await.unwrap();
+        assert_eq!(*bytes, b"photo");
+        let gone = plain(&format!("mxc://{LOCAL_SERVER}/gone"));
+        assert!(media_content(&store, &gone).await.is_err());
+        assert!(store.writes.borrow().is_idle());
     }
 
     #[test]

@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
 
 use crate::image_limits;
-use crate::media::{STILL_PICTURE_SERVER, stored, validate_mxc};
+use crate::media::{STILL_PICTURE_SERVER, validate_mxc};
 use crate::media_fetch;
 use crate::service::{Core, CoreFuture};
 
@@ -77,11 +77,6 @@ fn still_mark(uri: &str) -> MediaRequestParameters {
     }
 }
 
-async fn from_store(client: &Client, request: &MediaRequestParameters) -> Option<Vec<u8>> {
-    let store = client.media_store().lock().await.ok()?;
-    store.get_media_content(request).await.ok().flatten()
-}
-
 /// The file, or `None` as soon as it is known to stand still or to be too big.
 async fn download(client: &Client, uri: &str) -> Result<Option<Vec<u8>>> {
     let _permit = PARALLEL.acquire().await?;
@@ -118,9 +113,9 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let uri = validate_mxc(&mxc_uri)?;
-            let client = core.client().await?;
+            let store = core.media_store().await?;
             let mark = still_mark(&mxc_uri);
-            if from_store(&client, &mark).await.is_some() {
+            if store.get(&mark).await.is_some() {
                 return Ok(None);
             }
             let file = MediaRequestParameters {
@@ -128,26 +123,23 @@ impl Core {
                 format: MediaFormat::File,
             };
             // Somebody may have looked at it in full size.
-            let kept = from_store(&client, &file).await;
+            let kept = store.get(&file).await;
             let known = kept.is_some();
             let bytes = match kept {
                 Some(bytes) => {
                     Some(bytes).filter(|bytes| bytes.len() as u64 <= MAX_BYTES && moves(bytes))
                 }
-                None => download(&client, &mxc_uri)
+                None => download(store.client(), &mxc_uri)
                     .await
-                    .context("the original of a profile picture")?,
+                    .context("the original of a profile picture")?
+                    .map(Arc::new),
             };
-            match bytes {
-                Some(bytes) if known => Ok(Some(Arc::new(bytes))),
-                Some(bytes) => stored(Some(&client), &file, async { Ok(bytes) })
-                    .await
-                    .map(|bytes| Some(Arc::new(bytes))),
-                None => {
-                    stored(Some(&client), &mark, async { Ok(vec![0]) }).await?;
-                    Ok(None)
-                }
+            match &bytes {
+                Some(_) if known => {}
+                Some(bytes) => store.keep(&file, bytes).await,
+                None => store.keep(&mark, &Arc::new(vec![0])).await,
             }
+            Ok(bytes)
         })
     }
 }

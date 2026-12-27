@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use web_time::{Duration, Instant};
 
 use anyhow::{Result, bail};
-use matrix_sdk::Client;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::MilliSecondsSinceUnixEpoch;
 use matrix_sdk::ruma::UInt;
@@ -18,7 +17,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{Semaphore, watch};
 
-use crate::media;
+use crate::media::{self, MediaStore};
 use crate::service::{Core, CoreFuture};
 
 /// Cards shown under one message at most; a message full of links must not
@@ -889,9 +888,9 @@ fn web_image_request(url: &str) -> MediaRequestParameters {
 }
 
 /// Reads the picture from the store, or downloads and stores it.
-async fn stored_web_image(client: Option<Client>, url: &str) -> Result<Vec<u8>> {
+async fn stored_web_image(store: Option<MediaStore>, url: &str) -> Result<Arc<Vec<u8>>> {
     let request = web_image_request(url);
-    media::stored(client.as_ref(), &request, fetch_web_image(url)).await
+    media::stored(store.as_ref(), &request, fetch_web_image(url)).await
 }
 
 fn web_image_inflight() -> &'static Mutex<HashMap<String, watch::Receiver<InflightImage>>> {
@@ -938,7 +937,7 @@ fn is_unsupported_preview_error(kind: Option<&ErrorKind>, status: Option<u16>) -
         || (kind.is_none() && status == Some(404))
 }
 
-async fn fetch_web_image_cached(client: Option<Client>, url: String) -> Result<Arc<Vec<u8>>> {
+async fn fetch_web_image_cached(store: Option<MediaStore>, url: String) -> Result<Arc<Vec<u8>>> {
     let key = format!("web:{url}");
     if let Some(bytes) = media::cached(&key) {
         return Ok(bytes);
@@ -983,7 +982,7 @@ async fn fetch_web_image_cached(client: Option<Client>, url: String) -> Result<A
         inflight,
         key: Some(url.clone()),
     };
-    let fetched = stored_web_image(client, &url).await.map(Arc::new);
+    let fetched = stored_web_image(store, &url).await;
     if let Ok(bytes) = &fetched {
         media::cache(key, bytes.clone());
     }
@@ -1362,7 +1361,10 @@ impl Core {
             PreviewImage::Mxc(uri) => self.fetch_scaled_thumbnail(uri, 800, 600),
             PreviewImage::Http(url) => {
                 let core = self.clone();
-                self.run(async move { fetch_web_image_cached(core.client().await.ok(), url).await })
+                self.run(async move {
+                    let store = core.media_store().await.ok();
+                    fetch_web_image_cached(store, url).await
+                })
             }
         }
     }

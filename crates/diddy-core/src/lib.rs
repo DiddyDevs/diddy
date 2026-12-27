@@ -57,6 +57,7 @@ pub mod media;
 pub mod media_fetch;
 pub mod media_message;
 pub mod media_stream;
+mod media_writes;
 pub mod member_moderation;
 pub mod membership;
 pub mod message_actions;
