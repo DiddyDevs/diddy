@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
+use futures_util::StreamExt as _;
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, TimelineEvent};
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::client::membership::invite_user::{self, v3::InviteUserId};
@@ -38,6 +39,9 @@ use crate::slash_commands::{AclChange, Targets, users_on_servers};
 /// Times a request is repeated when the server asks to slow down.
 const RATE_LIMIT_RETRIES: u32 = 5;
 
+/// Requests of a run that are under way at the same time.
+const AT_ONCE: usize = 4;
+
 /// The new picture of the user in one room.
 #[derive(Clone, Debug)]
 pub enum RoomAvatar {
@@ -63,9 +67,9 @@ impl RedactReport {
 }
 
 impl Core {
-    /// Invites, kicks, bans or unbans the people in `targets`, one after the
-    /// other, and says how it went for each. Servers stand for everybody the
-    /// room knows on them, apart from the user.
+    /// Invites, kicks, bans or unbans the people in `targets`, a few at a time,
+    /// and says how it went for each. Servers stand for everybody the room
+    /// knows on them, apart from the user.
     pub fn moderate_users(
         &self,
         room_id: String,
@@ -86,14 +90,7 @@ impl Core {
                     }
                 }
             }
-            let mut report = ModerationReport::default();
-            for user in users {
-                let result = with_retry(|| apply(&room, action, &user, reason.as_deref())).await;
-                match result {
-                    Ok(()) => report.done.push(user),
-                    Err(err) => report.failed.push((user, failure_text(&err))),
-                }
-            }
+            let report = moderate(&room, action, users, reason.as_deref()).await;
             core.reload_members(&room_id);
             Ok(report)
         })
@@ -385,6 +382,37 @@ fn now_ms() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
+/// Makes `request` for each of `targets`, a few at a time, as each takes a
+/// round trip. The answers are in the order of the targets.
+async fn each<T, F: Future>(targets: Vec<T>, request: impl Fn(T) -> F) -> Vec<F::Output> {
+    futures_util::stream::iter(targets)
+        .map(request)
+        .buffered(AT_ONCE)
+        .collect()
+        .await
+}
+
+/// Does `action` to each of `users`.
+async fn moderate(
+    room: &Room,
+    action: ModerationAction,
+    users: Vec<String>,
+    reason: Option<&str>,
+) -> ModerationReport {
+    let answers = each(users, |user| async move {
+        let result = with_retry(|| apply(room, action, &user, reason)).await;
+        (user, result)
+    });
+    let mut report = ModerationReport::default();
+    for (user, result) in answers.await {
+        match result {
+            Ok(()) => report.done.push(user),
+            Err(err) => report.failed.push((user, failure_text(&err))),
+        }
+    }
+    report
+}
+
 /// One request of a moderation run.
 pub(super) async fn apply(
     room: &Room,
@@ -578,11 +606,61 @@ fn failure_text(err: &matrix_sdk::Error) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use matrix_sdk::ruma::room_id;
     use matrix_sdk::test_utils::mocks::MatrixMockServer;
-    use serde_json::json;
+    use matrix_sdk::test_utils::wiremock::matchers::path_regex;
+    use matrix_sdk::test_utils::wiremock::{Mock, Request, ResponseTemplate};
+    use serde_json::{Value, json};
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_run_sends_four_requests_at_once_and_keeps_the_order() {
+        let (active, peak) = (Cell::new(0), Cell::new(0));
+        let answers = each((0..10).collect(), |number: usize| {
+            let (active, peak) = (&active, &peak);
+            async move {
+                active.set(active.get() + 1);
+                peak.set(peak.get().max(active.get()));
+                // The later ones are answered first.
+                for _ in number..10 {
+                    tokio::task::yield_now().await;
+                }
+                active.set(active.get() - 1);
+                number
+            }
+        });
+        assert_eq!(answers.await, (0..10).collect::<Vec<_>>());
+        assert_eq!(peak.get(), AT_ONCE);
+    }
+
+    #[tokio::test]
+    async fn everybody_gets_their_line_in_the_report() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        // The admins cannot be removed.
+        Mock::given(path_regex("/kick$"))
+            .respond_with(|request: &Request| {
+                let body: Value = request.body_json().unwrap();
+                if body["user_id"].as_str().unwrap().starts_with("@admin") {
+                    let refusal = json!({ "errcode": "M_FORBIDDEN", "error": "no" });
+                    return ResponseTemplate::new(403).set_body_json(refusal);
+                }
+                ResponseTemplate::new(200).set_body_json(json!({}))
+            })
+            .mount(server.server())
+            .await;
+        let users = ["@a:x", "@admin1:x", "@b:x", "@c:x", "@admin2:x", "@d:x"];
+        let users = users.map(str::to_owned).to_vec();
+        let report = moderate(&room, ModerationAction::Kick, users, None).await;
+        assert_eq!(report.done, ["@a:x", "@b:x", "@c:x", "@d:x"]);
+        let failed: Vec<_> = report.failed.iter().map(|(user, _)| user).collect();
+        assert_eq!(failed, ["@admin1:x", "@admin2:x"]);
+    }
 
     /// Sync never asks for the event, so the store says "no list" for every
     /// room. `/acl deny` then wrote a new list over the one with the bans.
