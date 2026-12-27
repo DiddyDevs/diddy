@@ -25,7 +25,7 @@ mod floats;
 pub(super) mod sender;
 
 use super::link_cards;
-use super::media_message::{CaptionPlace, render_media, uploads};
+use super::media_message::{CaptionPlace, covers_the_edge, render_media};
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
@@ -2013,8 +2013,7 @@ impl TimelineView {
                     quote,
                     body: content,
                     cards: link_cards,
-                    // The bar of an upload says that a picture is on its way.
-                    stamp: stamp.filter(|_| !uploads(&event) && !edited),
+                    stamp: stamp.filter(|_| !edited && !covers_the_edge(&event, cx)),
                     mark,
                     bar,
                     below: [chips, thread, not_sent].into_iter().flatten().collect(),

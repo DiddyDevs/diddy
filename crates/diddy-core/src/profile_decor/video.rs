@@ -112,14 +112,7 @@ fn first_frame(file: VideoFile, duration: Duration) -> Result<ImageUpload> {
 }
 
 fn encode_still(frame: VideoFrame) -> Result<ImageUpload> {
-    let rgb = frame
-        .bgra
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .flat_map(|&[blue, green, red, _]| [red, green, blue])
-        .collect();
-    let picture = image::RgbImage::from_raw(frame.width, frame.height, rgb).context(unplayable())?;
+    let picture = crate::video_still::rgb_of(&frame).context(unplayable())?;
     let mut png = Cursor::new(Vec::new());
     picture.write_to(&mut png, image::ImageFormat::Png)?;
     ImageUpload::from_bytes(png.into_inner()).map_err(anyhow::Error::msg)

@@ -47,6 +47,7 @@ Newline-delimited JSON over TCP. A request is one line `{"cmd": "<name>", ...arg
 | `back_gesture` | `phase` (as above), `percent` | The swipe from the left edge, so far across. Replies whether something `claimed` it. |
 | `insets` | `top`, `bottom`, `keyboard?`, `left?`, `right?` | What a notch, a home indicator and a keyboard cover, in px, from now on. `left` and `right` are those of a phone on its side. |
 | `sharing` | | From now on the picture viewer has its buttons to share and to save to the photos, as on an iPhone. |
+| `photo_library` | `paths` | From now on the attach button offers photos and videos as on an iPhone, and choosing some brings these files. |
 | `wake` | | What waking from sleep, or coming back from the background on a phone, does: the sync starts afresh. |
 | `open_settings` | `page?` (as `notifications`) | Opens the settings. |
 | `change_settings` | `values` | Changes settings by their names in `settings.json`, for example `{"stay_connected": false}`. |

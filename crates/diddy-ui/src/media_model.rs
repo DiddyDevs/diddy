@@ -6,6 +6,8 @@ use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
 
 pub const IMAGE_MAX: (f32, f32) = (400., 320.);
 pub const VIDEO_MAX: (f32, f32) = (400., 360.);
+/// On a phone most videos were taken upright, and one sees them in the hand.
+pub const PHONE_VIDEO_MAX: (f32, f32) = (400., 420.);
 /// Corner radius of an inline picture or video, like a file card's.
 pub const PICTURE_RADIUS: f32 = 12.;
 /// Stickers are drawn smaller than photos.
@@ -61,13 +63,29 @@ pub fn worth_preparing(media: &MediaContent, auto_load: bool) -> bool {
 pub fn inline_box(media: &MediaContent) -> (f32, f32) {
     let max = match media.kind {
         MediaKind::Sticker => STICKER_MAX,
-        MediaKind::Video => VIDEO_MAX,
         _ => IMAGE_MAX,
     };
     match (media.width, media.height) {
         (Some(w), Some(h)) if w > 0 && h > 0 => fit_within((w as f32, h as f32), max),
         _ => UNKNOWN_BOX,
     }
+}
+
+/// The box for a video. `learned` is the size its file turned out to have, for senders that do
+/// not say it.
+pub fn video_box(media: &MediaContent, learned: Option<(u32, u32)>, phone: bool) -> (f32, f32) {
+    let max = if phone { PHONE_VIDEO_MAX } else { VIDEO_MAX };
+    let declared = media.width.zip(media.height);
+    match declared.filter(|(w, h)| *w > 0 && *h > 0).or(learned) {
+        Some((w, h)) if w > 0 && h > 0 => fit_within((w as f32, h as f32), max),
+        _ => UNKNOWN_BOX,
+    }
+}
+
+/// Whether the name, the size and the download button of a video are below it. Pictures do
+/// without: the full-size view has the button. One that does not play here can at least be saved.
+pub fn has_file_row(phone: bool, messenger: bool, failed: bool) -> bool {
+    failed || !(phone || messenger)
 }
 
 /// Upload progress as a fraction between 0 and 1; `None` if nothing is known.
@@ -314,6 +332,12 @@ pub fn is_previewable_image(name: &str) -> bool {
             "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "heic" | "heif"
         )
     })
+}
+
+/// The video file extensions we take a picture out of when staging a file.
+pub fn is_previewable_video(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "m4v" | "mov"))
 }
 
 /// Expands a blurhash to a tiny RGBA picture, or `None` if it is malformed.
@@ -674,11 +698,46 @@ mod tests {
         let mut video = media(MediaKind::Video, "v.mp4");
         video.width = Some(720);
         video.height = Some(1280);
-        assert_eq!(inline_box(&video), (203., 360.));
+        assert_eq!(video_box(&video, None, false), (203., 360.));
+        assert_eq!(video_box(&video, None, true), (236., 420.));
         let mut image = media(MediaKind::Image, "p.png");
         image.width = Some(720);
         image.height = Some(1280);
         assert_eq!(inline_box(&image), (180., 320.));
+    }
+
+    #[test]
+    fn a_video_of_unknown_size_takes_the_shape_it_turns_out_to_have() {
+        let mut video = media(MediaKind::Video, "v.mp4");
+        assert_eq!(video_box(&video, None, true), UNKNOWN_BOX);
+        // A recording of an iPhone's screen.
+        let learned = Some((1170, 2532));
+        assert_eq!(video_box(&video, learned, true), (194., 420.));
+        video.width = Some(0);
+        video.height = Some(0);
+        assert_eq!(video_box(&video, learned, true), (194., 420.));
+        // What the sender says holds: the box must not change while it plays.
+        video.width = Some(1280);
+        video.height = Some(720);
+        assert_eq!(video_box(&video, learned, false), (400., 225.));
+    }
+
+    #[test]
+    fn the_file_row_is_for_computers_and_for_what_does_not_play() {
+        assert!(has_file_row(false, false, false));
+        assert!(!has_file_row(true, false, false));
+        assert!(!has_file_row(false, true, false));
+        assert!(has_file_row(true, true, true));
+    }
+
+    #[test]
+    fn videos_get_a_picture_while_they_wait() {
+        for name in ["a.mp4", "ScreenRecording_12-27.MP4", "IMG_1.MOV", "b.m4v"] {
+            assert!(is_previewable_video(name), "{name}");
+        }
+        for name in ["a.webm", "mp4", "a.mp4.zip", "a.png"] {
+            assert!(!is_previewable_video(name), "{name}");
+        }
     }
 
     #[test]

@@ -751,7 +751,14 @@ fn is_animated_webp(bytes: &[u8]) -> bool {
 /// Pictures with transparency stay PNG; everything else is JPEG, which is
 /// much smaller for photos. Skipped if it would not be smaller than the original.
 fn encode_thumbnail(picture: &image::DynamicImage, original_len: usize) -> Option<Thumbnail> {
-    let scaled = picture.thumbnail(THUMBNAIL_MAX.0, THUMBNAIL_MAX.1);
+    thumbnail_of(
+        &picture.thumbnail(THUMBNAIL_MAX.0, THUMBNAIL_MAX.1),
+        original_len,
+    )
+}
+
+/// A picture that is small enough already, as a thumbnail to upload.
+fn thumbnail_of(scaled: &image::DynamicImage, original_len: usize) -> Option<Thumbnail> {
     let mut data = Vec::new();
     let content_type = if scaled.color().has_alpha() {
         scaled
@@ -948,6 +955,14 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
         _ => bytes,
     };
     let size = UInt::new(bytes.len() as u64);
+    let (bytes, video) = match kind_for_mime(&mime_text) {
+        MediaKind::Video => {
+            let bytes = Arc::new(bytes);
+            let plan = crate::video_still::plan(bytes.clone());
+            (Arc::unwrap_or_clone(bytes), plan)
+        }
+        _ => (bytes, None),
+    };
     let (info, thumbnail) = match kind_for_mime(&mime_text) {
         MediaKind::Image => match plan_image(&bytes) {
             Some(plan) => (
@@ -968,13 +983,28 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
                 None,
             ),
         },
-        MediaKind::Video => (
-            AttachmentInfo::Video(BaseVideoInfo {
-                size,
-                ..Default::default()
-            }),
-            None,
-        ),
+        MediaKind::Video => match video {
+            Some(video) => {
+                let picture = video.picture.map(image::DynamicImage::ImageRgb8);
+                (
+                    AttachmentInfo::Video(BaseVideoInfo {
+                        duration: Some(video.duration).filter(|length| !length.is_zero()),
+                        width: UInt::new(u64::from(video.width)),
+                        height: UInt::new(u64::from(video.height)),
+                        size,
+                        blurhash: picture.as_ref().and_then(blurhash_of),
+                    }),
+                    picture.and_then(|picture| thumbnail_of(&picture, bytes.len())),
+                )
+            }
+            None => (
+                AttachmentInfo::Video(BaseVideoInfo {
+                    size,
+                    ..Default::default()
+                }),
+                None,
+            ),
+        },
         MediaKind::Audio => (
             AttachmentInfo::Audio(BaseAudioInfo {
                 size,
@@ -1282,6 +1312,34 @@ mod tests {
         .await;
         assert_eq!(done.get(), sizes.len());
         assert!(most.get() <= PREPARED_MIB, "{} MiB at once", most.get());
+    }
+
+    #[test]
+    fn a_video_is_sent_with_its_size_its_length_and_a_picture() {
+        let clip = include_bytes!("../../diddy-video/src/fixtures/clip.mp4");
+        let source = |bytes: &[u8]| AttachmentSource::Bytes {
+            filename: "clip.mp4".into(),
+            bytes: bytes.to_vec(),
+        };
+        let prepared = prepare(source(clip), None).unwrap();
+        let AttachmentInfo::Video(info) = &prepared.info else {
+            panic!("no video");
+        };
+        assert_eq!((info.width, info.height), (UInt::new(64), UInt::new(48)));
+        assert!(info.duration.is_some() && info.blurhash.is_some());
+        let picture = prepared.thumbnail.expect("a picture");
+        assert_eq!(picture.content_type, mime::IMAGE_JPEG);
+        assert_eq!(
+            (picture.width, picture.height),
+            (64_u32.into(), 48_u32.into())
+        );
+
+        // One nobody can read goes as it is.
+        let prepared = prepare(source(b"\0\0\0\x18ftypmp42 and nothing else"), None).unwrap();
+        let AttachmentInfo::Video(info) = &prepared.info else {
+            panic!("no video");
+        };
+        assert!(info.width.is_none() && info.size.is_some() && prepared.thumbnail.is_none());
     }
 
     #[test]

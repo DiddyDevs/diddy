@@ -11,9 +11,10 @@
 //! without any confirmation. It only ever listens on the loopback interface
 //! and is not part of any release build.
 
+use std::cell::RefCell;
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -43,6 +44,11 @@ const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 const CRYPTO_TIMEOUT: Duration = Duration::from_secs(20);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(90);
 const POLL: Duration = Duration::from_millis(250);
+
+thread_local! {
+    /// What is chosen in the photo library.
+    static PHOTOS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
 
 /// One request. `cmd` names it; unknown fields (such as a client's `id`) are
 /// ignored and echoed back in the reply.
@@ -132,6 +138,10 @@ pub(crate) enum Command {
     },
     /// From now on files can be shared as on a phone. The system is slow and takes them all.
     Sharing,
+    /// From now on there is a photo library as on a phone, in which one chooses these files.
+    PhotoLibrary {
+        paths: Vec<PathBuf>,
+    },
     /// The computer wakes up, or a phone app comes back from the background.
     Wake,
     /// Whether the phone is in its power saving mode.
@@ -407,6 +417,13 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
                 save_to_photos: |file, _| pretend_to_share(file),
             });
             cx.refresh_windows();
+            Ok(json!({}))
+        }),
+        Command::PhotoLibrary { paths } => cx.update(|cx| {
+            PHOTOS.replace(paths);
+            cx.set_global(crate::PhotoLibrary(|_| {
+                Box::pin(std::future::ready(Ok(Some(PHOTOS.with_borrow(Vec::clone)))))
+            }));
             Ok(json!({}))
         }),
         Command::Wake => {
