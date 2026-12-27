@@ -10,6 +10,7 @@ use crate::background_model::AppBackground;
 use crate::custom_theme_model::{panel_alphas, theme_def};
 use crate::settings;
 use crate::theme_choice_model::active_theme_id;
+use crate::theme_colors;
 use crate::theme_data::{THEMES, ThemeDef};
 
 /// Browser-style default: 16 px is 100 % text size.
@@ -262,12 +263,12 @@ impl Theme {
                 0xffffff,
                 0.06,
                 0.10,
-                rgba_of(0xf2f2f2, 0.10),
+                rgba_of(0xffffff, 0.10),
                 rgba_of(0xffffff, 0.08),
                 rgba_of(0x000000, 0.28),
                 0.65,
                 0.34,
-                gpui::hsla(213. / 360., 1., 0.80, 1.),
+                theme_colors::LINK_DARK,
             )
         } else {
             (
@@ -279,7 +280,7 @@ impl Theme {
                 rgba_of(0x000000, 0.1),
                 0.55,
                 0.24,
-                gpui::hsla(213. / 360., 1., 0.45, 1.),
+                theme_colors::LINK_LIGHT,
             )
         };
         let window = def.tokens[BACKGROUND];
@@ -313,7 +314,7 @@ impl Theme {
             secondary_active: t(SECONDARY + 7),
             secondary_line: t(SECONDARY + 8),
             card_line: t(SURFACE + 3),
-            link,
+            link: rgb(link).into(),
             primary,
             primary_hover,
             primary_active,
@@ -464,29 +465,12 @@ impl Theme {
     }
 
     pub fn user_color(&self, seed: &str) -> Hsla {
-        // (hue, saturation %, lightness %) for light, then dark.
-        const LIGHT: [(f32, f32, f32); 8] = [
-            (208., 70., 40.),
-            (302., 50., 38.),
-            (163., 70., 27.),
-            (343., 62., 44.),
-            (24., 75., 38.),
-            (181., 70., 27.),
-            (242., 50., 52.),
-            (94., 60., 29.),
-        ];
-        const DARK: [(f32, f32, f32); 8] = [
-            (208., 100., 75.),
-            (301., 100., 80.),
-            (163., 100., 70.),
-            (343., 100., 75.),
-            (24., 100., 70.),
-            (181., 100., 60.),
-            (243., 100., 80.),
-            (94., 100., 80.),
-        ];
-        let (h, s, l) = if self.dark { DARK } else { LIGHT }[color_index(seed)];
-        let color = gpui::hsla(h / 360., s / 100., l / 100., 1.);
+        let users = if self.dark {
+            theme_colors::USERS_DARK
+        } else {
+            theme_colors::USERS_LIGHT
+        };
+        let color: Hsla = rgb(users[color_index(seed)]).into();
         if self.monochrome {
             color.grayscale()
         } else {
@@ -637,6 +621,7 @@ impl ActiveTheme for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile_model::contrast_ratio;
 
     #[test]
     fn name_colours_are_fixed_and_spread_over_all_eight() {
@@ -735,9 +720,10 @@ mod tests {
     }
 
     #[test]
-    fn default_accent_keeps_the_previous_clients_primary() {
-        assert_eq!(Theme::light(None).primary, Hsla::from(rgb(0x1858d5)));
-        assert_eq!(Theme::dark(None).primary, Hsla::from(rgb(0xbdb6ec)));
+    fn default_accent_is_the_themes_primary() {
+        let primary = |colors: [u32; 65]| Hsla::from(rgb(colors[15]));
+        assert_eq!(Theme::light(None).primary, primary(theme_colors::LIGHT));
+        assert_eq!(Theme::dark(None).primary, primary(theme_colors::DARK));
     }
 
     #[test]
@@ -796,7 +782,8 @@ mod tests {
     #[test]
     fn dark_themes_use_the_variant_material() {
         let dark = Theme::dark(None);
-        assert_eq!(dark.material, Hsla::from(rgb(0x333333)).opacity(0.78));
+        let variant = Hsla::from(rgb(theme_colors::DARK[10]));
+        assert_eq!(dark.material, variant.opacity(0.78));
         let light = Theme::light(None);
         assert_eq!(light.material, Hsla::from(rgb(0xffffff)).opacity(0.78));
     }
@@ -816,10 +803,93 @@ mod tests {
     }
 
     #[test]
-    fn text_contrasts_with_background() {
-        for theme in [Theme::light(None), Theme::dark(None)] {
-            let delta = (theme.foreground.l - theme.background.l).abs();
-            assert!(delta > 0.7, "dark={} delta={delta}", theme.dark);
+    fn text_is_readable_in_every_built_in_theme() {
+        let mut low = Vec::new();
+        for def in &THEMES {
+            let theme = Theme::from_def(def, None);
+            // The Diddy and Christmas reds are the brand's and the season's, written by
+            // hand: white on them and they on their dark panels stay below 4.5 (3.1 and 3.7
+            // at worst). Large and bold text still reads at 3.
+            let red = ["diddy", "christmas"].contains(&def.id);
+            let mut check = |what: &str, text: Hsla, ground: Hsla| {
+                let ratio = contrast_ratio(ground.blend(text), ground);
+                let least = if red && what.starts_with("accent") {
+                    3.
+                } else {
+                    4.5
+                };
+                if ratio < least {
+                    low.push(format!("{} {what}: {ratio:.2}", def.id));
+                }
+            };
+            let pages = [
+                theme.window,
+                theme.background,
+                theme.sidebar,
+                theme.surface_variant,
+            ];
+            for page in pages {
+                check("text", theme.foreground, page);
+                check("link", theme.link, page);
+                check("accent", theme.primary, page);
+                check("success", theme.success, page);
+                check("warning", theme.warning, page);
+                check("critical", theme.danger, page);
+                for seed in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+                    check("name", theme.user_color(seed), page);
+                }
+            }
+            for page in [theme.window, theme.background, theme.sidebar] {
+                check("muted text", theme.muted_foreground, page);
+            }
+            check(
+                "chip",
+                theme.surface_variant_on,
+                theme.surface_variant_active,
+            );
+            for fill in [
+                theme.secondary,
+                theme.secondary_hover,
+                theme.secondary_active,
+            ] {
+                check("secondary button", theme.foreground, fill);
+            }
+            for fill in [theme.primary, theme.primary_hover, theme.primary_active] {
+                check("accent button", theme.primary_foreground, fill);
+            }
+            check("danger button", theme.danger_foreground, theme.danger);
+            check(
+                "tinted",
+                theme.primary_on_container,
+                theme.primary_container,
+            );
+            check(
+                "success box",
+                theme.success_on_container,
+                theme.success_container,
+            );
+            check(
+                "warning box",
+                theme.warning_on_container,
+                theme.warning_container,
+            );
+            check(
+                "critical box",
+                theme.critical_on_container,
+                theme.critical_container,
+            );
+        }
+        assert!(low.is_empty(), "{low:#?}");
+    }
+
+    #[test]
+    fn hover_and_pressed_can_be_told_apart() {
+        for def in &THEMES {
+            // Background, surface, surface variant, accent and secondary, plain and contained.
+            for at in [0, 5, 10, 15, 20, 30] {
+                let [fill, hover, active] = [0, 1, 2].map(|i| def.tokens[at + i]);
+                assert!(fill != hover && hover != active, "{} token {at}", def.id);
+            }
         }
     }
 }

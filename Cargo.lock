@@ -2441,6 +2441,9 @@ version = "0.1.0"
 name = "diddy-spell"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "reqwest 0.13.5",
+ "sha2 0.11.3",
  "spellbook",
  "sys-locale",
  "unicode-segmentation",
@@ -8495,6 +8498,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",

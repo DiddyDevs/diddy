@@ -268,25 +268,16 @@ mod tests {
     }
 
     #[test]
-    fn dark_colours_derive_the_previous_clients_presets() {
-        for (id, background, accent, text) in [
-            ("red", 0x140909, 0xff4d5a, 0xf7e9e9),
-            ("green", 0x07120c, 0x42e08c, 0xe8f6ee),
-            ("purple", 0x0f0818, 0xb26bff, 0xefe8f9),
-            ("amber", 0x130c03, 0xffa726, 0xfbefd9),
-        ] {
-            let (tokens, dark) = custom_tokens(background, accent, text);
-            assert!(dark);
-            for (index, (got, want)) in tokens.iter().zip(&preset(id).tokens).take(35).enumerate() {
-                for shift in [16, 8, 0] {
-                    let (g, w) = ((got >> shift) & 0xff, (want >> shift) & 0xff);
-                    assert!(
-                        g.abs_diff(w) <= 2,
-                        "{id} token {index}: {got:06x} {want:06x}"
-                    );
-                }
-            }
+    fn dark_panels_step_towards_white() {
+        let (tokens, dark) = custom_tokens(0x101418, 0xff4fa3, 0xf2f2f5);
+        assert!(dark);
+        // Window, surface, variant and secondary container lie above each other.
+        for (below, above) in [(0, 5), (5, 10), (10, 30)] {
+            assert!(luminance(tokens[above]) > luminance(tokens[below]));
         }
+        // So does the pointer over one of them.
+        assert!(luminance(tokens[1]) > luminance(tokens[0]));
+        assert_eq!(tokens[15], 0xff4fa3);
     }
 
     #[test]

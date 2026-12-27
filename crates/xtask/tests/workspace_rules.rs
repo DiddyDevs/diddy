@@ -132,6 +132,45 @@ fn audio_and_call_know_nothing_of_the_ui() {
 }
 
 #[test]
+fn the_german_dictionary_is_not_compiled_in() {
+    // The GPL German dictionary is not part of the app: the composer downloads it from GitHub
+    // and checks the SHA-256. Keep it out of the crate, and keep its files out of the build.
+    let crate_dir = workspace_root().join("crates/diddy-spell");
+    let dictionaries = crate_dir.join("dictionaries");
+    for entry in std::fs::read_dir(&dictionaries).expect("dictionaries") {
+        let name = entry.expect("entry").file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !name.starts_with("de_DE") && name != "LICENSE-de_DE",
+            "the German dictionary is bundled again: {name}"
+        );
+    }
+    let mut pending = vec![crate_dir];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("crate source") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name == "dictionaries") {
+                    continue;
+                }
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).expect("source is UTF-8");
+                for line in source.lines() {
+                    if line.contains("include_str!") || line.contains("include_bytes!") {
+                        assert!(
+                            !line.contains("de_DE") && !line.contains("dictionaries/de"),
+                            "the German dictionary is embedded in {}: {line}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn core_has_no_target_os_branches() {
     // The self-updater is desktop-only and predates the rule.
     let allowed = ["update.rs", "update"];
