@@ -91,6 +91,12 @@ impl SampleTable {
         self.pts.len()
     }
 
+    /// Whether pictures are shown in another order than they are decoded in: the video has
+    /// B-frames.
+    pub(crate) fn reorders(&self) -> bool {
+        !self.pts.is_sorted()
+    }
+
     pub(crate) fn ticks(&self, time: Duration) -> i64 {
         let ticks = time.as_nanos() * u128::from(self.timescale) / 1_000_000_000;
         i64::try_from(ticks).unwrap_or(i64::MAX)
