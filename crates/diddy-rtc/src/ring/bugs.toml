@@ -1,0 +1,64 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "rtc-ring-rings-on-every-refresh"
+file = "ring.rs"
+find = "self.joined || self.left"
+plant = "self.left"
+rule = "the room is told once"
+
+[[bug]]
+name = "rtc-ring-rings-a-running-call"
+file = "ring.rs"
+find = "self.announce && !self.came && self.over.is_none()"
+plant = "self.announce && self.over.is_none()"
+rule = "nobody is told of a call that others are in"
+
+[[bug]]
+name = "rtc-ring-withdraws-an-answered-ring"
+file = "ring.rs"
+find = "self.call_off && !self.came"
+plant = "self.call_off"
+rule = "only an unanswered ring is withdrawn, and never ahead of it"
+
+[[bug]]
+name = "rtc-ring-is-not-taken-back-after-the-timeout"
+file = "ring.rs"
+find = "self.deadline = None;\n        self.call_off = true"
+plant = "self.deadline = None"
+rule = "an unanswered ring is taken back"
+
+[[bug]]
+name = "rtc-ring-counts-our-own-devices"
+file = "ring.rs"
+find = "present.iter().any(|member| member.user_id != self.own_user)"
+plant = "present.len() > 1"
+rule = "the call ends when the other one is gone"
+
+[[bug]]
+name = "rtc-ring-times-out-an-answered-call"
+file = "ring.rs"
+find = "self.came = true;\n            self.deadline = None"
+plant = "self.came = true"
+rule = "whoever picked up is not reported as unanswered or declined"
+
+[[bug]]
+name = "rtc-ring-declined-after-picking-up"
+file = "ring.rs"
+find = "self.kind == CallKind::Direct && !self.came && !self.left && self.declined.contains(ours)"
+plant = "self.kind == CallKind::Direct && !self.left && self.declined.contains(ours)"
+rule = "whoever picked up is not reported as unanswered or declined"
+
+[[bug]]
+name = "rtc-ring-forgets-an-early-decline"
+file = "ring.rs"
+find = "self.notice = Notice::Sent(event_id.to_owned());\n            self.heed_declines()"
+plant = "self.notice = Notice::Sent(event_id.to_owned())"
+rule = "a declined call ends"
+
+[[bug]]
+name = "rtc-ring-changes-its-reason"
+file = "ring.rs"
+find = "if self.over.is_none() {\n            self.over = Some(reason);\n        }"
+plant = "self.over = Some(reason);"
+rule = "over stays over"
