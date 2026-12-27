@@ -1115,4 +1115,5 @@ What was seen all the same, none of it program code of the library:
 Checked on 2026-12-27 over Synapse, LiveKit 1.14.1 and lk-jwt-service. Between Diddy with matrix-rust-rtc and Diddy
 with this crate, both ways, in the pre-2026 format: keys and their rotation, rings, hands, reactions, screen shares
 and a crash. Between two with this crate: the current format, a restart of the media server and an unreachable
-homeserver. Not checked: against Element Call and Element X.
+homeserver. With Element Call 0.30.2 in Chromium, in its default mode: voices, its camera in Diddy and Diddy's shared
+screen there. Not checked: Element X, and Element Call with sticky events.
