@@ -368,12 +368,48 @@ pub(crate) async fn stored(
     Ok(bytes)
 }
 
+/// The file of an encrypted `source` that we uploaded ourselves: the send queue
+/// leaves it under its URL, decrypted. It is taken from there: [`stored`] keeps
+/// it under a name of its own.
+///
+/// Anything can be under a URL, so it only counts if it proves to be the file.
+async fn uploaded_by_us(client: &Client, source: &MediaSource) -> Option<Vec<u8>> {
+    let MediaSource::Encrypted(file) = source else {
+        return None;
+    };
+    let (cipher, hash) = crate::media_stream::Cipher::of(file).ok()?;
+    let request = MediaRequestParameters {
+        source: source.clone(),
+        format: MediaFormat::File,
+    };
+    let found = {
+        let store = client.media_store().lock().await.ok()?;
+        store.get_media_content(&request).await.ok()??
+    };
+    let big = found.len() >= crate::media_fetch::DECRYPT_ELSEWHERE_BYTES;
+    let check = move || cipher.proves(&found, &hash).then_some(found);
+    let bytes = if big {
+        crate::tasks::task::spawn_blocking(check).await.ok()??
+    } else {
+        check()?
+    };
+    // One too big for [`stored`] stays where it is.
+    if bytes.len() <= MAX_STORED_MEDIA_BYTES
+        && let Ok(store) = client.media_store().lock().await
+    {
+        // At worst it is there twice until the store is cleaned up.
+        let _ = store.remove_media_content(&request).await;
+    }
+    Some(bytes)
+}
+
 /// Downloads `request` through the SDK's media store.
 ///
 /// That store knows a file by its URL alone and answers before the file is
 /// decrypted and its hash checked. So an encrypted file never goes in or comes
 /// out under its URL, where a plain message could have put anything: it is
-/// kept under a name that covers its key, IV and hash.
+/// kept under a name that covers its key, IV and hash. Only what we uploaded
+/// is under its URL first, see [`uploaded_by_us`].
 async fn media_content(client: &Client, request: &MediaRequestParameters) -> Result<Vec<u8>> {
     let download = |use_store| async move {
         client
@@ -389,7 +425,13 @@ async fn media_content(client: &Client, request: &MediaRequestParameters) -> Res
         source: MediaSource::Plain(crate::media_stream::source_name(&request.source)?.into()),
         format: MediaFormat::File,
     };
-    stored(Some(client), &own, download(false)).await
+    let fetch = async {
+        match uploaded_by_us(client, &request.source).await {
+            Some(bytes) => Ok(bytes),
+            None => download(false).await,
+        }
+    };
+    stored(Some(client), &own, fetch).await
 }
 
 impl Core {
@@ -732,6 +774,47 @@ mod tests {
         // And what it decrypted to is not what the plain URL gives.
         let bytes = media_content(&client, &plain).await.unwrap();
         assert_eq!(bytes, b"the server's");
+    }
+
+    /// The send queue has just uploaded a picture of ours to an encrypted room.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_encrypted_file_that_we_uploaded_is_not_downloaded() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use matrix_sdk_base::crypto::AttachmentEncryptor;
+
+        // Big enough to be checked on another thread.
+        let picture = vec![7u8; crate::media_fetch::DECRYPT_ELSEWHERE_BYTES];
+        let mut file = std::io::Cursor::new(picture.clone());
+        let mut encryptor = AttachmentEncryptor::new(&mut file);
+        std::io::copy(&mut encryptor, &mut std::io::sink()).unwrap();
+        let mut info = serde_json::to_value(encryptor.finish()).unwrap();
+        let url = "mxc://example.org/ours";
+        info["url"] = url.into();
+        let request = MediaRequestParameters {
+            source: serde_json::from_value(serde_json::json!({ "file": info })).unwrap(),
+            format: MediaFormat::File,
+        };
+
+        // It has no such file: a download fails.
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let store = client.media_store().lock().await.unwrap();
+        store
+            .add_media_content(&request, picture.clone(), IgnoreMediaRetentionPolicy::No)
+            .await
+            .unwrap();
+        drop(store);
+        for _ in 0..2 {
+            assert!(media_content(&client, &request).await.unwrap() == picture);
+        }
+        // It is no longer there for a plain message with the same URL.
+        let plain = MediaRequestParameters {
+            source: MediaSource::Plain(url.into()),
+            format: MediaFormat::File,
+        };
+        let store = client.media_store().lock().await.unwrap();
+        assert!(store.get_media_content(&plain).await.unwrap().is_none());
     }
 
     #[test]

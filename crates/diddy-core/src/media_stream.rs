@@ -212,6 +212,22 @@ impl Cipher {
         aes.seek(pos);
         aes.apply_keystream(buf);
     }
+
+    /// Whether `plain` is what the sender encrypted: encrypted once more, it has
+    /// the `hash` of the file. As good as the check of a download.
+    pub(crate) fn proves(&self, plain: &[u8], hash: &[u8; 32]) -> bool {
+        const STEP: usize = 16 * 1024;
+        let mut aes = Aes256Ctr::new(&self.key.into(), &self.iv.into());
+        let mut digest = Sha256::new();
+        let mut buf = [0; STEP];
+        for part in plain.chunks(STEP) {
+            let encrypted = &mut buf[..part.len()];
+            encrypted.copy_from_slice(part);
+            aes.apply_keystream(encrypted);
+            digest.update(&*encrypted);
+        }
+        digest.finalize().as_slice() == hash
+    }
 }
 
 /// Cancels the download when the last [`MediaStream`] goes.
@@ -1102,6 +1118,23 @@ mod tests {
         let mut rest = Vec::new();
         reader.read_to_end(&mut rest).unwrap();
         assert_eq!(rest, &plain[plain.len() - 3..]);
+    }
+
+    #[test]
+    fn only_what_was_encrypted_proves_to_be_the_file() {
+        let plain: Vec<u8> = (0..40_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let (_, file) = encrypted(&plain);
+        let (cipher, hash) = Cipher::of(&file).unwrap();
+        assert!(cipher.proves(&plain, &hash));
+        let mut changed = plain.clone();
+        changed[39_999] ^= 1;
+        for other in [&changed[..], &plain[..39_999], &[]] {
+            assert!(!cipher.proves(other, &hash));
+        }
+        // The same picture, encrypted for another message.
+        let (_, again) = encrypted(&plain);
+        let (_, other_hash) = Cipher::of(&again).unwrap();
+        assert!(!cipher.proves(&plain, &other_hash));
     }
 
     #[test]

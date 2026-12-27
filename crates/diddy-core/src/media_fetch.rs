@@ -42,7 +42,7 @@ const PARALLEL_BIG_FILES: usize = 4;
 const SMALL_FILE_BYTES: u64 = 8 * 1024 * 1024;
 /// Files from this size on are checked and decrypted on a thread for blocking
 /// work: for a big one that takes longer than anything else may wait.
-const DECRYPT_ELSEWHERE_BYTES: usize = 512 * 1024;
+pub(crate) const DECRYPT_ELSEWHERE_BYTES: usize = 512 * 1024;
 /// A download that gets no bytes for this long has failed.
 pub(crate) const STALL: Duration = Duration::from_secs(60);
 /// The longest a single download may take; the stall timeout ends dead ones.
