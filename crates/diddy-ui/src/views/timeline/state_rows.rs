@@ -17,6 +17,7 @@ use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
 use crate::failed_action::FailedAction;
 use crate::message_hover_model::Part;
 use crate::message_model::Available;
+use crate::messenger_model;
 use crate::state_rows_model::{self as rows, UpdateRun};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model as model;
@@ -223,6 +224,7 @@ impl TimelineView {
                 &theme,
             ),
             self.columns,
+            messenger_model::is_on(self.layout),
             &theme,
         );
         div()
@@ -275,6 +277,7 @@ impl TimelineView {
             line,
             time,
             self.columns,
+            messenger_model::is_on(self.layout),
             &theme,
         )
         .relative()
@@ -341,6 +344,31 @@ impl TimelineView {
         bar: impl Fn(gpui::Pixels, gpui::Pixels) -> AnyElement,
     ) -> AnyElement {
         let widths = rows::skeleton_row(n);
+        if messenger_model::is_on(self.layout) {
+            let own = rows::skeleton_is_own(n);
+            let height = if widths.message[1] > 0. { 56. } else { 34. };
+            let phone = theme.cell.is_some();
+            let most = if self.width > 0. {
+                let shape = messenger_model::shape(own, true, true);
+                messenger_model::widest_bubble(self.width, shape, self.columns, phone)
+            } else {
+                // Not drawn before.
+                f32::MAX
+            };
+            // The text and what is around it.
+            let width = px((widths.message[0] + 2. * model::BUBBLE_SIDE).min(most));
+            return h_flex()
+                .id(ElementId::named_usize("skeleton-message", n))
+                .flex_none()
+                .w_full()
+                .max_w(px(messenger_model::COLUMN_WIDTH))
+                .mx_auto()
+                .px(px(messenger_model::sides(phone)))
+                .pt(px(model::group_gap(12., self.spacing)))
+                .when(own, |row| row.justify_end())
+                .child(bar(width, px(height)))
+                .into_any_element();
+        }
         h_flex()
             .id(ElementId::named_usize("skeleton-message", n))
             .flex_none()
@@ -486,15 +514,32 @@ impl TimelineView {
 }
 
 /// The frame all state rows share: the icon under the avatars, the content and
-/// the time after it.
+/// the time after it. Between bubbles, which have no such column, they are
+/// `centred`.
 fn state_row_shell(
     id: ElementId,
     glyph: crate::icons::Icon,
     content: AnyElement,
     time: impl IntoElement,
     columns: model::Columns,
+    centred: bool,
     theme: &crate::theme::Theme,
 ) -> gpui::Stateful<gpui::Div> {
+    let glyph = icon(glyph, px(14.)).color(theme.foreground.opacity(0.45));
+    if centred {
+        return h_flex()
+            .id(id)
+            .w_full()
+            .flex_none()
+            .justify_center()
+            .px(px(12.))
+            .py(px(3.))
+            .rounded(radius::ROW)
+            .line_height(fs(20.))
+            .child(div().flex_none().mr(px(6.)).child(glyph))
+            .child(content)
+            .child(time);
+    }
     h_flex()
         .id(id)
         .w_full()
@@ -516,7 +561,7 @@ fn state_row_shell(
                 .flex_none()
                 .flex()
                 .justify_center()
-                .child(icon(glyph, px(14.)).color(theme.foreground.opacity(0.45))),
+                .child(glyph),
         )
         .child(content)
         .child(time)

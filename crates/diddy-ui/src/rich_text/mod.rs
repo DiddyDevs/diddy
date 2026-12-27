@@ -10,8 +10,9 @@ mod select;
 mod selectable;
 
 pub use flow::MentionContext;
+pub use inline::EndRoom;
 pub use parse::{Block, Document, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain};
-pub use render::{EDITED_NOTE, RichText, rich_text_element, rich_text_element_in};
+pub use render::{EDITED_NOTE, RichText, rich_text_element};
 pub use selectable::{
     CONTEXT as SELECTION_CONTEXT, ClearSelection, CopySelection, SelectionHandle, active_text,
     bind_keys, clear_active, copy_active, paint_selection_listeners,

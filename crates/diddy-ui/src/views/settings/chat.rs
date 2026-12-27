@@ -244,7 +244,7 @@ impl SettingsView {
         Some(match setting {
             Setting::MessageLayout => row
                 .note(diddy_i18n::t!(
-                    "How names, pictures and messages are arranged."
+                    "How names, pictures and messages are arranged. Messenger shows your own messages on the right."
                 ))
                 .choice(
                     "message-layout",

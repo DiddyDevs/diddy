@@ -100,6 +100,15 @@ pub struct Env {
     pub selection: SelectionHandle,
 }
 
+/// Room that the last line of a text leaves for what is drawn into its corner:
+/// as wide as `text` at `size` (in px at 100 %), and `extra` px.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EndRoom {
+    pub text: SharedString,
+    pub size: f32,
+    pub extra: f32,
+}
+
 /// A paragraph of runs, drawn as one flow.
 pub struct InlineFlow {
     id: ElementId,
@@ -109,6 +118,7 @@ pub struct InlineFlow {
     scope: String,
     /// The paragraph's place among the text units of the message.
     unit: usize,
+    end: Option<EndRoom>,
 }
 
 impl InlineFlow {
@@ -128,7 +138,14 @@ impl InlineFlow {
             env,
             scope,
             unit,
+            end: None,
         }
+    }
+
+    /// Leaves room after the text.
+    pub fn ending(mut self, end: Option<EndRoom>) -> Self {
+        self.end = end;
+        self
     }
 }
 
@@ -199,7 +216,7 @@ impl Element for InlineFlow {
             .runs
             .iter()
             .any(|run| run.style.muted || run.image.as_ref().is_some_and(|image| image.emoticon));
-        let (wide, narrow) = if has_slots {
+        let (wide, narrow) = if has_slots || self.end.is_some() {
             (
                 measure(window, cx, flow::WIDE_SPACE),
                 measure(window, cx, flow::PAD),
@@ -224,6 +241,8 @@ impl Element for InlineFlow {
         } else {
             Vec::new()
         };
+        let spaces =
+            |width: f32| flow::spacer_for(width, &[(flow::WIDE_SPACE, wide), (flow::PAD, narrow)]);
         let reserve = |content: &SlotContent| {
             let width = match content {
                 SlotContent::Emoticon(image) => flow::emoticon_size(image, font_size).0,
@@ -231,8 +250,9 @@ impl Element for InlineFlow {
                     .iter()
                     .find(|(note, _)| note == text)
                     .map_or(0., |(_, width)| *width),
+                SlotContent::Room => 0.,
             };
-            flow::spacer_for(width, &[(flow::WIDE_SPACE, wide), (flow::PAD, narrow)])
+            spaces(width)
         };
         let failed_images: HashSet<&str> = if has_slots {
             self.runs
@@ -271,6 +291,11 @@ impl Element for InlineFlow {
                 range: 0..flow.text.len(),
                 look: Look::default(),
             });
+        }
+        if let Some(end) = &self.end {
+            let size = f32::from(fs(end.size).to_pixels(window.rem_size()));
+            let width = measure_text(window, cx, &end.text, size) + end.extra;
+            flow.leave_room(&spaces(width));
         }
 
         let hovered_range = hovered
@@ -393,6 +418,7 @@ impl Element for InlineFlow {
                         }
                         continue;
                     }
+                    SlotContent::Room => continue,
                 };
                 let view = Some(window.current_view());
                 let moving = animations::emoticon(&image.mxc, EMOTICON_PIXELS, view, cx);

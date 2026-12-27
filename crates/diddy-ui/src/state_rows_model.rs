@@ -322,6 +322,11 @@ pub fn skeleton_row(n: usize) -> SkeletonRow {
     }
 }
 
+/// Whether a placeholder of the Messenger layout is on our side.
+pub fn skeleton_is_own(n: usize) -> bool {
+    n % 3 == 1
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -587,6 +592,9 @@ mod tests {
             assert!(row.message[1] < row.message[0], "{row:?}");
         }
         assert_ne!(skeleton_row(0), skeleton_row(1));
+        // Both sides show, even in the few above the first message.
+        assert!((0..SKELETON_ROWS).any(skeleton_is_own));
+        assert!(!(0..SKELETON_ROWS).all(skeleton_is_own));
     }
 
     #[test]

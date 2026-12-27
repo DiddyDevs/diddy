@@ -20,7 +20,7 @@ use gpui::{
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
-use super::media_message::render_media;
+use super::media_message::{render_media, uploads};
 use super::message_actions::{
     self as actions, ActionHandler, FloatingBoard, MessageAction, MessageIntent, ReactionPicker,
 };
@@ -28,6 +28,7 @@ use super::message_body::{Bodies, mention_context, message_body};
 use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu};
+use super::messenger;
 use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
@@ -52,6 +53,7 @@ use crate::message_model::{
     Available, ComposerMode, edit_mentions, edit_outgoing, is_for_me, last_editable, message_text,
     newest_reply, outgoing_text, quote_warning, thread_panel_reply_count, thread_reply_count_label,
 };
+use crate::messenger_model;
 use crate::native::FieldKind;
 use crate::phone_model::drawer_width;
 use crate::phone_model::swipe::Swipe;
@@ -140,6 +142,14 @@ pub struct ThreadPanel {
     failed_votes: std::collections::HashSet<String>,
     /// The "Message Spacing" setting.
     spacing: diddy_core::settings::MessageSpacing,
+    /// The "Message Layout" setting. Only Messenger looks different here.
+    layout: diddy_core::settings::MessageLayout,
+    /// The room is a direct chat.
+    direct: bool,
+    /// How wide the panel is.
+    width: f32,
+    /// The newest item somebody else has read up to.
+    read_up_to: Option<usize>,
     /// Draws everything but what is past the room's retention time.
     filter: TimelineFilter,
     /// The age at which the room's messages are hidden.
@@ -434,14 +444,21 @@ impl ThreadPanel {
             rich: Bodies::default(),
             failed_votes: Default::default(),
             spacing: crate::settings::get(cx).message_spacing,
+            layout: crate::settings::get(cx).message_layout,
+            direct: false,
+            width: PANEL_WIDTH.into(),
+            read_up_to: None,
             filter: TimelineFilter::SHOW_ALL,
             hide_after: None,
             expiry_timer: None,
             focus_handle: cx.focus_handle(),
         };
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
-            let spacing = crate::settings::get(cx).message_spacing;
-            if std::mem::replace(&mut this.spacing, spacing) != spacing {
+            let settings = crate::settings::get(cx);
+            let (spacing, layout) = (settings.message_spacing, settings.message_layout);
+            let spacing_changed = std::mem::replace(&mut this.spacing, spacing) != spacing;
+            let layout_changed = std::mem::replace(&mut this.layout, layout) != layout;
+            if spacing_changed || layout_changed {
                 this.list.remeasure();
                 cx.notify();
             }
@@ -1496,7 +1513,11 @@ impl ThreadPanel {
             }
             ItemKind::DateDivider { timestamp_ms } => {
                 let label = self.time_labels.day_label(*timestamp_ms);
-                timeline::dividers::day_divider(label, &theme)
+                if messenger_model::is_on(self.layout) {
+                    timeline::dividers::day_pill(label, &theme)
+                } else {
+                    timeline::dividers::day_divider(label, &theme)
+                }
             }
             ItemKind::ReadMarker | ItemKind::TimelineStart => div().into_any_element(),
         }
@@ -1518,6 +1539,7 @@ impl ThreadPanel {
                 .py_0p5()
                 .text_xs()
                 .text_color(muted)
+                .when(messenger_model::is_on(self.layout), |el| el.text_center())
                 .child(SharedString::from(text.to_plain()))
                 .into_any_element();
         }
@@ -1528,7 +1550,57 @@ impl ThreadPanel {
         let shows_bar = available.any() && theme.cell.is_none() && self.shows_bar(ix, &event);
         let time = self.time_labels.header_label(event.timestamp_ms);
 
-        let widest = phone::in_message(MEDIA_WIDTH);
+        // On a phone it has the grid of the room.
+        let phone = theme.cell.is_some();
+        let scale = f32::from(crate::theme::text_scale(cx)) / 100.;
+        let columns = crate::timeline_model::columns(scale, phone);
+        let place = messenger_model::is_on(self.layout).then(|| {
+            let alone = rich.as_ref().is_some_and(|rich| rich.emoji_only());
+            let room = messenger::Room {
+                direct: self.direct,
+                width: self.width,
+                columns,
+                narrow: true,
+            };
+            messenger::Place::new(&event, group_start, alone, false, room)
+        });
+        let inside = place.map(|place| {
+            let own = place.shape.own;
+            let ground = messenger_model::fill(&theme, own);
+            (messenger_model::inside(&theme, own), ground)
+        });
+        let mark = {
+            let trust = diddy_core::warning_at(&self.items, ix);
+            let event = event.clone();
+            trust_mark::mark(
+                ElementId::NamedInteger("thread-trust-mark".into(), ix as u64),
+                trust,
+                crate::state::on_phone(cx),
+                &theme,
+                cx.listener(move |this: &mut Self, click: &ClickEvent, _, cx| {
+                    this.open_menu(click.position(), event.clone(), cx);
+                }),
+            )
+        };
+        let widest = match &place {
+            Some(place) => place.widest_content(mark.is_some()),
+            None => phone::in_message(MEDIA_WIDTH),
+        };
+        let stamp = place.map(|place| {
+            let stamp = messenger::Stamp {
+                id: ElementId::named_usize("thread-stamp", ix),
+                label: self.time_labels.clock_label(event.timestamp_ms),
+                timestamp_ms: event.timestamp_ms,
+                delivery: messenger_model::delivery(&event, ix, self.read_up_to),
+            };
+            (
+                place.stamp_place(&event, rich.as_deref(), widest, cx),
+                stamp,
+            )
+        });
+        let caption = place
+            .map(|_| messenger::caption(stamp.as_ref()))
+            .unwrap_or_default();
         let content: AnyElement = if let Some(card) = &event.card {
             message_cards::render(
                 &message_cards::card_key(ix, &event),
@@ -1548,11 +1620,15 @@ impl ThreadPanel {
                             Some(&self.room_id),
                             cx,
                         );
-                        message_body(&event, rich, mentions, &theme, cx)
+                        let theme = inside.as_ref().map_or(&theme, |(inside, _)| inside);
+                        message_body(&event, rich, mentions, caption.end, theme, cx)
                     }
                     None => body.clone().into_any_element(),
                 },
-                EventContent::Media(media) => render_media(&event, media, widest, cx),
+                EventContent::Media(media) => {
+                    let theme = inside.as_ref().map_or(&theme, |(inside, _)| inside);
+                    render_media(&event, media, widest, caption, theme, cx)
+                }
                 EventContent::Poll(poll) => PollCard {
                     id: ElementId::named_usize("thread-poll", ix),
                     poll,
@@ -1581,10 +1657,6 @@ impl ThreadPanel {
             }
         };
 
-        // On a phone it has the grid of the room.
-        let phone = theme.cell.is_some();
-        let scale = f32::from(crate::theme::text_scale(cx)) / 100.;
-        let columns = crate::timeline_model::columns(scale, true);
         let (width, avatar_size) = if phone {
             (px(columns.gutter), px(columns.avatar))
         } else {
@@ -1599,6 +1671,19 @@ impl ThreadPanel {
                 let reply = reply.clone().without_expired(self.filter.expired_before_ms);
                 let original = self.index.event_at(&reply.event_id);
                 let trust = quote_warning(&self.items, original, &reply);
+                if let Some((inside, ground)) = &inside {
+                    return messenger::quote(
+                        ix,
+                        &reply,
+                        trust,
+                        actions::QuoteKind::Reply,
+                        &self.senders,
+                        &handler,
+                        *ground,
+                        inside,
+                        cx,
+                    );
+                }
                 actions::reply_quote(
                     ix,
                     &reply,
@@ -1651,19 +1736,6 @@ impl ThreadPanel {
             AppState::global(cx).read(cx).own_user_id(),
             pills_me,
         );
-        let mark = {
-            let trust = diddy_core::warning_at(&self.items, ix);
-            let event = event.clone();
-            trust_mark::mark(
-                ElementId::NamedInteger("thread-trust-mark".into(), ix as u64),
-                trust,
-                crate::state::on_phone(cx),
-                &theme,
-                cx.listener(move |this: &mut Self, click: &ClickEvent, _, cx| {
-                    this.open_menu(click.position(), event.clone(), cx);
-                }),
-            )
-        };
         let more: actions::MoreHandler = {
             let view = cx.weak_entity();
             let event = event.clone();
@@ -1673,62 +1745,119 @@ impl ThreadPanel {
             })
         };
 
-        let gutter = if group_start {
-            div().w(width).flex_none().child(
-                actions::sender_link(
-                    ElementId::NamedInteger("thread-sender-avatar".into(), ix as u64),
-                    &event.sender,
-                    cx,
-                )
-                .size(avatar_size)
-                .child(
-                    Avatar::new(event.sender.name.clone())
-                        .seed(event.sender.id.clone())
-                        .place(crate::avatar_motion_model::AvatarPlace::Chat)
-                        .image(event.sender.avatar_url.clone())
-                        .size(avatar_size),
-                ),
-            )
-        } else {
-            div().w(width).flex_none()
-        };
-        let header = group_start.then(|| {
-            h_flex()
-                .gap_2()
-                .child(sender::sender_name(
-                    ElementId::NamedInteger("thread-sender".into(), ix as u64),
-                    &event.sender,
-                    &self.senders,
-                    cx,
+        let bar = shows_bar.then(|| {
+            div()
+                .id(ElementId::named_usize("thread-action-bar", ix))
+                // The row under it is not the one under the pointer.
+                .block_mouse_except_scroll()
+                .on_hover(self.hover_listener(ix, Part::Bar, cx))
+                .child(actions::hover_bar_with_more(
+                    ix,
+                    available,
+                    &handler,
+                    Some(more),
+                    &theme,
                 ))
-                .child(div().text_xs().text_color(muted).child(time))
         });
+        // In Messenger a line around the bubble says that it is for us.
+        let tinted = for_me && place.is_none();
+        let (inner, bar) = if let Some(place) = place {
+            let introduces = place.shape.introduces;
+            let id = |name: &'static str| ElementId::NamedInteger(name.into(), ix as u64);
+            let parts = messenger::Parts {
+                place,
+                picture: introduces.then(|| {
+                    messenger::picture(id("thread-sender-avatar"), &event.sender, columns, cx)
+                }),
+                name: introduces.then(|| {
+                    sender::sender_name(id("thread-sender"), &event.sender, &self.senders, cx)
+                }),
+                quote,
+                body: content,
+                cards: None,
+                stamp: stamp.filter(|_| !uploads(&event)),
+                mark,
+                bar: bar.map(IntoElement::into_any_element),
+                below: chips.into_iter().chain(failed).collect(),
+                for_me: for_me && !self.direct,
+            };
+            (messenger::message(parts, &theme), None)
+        } else {
+            let gutter = if group_start {
+                div().w(width).flex_none().child(
+                    actions::sender_link(
+                        ElementId::NamedInteger("thread-sender-avatar".into(), ix as u64),
+                        &event.sender,
+                        cx,
+                    )
+                    .size(avatar_size)
+                    .child(
+                        Avatar::new(event.sender.name.clone())
+                            .seed(event.sender.id.clone())
+                            .place(crate::avatar_motion_model::AvatarPlace::Chat)
+                            .image(event.sender.avatar_url.clone())
+                            .size(avatar_size),
+                    ),
+                )
+            } else {
+                div().w(width).flex_none()
+            };
+            let header = group_start.then(|| {
+                h_flex()
+                    .gap_2()
+                    .child(sender::sender_name(
+                        ElementId::NamedInteger("thread-sender".into(), ix as u64),
+                        &event.sender,
+                        &self.senders,
+                        cx,
+                    ))
+                    .child(div().text_xs().text_color(muted).child(time))
+            });
+            let inner = v_flex()
+                .w_full()
+                // A reply's quote sits above the avatar row, joined to the avatar.
+                .children(quote)
+                .child(
+                    h_flex().items_start().w_full().child(gutter).child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .children(header)
+                            .child(trust_mark::beside(content, mark))
+                            .children(chips)
+                            .children(failed),
+                    ),
+                );
+            (inner.into_any_element(), bar)
+        };
 
         let row = v_flex()
             .id(ElementId::NamedInteger("thread-event".into(), ix as u64))
             .relative()
             .w_full()
-            .when(!phone, |row| row.px_3())
-            .when(phone, |row| row.px(px(crate::timeline_model::PHONE_EDGE)))
+            .map(|row| match place {
+                Some(_) => row.px(px(messenger_model::sides(true))),
+                None if phone => row.px(px(crate::timeline_model::PHONE_EDGE)),
+                None => row.px_3(),
+            })
             .on_hover(self.hover_listener(ix, Part::Row, cx))
             // As large as the messages of the room.
             .text_size(fs(15.))
             .line_height(fs(crate::timeline_model::line_height(phone)))
-            .pt(match (group_start, phone) {
-                (true, _) => {
-                    let gap = if phone { 14. } else { 8. };
-                    px(crate::timeline_model::group_gap(gap, self.spacing))
-                }
+            .pt(match (group_start, phone || place.is_some()) {
+                (true, true) => px(crate::timeline_model::group_gap(14., self.spacing)),
+                (true, false) => px(crate::timeline_model::group_gap(8., self.spacing)),
                 (false, true) => px(2.),
                 (false, false) => px(0.),
             })
             // Mentions of us and replies to us, tinted like in the timeline.
-            .when(for_me, |row| {
+            .when(tinted, |row| {
                 row.rounded(radius::ROW).bg(theme.primary.opacity(0.08))
             })
-            .when(event.send_state == SendState::Sending, |row| {
-                row.opacity(0.6)
-            })
+            .when(
+                event.send_state == SendState::Sending && place.is_none(),
+                |row| row.opacity(0.6),
+            )
             .when(available.any(), |row| {
                 let context_event = event.clone();
                 row.on_mouse_down(
@@ -1738,38 +1867,8 @@ impl ThreadPanel {
                     }),
                 )
             })
-            // A reply's quote sits above the avatar row, joined to the avatar.
-            .children(quote)
-            .child(
-                h_flex().items_start().w_full().child(gutter).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .children(header)
-                        .child(trust_mark::beside(content, mark))
-                        .children(chips)
-                        .children(failed),
-                ),
-            )
-            .when(shows_bar, |row| {
-                row.child(
-                    div()
-                        .id(ElementId::named_usize("thread-action-bar", ix))
-                        .absolute()
-                        .top(px(-22.))
-                        .right(px(16.))
-                        // The row under it is not the one under the pointer.
-                        .block_mouse_except_scroll()
-                        .on_hover(self.hover_listener(ix, Part::Bar, cx))
-                        .child(actions::hover_bar_with_more(
-                            ix,
-                            available,
-                            &handler,
-                            Some(more),
-                            &theme,
-                        )),
-                )
-            });
+            .child(inner)
+            .children(bar.map(|bar| bar.absolute().top(px(-22.)).right(px(16.))));
         match event.event_id.clone().filter(|_| self.can_swipe(&event)) {
             Some(id) => {
                 let pose = self.swipe.pose(&id, cx.reduce_motion());
@@ -1822,6 +1921,22 @@ impl Render for ThreadPanel {
                 this.after_reveal(window.is_window_active(), cx)
             });
         }
+        let direct = (AppState::global(cx).read(cx))
+            .mentioned_room(&self.room_id)
+            .is_some_and(|room| room.is_direct);
+        let screen = crate::views::phone::screen_width(window, cx);
+        let width = f32::from(drawer_width(screen, PANEL_WIDTH));
+        let messenger = messenger_model::is_on(self.layout);
+        if messenger && (direct, width) != (self.direct, self.width) {
+            self.list.remeasure();
+        }
+        (self.direct, self.width) = (direct, width);
+        self.read_up_to = messenger
+            .then(|| {
+                let own = AppState::global(cx).read(cx).own_user_id();
+                messenger_model::read_up_to(&self.items, own)
+            })
+            .flatten();
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),

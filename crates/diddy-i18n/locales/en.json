@@ -2673,7 +2673,7 @@
     "This session is not verified: you cannot send messages until you verify it.": "This session is not verified: you cannot send messages until you verify it.",
     "Applies after you quit Diddy and open it again.": "Applies after you quit Diddy and open it again.",
     "Formatting": "Formatting",
-    "How names, pictures and messages are arranged.": "How names, pictures and messages are arranged.",
+    "How names, pictures and messages are arranged. Messenger shows your own messages on the right.": "How names, pictures and messages are arranged. Messenger shows your own messages on the right.",
     "The room between messages.": "The room between messages.",
     "Colors names by their user ID, as other Matrix apps do.": "Colors names by their user ID, as other Matrix apps do.",
     "Turns **bold**, lists and code you type into formatted text.": "Turns **bold**, lists and code you type into formatted text.",
@@ -3498,7 +3498,8 @@
     "message layout": {
       "Modern": "Modern",
       "Compact": "Compact",
-      "Bubble": "Bubble"
+      "Bubble": "Bubble",
+      "Messenger": "Messenger"
     },
     "message spacing": {
       "None": "None",
@@ -3513,6 +3514,11 @@
     },
     "noun": {
       "Call": "Call"
+    },
+    "message": {
+      "Sending": "Sending",
+      "Sent": "Sent",
+      "Read": "Read"
     },
     "poll": {
       "Answer": "Answer"

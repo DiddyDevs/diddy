@@ -25,13 +25,14 @@ mod floats;
 pub(super) mod sender;
 
 use super::link_cards;
-use super::media_message::render_media;
+use super::media_message::{CaptionPlace, render_media, uploads};
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
 use super::message_cards::{self, card_key};
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu};
+use super::messenger;
 use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
@@ -43,6 +44,7 @@ use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
     last_editable, message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
+use crate::messenger_model::{self, BarPlace};
 use crate::phone_model::swipe::Swipe;
 
 use crate::unseen_model::{Unseen, latest_label};
@@ -208,6 +210,10 @@ pub struct TimelineView {
     spacing: diddy_core::settings::MessageSpacing,
     /// The "Message Layout" setting.
     layout: diddy_core::settings::MessageLayout,
+    /// The room is a direct chat: in Messenger, nobody has to be named there.
+    direct: bool,
+    /// The newest item somebody else has read up to, for the ticks of Messenger.
+    read_up_to: Option<usize>,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -356,6 +362,8 @@ impl TimelineView {
             expiry_timer: None,
             spacing: crate::settings::get(cx).message_spacing,
             layout: crate::settings::get(cx).message_layout,
+            direct: false,
+            read_up_to: None,
         }
     }
 
@@ -1026,6 +1034,26 @@ impl TimelineView {
         group_start: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        div()
+            .absolute()
+            .top(px(model::action_bar_top(
+                group_start,
+                model::row_layout(self.layout, group_start).header_above,
+            )))
+            .right(px(12.))
+            .child(self.action_bar(ix, event, available, true, cx))
+            .into_any_element()
+    }
+
+    /// The bar itself, for whoever places it.
+    fn action_bar(
+        &self,
+        ix: usize,
+        event: &Rc<EventItem>,
+        available: Available,
+        reactions: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let handler = self.action_handler(event.clone(), cx);
         let more: actions::MoreHandler = {
@@ -1036,7 +1064,7 @@ impl TimelineView {
                     .ok();
             })
         };
-        let quick = if available.react {
+        let quick = if available.react && reactions {
             let data_dir = self.state.read(cx).core().data_dir();
             bar_reactions(&actions::recent_emojis(&data_dir, cx))
         } else {
@@ -1044,12 +1072,6 @@ impl TimelineView {
         };
         div()
             .id(ElementId::named_usize("action-bar", ix))
-            .absolute()
-            .top(px(model::action_bar_top(
-                group_start,
-                model::row_layout(self.layout, group_start).header_above,
-            )))
-            .right(px(12.))
             // The row under it is not the one under the pointer.
             .block_mouse_except_scroll()
             .on_hover(self.hover_listener(ix, Part::Bar, cx))
@@ -1637,7 +1659,11 @@ impl TimelineView {
             }
             ItemKind::DateDivider { timestamp_ms } => {
                 let label = self.time_labels.day_label(*timestamp_ms);
-                dividers::day_divider(label, &theme)
+                if messenger_model::is_on(self.layout) {
+                    dividers::day_pill(label, &theme)
+                } else {
+                    dividers::day_divider(label, &theme)
+                }
             }
             ItemKind::ReadMarker => dividers::new_messages_divider(&theme),
             ItemKind::TimelineStart => self.render_intro(cx),
@@ -1660,6 +1686,18 @@ impl TimelineView {
         let phone = self.state.read(cx).phone;
         let sending = event.send_state == SendState::Sending;
         let layout = model::fitting_layout(self.layout, phone);
+        let edited = (self.editing.as_ref())
+            .is_some_and(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()));
+        let place = messenger_model::is_on(layout).then(|| {
+            let alone = body.as_ref().is_some_and(|body| body.rich.emoji_only());
+            let room = messenger::Room {
+                direct: self.direct,
+                width: self.width,
+                columns: self.columns,
+                narrow: phone,
+            };
+            messenger::Place::new(&event, group_start, alone, edited, room)
+        });
         let mut shape = model::row_layout(layout, group_start);
         shape.bubble &= model::in_bubble(&event);
         let mark = {
@@ -1674,8 +1712,13 @@ impl TimelineView {
                 }),
             )
         };
-        let room = model::message_width(self.width, layout, self.columns, phone);
-        let widest = model::widest_media(room, shape.bubble, mark.is_some());
+        let widest = match &place {
+            Some(place) => place.widest_content(mark.is_some()),
+            None => {
+                let room = model::message_width(self.width, layout, self.columns, phone);
+                model::widest_media(room, shape.bubble, mark.is_some())
+            }
+        };
         // The date does not fit into Compact's column; the dividers say it.
         let time_label = if shape.header_above && !phone {
             self.time_labels.header_label(event.timestamp_ms)
@@ -1808,6 +1851,11 @@ impl TimelineView {
             available = Available::default();
         }
         let handler = self.action_handler(event.clone(), cx);
+        let inside = place.map(|place| {
+            let own = place.shape.own;
+            let ground = messenger_model::fill(&theme, own);
+            (messenger_model::inside(&theme, own), ground)
+        });
         // The quote sits above a message that starts a group.
         let quoted = match &event.relations.thread_root {
             _ if !group_start => None,
@@ -1837,6 +1885,19 @@ impl TimelineView {
             let reply = reply.without_expired(self.filter.expired_before_ms);
             let original = self.index.event_at(&reply.event_id);
             let trust = quote_warning(&self.items, original, &reply);
+            if let Some((inside, ground)) = &inside {
+                return messenger::quote(
+                    ix,
+                    &reply,
+                    trust,
+                    kind,
+                    &self.senders,
+                    &handler,
+                    *ground,
+                    inside,
+                    cx,
+                );
+            }
             let indent = px(model::body_indent(layout, columns));
             let avatar = if shape.avatar_column {
                 px(columns.avatar)
@@ -1883,8 +1944,29 @@ impl TimelineView {
             _ => false,
         };
         let for_me = is_for_me(&event, self.state.read(cx).own_user_id(), pills_me);
-        let bar = (!phone && available.any() && self.shows_bar(ix, &event))
-            .then(|| self.render_action_bar(ix, &event, available, group_start, cx));
+        let bar = (!phone && available.any() && self.shows_bar(ix, &event)).then(|| {
+            match place.map(|place| place.bar()) {
+                None => self.render_action_bar(ix, &event, available, group_start, cx),
+                Some(at) => {
+                    let reactions = at == BarPlace::Beside { reactions: true };
+                    self.action_bar(ix, &event, available, reactions, cx)
+                }
+            }
+        });
+        let stamp = place.map(|place| {
+            let stamp = messenger::Stamp {
+                id: ElementId::named_usize("stamp", ix),
+                label: self.time_labels.clock_label(event.timestamp_ms),
+                timestamp_ms: event.timestamp_ms,
+                delivery: messenger_model::delivery(&event, ix, self.read_up_to),
+            };
+            // The cards of its links come after the text.
+            let text = rich.as_deref().filter(|_| link_cards.is_none());
+            (place.stamp_place(&event, text, widest, cx), stamp)
+        });
+        let caption = place
+            .map(|_| messenger::caption(stamp.as_ref()))
+            .unwrap_or_default();
         let content = match (editor, &event.card, &event.content) {
             (Some(editor), _, _) => editor,
             (None, Some(card), _) => message_cards::render(
@@ -1906,30 +1988,70 @@ impl TimelineView {
                     .is_some_and(|id| self.failed_votes.contains(id)),
             }
             .render(&theme, handler.clone()),
-            (None, _, _) => render_content(&event, rich.zip(mentions), widest, &theme, cx),
+            (None, _, _) => {
+                let theme = inside.as_ref().map_or(&theme, |(inside, _)| inside);
+                render_content(&event, rich.zip(mentions), widest, caption, theme, cx)
+            }
         };
-        let (above, below) = model::row_padding(group_start, for_me, phone);
-        let (left, right) = model::row_sides(phone);
-
-        let inner = v_flex()
-            .w_full()
-            // A reply's quote sits above the avatar row, joined to the avatar.
-            .children(quote)
-            .child(
-                h_flex().items_start().w_full().child(gutter).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .children(header)
-                        .child(trust_mark::beside(
-                            bubble(shape, &theme, content, link_cards),
-                            mark,
-                        ))
-                        .children(chips)
-                        .children(thread)
-                        .children(not_sent),
-                ),
-            );
+        // In Messenger a line around the bubble marks what is for us, and the
+        // bar beside it what is under the pointer.
+        let tinted = for_me && place.is_none();
+        let lit = hovered && place.is_none();
+        let (above, below) = model::row_padding(group_start, tinted, phone);
+        let (inner, bar) = match place {
+            Some(place) => {
+                let introduces = place.shape.introduces;
+                let id = |name| ElementId::named_usize(name, ix);
+                let parts = messenger::Parts {
+                    place,
+                    picture: introduces.then(|| {
+                        messenger::picture(id("sender-avatar"), &event.sender, columns, cx)
+                    }),
+                    name: introduces.then(|| {
+                        sender::sender_name(id("sender"), &event.sender, &self.senders, cx)
+                    }),
+                    quote,
+                    body: content,
+                    cards: link_cards,
+                    // The bar of an upload says that a picture is on its way.
+                    stamp: stamp.filter(|_| !uploads(&event) && !edited),
+                    mark,
+                    bar,
+                    below: [chips, thread, not_sent].into_iter().flatten().collect(),
+                    for_me: for_me && !self.direct,
+                };
+                (messenger::message(parts, &theme), None)
+            }
+            None => {
+                let inner = v_flex()
+                    .w_full()
+                    // A reply's quote sits above the avatar row, joined to the avatar.
+                    .children(quote)
+                    .child(
+                        h_flex().items_start().w_full().child(gutter).child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .children(header)
+                                .child(trust_mark::beside(
+                                    bubble(shape, &theme, content, link_cards),
+                                    mark,
+                                ))
+                                .children(chips)
+                                .children(thread)
+                                .children(not_sent),
+                        ),
+                    );
+                (inner.into_any_element(), bar)
+            }
+        };
+        let (left, right) = match place {
+            Some(_) => {
+                let side = messenger_model::sides(phone);
+                (side, side)
+            }
+            None => model::row_sides(phone),
+        };
         let row = v_flex()
             .id(ElementId::named_usize("event", ix))
             .relative()
@@ -1943,9 +2065,9 @@ impl TimelineView {
             .text_size(fs(NAME_SIZE))
             .line_height(line_height)
             .on_hover(self.hover_listener(ix, Part::Row, cx))
-            .when(hovered, |row| row.bg(theme.list_hover))
+            .when(lit, |row| row.bg(theme.list_hover))
             // Mentions of me and replies to me.
-            .when(for_me, |row| {
+            .when(tinted, |row| {
                 row.bg(theme.primary.opacity(if hovered { 0.15 } else { 0.10 }))
                     .child(
                         div()
@@ -1959,7 +2081,7 @@ impl TimelineView {
                     )
             })
             .when(highlighted, |row| row.bg(theme.primary_container))
-            .when(sending, |row| row.opacity(0.6))
+            .when(sending && place.is_none(), |row| row.opacity(0.6))
             .when(available.any(), |row| {
                 let context_event = event.clone();
                 row.on_mouse_down(
@@ -1981,7 +2103,7 @@ impl TimelineView {
         div()
             .w_full()
             // A phone's rows go from edge to edge.
-            .when(!phone, |el| el.px(px(model::ROW_MARGIN)))
+            .when(!phone && place.is_none(), |el| el.px(px(model::ROW_MARGIN)))
             .pt(if group_start {
                 px(model::group_gap(
                     if phone { 10. } else { 12. },
@@ -2029,7 +2151,7 @@ const FAR_FROM_LATEST: f32 = 160.;
 const BUBBLE_PADDING: f32 = 6.;
 
 /// The full date and time of a message.
-fn full_time_tooltip(timestamp_ms: u64, cx: &mut App) -> gpui::AnyView {
+pub(super) fn full_time_tooltip(timestamp_ms: u64, cx: &mut App) -> gpui::AnyView {
     Tooltip::text(
         SharedString::from(model::local_full_time_label(timestamp_ms)),
         cx,
@@ -2066,16 +2188,17 @@ fn render_content(
     event: &EventItem,
     text: Option<(Rc<RichText>, MentionContext)>,
     widest: f32,
+    caption: CaptionPlace,
     theme: &crate::theme::Theme,
     cx: &mut Context<TimelineView>,
 ) -> AnyElement {
     let muted = theme.muted_foreground;
     match &event.content {
         EventContent::Message { body, .. } => match text {
-            Some((rich, mentions)) => message_body(event, &rich, mentions, theme, cx),
+            Some((rich, mentions)) => message_body(event, &rich, mentions, caption.end, theme, cx),
             None => body.clone().into_any_element(),
         },
-        EventContent::Media(media) => render_media(event, media, widest, cx),
+        EventContent::Media(media) => render_media(event, media, widest, caption, theme, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
@@ -2271,10 +2394,17 @@ impl Render for TimelineView {
         }
         let phone = self.state.read(cx).phone;
         let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)), phone);
-        if columns != self.columns {
+        // Without names and pictures the rows are of another height.
+        let direct = (self.state.read(cx).selected_room()).is_some_and(|room| room.is_direct);
+        let messenger = messenger_model::is_on(self.layout);
+        if columns != self.columns || (messenger && direct != self.direct) {
             self.columns = columns;
             self.list.remeasure();
         }
+        self.direct = direct;
+        self.read_up_to = messenger
+            .then(|| messenger_model::read_up_to(&self.items, self.state.read(cx).own_user_id()))
+            .flatten();
         if std::mem::take(&mut self.revealed) {
             cx.on_next_frame(window, |this, window, cx| {
                 this.after_reveal(window.is_window_active(), cx)

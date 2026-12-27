@@ -79,6 +79,9 @@ impl Accent {
 pub enum MessageLayout {
     Compact,
     Bubble,
+    /// Every message in a bubble: our own on the right, those of the others on
+    /// the left.
+    Messenger,
     /// Last, because `serde(other)` must be; unknown values map here.
     #[default]
     #[serde(other)]
@@ -86,13 +89,15 @@ pub enum MessageLayout {
 }
 
 impl MessageLayout {
-    pub const ALL: [MessageLayout; 3] = [Self::Modern, Self::Compact, Self::Bubble];
+    pub const ALL: [MessageLayout; 4] =
+        [Self::Modern, Self::Compact, Self::Bubble, Self::Messenger];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Modern => tc!("message layout", "Modern"),
             Self::Compact => tc!("message layout", "Compact"),
             Self::Bubble => tc!("message layout", "Bubble"),
+            Self::Messenger => tc!("message layout", "Messenger"),
         }
     }
 }
@@ -1362,6 +1367,21 @@ mod tests {
         );
         let saved = serde_json::to_value(Settings::default()).unwrap();
         assert!(saved.get("nightly_updates").is_none());
+    }
+
+    #[test]
+    fn every_message_layout_is_kept_and_reaches_the_other_devices() {
+        for layout in MessageLayout::ALL {
+            let chosen = Settings {
+                message_layout: layout,
+                ..Settings::default()
+            };
+            let stored = serde_json::to_vec(&chosen).unwrap();
+            assert_eq!(parse(&stored).unwrap().message_layout, layout);
+            let shared = crate::settings_sync::synced_values(&chosen);
+            let there = crate::settings_sync::apply_values(&Settings::default(), &shared);
+            assert_eq!(there.message_layout, layout);
+        }
     }
 
     #[test]

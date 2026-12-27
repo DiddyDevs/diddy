@@ -102,6 +102,8 @@ pub enum SlotContent {
     Emoticon(InlineImage),
     /// A note such as " (edited)", drawn one size smaller than the text.
     Note(String),
+    /// Nothing: whoever shows the text draws something there, see [`Flow::leave_room`].
+    Room,
 }
 
 /// The size of notes such as " (edited)": one step below the message text.
@@ -127,6 +129,27 @@ pub struct Flow {
     /// The links that were written out in the text and are shown as a pill.
     /// Copied as written, for the label leads nowhere elsewhere.
     pub written_links: Vec<Edit>,
+}
+
+impl Flow {
+    /// Leaves room at the end of the text for what is drawn into the corner
+    /// after it. `spaces` are as wide as that is. They stay together, so they
+    /// go to a line of their own if the last one is full.
+    pub fn leave_room(&mut self, spaces: &str) {
+        let start = self.text.len();
+        self.text.push(' ');
+        self.text.push_str(spaces);
+        let range = start..self.text.len();
+        self.parts.push(Part {
+            range: range.clone(),
+            look: Look::default(),
+        });
+        self.slots.push(Slot {
+            range,
+            content: SlotContent::Room,
+            alt: String::new(),
+        });
+    }
 }
 
 /// What the flow needs to know besides the runs.
@@ -610,7 +633,7 @@ pub fn copy_edits(flow: &Flow) -> Vec<Edit> {
             range: slot.range.clone(),
             with: match slot.content {
                 SlotContent::Emoticon(_) => slot.alt.clone(),
-                SlotContent::Note(_) => String::new(),
+                SlotContent::Note(_) | SlotContent::Room => String::new(),
             },
         });
     }
@@ -1024,6 +1047,20 @@ mod tests {
             copied(&flow_with(&runs, &MentionContext::default(), &[])),
             "text"
         );
+    }
+
+    #[test]
+    fn room_at_the_end_is_not_part_of_the_text() {
+        let mut flow = flow_of("<p>see <b>you</b></p>");
+        flow.leave_room("\u{a0}\u{a0}");
+        assert_eq!(flow.text, "see you \u{a0}\u{a0}");
+        assert_partition(&flow);
+        let [slot] = flow.slots.as_slice() else {
+            panic!("expected one slot");
+        };
+        // The space is where the line may end; the rest stays together.
+        assert_eq!(slice(&flow, &slot.range), " \u{a0}\u{a0}");
+        assert_eq!(copied(&flow), "see you");
     }
 
     #[test]
