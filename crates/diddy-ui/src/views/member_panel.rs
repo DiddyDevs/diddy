@@ -147,7 +147,10 @@ impl MemberPanel {
                 cx.notify();
             }
             StateChange::Profile(_) => cx.notify(),
-            StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => {}
+            StateChange::RoomTyping
+            | StateChange::Toasts
+            | StateChange::CallActivity
+            | StateChange::RoomActivity => {}
         })
         .detach();
         // The sort order is a setting.
