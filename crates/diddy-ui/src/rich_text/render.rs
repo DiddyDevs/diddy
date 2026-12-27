@@ -107,8 +107,9 @@ impl RichText {
             || self.selection.has_selection()
     }
 
-    pub fn emoji_only(&self) -> bool {
-        self.document.emoji_only
+    /// How many emoji the text is, if it is nothing but one to three of them; else 0.
+    pub fn lone_emoji(&self) -> usize {
+        self.document.lone_emoji
     }
 
     /// Whether the message ends in a line of text, and not in a list, a code
@@ -202,7 +203,7 @@ impl RichText {
             Some(Block::Paragraph(runs)) => runs.insert(0, run),
             _ => document.blocks.insert(0, Block::Paragraph(vec![run])),
         }
-        document.emoji_only = false;
+        document.lone_emoji = 0;
         self
     }
 
@@ -1118,7 +1119,7 @@ mod tests {
         assert!(runs[0].style.bold);
         assert_eq!(runs[1].text, "waves");
         assert!(runs[1].style.italic);
-        assert!(!RichText::from_plain("😀").emote("Ava").emoji_only());
+        assert_eq!(RichText::from_plain("😀").emote("Ava").lone_emoji(), 0);
     }
 
     #[test]

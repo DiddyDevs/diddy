@@ -21,8 +21,27 @@ use crate::state::AppState;
 use crate::theme::{Theme, fs};
 use crate::timeline_model::TEXT_MEASURE;
 
+/// How large the emoji of a text of nothing else are.
 pub const JUMBO_EMOJI_SIZE: f32 = 32.;
-const JUMBO_LINE_HEIGHT: f32 = 42.;
+/// How high their line is for that.
+const JUMBO_LINE: f32 = 42. / 32.;
+
+/// How a view shows the text of a message.
+pub struct TextLook {
+    /// The room to leave after its last line.
+    pub end: Option<EndRoom>,
+    /// How large the emoji of a text of nothing else are.
+    pub jumbo: f32,
+}
+
+impl Default for TextLook {
+    fn default() -> Self {
+        Self {
+            end: None,
+            jumbo: JUMBO_EMOJI_SIZE,
+        }
+    }
+}
 
 /// Parsed rich text and extracted link-card URLs cached for one message.
 #[derive(Clone)]
@@ -249,12 +268,11 @@ pub fn on_mention<V: EventEmitter<MessageIntent>>(
 }
 
 /// The text of a message, with [`on_mention`] for the people and rooms in it.
-/// `end` is the room to leave after its last line.
 pub fn message_body<V: EventEmitter<MessageIntent>>(
     event: &EventItem,
     rich: &RichText,
     mentions: MentionContext,
-    end: Option<EndRoom>,
+    look: TextLook,
     theme: &Theme,
     cx: &mut Context<V>,
 ) -> AnyElement {
@@ -284,16 +302,18 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
                 cx.propagate();
             }
         })
-        .when(rich.emoji_only(), |el| {
-            el.text_size(fs(JUMBO_EMOJI_SIZE))
-                .line_height(fs(JUMBO_LINE_HEIGHT))
+        .when(rich.lone_emoji() > 0, |el| {
+            el.text_size(fs(look.jumbo))
+                .line_height(fs(look.jumbo * JUMBO_LINE))
         })
         .when(*style == MessageStyle::Notice, |el| {
             el.text_color(theme.muted_foreground)
         })
         // Emotes: the name in bold, all of it in italics.
         .when(*style == MessageStyle::Emote, |el| el.italic())
-        .child(rich_text_element(rich, theme, mentions, on_mention, end))
+        .child(rich_text_element(
+            rich, theme, mentions, on_mention, look.end,
+        ))
         .into_any_element()
 }
 

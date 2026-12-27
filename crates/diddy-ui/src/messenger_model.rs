@@ -88,19 +88,23 @@ pub enum Frame {
     Text,
     /// A bubble close around a picture, a video or a file.
     Media,
-    /// No bubble: it has a frame of its own, or no edge (a sticker, an emoji
-    /// alone).
+    /// No bubble: it has a frame of its own.
     Bare,
+    /// Neither a bubble nor an edge: a sticker, or emoji alone.
+    Loose,
 }
 
 /// `alone` is a text of nothing but emoji, `edited` a message that is being
 /// edited, whose place an editor takes.
 pub fn frame(event: &EventItem, alone: bool, edited: bool) -> Frame {
-    if edited || alone || event.card.is_some() {
+    if edited || event.card.is_some() {
         return Frame::Bare;
     }
+    if alone {
+        return Frame::Loose;
+    }
     match &event.content {
-        EventContent::Media(media) if media.kind == MediaKind::Sticker => Frame::Bare,
+        EventContent::Media(media) if media.kind == MediaKind::Sticker => Frame::Loose,
         EventContent::Media(_) => Frame::Media,
         EventContent::Poll(_) => Frame::Bare,
         _ => Frame::Text,
@@ -115,7 +119,7 @@ pub fn widest_content(most: f32, frame: Frame, marked: bool) -> f32 {
     match frame {
         Frame::Text => widest_media(most, true, marked),
         Frame::Media => widest_media(most - 2. * MEDIA_EDGE, false, marked),
-        Frame::Bare => widest_media(most, false, marked),
+        Frame::Bare | Frame::Loose => widest_media(most, false, marked),
     }
 }
 
@@ -133,6 +137,8 @@ pub enum StampPlace {
     OnPicture,
     /// After the content: beside it if there is room, or below.
     After,
+    /// On a small pill beside the lower edge, for what has no bubble to put it in.
+    Beside,
 }
 
 /// A narrower picture would vanish behind the time.
@@ -146,7 +152,17 @@ pub fn stamp_place(frame: Frame, text_ends: bool, picture: Option<f32>) -> Stamp
         Frame::Media if picture.is_some_and(|width| width >= STAMP_ON_PICTURE) => {
             StampPlace::OnPicture
         }
+        Frame::Loose => StampPlace::Beside,
         _ => StampPlace::After,
+    }
+}
+
+/// How large emoji are that are the whole message: the fewer, the larger.
+pub fn emoji_size(count: usize) -> f32 {
+    match count {
+        0 | 1 => 72.,
+        2 => 56.,
+        _ => 46.,
     }
 }
 
@@ -361,6 +377,7 @@ mod tests {
                 (Frame::Text, 2. * BUBBLE_SIDE),
                 (Frame::Media, 2. * MEDIA_EDGE),
                 (Frame::Bare, 0.),
+                (Frame::Loose, 0.),
             ] {
                 let content = widest_content(300., frame, marked);
                 assert_eq!(content + around + mark, 300.);
@@ -373,14 +390,15 @@ mod tests {
     fn what_has_its_own_frame_gets_no_bubble() {
         let mut event = event(false);
         assert_eq!(frame(&event, false, false), Frame::Text);
-        assert_eq!(frame(&event, true, false), Frame::Bare);
+        assert_eq!(frame(&event, true, false), Frame::Loose);
+        assert_eq!(frame(&event, true, true), Frame::Bare, "an editor");
         assert_eq!(frame(&event, false, true), Frame::Bare);
         for (kind, expected) in [
             (MediaKind::Image, Frame::Media),
             (MediaKind::Video, Frame::Media),
             (MediaKind::Audio, Frame::Media),
             (MediaKind::File, Frame::Media),
-            (MediaKind::Sticker, Frame::Bare),
+            (MediaKind::Sticker, Frame::Loose),
         ] {
             event.content = EventContent::Media(Box::new(picture(kind)));
             assert_eq!(frame(&event, false, false), expected, "{kind:?}");
@@ -406,6 +424,25 @@ mod tests {
         assert_eq!(stamp_place(Frame::Media, true, None), InText);
         assert_eq!(stamp_place(Frame::Media, false, None), After);
         assert_eq!(stamp_place(Frame::Bare, true, Some(300.)), After);
+        // An emoji or a sticker has no corner of its own to put it in.
+        assert_eq!(stamp_place(Frame::Loose, true, None), Beside);
+    }
+
+    #[test]
+    fn an_emoji_alone_is_large_and_three_fit_beside_the_time() {
+        assert!(emoji_size(1) > emoji_size(2) && emoji_size(2) > emoji_size(3));
+        assert!(
+            emoji_size(3) > 32.,
+            "as large as in the other layouts at least"
+        );
+        // In the smallest window, with an emoji about a quarter wider than its size.
+        let columns = columns(1., true);
+        let window = crate::window_bounds::min_size().width.into();
+        let most = widest_bubble(window, shape(false, true, false), columns, true);
+        for count in 1..=3 {
+            let emoji = emoji_size(count) * 1.25 * count as f32;
+            assert!(emoji + 70. <= most, "{count}: {emoji} of {most}");
+        }
     }
 
     #[test]
