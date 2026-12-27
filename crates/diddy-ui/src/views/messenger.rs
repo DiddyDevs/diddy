@@ -42,6 +42,8 @@ pub(super) struct Place {
     pub frame: Frame,
     /// How wide the message gets at most.
     pub most: f32,
+    /// How large the emoji are, if the text is nothing else.
+    pub jumbo: f32,
     /// An editor takes all of that.
     wide: bool,
     /// What stays free beside the widest bubble.
@@ -61,11 +63,11 @@ pub(super) struct Room {
 }
 
 impl Place {
-    /// `alone`: the text is nothing but emoji. `edited`: an editor is open.
+    /// `emoji`: how many the text is, if it is nothing else. `edited`: an editor is open.
     pub fn new(
         event: &EventItem,
         group_start: bool,
-        alone: bool,
+        emoji: usize,
         edited: bool,
         room: Room,
     ) -> Self {
@@ -78,7 +80,8 @@ impl Place {
         };
         Self {
             shape,
-            frame: model::frame(event, alone, edited),
+            frame: model::frame(event, emoji > 0, edited),
+            jumbo: model::emoji_size(emoji),
             most,
             wide: edited,
             free: model::row_room(room.width, room.narrow) - column - most,
@@ -163,7 +166,8 @@ impl Stamp {
         }
     }
 
-    fn render(self, place: StampPlace, theme: &Theme) -> AnyElement {
+    /// `ground` is the colour of the bubble there is or would be.
+    fn render(self, place: StampPlace, ground: Hsla, theme: &Theme) -> AnyElement {
         let on_picture = place == StampPlace::OnPicture;
         let (quiet, read) = if on_picture {
             (gpui::white(), gpui::hsla(213. / 360., 1., 0.8, 1.))
@@ -198,6 +202,9 @@ impl Stamp {
                     .py(px(2.))
                     .rounded_full()
                     .bg(gpui::black().opacity(0.5))
+            })
+            .when(place == StampPlace::Beside, |el| {
+                el.px(px(7.)).py(px(2.)).rounded_full().bg(ground)
             })
             .tooltip(move |_, cx| full_time_tooltip(timestamp_ms, cx))
             .child(self.label)
@@ -443,14 +450,21 @@ fn bubble(
             })
             .child(quote)
     });
-    let stamp = stamp.map(|(at, stamp)| (at, stamp.render(at, theme)));
+    let stamp = stamp.map(|(at, stamp)| (at, stamp.render(at, fill, theme)));
     // With the cards of links below the text, the time comes last.
     let (after, corner) = match stamp {
-        Some((StampPlace::After, stamp)) => (Some(stamp), None),
+        Some((StampPlace::After | StampPlace::Beside, stamp)) => (Some(stamp), None),
         Some((at, stamp)) => (None, Some((at, stamp))),
         None => (None, None),
     };
-    let content = if frame == Frame::Text && cards.is_none() {
+    let content = if frame == Frame::Loose {
+        h_flex()
+            .min_w_0()
+            .items_end()
+            .gap(px(6.))
+            .child(div().min_w_0().child(body))
+            .children(after.map(|stamp| div().flex_none().pb(px(4.)).child(stamp)))
+    } else if frame == Frame::Text && cards.is_none() {
         h_flex()
             .min_w_0()
             .flex_wrap()
@@ -496,7 +510,7 @@ fn bubble(
         .children(name)
         .children(quote)
         .child(content)
-        .when(frame != Frame::Bare, |el| {
+        .when(matches!(frame, Frame::Text | Frame::Media), |el| {
             let el = el
                 .bg(fill)
                 .rounded(CORNER)
@@ -518,12 +532,15 @@ fn bubble(
         })
         .when(frame == Frame::Media, |el| el.p(px(model::MEDIA_EDGE - 1.)))
         // An editor fills the width there is.
-        .when(frame == Frame::Bare && !place.wide, |el| {
-            if own {
-                el.items_end()
-            } else {
-                el.items_start()
-            }
-        })
+        .when(
+            !matches!(frame, Frame::Text | Frame::Media) && !place.wide,
+            |el| {
+                if own {
+                    el.items_end()
+                } else {
+                    el.items_start()
+                }
+            },
+        )
         .into_any_element()
 }
