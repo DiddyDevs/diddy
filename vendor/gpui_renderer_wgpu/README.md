@@ -20,6 +20,12 @@ The changes, each marked "Diddy patch":
   primary font has a plain sign for it. Upstream asks the primary font first, so
   ❤️, ☀️, ⚠️, 1️⃣ and ⬜ were Inter's. The test is in
   `crates/diddy/tests/emoji_font.rs`.
+- `src/cosmic_text_system.rs`, `prewarm`: reads the installed fonts on a thread
+  of its own. `CosmicTextSystem::new` then takes them over and waits for them
+  only when something needs a font (`LazyState`); fonts added before that are
+  kept and added after them, as always. Upstream opens and parses every font
+  file on the main thread before anything else. Without `prewarm` nothing
+  changes. The test is in `crates/diddy/tests/installed_fonts.rs`.
 - `src/wgpu_context.rs`, `WgpuContext::for_window`: the OpenGL driver is only
   loaded when it could win. Upstream starts Vulkan and OpenGL together, and an
   OpenGL context that is never used costs about 30 MB of Mesa's heap and its

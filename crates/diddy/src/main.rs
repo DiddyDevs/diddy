@@ -17,6 +17,9 @@ fn main() -> Result<()> {
     diddy_ui::startup_stats::record_process_start();
     memory::configure_allocator();
     logging::init();
+    // GPUI opens and parses every installed font, which nothing before the first text needs.
+    #[cfg(target_os = "linux")]
+    gpui_renderer_wgpu::prewarm();
     memory::start_trimming();
 
     // A separate profile, e.g. to run two instances side by side.
