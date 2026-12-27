@@ -23,6 +23,29 @@ const ROOM: &str = "!options:mock";
 const ME: &str = "@me:mock";
 const ALICE: &str = "@alice:mock";
 
+/// The server answers "not found" for an ID nobody has, and that is kept as a
+/// profile without anything in it.
+#[test]
+fn an_empty_profile_does_not_mean_that_somebody_exists() {
+    let profiles = Profiles::default();
+    let mut profile = UserProfile {
+        user_id: ALICE.to_owned(),
+        ..UserProfile::default()
+    };
+    assert!(!profiles.has_shown(ALICE));
+    set_matrix_profile(&mut profile, OwnProfile::default());
+    profiles.store(profile.clone());
+    assert!(!profiles.has_shown(ALICE));
+    let named = OwnProfile {
+        display_name: Some("Alice".to_owned()),
+        avatar_url: None,
+    };
+    set_matrix_profile(&mut profile, named);
+    profiles.store(profile);
+    assert!(profiles.has_shown(ALICE));
+    assert!(!profiles.has_shown(ME));
+}
+
 #[test]
 fn the_scan_asks_for_one_sender_and_takes_the_newest_profile() {
     let server = MockServer::start(RoomKind::default());

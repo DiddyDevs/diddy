@@ -998,20 +998,8 @@ impl Core {
             let room = match client.get_dm_room(&user_id) {
                 Some(room) => room,
                 None => {
-                    // Invite only people who exist (#425).
-                    let lookup = crate::other_servers::profile(&client, &user_id).await;
-                    let kind = lookup
-                        .as_ref()
-                        .err()
-                        .and_then(|err| err.client_api_error_kind());
-                    if let Some(message) = crate::direct::unknown_user_error(kind, user_id.as_str())
-                    {
-                        bail!(message);
-                    }
-                    if let Err(err) = &lookup {
-                        warn!(%user_id, "profile lookup before creating a chat failed: {err:#}");
-                    }
-                    membership::create_dm(&client, vec![user_id], encrypted).await?
+                    let exists = membership::check_exists(&core, &client, &user_id);
+                    membership::create_dm(&client, vec![user_id.clone()], encrypted, exists).await?
                 }
             };
             // The room list only refreshes on the next sync; the UI wants to

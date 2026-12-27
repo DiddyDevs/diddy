@@ -36,6 +36,7 @@ use crate::membership::{
     NewRoom, OtherMember, alias_local_part, leave_warning, rate_limited_message,
 };
 use crate::room_address::{RoomAddress, parse_room_address};
+use crate::shared_rooms::{joined_memberships, rooms_joined_by};
 
 /// How long a link waits for the server to say which rooms the user is in, right
 /// after signing in, and which one an alias stands for.
@@ -543,13 +544,46 @@ async fn call_power_levels(
     Ok(Raw::new(&levels)?)
 }
 
+/// An error if nobody is called `user_id`: only people who exist are invited
+/// (#425). Whom the store has in a room of ours, or whose name the server told
+/// a moment ago, is not looked up: that takes the server they are on, which can
+/// be slow or gone.
+pub(super) async fn check_exists(core: &Core, client: &Client, user_id: &UserId) -> Result<()> {
+    if core.inner.profiles.has_shown(user_id.as_str()) || shares_a_room(client, user_id).await {
+        return Ok(());
+    }
+    let lookup = crate::other_servers::profile(client, user_id).await;
+    let kind = lookup
+        .as_ref()
+        .err()
+        .and_then(|err| err.client_api_error_kind());
+    if let Some(message) = crate::direct::unknown_user_error(kind, user_id.as_str()) {
+        bail!(message);
+    }
+    if let Err(err) = &lookup {
+        warn!(%user_id, "profile lookup before creating a chat failed: {err:#}");
+    }
+    Ok(())
+}
+
+/// Whether the store has `user_id` in a room the user is in. An invite does not
+/// count: that can go to an ID nobody has.
+async fn shares_a_room(client: &Client, user_id: &UserId) -> bool {
+    let memberships = joined_memberships(client, &[user_id.to_owned()]).await;
+    rooms_joined_by(&memberships, user_id).next().is_some()
+}
+
 /// A new direct chat with `users`: what [`Client::create_dm`] sends, plus
 /// the power levels for calls, encrypted unless the user chose otherwise.
+/// Nothing is created if `allowed` says no.
 pub(super) async fn create_dm(
     client: &Client,
     users: Vec<OwnedUserId>,
     encrypted: bool,
+    allowed: impl Future<Output = Result<()>>,
 ) -> Result<Room> {
+    let (allowed, levels) = tokio::join!(allowed, call_power_levels(client, false, None));
+    allowed?;
     let encryption = InitialStateEvent::with_empty_state_key(
         RoomEncryptionEventContent::with_recommended_defaults(),
     )
@@ -559,7 +593,7 @@ pub(super) async fn create_dm(
         is_direct: true,
         preset: Some(create_room::v3::RoomPreset::TrustedPrivateChat),
         initial_state: if encrypted { vec![encryption] } else { Vec::new() },
-        power_level_content_override: Some(call_power_levels(client, false, None).await?),
+        power_level_content_override: Some(levels?),
     });
     client.create_room(request).await.map_err(|err| {
         if let Some(ErrorKind::LimitExceeded(data)) = err.client_api_error_kind() {
@@ -664,6 +698,31 @@ mod tests {
     use matrix_sdk::ruma::{owned_room_alias_id, room_alias_id, room_id};
 
     use super::*;
+    use crate::service::test_homeserver::{BOT, Homeserver, sign_in};
+
+    /// The server of somebody new can take seconds to answer, and is only asked
+    /// because an ID may have been typed wrong.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_stranger_is_looked_up_before_a_chat() {
+        let (homeserver, server, _dir, core, events) = Homeserver::start("!room:x.org").await;
+        sign_in(&homeserver, &core, &server, &events).await;
+        // This homeserver has nobody's profile and creates no rooms, so the
+        // error tells how far it went.
+        let error = async |user: &str| {
+            let chat = core.start_dm(user.to_owned()).await;
+            chat.unwrap_err().to_string()
+        };
+        assert_eq!(error(BOT).await, "Could not create the chat.");
+        assert_eq!(
+            error("@nobody:x.org").await,
+            "User not found: @nobody:x.org. Check the ID and try again."
+        );
+        let requests = server.received_requests().await.unwrap();
+        let creations = requests
+            .iter()
+            .filter(|request| request.url.path().ends_with("/createRoom"));
+        assert_eq!(creations.count(), 1);
+    }
 
     #[test]
     fn a_room_goes_by_its_id_and_every_address_published_in_it() {

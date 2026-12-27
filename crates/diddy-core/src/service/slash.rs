@@ -235,7 +235,10 @@ impl Core {
             };
             let room = match existing {
                 Some(room) => room,
-                None => super::membership::create_dm(&client, invitees, true).await?,
+                None => {
+                    let allowed = std::future::ready(Ok(()));
+                    super::membership::create_dm(&client, invitees, true, allowed).await?
+                }
             };
             // The room list only refreshes on the next sync; the UI wants to
             // select the room right away.

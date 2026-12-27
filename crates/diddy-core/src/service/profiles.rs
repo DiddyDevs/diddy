@@ -157,6 +157,13 @@ impl Profiles {
         cache.fresh(user_id, Instant::now(), PROFILE_TTL).cloned()
     }
 
+    /// Whether the server told a name or a picture of `user_id` a moment ago. A
+    /// profile without either is also kept for somebody it does not know.
+    pub(super) fn has_shown(&self, user_id: &str) -> bool {
+        self.fresh(user_id)
+            .is_some_and(|profile| profile.display_name.is_some() || profile.avatar_url.is_some())
+    }
+
     fn store(&self, profile: UserProfile) {
         if let Ok(mut cache) = self.cache.lock() {
             cache.insert(profile, Instant::now());
