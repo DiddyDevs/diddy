@@ -8,7 +8,8 @@ use diddy_core::bot_commands::{
 };
 use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
 use diddy_core::{
-    MemberSummary, Mention, Outgoing, ROOM_MENTION, RoomPermissions, TextKind, mention_spans,
+    MemberSummary, Membership, Mention, Outgoing, ROOM_MENTION, RoomPermissions, TextKind,
+    mention_spans,
 };
 use gpui::Focusable as _;
 use gpui::prelude::*;
@@ -244,6 +245,11 @@ pub struct Menu {
 /// Prefix matches first, then other matches, in the original order within each.
 /// `query` is [`folded_word`] already: it is the same for every haystack.
 fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
+    rank_folded(haystacks.iter().map(|text| folded_word(text)), query)
+}
+
+/// [`rank`] for haystacks that are [`folded_word`] as well.
+fn rank_folded(haystacks: impl IntoIterator<Item: AsRef<str>>, query: &str) -> Option<u8> {
     // Every string starts with the empty query, so a bare trigger can stop
     // as soon as the menu is full.
     if query.is_empty() {
@@ -251,7 +257,7 @@ fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
     }
     let mut substring = None;
     for text in haystacks {
-        let text = folded_word(text);
+        let text = text.as_ref();
         if text.starts_with(query) {
             return Some(0);
         }
@@ -260,6 +266,38 @@ fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
         }
     }
     substring
+}
+
+/// Somebody `@` can name, with the name and the ID as [`rank_folded`] compares
+/// them: folding those of a big room takes too long for every key.
+struct Person {
+    member: MemberSummary,
+    name: String,
+    id: String,
+}
+
+/// Those of `members` who are in the room, in the same order.
+fn people(members: Vec<MemberSummary>) -> Vec<Person> {
+    members
+        .into_iter()
+        .filter(|member| member.membership == Membership::Joined)
+        .map(|member| Person {
+            name: folded_word(member.name()),
+            id: folded_word(&member.user_id),
+            member,
+        })
+        .collect()
+}
+
+/// Whom `typed`, which is [`folded_word`] already, can mean.
+fn rank_people<'a>(
+    people: &'a [Person],
+    typed: &'a str,
+) -> impl Iterator<Item = (u8, &'a MemberSummary)> {
+    people.iter().filter_map(move |person| {
+        let id = searched_id(&person.id, typed);
+        rank_folded([person.name.as_str(), id], typed).map(|rank| (rank, &person.member))
+    })
 }
 
 /// A room is known by its name and by its address.
@@ -364,7 +402,7 @@ fn bot_menu_header(lists: &[BotCommandList], query: &Query) -> Option<String> {
 pub struct Completion {
     pub menu: Option<Menu>,
     /// Members of the room, for `@`, once loaded.
-    members: Vec<MemberSummary>,
+    members: Vec<Person>,
     members_asked: bool,
     /// What the user may do in the room, for `@room`.
     permissions: Option<RoomPermissions>,
@@ -494,14 +532,7 @@ pub trait Completes: Sized + 'static {
                     ));
                 }
                 let typed = folded_word(&query.text);
-                let matches = completion
-                    .members
-                    .iter()
-                    .filter(|member| member.membership == diddy_core::Membership::Joined)
-                    .filter_map(|member| {
-                        let id = searched_id(&member.user_id, &typed);
-                        rank(&[member.name(), id], &typed).map(|rank| (rank, member))
-                    });
+                let matches = rank_people(&completion.members, &typed);
                 for (rank, member) in best(matches, MAX_ITEMS) {
                     let name = member.name().to_owned();
                     let label = format!("@{name}");
@@ -646,19 +677,25 @@ pub trait Completes: Sized + 'static {
         .detach();
         let request = core.room_members(room_id.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let members = request.await;
+            let members = match request.await {
+                Ok(list) => {
+                    let people = cx.background_spawn(async move { people(list.members) });
+                    Some(people.await)
+                }
+                Err(_) => None,
+            };
             this.update_in(cx, |this, window, cx| {
                 // Another room was opened while these loaded.
                 if this.room(cx).as_ref() != Some(&room_id) {
                     return;
                 }
                 match members {
-                    Ok(members) => {
-                        this.completion_mut().members = members.members;
+                    Some(members) => {
+                        this.completion_mut().members = members;
                         this.update_autocomplete(window, cx);
                     }
                     // Asked again at the next `@`.
-                    Err(_) => this.completion_mut().members_asked = false,
+                    None => this.completion_mut().members_asked = false,
                 }
             })
             .ok();
@@ -1156,6 +1193,68 @@ mod tests {
         assert_eq!(rank(&["Wonderland", id], "al"), Some(0));
         // A query has no spaces, a name may.
         assert_eq!(rank(&["José María"], &folded_word("JoseM")), Some(0));
+    }
+
+    #[test]
+    fn members_folded_once_rank_as_if_folded_at_every_key() {
+        let member = |id: &str, name: Option<&str>, membership| MemberSummary {
+            user_id: id.into(),
+            display_name: name.map(Into::into),
+            avatar_url: None,
+            power_level: 0,
+            membership,
+            since: None,
+            bot: false,
+        };
+        let joined = Membership::Joined;
+        let members = vec![
+            member("@malice:example.org", Some("Malice"), joined),
+            member("@alice:example.org", Some("Wonderland"), joined),
+            member("@al:example.org", None, Membership::Left),
+            member("@jm:example.org", Some("José María"), joined),
+            member("@bob:alps.org", Some("  "), joined),
+            member("@Straße:example.org", Some("𝓐𝓵𝓲𝓬𝓮"), joined),
+            member(
+                "@guest:example.org",
+                Some("al:ex @bob"),
+                Membership::Invited,
+            ),
+        ];
+        let known = people(members.clone());
+        let typed = [
+            "",
+            "al",
+            "AL",
+            "Alice",
+            "josem",
+            "José",
+            "strasse",
+            "bob",
+            "bob:",
+            "bob:alps",
+            "alps",
+            "@al",
+            "@",
+            ":",
+            "example",
+            "al:example.org",
+            "x",
+        ];
+        for typed in typed.map(folded_word) {
+            let expected: Vec<_> = members
+                .iter()
+                .filter(|member| member.membership == joined)
+                .filter_map(|member| {
+                    let id = searched_id(&member.user_id, &typed);
+                    Some((rank(&[member.name(), id], &typed)?, member))
+                })
+                .collect();
+            let ranked: Vec<_> = rank_people(&known, &typed).collect();
+            assert_eq!(ranked, expected, "{typed}");
+        }
+        let first = best(rank_people(&known, "al"), 2);
+        let names: Vec<_> = first.iter().map(|(_, member)| member.name()).collect();
+        assert_eq!(names, ["Wonderland", "𝓐𝓵𝓲𝓬𝓮"]);
     }
 
     #[test]
