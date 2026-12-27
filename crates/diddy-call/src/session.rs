@@ -11,10 +11,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use futures_util::StreamExt as _;
 use diddy_rtc::media::{AudioFrame, PublishOptions, StreamKind};
 use diddy_rtc::port::Wish;
 use diddy_rtc::view::{CallEvent as RtcEvent, CallStatus as RtcStatus, KeyRefusal};
+use futures_util::StreamExt as _;
 use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -856,10 +856,7 @@ impl Actor {
             .remote
             .keys()
             .filter(|(_, kind)| {
-                matches!(
-                    kind,
-                    StreamKind::Microphone | StreamKind::ScreenShareAudio
-                )
+                matches!(kind, StreamKind::Microphone | StreamKind::ScreenShareAudio)
             })
             .cloned()
             .collect();
@@ -948,10 +945,7 @@ impl Actor {
     async fn stop_screen_share(&mut self) {
         if let Some(Screen { capture }) = self.screen.take() {
             drop(capture);
-            retract(
-                self.call.as_ref(),
-                StreamKind::ScreenShare)
-            .await;
+            retract(self.call.as_ref(), StreamKind::ScreenShare).await;
         }
         self.sync_system_sound().await;
     }
@@ -1031,11 +1025,7 @@ impl Actor {
             .collect();
         let sharing = participants
             .iter()
-            .filter(|p| {
-                p.streams
-                    .iter()
-                    .any(|s| s.kind == StreamKind::ScreenShare)
-            })
+            .filter(|p| p.streams.iter().any(|s| s.kind == StreamKind::ScreenShare))
             .map(|p| p.member_id.clone())
             .collect();
         self.shares.update(&sharing, Instant::now());

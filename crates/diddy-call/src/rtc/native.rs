@@ -4,9 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use diddy_rtc::media::{
-    AudioFrame, Demand, PublishOptions, SendLayer, StreamKind, VideoFrame,
-};
+use diddy_rtc::media::{AudioFrame, Demand, PublishOptions, SendLayer, StreamKind, VideoFrame};
 use diddy_rtc::port::{LinkEvent, LinkId, MediaKey, Token};
 use diddy_rtc::session::Config;
 use diddy_rtc::view::{CallStatus, Participant, Stream};
@@ -77,11 +75,7 @@ impl Call {
         let media = Arc::new(LiveKit::new(sender));
         let call = call::Call::join(room, trust, media.clone(), link_events, config).await?;
         let published = Arc::default();
-        let mover = tokio::spawn(move_along(
-            media,
-            Arc::clone(&published),
-            call.views(),
-        ));
+        let mover = tokio::spawn(move_along(media, Arc::clone(&published), call.views()));
         Ok(Self {
             call,
             published,
@@ -95,7 +89,11 @@ impl Call {
         &self,
         options: PublishOptions,
     ) -> Result<Arc<dyn LocalTrack>, PublishError> {
-        let link = self.call.view().publish_on.ok_or(PublishError::NotConnected)?;
+        let link = self
+            .call
+            .view()
+            .publish_on
+            .ok_or(PublishError::NotConnected)?;
         let track = self.call.media.publish(link, &options).await?;
         let kind = options.kind;
         let published = Arc::new(Published {

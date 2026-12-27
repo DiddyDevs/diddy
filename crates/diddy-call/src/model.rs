@@ -10,9 +10,7 @@ use web_time::{Duration, Instant};
 
 use diddy_rtc::media::StreamKind;
 use diddy_rtc::port::{Denied, Failure};
-use diddy_rtc::view::{
-    CallStatus as RtcStatus, EndReason, KeyRefusal, Participant, Undecryptable,
-};
+use diddy_rtc::view::{CallStatus as RtcStatus, EndReason, KeyRefusal, Participant, Undecryptable};
 
 use crate::failure::{CallBlock, CallFailure, CallNotice};
 use crate::reactions::Reactions;
@@ -373,12 +371,7 @@ mod tests {
 
     use super::*;
 
-    fn member(
-        id: &str,
-        user: &str,
-        local: bool,
-        streams: &[(StreamKind, bool)],
-    ) -> Participant {
+    fn member(id: &str, user: &str, local: bool, streams: &[(StreamKind, bool)]) -> Participant {
         Participant {
             member_id: id.to_owned(),
             user_id: user.to_owned(),
@@ -416,10 +409,7 @@ mod tests {
             "a",
             "@a:x",
             false,
-            &[
-                (StreamKind::Camera, true),
-                (StreamKind::ScreenShare, false),
-            ],
+            &[(StreamKind::Camera, true), (StreamKind::ScreenShare, false)],
         );
         let row = participant(&sharing, false);
         assert!(!row.camera_on, "a muted camera is off");

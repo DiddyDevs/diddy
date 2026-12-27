@@ -149,7 +149,10 @@ impl<M: Media> Call<M> {
     }
 
     pub fn events(&self) -> broadcast::Receiver<CallEvent> {
-        let mut first = self.first_events.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut first = self
+            .first_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         first.take().unwrap_or_else(|| self.events.subscribe())
     }
 

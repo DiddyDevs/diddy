@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use futures_util::{Stream, StreamExt as _};
 use diddy_rtc::media::{I420Buffer, VideoFrame};
+use futures_util::{Stream, StreamExt as _};
 use tokio::sync::{Notify, watch};
 
 use crate::video::{self, I420};

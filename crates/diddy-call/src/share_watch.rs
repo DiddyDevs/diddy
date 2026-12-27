@@ -85,10 +85,7 @@ mod tests {
 
     #[test]
     fn a_share_is_only_received_once_we_watch_it() {
-        let (sound, picture) = (
-            StreamKind::ScreenShareAudio,
-            StreamKind::ScreenShare,
-        );
+        let (sound, picture) = (StreamKind::ScreenShareAudio, StreamKind::ScreenShare);
         for kind in [sound, picture] {
             assert!(!receives(kind, false));
             assert!(receives(kind, true));
