@@ -8,6 +8,9 @@
 //! ([`diddy_core::media::rounded_thumbnail_size`]), so pictures drawn at sizes
 //! the core fetches the same way share one entry and one decoded image. How
 //! long a picture stays is up to [`crate::media_budget`] (#594).
+//!
+//! Until a picture is there in the size asked for, one of another size stands
+//! in ([`stand_in`]): the one in the list, for the card that opens from it.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,6 +56,15 @@ fn fetch_pixels(size: u32) -> u32 {
     diddy_core::media::rounded_thumbnail_size(size.saturating_mul(2))
 }
 
+/// The sizes in which a picture of `pixels` may be there already, the best
+/// first: its own, the next bigger ones, which lose nothing, then the smaller.
+fn nearest_first(pixels: u32) -> impl Iterator<Item = u32> {
+    let sizes = diddy_core::media::THUMBNAIL_SIZES;
+    let bigger = sizes.into_iter().filter(move |size| *size >= pixels);
+    let smaller = sizes.into_iter().rev().filter(move |size| *size < pixels);
+    bigger.chain(smaller)
+}
+
 #[derive(Default)]
 struct ImageCache {
     entries: HashMap<Key, Entry>,
@@ -61,10 +73,10 @@ struct ImageCache {
 
 impl Global for ImageCache {}
 
-/// The thumbnail of `mxc_uri` at `size` logical pixels, or `None` while it
-/// loads or if it failed. Asks for twice the size so HiDPI screens stay
-/// sharp, rounded by [`fetch_pixels`], and shares it with the other sizes
-/// rounding to the same fetch.
+/// The thumbnail of `mxc_uri` at `size` logical pixels: while it loads the one
+/// of another size, or `None` if there is none or if it failed. Asks for twice
+/// the size so HiDPI screens stay sharp, rounded by [`fetch_pixels`], and
+/// shares it with the other sizes rounding to the same fetch.
 ///
 /// `view` is the view drawing it (`window.current_view()`, or
 /// `cx.entity_id()` in a view's own render), redrawn once it arrives; `None`
@@ -79,9 +91,9 @@ pub fn thumbnail(
 }
 
 /// [`thumbnail`], moving if the picture is a GIF or animated WebP: the frame
-/// to show now. Until it loads, reuse a still thumbnail if available. Only
-/// request a new still on failure so startup does not fetch every avatar
-/// twice.
+/// to show now. Until it loads, reuse what is there: the picture moving in
+/// another size, else a still thumbnail. Only request a new still on failure so
+/// startup does not fetch every avatar twice.
 ///
 /// Many servers answer with a still picture whatever the file is. Then that is
 /// shown, and the file itself once it turns out to move.
@@ -94,19 +106,28 @@ pub fn animated_thumbnail(
     let pixels = fetch_pixels(size);
     let still = Variant::Square(pixels);
     let scaled = Reel::Avatar(mxc_uri.to_owned(), pixels);
-    let failed = match animations::moving(&scaled, pixels, view, cx) {
+    match animations::moving(&scaled, pixels, view, cx) {
         Moving::Ready(frame) if animations::is_film(&scaled, cx) => return Some(frame),
         Moving::Ready(frame) => {
             return animations::original(mxc_uri, pixels, view, cx).or(Some(frame));
         }
-        Moving::Loading => false,
-        Moving::Failed => true,
-    };
+        Moving::Loading => {}
+        Moving::Failed => {
+            return load(mxc_uri, still, view, cx)
+                .or_else(|| moving_stand_in(mxc_uri, pixels, view, cx));
+        }
+    }
     let known = cx
         .default_global::<ImageCache>()
         .entries
         .contains_key(&(mxc_uri.to_owned(), still));
-    (failed || known).then(|| load(mxc_uri, still, view, cx))?
+    moving_stand_in(mxc_uri, pixels, view, cx).or_else(|| {
+        if known {
+            load(mxc_uri, still, view, cx)
+        } else {
+            stand_in(mxc_uri, still, view, cx)
+        }
+    })
 }
 
 /// The picture of a custom emoji or sticker at `size` logical pixels: all of it,
@@ -143,6 +164,58 @@ pub fn moving_banner(
     }
 }
 
+/// The same picture, standing still, in the nearest size that is decoded. Loads
+/// nothing. What stands in counts as drawn, or its memory could be freed while
+/// it is on screen.
+fn stand_in(
+    mxc_uri: &str,
+    variant: Variant,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let (pixels, cropped) = match variant {
+        Variant::Square(pixels) => (pixels, true),
+        Variant::Whole(pixels) => (pixels, false),
+        // There is just the one size.
+        Variant::Banner => return None,
+    };
+    nearest_first(pixels).find_map(|size| {
+        let mut other = Variant::Whole(size);
+        if cropped {
+            other = Variant::Square(size);
+            // An avatar that was asked for as one that may move, and does not.
+            let still = Reel::Avatar(mxc_uri.to_owned(), size);
+            if let Some(frame) = animations::loaded(&still, false, view, cx) {
+                return Some(frame);
+            }
+        }
+        let key = (mxc_uri.to_owned(), other);
+        let cache = cx.default_global::<ImageCache>();
+        let Some(Entry::Ready(image)) = cache.entries.get(&key) else {
+            return None;
+        };
+        let image = image.clone();
+        media_budget::draw(&media_budget::Key::Thumbnail(key), view, cx);
+        Some(image)
+    })
+}
+
+/// [`stand_in`] for an avatar that moves: the frame to show now.
+fn moving_stand_in(
+    mxc_uri: &str,
+    pixels: u32,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    nearest_first(pixels).find_map(|size| {
+        let scaled = Reel::Avatar(mxc_uri.to_owned(), size);
+        let original = Reel::Original(mxc_uri.to_owned(), size);
+        animations::loaded(&scaled, true, view, cx)
+            .or_else(|| animations::loaded(&original, true, view, cx))
+    })
+}
+
+/// The picture, or what stands in for it while it loads.
 fn load(
     mxc_uri: &str,
     variant: Variant,
@@ -158,12 +231,12 @@ fn load(
         Some(Entry::Failed) => return None,
         Some(Entry::Loading) => {
             cache.waiting.wait(key, view);
-            return None;
+            return stand_in(mxc_uri, variant, view, cx);
         }
         None => {}
     }
     if !picture_retry::may_load(&picture, view, cx) {
-        return None;
+        return stand_in(mxc_uri, variant, view, cx);
     }
     let cache = cx.default_global::<ImageCache>();
     cache.entries.insert(key.clone(), Entry::Loading);
@@ -215,7 +288,7 @@ fn load(
         });
     })
     .detach();
-    None
+    stand_in(mxc_uri, variant, view, cx)
 }
 
 /// `image` is the first frame of a moving picture. It stays when the others have
@@ -272,6 +345,19 @@ mod tests {
         );
         assert_eq!(sniff_format(b"<svg"), None);
         assert_eq!(sniff_format(b""), None);
+    }
+
+    #[test]
+    fn the_nearest_size_stands_in_a_bigger_one_first() {
+        let order = |pixels| nearest_first(pixels).collect::<Vec<_>>();
+        assert_eq!(order(32), [32, 64, 96, 128, 256]);
+        assert_eq!(order(96), [96, 128, 256, 64, 32]);
+        assert_eq!(order(256), [256, 128, 96, 64, 32]);
+        // Every size that is ever fetched can stand in for every other.
+        for pixels in diddy_core::media::THUMBNAIL_SIZES {
+            assert_eq!(fetch_pixels(pixels / 2), pixels);
+            assert_eq!(order(pixels).len(), 5);
+        }
     }
 
     #[test]

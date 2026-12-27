@@ -271,9 +271,12 @@ pub(crate) fn cache_size() -> (usize, usize) {
     (cache.len(), cache.bytes())
 }
 
+/// The sizes in which square thumbnails are fetched, the smallest first.
+pub const THUMBNAIL_SIZES: [u32; 5] = [32, 64, 96, 128, 256];
+
 /// Rounds requested dimensions up to stable sizes to improve media cache hits.
 pub fn rounded_thumbnail_size(size: u32) -> u32 {
-    [32, 64, 96, 128, 256]
+    THUMBNAIL_SIZES
         .into_iter()
         .find(|bucket| size <= *bucket)
         .unwrap_or(256)

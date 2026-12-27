@@ -705,6 +705,27 @@ mod tests {
     }
 
     #[test]
+    fn an_avatar_that_stands_in_for_another_size_stays_until_that_is_there() {
+        let mut ledger = Ledger::<usize, usize>::default();
+        let (card, small, big) = (1, 0, 1000);
+        ledger.insert(small, SMALL_BYTES, NOW);
+        ledger.visible.entry(card).or_default();
+        // The big one is asked for, the small one drawn.
+        for key in [big, small] {
+            ledger.draw(&key, Some(card), NOW);
+        }
+        for other in 1..=MAX_SMALL_BYTES / SMALL_BYTES {
+            ledger.insert(other, SMALL_BYTES, later(1));
+        }
+        assert_eq!(ledger.trim(later(60)), [1]);
+        // It arrives: the card draws just that.
+        ledger.insert(big, SMALL_BYTES, later(60));
+        ledger.clear_view(&card, later(60));
+        ledger.draw(&big, Some(card), later(60));
+        assert_eq!(ledger.trim(later(120)), [small]);
+    }
+
+    #[test]
     fn a_picture_out_of_sight_loses_its_texture_first_and_then_its_pixels() {
         let mut ledger = Ledger::<_, usize>::default();
         ledger.insert("photo", PHOTO, NOW);

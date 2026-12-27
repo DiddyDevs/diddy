@@ -298,6 +298,25 @@ fn file_that_moves(
     }
 }
 
+/// The frame of `reel` to show now, if it is loaded and moves, or stands still,
+/// as asked. Loads nothing.
+pub fn loaded(
+    reel: &Reel,
+    moves: bool,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let entry = cx.default_global::<Films>().entries.get(reel);
+    if !matches!(entry, Some(Entry::Ready { rest, .. }) if rest.is_some() == moves) {
+        return None;
+    }
+    // The side is for loading only.
+    match moving(reel, 0, view, cx) {
+        Moving::Ready(frame) => Some(frame),
+        Moving::Loading | Moving::Failed => None,
+    }
+}
+
 /// Whether `reel` is loaded and has more than one frame.
 pub fn is_film(reel: &Reel, cx: &mut App) -> bool {
     matches!(
