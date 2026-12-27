@@ -638,6 +638,9 @@ impl ThreadPanel {
             TimelineUpdate::Diffs(diffs) => {
                 let mut batch = IndexBatch::default();
                 for diff in diffs {
+                    if let Some((from, to)) = model::uploaded_picture(&self.items, diff) {
+                        crate::media_cache::uploaded(from, to, cx);
+                    }
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         timeline::sync_event_rcs(&mut self.event_rcs, &change);
                         batch.note(&change, self.items.len());

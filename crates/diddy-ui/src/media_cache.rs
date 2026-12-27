@@ -198,6 +198,25 @@ fn still(
     None
 }
 
+/// The file of our own picture `from` was uploaded and is called `to` from now
+/// on. What is decoded of it stays on screen instead of being loaded again.
+pub fn uploaded(from: &MediaPreview, to: &MediaPreview, cx: &mut App) {
+    let from: Source = (from.source.clone(), from.format);
+    let to: Source = (to.source.clone(), to.format);
+    crate::animations::renamed(&Reel::Media(from.clone()), &Reel::Media(to.clone()), cx);
+    let previews = &cx.default_global::<MediaUi>().previews;
+    if !matches!(previews.get(&from), Some(Entry::Ready(_)))
+        || previews.contains_key(&to)
+        || !media_budget::renamed(&Key::Preview(from.clone()), &Key::Preview(to.clone()), cx)
+    {
+        return;
+    }
+    let previews = &mut cx.default_global::<MediaUi>().previews;
+    if let Some(ready) = previews.remove(&from) {
+        previews.insert(to, ready);
+    }
+}
+
 pub(crate) fn evict_preview(source: &Source, cx: &mut App) {
     cx.default_global::<MediaUi>().previews.remove(source);
 }

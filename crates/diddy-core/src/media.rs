@@ -295,6 +295,11 @@ fn server_of(uri: &str) -> Option<&str> {
     uri.strip_prefix("mxc://")?.split('/').next()
 }
 
+/// Whether `uri` names an attachment of ours that is not uploaded yet.
+pub(crate) fn is_local(uri: &str) -> bool {
+    server_of(uri) == Some(LOCAL_SERVER)
+}
+
 pub(crate) fn validate_mxc(uri: &str) -> Result<OwnedMxcUri> {
     if !uri.starts_with("mxc://")
         || uri[6..].split('/').count() != 2
@@ -316,7 +321,7 @@ pub(crate) fn validate_encrypted_url(uri: &str) -> Result<()> {
     validate_mxc(uri)?;
     // The SDK reads a local URI from its store without decrypting or checking
     // the hash. Our own unsent attachments are never encrypted sources.
-    if server_of(uri) == Some(LOCAL_SERVER) {
+    if is_local(uri) {
         bail!("invalid MXC URI of an encrypted file");
     }
     Ok(())
@@ -641,6 +646,7 @@ mod tests {
         assert!(validate_encrypted_url("mxc://example.org/abc").is_ok());
         // Our own echo of an attachment that is not uploaded yet is plain.
         let local = "mxc://send-queue.localhost/abc";
+        assert!(is_local(local) && !is_local("mxc://example.org/abc"));
         assert!(validate_mxc(local).is_ok());
         assert!(validate_encrypted_url(local).is_err());
     }

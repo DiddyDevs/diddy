@@ -84,6 +84,11 @@ impl MediaSourceRef {
         matches!(self, Self::Encrypted { .. })
     }
 
+    /// Whether this is an attachment of ours that is not uploaded yet.
+    pub fn is_local(&self) -> bool {
+        matches!(self, Self::Plain(url) if crate::media::is_local(url))
+    }
+
     /// A name for a copy of the file on disk, see
     /// [`crate::media_stream::cache_name`].
     pub fn cache_name(&self) -> Result<String> {

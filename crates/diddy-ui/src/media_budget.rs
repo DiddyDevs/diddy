@@ -173,6 +173,25 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         true
     }
 
+    /// The picture `from` is called `to` from now on, in every view that shows
+    /// it. `false`, and nothing changes, if there is no such picture or `to` has
+    /// one of its own.
+    fn rename(&mut self, from: &K, to: &K) -> bool {
+        if self.entries.contains_key(to) {
+            return false;
+        }
+        let Some(entry) = self.entries.remove(from) else {
+            return false;
+        };
+        self.entries.insert(to.clone(), entry);
+        for keys in self.visible.values_mut() {
+            if keys.remove(from) {
+                keys.insert(to.clone());
+            }
+        }
+        true
+    }
+
     /// `view` shows nothing for now. Its pictures age from here on, however long
     /// ago they were drawn: a view at rest does not draw again.
     fn clear_view(&mut self, view: &V, now: Duration) {
@@ -425,6 +444,19 @@ pub fn ready(key: Key, images: Vec<Arc<RenderImage>>, extra: usize, cx: &mut App
     let replaced = media.images.insert(key, images);
     drop_images(replaced, cx);
     trim(cx);
+}
+
+/// What `from` was decoded to is called `to` from now on. Whether there is
+/// such a picture and `to` had none: its cache has to rename it as well then.
+pub(crate) fn renamed(from: &Key, to: &Key, cx: &mut App) -> bool {
+    let media = cx.default_global::<Media>();
+    if !media.ledger.rename(from, to) {
+        return false;
+    }
+    if let Some(images) = media.images.remove(from) {
+        media.images.insert(to.clone(), images);
+    }
+    true
 }
 
 /// The next frame of the moving picture `key`, as big as the one before.
@@ -756,6 +788,52 @@ mod tests {
         ledger.visible.clear();
         assert_eq!(ledger.sweep(NOW), [Freed::Pixels("shown")]);
         assert_eq!(ledger.small_bytes, 1000);
+    }
+
+    #[test]
+    fn a_picture_with_a_new_name_is_kept_as_it_was() {
+        for bytes in [PHOTO, 1000] {
+            let mut ledger = Ledger::default();
+            for view in [1, 2, 3] {
+                ledger.visible.entry(view).or_default();
+            }
+            // Two views show it, the third shows another one.
+            for (key, view) in [("local", 1), ("local", 2), ("other", 3)] {
+                ledger.draw(&key, Some(view), NOW);
+            }
+            ledger.insert("local", bytes, NOW);
+            ledger.insert("other", bytes, NOW);
+            let before = (ledger.bytes, ledger.small_bytes, ledger.seq);
+            assert!(ledger.rename(&"local", &"uploaded"));
+            assert_eq!((ledger.bytes, ledger.small_bytes, ledger.seq), before);
+            assert!(ledger.shown(&"uploaded") && !ledger.shown(&"local"));
+            assert_eq!(ledger.visible[&3], HashSet::from(["other"]));
+            // It is as old as before: gone from both views, it ages from then on.
+            ledger.clear_view(&1, later(5));
+            assert!(ledger.shown(&"uploaded"));
+            ledger.clear_view(&2, later(5));
+            let swept = ledger.sweep(later(5) + KEEP_PIXELS);
+            assert_eq!(swept.is_empty(), bytes <= SMALL_BYTES);
+            assert_eq!(ledger.entries.contains_key("uploaded"), swept.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_a_picture_that_is_there_gets_a_new_name_and_only_a_free_one() {
+        for (from, to, renamed) in [
+            ("a", "c", true),
+            ("a", "b", false),
+            ("a", "a", false),
+            ("missing", "c", false),
+        ] {
+            let mut ledger = Ledger::<_, usize>::default();
+            ledger.insert("a", PHOTO, NOW);
+            ledger.insert("b", 1000, NOW);
+            assert_eq!(ledger.rename(&from, &to), renamed, "{from} to {to}");
+            assert_eq!((ledger.bytes, ledger.small_bytes), (PHOTO, 1000));
+            assert_eq!(ledger.entries.len(), 2);
+            assert_eq!(ledger.entries.contains_key("a"), !renamed);
+        }
     }
 
     #[test]

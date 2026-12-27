@@ -8,8 +8,8 @@ use web_time::{Duration, Instant};
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use diddy_core::settings::{MessageLayout, MessageSpacing};
 use diddy_core::{
-    EventContent, EventItem, ItemKind, ReplyState, TimelineDiff, TimelineFilter, TimelineItem,
-    UserRef,
+    EventContent, EventItem, ItemKind, MediaPreview, ReplyState, TimelineDiff, TimelineFilter,
+    TimelineItem, UserRef,
 };
 
 use crate::media_model::IMAGE_MAX;
@@ -49,6 +49,33 @@ pub enum RowChange {
 pub fn adds_at_end(change: &RowChange, len: usize) -> bool {
     matches!(change, RowChange::Splice { range, count }
         if *count > range.len() && range.start + count == len)
+}
+
+/// The picture of a message whose upload ends with `diff`: as `items` name it,
+/// and its name from now on. Both are the file we sent: only our own send queue
+/// changes a message that the server does not have yet.
+pub fn uploaded_picture<'a>(
+    items: &'a [TimelineItem],
+    diff: &'a TimelineDiff,
+) -> Option<(&'a MediaPreview, &'a MediaPreview)> {
+    let TimelineDiff::Set { index, item } = diff else {
+        return None;
+    };
+    let (ItemKind::Event(before), ItemKind::Event(after)) = (&items.get(*index)?.kind, &item.kind)
+    else {
+        return None;
+    };
+    let sending = before.transaction_id.as_ref()?;
+    if after.transaction_id.as_ref() != Some(sending) || after.event_id.is_some() {
+        return None;
+    }
+    let (EventContent::Media(before), EventContent::Media(after)) =
+        (&before.content, &after.content)
+    else {
+        return None;
+    };
+    let (from, to) = (before.preview.as_ref()?, after.preview.as_ref()?);
+    (from.source.is_local() && !to.source.is_local()).then_some((from, to))
 }
 
 /// Applies `diff` to `items` and says which rows of the list changed. Indices
@@ -1199,6 +1226,92 @@ pub fn load_failure_text(failure: LoadFailure, thread: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message of ours with the picture `uri`, sent as `transaction`.
+    fn own_picture(uri: &str, transaction: Option<&str>, event_id: Option<&str>) -> TimelineItem {
+        let source = diddy_core::MediaSourceRef::Plain(uri.into());
+        let preview = MediaPreview {
+            source: source.clone(),
+            format: diddy_core::FetchFormat::File,
+            heic_fallback: false,
+        };
+        let media = diddy_core::MediaContent {
+            kind: diddy_core::MediaKind::Image,
+            filename: "a.png".into(),
+            caption: None,
+            mimetype: None,
+            size: None,
+            width: None,
+            height: None,
+            blurhash: None,
+            duration_ms: None,
+            source,
+            preview: Some(preview),
+            animated: false,
+            upload: None,
+            spoiler: None,
+            voice: None,
+        };
+        let event = EventItem {
+            event_id: event_id.map(Into::into),
+            transaction_id: transaction.map(Into::into),
+            sender: UserRef {
+                id: "@me:x".into(),
+                name: "Me".into(),
+                avatar_url: None,
+            },
+            timestamp_ms: 1000,
+            is_own: true,
+            send_state: diddy_core::SendState::Sent,
+            read_receipts: Vec::new(),
+            content: EventContent::Media(Box::new(media)),
+            category: Default::default(),
+            is_state: false,
+            mentions_me: false,
+            card: None,
+            card_action: false,
+            trust: None,
+            turns_on_encryption: false,
+            encrypted: false,
+            relations: Default::default(),
+        };
+        TimelineItem {
+            id: "row".into(),
+            kind: ItemKind::Event(event),
+        }
+    }
+
+    #[test]
+    fn our_picture_keeps_its_pixels_only_when_its_own_upload_ends() {
+        let (local, uploaded) = ("mxc://send-queue.localhost/t", "mxc://x/a");
+        let sending = |uri| own_picture(uri, Some("t"), None);
+        let marker = TimelineItem {
+            id: "marker".into(),
+            kind: ItemKind::ReadMarker,
+        };
+        let items = [marker.clone(), sending(local), sending(uploaded)];
+        let set = |index, item| TimelineDiff::Set { index, item };
+        for (diff, moves) in [
+            (set(1, sending(uploaded)), true),
+            // Progress, or a new caption.
+            (set(1, sending(local)), false),
+            (set(2, sending(uploaded)), false),
+            // Another message, or none of ours.
+            (set(1, own_picture(uploaded, Some("u"), None)), false),
+            (set(1, own_picture(uploaded, None, Some("$e"))), false),
+            // What the server says is loaded.
+            (set(1, own_picture(uploaded, Some("t"), Some("$e"))), false),
+            (set(0, sending(uploaded)), false),
+            (set(1, marker), false),
+            (set(3, sending(uploaded)), false),
+            (TimelineDiff::PushBack(sending(uploaded)), false),
+            (TimelineDiff::Remove { index: 1 }, false),
+        ] {
+            let found = uploaded_picture(&items, &diff);
+            let names = found.map(|(from, to)| (from.source.uri(), to.source.uri()));
+            assert_eq!(names, moves.then_some((local, uploaded)), "{diff:?}");
+        }
+    }
 
     #[test]
     fn timeline_index_matches_linear_scans_across_diffs() {

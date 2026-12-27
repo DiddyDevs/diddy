@@ -177,7 +177,7 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
             }
             let shown = film.shown().clone();
             if let Some((id, next)) = asked {
-                ask(reel.clone(), id, next, cx);
+                ask(id, next, cx);
             }
             if turn.over.is_some() {
                 media_budget::turned(&Key::Film(reel.clone()), &shown, cx);
@@ -568,8 +568,8 @@ fn ready_frame(frame: Frame) -> (Arc<RenderImage>, u32) {
     (Arc::new(RenderImage::new(vec![frame])), delay)
 }
 
-/// Takes the next frame of `reel` when the projector has it, for the film `id`.
-fn ask(reel: Reel, id: u64, next: async_channel::Receiver<Frame>, cx: &mut App) {
+/// Takes the next frame of the film `id` when the projector has it.
+fn ask(id: u64, next: async_channel::Receiver<Frame>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let Ok(frame) = next.recv().await else {
             // Evicted meanwhile, or nothing more can be read: it stands still.
@@ -579,20 +579,46 @@ fn ask(reel: Reel, id: u64, next: async_channel::Receiver<Frame>, cx: &mut App) 
         cx.update(|cx| {
             let films = cx.default_global::<Films>();
             let now = films.now_ms();
-            let Some(Entry::Ready { film, rest }) = films.entries.get_mut(&reel) else {
+            // Not by its name, which may have changed ([`renamed`]). None if it was
+            // loaded again since: that film has asked for its own.
+            let asked = films
+                .entries
+                .iter_mut()
+                .find_map(|(reel, entry)| match entry {
+                    Entry::Ready {
+                        film,
+                        rest: Some(Rest::Projector(projector)),
+                    } if projector.id == id => Some((reel, film)),
+                    _ => None,
+                });
+            let Some((reel, film)) = asked else {
                 return;
             };
-            // Loaded again since: that film has asked for its own.
-            if !matches!(rest, Some(Rest::Projector(projector)) if projector.id == id) {
-                return;
-            }
             if film.arrived(image, delay, now) {
-                let redraw = films.waiting.arrived(&reel);
+                let redraw = films.waiting.arrived(reel);
                 waiting::redraw(redraw, cx);
             }
         });
     })
     .detach();
+}
+
+/// The file of `from` is called `to` from now on: its film plays on. One that
+/// is still loading is left to those who draw `to`.
+pub(crate) fn renamed(from: &Reel, to: &Reel, cx: &mut App) {
+    let films = cx.default_global::<Films>();
+    if !matches!(films.entries.get(from), Some(Entry::Ready { .. }))
+        || films.entries.contains_key(to)
+        || !media_budget::renamed(&Key::Film(from.clone()), &Key::Film(to.clone()), cx)
+    {
+        return;
+    }
+    let films = cx.default_global::<Films>();
+    if let Some(film) = films.entries.remove(from) {
+        films.entries.insert(to.clone(), film);
+    }
+    let redraw = films.waiting.arrived(from);
+    waiting::redraw(redraw, cx);
 }
 
 pub(crate) fn evict(reel: &Reel, cx: &mut App) {
