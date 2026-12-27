@@ -22,6 +22,7 @@ publish = false
 diddy-audio = { path = "crates/diddy-audio" }
 diddy-call = { path = "crates/diddy-call", default-features = false }
 diddy-core = { path = "crates/diddy-core" }
+diddy-rtc = { path = "crates/diddy-rtc" }
 diddy-plugins = { path = "crates/diddy-plugins" }
 diddy-idle = { path = "crates/diddy-idle" }
 diddy-i18n = { path = "crates/diddy-i18n" }

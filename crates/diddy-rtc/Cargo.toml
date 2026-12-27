@@ -1,0 +1,21 @@
+[package]
+name = "diddy-rtc"
+description = "MatrixRTC calls over LiveKit as plain rules: memberships, media keys, connections and rings, without I/O"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Everything here also builds for wasm32: no I/O, no clock, no tasks, no random numbers.
+[dependencies]
+base64 = "0.22"
+serde_json.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+diddy-spec.workspace = true
