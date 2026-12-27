@@ -13,8 +13,8 @@ mod spec;
 pub const WARM_ROOMS: usize = 12;
 
 /// How long a room rests between two reads. One that keeps getting messages would be read again
-/// for each of them, and opening it brings the newest ones a moment later anyway.
-const REST: Duration = Duration::from_secs(30);
+/// for each of them. Not longer, or it opens without its newest messages, which then jump in.
+const REST: Duration = Duration::from_secs(6);
 
 #[derive(Clone, Debug, Default)]
 pub struct WarmRooms {
@@ -196,13 +196,13 @@ mod tests {
             }
         }
         // The last one too, once the room has rested.
-        assert_eq!(read, [30, 60]);
+        assert!(read.iter().copied().eq((6..=60).step_by(6)), "{read:?}");
         rooms[0].recency = Some(200);
         rooms[1].recency = Some(200);
-        assert_eq!(all(&mut warm, &rooms, None, after(70)), ["!quiet"]);
-        let rest = Next::Wait(Duration::from_secs(20));
-        assert_eq!(warm.next(&rooms, None, true, after(70)), rest);
-        assert_eq!(all(&mut warm, &rooms, None, after(90)), ["!busy"]);
+        assert_eq!(all(&mut warm, &rooms, None, after(63)), ["!quiet"]);
+        let rest = Next::Wait(Duration::from_secs(3));
+        assert_eq!(warm.next(&rooms, None, true, after(63)), rest);
+        assert_eq!(all(&mut warm, &rooms, None, after(66)), ["!busy"]);
     }
 
     #[test]
