@@ -288,6 +288,12 @@ fn is_joined(client: &Client, room_id: &RoomId) -> bool {
         .is_some_and(|room| room.state() == RoomState::Joined)
 }
 
+fn joined_room(client: &Client, room_id: &RoomId) -> Result<Room> {
+    let room = client.get_room(room_id).context("unknown room")?;
+    anyhow::ensure!(room.state() == RoomState::Joined, "room is not joined");
+    Ok(room)
+}
+
 /// The rooms to stay subscribed to once `opened` is shown: it goes to the end of `kept`, rooms
 /// the user left go, and so do those opened longest ago.
 fn rooms_to_keep<K: Clone + PartialEq>(
@@ -831,11 +837,7 @@ impl Core {
     }
 
     pub(crate) async fn timeline_for(&self, room_id: &RoomId) -> Result<(Arc<Timeline>, Room)> {
-        let client = self.client().await?;
-        let room = client.get_room(room_id).context("unknown room")?;
-        if room.state() != RoomState::Joined {
-            anyhow::bail!("room is not joined");
-        }
+        let room = joined_room(&self.client().await?, room_id)?;
         let timelines = &self.inner.timelines;
         if let Some(timeline) = timelines.get(room_id) {
             return Ok((timeline, room));
@@ -940,13 +942,22 @@ impl Core {
         let room_id = room_id.to_owned();
         let started = Instant::now();
         let cached = self.inner.timelines.live(&room_id).is_some();
-        let (timeline, room) = self.timeline_for(&room_id).await?;
-        debug!(target: OPENING, %room_id, cached, "timeline ready after {:?}", started.elapsed());
-        let focused = match at_event {
-            Some(target) => Some(Arc::new(
-                self.inner.timelines.build_around(&room, target).await?,
-            )),
-            None => None,
+        let live = async {
+            let live = self.timeline_for(&room_id).await?;
+            debug!(target: OPENING, %room_id, cached, "timeline ready after {:?}", started.elapsed());
+            anyhow::Ok(live)
+        };
+        let ((timeline, room), focused) = match at_event {
+            Some(target) => {
+                let room = joined_room(&self.client().await?, &room_id)?;
+                // Side by side: one reads the store, the other waits for the
+                // server. The latter is not given up when the former fails: one
+                // that did not finish would never load again, see [`answers`].
+                let around = self.inner.timelines.build_around(&room, target);
+                let (live, around) = tokio::join!(live, around);
+                (live?, Some(Arc::new(around?)))
+            }
+            None => (live.await?, None),
         };
         // Stops the old forwarding before the new snapshot goes out, so no
         // diff of the timeline shown before lands on the new items.
@@ -1330,17 +1341,15 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_jump_that_failed_works_once_the_server_answers() {
+    /// What the server has around `target`: only the message itself.
+    fn found(
+        room_id: &RoomId,
+        target: &EventId,
+    ) -> matrix_sdk::test_utils::mocks::RoomContextResponseTemplate {
         use matrix_sdk::deserialized_responses::TimelineEvent;
-        use matrix_sdk::ruma::{event_id, room_id, serde::Raw};
-        use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomContextResponseTemplate};
+        use matrix_sdk::ruma::serde::Raw;
+        use matrix_sdk::test_utils::mocks::RoomContextResponseTemplate;
 
-        let server = MatrixMockServer::new().await;
-        let client = server.client_builder().build().await;
-        let room_id = room_id!("!r:example.org");
-        let room = server.sync_joined_room(&client, room_id).await;
-        let target = event_id!("$old");
         let message = serde_json::json!({
             "event_id": target,
             "room_id": room_id,
@@ -1349,7 +1358,20 @@ mod tests {
             "type": "m.room.message",
             "content": { "msgtype": "m.text", "body": "found" },
         });
-        let message = TimelineEvent::from_plaintext(Raw::new(&message).unwrap().cast_unchecked());
+        let message = Raw::new(&message).unwrap().cast_unchecked();
+        RoomContextResponseTemplate::new(TimelineEvent::from_plaintext(message))
+    }
+
+    #[tokio::test]
+    async fn a_jump_that_failed_works_once_the_server_answers() {
+        use matrix_sdk::ruma::{event_id, room_id};
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let target = event_id!("$old");
         let timelines = Timelines::<Timeline>::default();
         // Nothing is set up yet: 404.
         assert!(timelines.build_around(&room, target.into()).await.is_err());
@@ -1358,7 +1380,7 @@ mod tests {
         // for the second jump to the same one.
         server
             .mock_room_event_context()
-            .ok(RoomContextResponseTemplate::new(message))
+            .ok(found(room_id, target))
             .expect(2)
             .mount()
             .await;
@@ -1367,6 +1389,39 @@ mod tests {
             let timeline = timelines.build_around(&room, target.into()).await.unwrap();
             assert!(timeline.item_by_event_id(target).await.is_some());
         }
+    }
+
+    /// As a jump into a room that was not open does it.
+    #[tokio::test]
+    async fn a_room_and_the_messages_around_an_event_load_side_by_side() {
+        use matrix_sdk::ruma::{event_id, room_id};
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        server.sync_joined_room(&client, room_id).await;
+        let target = event_id!("$old");
+        server
+            .mock_room_event_context()
+            .ok(found(room_id, target))
+            .mount()
+            .await;
+
+        let room = joined_room(&client, room_id).unwrap();
+        let timelines = Timelines::<Timeline>::default();
+        let both = async {
+            tokio::join!(
+                build_timeline(&room),
+                timelines.build_around(&room, target.into())
+            )
+        };
+        // Neither may wait for what the other holds.
+        let (live, around) = tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .unwrap();
+        assert!(live.is_ok());
+        assert!(around.unwrap().item_by_event_id(target).await.is_some());
     }
 
     #[test]
