@@ -1,0 +1,43 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "keys-rotation-waits-for-more-than-the-clock"
+file = "keys.rs"
+find = "retries.chain(rollout).chain(ready).min()"
+plant = "retries.chain(ready).min()"
+rule = "a new key is used once its time has come, whatever else happens"
+
+[[bug]]
+name = "keys-forget-who-left-during-a-rollout"
+file = "keys.rs"
+find = "gone.given == Some(self.newest.number)"
+plant = "gone.given == Some(self.newest.number) && self.rollout.is_none()"
+rule = "whoever has left cannot listen on"
+
+[[bug]]
+name = "keys-used-before-they-are-sent"
+file = "keys.rs"
+find = "rollout.waiting.is_empty() || now >= rollout.wait_until"
+plant = "true"
+rule = "nobody loses us when the key changes"
+
+[[bug]]
+name = "keys-not-sent-again"
+file = "keys.rs"
+find = "*again_at <= now"
+plant = "false"
+rule = "whoever is in the call can hear us"
+
+[[bug]]
+name = "keys-taken-from-other-devices"
+file = "keys.rs"
+find = "holder.device.as_ref() != Some(&received.device)"
+plant = "false"
+rule = "a key is only taken from the device that the member joined with"
+
+[[bug]]
+name = "keys-that-came-early-are-lost"
+file = "keys.rs"
+find = "self.members.contains_key(&early.name)"
+plant = "false"
+rule = "whoever sent us their key can be heard"
