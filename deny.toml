@@ -41,6 +41,13 @@ ignore = [
     # oauth2 (matrix-sdk), livekit and pbjson-types, none of which expose a way
     # to drop it yet. Revisit when those move to jiff/time.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained, not vulnerable; transitive via matrix-sdk-ui/oauth2/livekit, no upgrade path yet" },
+    # zbus before 6.9 stops reading from D-Bus at a message with a header field it
+    # does not know (RUSTSEC-2026-0724, denial of service). On the session bus only
+    # programs of the same user can send one, and all it takes from Diddy is what
+    # goes over D-Bus, until the next start: notifications, tray, keyring, idle
+    # time. There is no fixed 5.x, and accesskit_unix, ashpd, atspi, ksni and
+    # secret-service still need 5. Revisit when those move to 6.9 or later.
+    { id = "RUSTSEC-2026-0724", reason = "denial of service by the user's own programs; accesskit_unix, ashpd, atspi, ksni and secret-service have no version with zbus 6.9" },
 ]
 
 [licenses]
