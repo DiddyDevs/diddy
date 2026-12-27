@@ -2732,8 +2732,6 @@
     "The server answered {{status}}.": "Der Server hat mit {{status}} geantwortet.",
     "You need power level {{level}} to change how long messages are kept.": "Du brauchst Berechtigungsstufe {{level}}, um zu ändern, wie lange Nachrichten aufbewahrt werden.",
     "The room has a value Diddy cannot follow, so it hides nothing.": "Der Raum hat einen Wert, dem Diddy nicht folgen kann, deshalb wird nichts ausgeblendet.",
-    "Kick": "Entfernen",
-    "Ban": "Bannen",
     "Other": "Sonstiges",
     "The role was not saved.": "Die Rolle wurde nicht gespeichert.",
     "{{version}} is not a room version.": "{{version}} ist keine Raumversion.",

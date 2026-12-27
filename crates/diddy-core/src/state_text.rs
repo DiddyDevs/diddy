@@ -399,7 +399,7 @@ mod tests {
         assert_eq!(plain(MembershipChange::KnockAccepted), "Ava let Leo in");
         assert_eq!(
             plain(MembershipChange::KnockDenied),
-            "Ava rejected Leo's join request"
+            "Ava declined Leo’s request to join"
         );
         assert_eq!(
             plain(MembershipChange::KnockRetracted),
