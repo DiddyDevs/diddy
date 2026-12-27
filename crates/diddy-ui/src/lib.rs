@@ -115,6 +115,7 @@ mod recency;
 mod register_form_model;
 mod retention_model;
 pub mod rich_text;
+mod room_activity_model;
 mod room_files_model;
 pub mod room_list_rows;
 mod room_loading_model;

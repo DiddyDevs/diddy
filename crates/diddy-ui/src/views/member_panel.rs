@@ -155,7 +155,10 @@ impl MemberPanel {
                 this.redraw_for(user_id, cx);
             }
             StateChange::Profile(user_id) => this.redraw_for(user_id, cx),
-            StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => {}
+            StateChange::RoomTyping
+            | StateChange::Toasts
+            | StateChange::CallActivity
+            | StateChange::RoomActivity => {}
         })
         .detach();
         // The sort order is a setting.

@@ -4,7 +4,10 @@ mod linux;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod native;
 
+use std::cell::RefCell;
+
 use diddy_ui::AppState;
+use diddy_ui::state::on_unread;
 use gpui::App;
 
 #[cfg(target_os = "linux")]
@@ -49,16 +52,16 @@ type SetTrayIcon = Box<dyn FnMut(&'static [u8])>;
 
 fn observe_unread(cx: &mut App, mut update: impl FnMut(u64) + 'static) {
     let state = AppState::global(cx);
-    let mut previous = state.read(cx).unread_total();
+    let previous = state.read(cx).unread_total();
     update(previous);
-    cx.observe(&state, move |state, cx| {
-        let unread = state.read(cx).unread_total();
-        if previous != unread {
-            previous = unread;
+    let last = RefCell::new((previous, update));
+    on_unread(&state, cx, move |cx| {
+        let unread = AppState::global(cx).read(cx).unread_total();
+        let (previous, update) = &mut *last.borrow_mut();
+        if std::mem::replace(previous, unread) != unread {
             update(unread);
         }
-    })
-    .detach();
+    });
 }
 
 const ICON_SIZE: u32 = 32;
