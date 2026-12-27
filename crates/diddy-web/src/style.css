@@ -27,6 +27,7 @@
   /* Headings and icons on `--deep`. */
   --accent: var(--ground);
   --button: #1d1022;
+  --on-button: #fff;
   --quiet: #fff;
   --line: #1d1022;
   --edge: 0 0 transparent;
@@ -62,7 +63,8 @@ html:has(#theme-daaark:checked) {
   --paper: #0a0a0b;
   --deep: #0d0d10;
   --accent: #7ea2ff;
-  --button: #346bf1;
+  --button: #5485fe;
+  --on-button: #060e23;
   --quiet: #232326;
   --line: #38383d;
   --edge: 0 0 0 1px #ffffff24;
@@ -76,7 +78,8 @@ html:has(#theme-daaark:checked) {
     --paper: #0a0a0b;
     --deep: #0d0d10;
     --accent: #7ea2ff;
-    --button: #346bf1;
+    --button: #5485fe;
+    --on-button: #060e23;
     --quiet: #232326;
     --line: #38383d;
     --edge: 0 0 0 1px #ffffff24;
@@ -194,7 +197,7 @@ a {
   padding: 8px 26px;
   border-radius: 99px;
   background: var(--button);
-  color: #fff;
+  color: var(--on-button);
   font-weight: 700;
   text-decoration: none;
   transition: transform 0.18s;
@@ -523,7 +526,7 @@ a {
 .chat p {
   max-width: 34em;
   background: var(--button);
-  color: #fff;
+  color: var(--on-button);
   border-bottom-right-radius: 6px;
 }
 
