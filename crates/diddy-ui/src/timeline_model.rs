@@ -227,6 +227,47 @@ pub struct ThreadLine {
     pub last_ms: Option<u64>,
 }
 
+/// All that a [`TimelineIndex`] reads of an item: one that changed in place and
+/// still says the same, as with a receipt or a reaction, leaves the index as it is.
+#[derive(Debug, PartialEq, Eq)]
+enum Indexed<'a> {
+    Event {
+        id: Option<&'a str>,
+        sender: &'a str,
+        name: &'a str,
+        /// The sender of the message it replies to, once that is known.
+        reply_to: Option<&'a str>,
+        /// As a reply in a thread: the root, who sent it and when.
+        thread: Option<(&'a str, &'a UserRef, u64)>,
+    },
+    ReadMarker,
+    Nothing,
+}
+
+impl<'a> Indexed<'a> {
+    fn of(item: &'a TimelineItem) -> Self {
+        let event = match &item.kind {
+            ItemKind::Event(event) => event,
+            ItemKind::ReadMarker => return Self::ReadMarker,
+            ItemKind::DateDivider { .. } | ItemKind::TimelineStart => return Self::Nothing,
+        };
+        let reply = event.relations.in_reply_to.as_ref();
+        let root = event.relations.thread_root.as_deref();
+        Self::Event {
+            id: event.event_id.as_deref(),
+            sender: &event.sender.id,
+            name: &event.sender.name,
+            reply_to: reply.and_then(|reply| match &reply.state {
+                ReplyState::Ready { sender_id, .. } => Some(sender_id.as_str()),
+                ReplyState::Loading | ReplyState::Unavailable => None,
+            }),
+            thread: root
+                .filter(|_| !matches!(event.content, EventContent::Redacted { .. }))
+                .map(|root| (root, &event.sender, event.timestamp_ms)),
+        }
+    }
+}
+
 /// What the changes of one batch leave to do for a [`TimelineIndex`]. Collected
 /// rather than done one by one: a page of history is over a hundred changes, and
 /// each that is not at the end makes the index read every row again.
@@ -237,8 +278,23 @@ pub struct IndexBatch {
 }
 
 impl IndexBatch {
+    /// [`apply_diff`], taking note of what it changes for the index.
+    pub fn apply(
+        &mut self,
+        items: &mut Vec<TimelineItem>,
+        diff: TimelineDiff,
+    ) -> Option<RowChange> {
+        let says_the_same = matches!(&diff, TimelineDiff::Set { index, item }
+            if items.get(*index).is_some_and(|old| Indexed::of(old) == Indexed::of(item)));
+        let change = apply_diff(items, diff)?;
+        if !says_the_same {
+            self.note(&change, items.len());
+        }
+        Some(change)
+    }
+
     /// Takes note of `change`, after which there are `len` items.
-    pub fn note(&mut self, change: &RowChange, len: usize) {
+    fn note(&mut self, change: &RowChange, len: usize) {
         match change {
             RowChange::Splice { range, count }
                 if range.start == range.end && range.start + *count == len =>
@@ -285,31 +341,30 @@ impl TimelineIndex {
 
     fn index_range(&mut self, items: &[TimelineItem], start: usize) {
         for (ix, item) in items.iter().enumerate().skip(start) {
-            match &item.kind {
-                ItemKind::Event(event) => {
-                    if let Some(id) = &event.event_id {
-                        self.event_index.insert(id.clone(), ix);
+            match Indexed::of(item) {
+                Indexed::Event {
+                    id,
+                    sender,
+                    name,
+                    reply_to,
+                    thread,
+                } => {
+                    if let Some(id) = id {
+                        self.event_index.insert(id.to_owned(), ix);
                     }
-                    self.sender_names
-                        .insert(event.sender.id.clone(), event.sender.name.clone());
-                    if let Some(reply) = &event.relations.in_reply_to
-                        && let ReplyState::Ready { sender_id, .. } = &reply.state
-                    {
-                        self.reply_senders.insert(sender_id.clone());
+                    self.sender_names.insert(sender.to_owned(), name.to_owned());
+                    if let Some(sender) = reply_to {
+                        self.reply_senders.insert(sender.to_owned());
                     }
-                    if let Some(root) = &event.relations.thread_root
-                        && !matches!(event.content, EventContent::Redacted { .. })
-                    {
+                    if let Some((root, sender, sent_ms)) = thread {
                         self.threads
-                            .entry(root.clone())
+                            .entry(root.to_owned())
                             .or_default()
-                            .add(&event.sender, event.timestamp_ms);
+                            .add(sender, sent_ms);
                     }
                 }
-                ItemKind::ReadMarker => {
-                    self.marker_index = Some(ix);
-                }
-                ItemKind::DateDivider { .. } | ItemKind::TimelineStart => {}
+                Indexed::ReadMarker => self.marker_index = Some(ix),
+                Indexed::Nothing => {}
             }
         }
     }
@@ -1270,23 +1325,15 @@ mod tests {
         assert_eq!(index.marker_index(), Some(1));
 
         // Incremental tail append updates sender name and event index.
-        let change = apply_diff(
-            &mut items,
-            TimelineDiff::PushBack(make("$3", "@a:x", "Latest Alice", None)),
-        )
-        .unwrap();
-        let mut batch = IndexBatch::default();
-        batch.note(&change, items.len());
-        index.update(&items, batch);
+        let new = make("$3", "@a:x", "Latest Alice", None);
+        apply_batch(&mut items, &mut index, vec![TimelineDiff::PushBack(new)]);
         assert_eq!(index.event_at("$3"), Some(3));
         assert_eq!(index.sender_name("@a:x"), Some("Latest Alice"));
         assert_eq!(index.marker_index(), Some(1));
 
         // Removal shifts indices and rebuilds cleanly.
-        let change = apply_diff(&mut items, TimelineDiff::Remove { index: 1 }).unwrap();
-        let mut batch = IndexBatch::default();
-        batch.note(&change, items.len());
-        index.update(&items, batch);
+        let gone = vec![TimelineDiff::Remove { index: 1 }];
+        apply_batch(&mut items, &mut index, gone);
         assert_eq!(index.marker_index(), None);
         assert_eq!(index.event_at("$2"), Some(1));
         assert_eq!(index.event_at("$3"), Some(2));
@@ -1580,11 +1627,54 @@ mod tests {
     ) {
         let mut batch = IndexBatch::default();
         for diff in diffs {
-            if let Some(change) = apply_diff(items, diff) {
-                batch.note(&change, items.len());
-            }
+            batch.apply(items, diff);
         }
         index.update(items, batch);
+    }
+
+    /// `item` after one of the changes that come to a message in place: the
+    /// first four say nothing new to the index.
+    fn changed(mut item: TimelineItem, change: usize) -> TimelineItem {
+        let ItemKind::Event(event) = &mut item.kind else {
+            return item;
+        };
+        let reply = |state| {
+            Some(diddy_core::ReplyPreview {
+                event_id: "$parent".into(),
+                state,
+            })
+        };
+        match change {
+            0 => event.read_receipts.push(user("fay")),
+            1 => event.relations.reactions.push(diddy_core::ReactionGroup {
+                key: "👍".into(),
+                count: 1,
+                own: false,
+                senders: vec!["fay".into()],
+                sender_ids: vec![user("fay").id],
+                sender_avatars: vec![None],
+            }),
+            2 => event.send_state = SendState::Sent,
+            3 => event.is_own = !event.is_own,
+            4 => event.sender.name.push('!'),
+            5 => event.sender.avatar_url = Some(format!("mxc://x/{}", event.timestamp_ms)),
+            6 => event.timestamp_ms += 1000,
+            7 => event.event_id = Some(format!("{}'", item.id)),
+            8 => event.content = EventContent::Redacted { reason: None },
+            9 => event.relations.thread_root = Some("$root0".into()),
+            10 => event.relations.in_reply_to = reply(ReplyState::Loading),
+            _ => {
+                event.relations.in_reply_to = reply(ReplyState::Ready {
+                    sender: "gus".into(),
+                    sender_id: user("gus").id,
+                    sender_avatar: None,
+                    snippet: "hi".into(),
+                    sent_ms: 0,
+                    trust: None,
+                })
+            }
+        }
+        item
     }
 
     fn from_scratch(items: &[TimelineItem]) -> TimelineIndex {
@@ -1639,6 +1729,14 @@ mod tests {
                     // Sometimes past the end, which `apply_diff` must stand.
                     let at = random(items.len() + changes + 2);
                     let kind = if tail_only { random(2) } else { random(12) };
+                    // Between those, a message changes in place.
+                    let known = items.get(at).filter(|_| round % 4 != 0 && random(3) == 0);
+                    if let Some(known) = known {
+                        return TimelineDiff::Set {
+                            index: at,
+                            item: changed(known.clone(), random(12)),
+                        };
+                    }
                     match kind {
                         0 => TimelineDiff::PushBack(make(&mut random)),
                         1 => TimelineDiff::Append(vec![make(&mut random), make(&mut random)]),
@@ -1694,6 +1792,27 @@ mod tests {
         ];
         assert_eq!(rebuilds(new), 0);
         assert_eq!(rebuilds(Vec::new()), 0);
+    }
+
+    #[test]
+    fn a_change_the_index_does_not_hold_reads_nothing_again() {
+        let mut items = vec![
+            text("a", "al", 0),
+            reply_in("$a", "b", "bea", 1),
+            text("c", "al", 2),
+        ];
+        let mut index = from_scratch(&items);
+        for change in 0..12 {
+            let before = REBUILDS.get();
+            let item = changed(items[1].clone(), change);
+            let set = vec![TimelineDiff::Set { index: 1, item }];
+            apply_batch(&mut items, &mut index, set);
+            // A reply that is still being loaded shows no sender yet, and one
+            // that was deleted is no part of the thread it is moved to.
+            let expected = usize::from(!matches!(change, 0..=3 | 9 | 10));
+            assert_eq!(REBUILDS.get() - before, expected, "change {change}");
+            assert_eq!(index, from_scratch(&items), "change {change}");
+        }
     }
 
     #[test]

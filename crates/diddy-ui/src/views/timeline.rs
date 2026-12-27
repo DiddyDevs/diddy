@@ -63,7 +63,7 @@ use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
-    apply_diff, is_group_start, jump_offset, neighbours, unread_chips_visible, wants_newer_page,
+    is_group_start, jump_offset, neighbours, unread_chips_visible, wants_newer_page,
 };
 
 mod cover;
@@ -1370,9 +1370,8 @@ impl TimelineView {
                         refresh_runs =
                             crate::state_rows_model::affects_runs(&self.items, diff, &self.filter);
                     }
-                    if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
+                    if let Some(change) = batch.apply(&mut self.items, diff.clone()) {
                         sync_event_rcs(&mut self.event_rcs, &change);
-                        batch.note(&change, self.items.len());
                         appended |= model::adds_at_end(&change, self.items.len());
                         self.invalidate_readers();
                         self.update_rows(&change, &mut thread_roots);
