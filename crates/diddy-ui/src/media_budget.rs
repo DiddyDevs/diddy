@@ -37,6 +37,10 @@ const SMALL_BYTES: usize = 64 * 1024;
 const DRAWN_NOW: Duration = Duration::from_secs(2);
 const KEEP_TEXTURE: Duration = Duration::from_secs(10);
 const KEEP_PIXELS: Duration = Duration::from_secs(5 * 60);
+/// How long a picture that has not come yet is still wanted once no view shows
+/// it. A list draws the rows around the screen only until it has measured
+/// them, so what they asked for is gone from the next render on.
+const STILL_WANTED: Duration = Duration::from_secs(3);
 
 pub type Source = (MediaSourceRef, FetchFormat);
 
@@ -59,7 +63,9 @@ struct Entry {
     bytes: usize,
     /// Orders the draws; the lowest was drawn longest ago.
     seq: u64,
-    drawn: Duration,
+    /// `None` once the view that tells shows it no more, and for one that came
+    /// for a row off screen: those make way at once.
+    drawn: Option<Duration>,
     /// When it was last on screen, as far as is known.
     seen: Duration,
     /// Drawn since its textures were last freed.
@@ -89,6 +95,8 @@ struct Ledger<K, V> {
     seq: u64,
     /// What each view that tells ([`begin`]) shows, requested pictures too.
     visible: HashMap<V, HashSet<K>>,
+    /// When the pictures that have not come yet were last in [`Self::visible`].
+    left: HashMap<K, Duration>,
     hidden: bool,
 }
 
@@ -100,6 +108,7 @@ impl<K, V> Default for Ledger<K, V> {
             small_bytes: 0,
             seq: 0,
             visible: HashMap::new(),
+            left: HashMap::new(),
             hidden: false,
         }
     }
@@ -110,7 +119,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         self.seq += 1;
         if let Some(entry) = self.entries.get_mut(key) {
             entry.seq = self.seq;
-            entry.drawn = now;
+            entry.drawn = Some(now);
             entry.seen = now;
             entry.texture = true;
         }
@@ -123,10 +132,12 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
     fn insert(&mut self, key: K, bytes: usize, now: Duration) {
         self.remove(&key);
         self.seq += 1;
+        let off_screen = self.is_off_screen(&key);
+        self.left.remove(&key);
         let entry = Entry {
             bytes,
             seq: self.seq,
-            drawn: now,
+            drawn: (!off_screen).then_some(now),
             seen: now,
             texture: true,
         };
@@ -153,14 +164,26 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
     /// `view` shows nothing for now. Its pictures age from here on, however long
     /// ago they were drawn: a view at rest does not draw again.
     fn clear_view(&mut self, view: &V, now: Duration) {
+        self.left
+            .retain(|_, left| now.saturating_sub(*left) < STILL_WANTED);
         let Some(keys) = self.visible.get_mut(view) else {
             return;
         };
         for shown in keys.drain() {
             if let Some(entry) = self.entries.get_mut(&shown) {
                 entry.seen = now;
+                entry.drawn = None;
+            } else {
+                self.left.insert(shown, now);
             }
         }
+    }
+
+    /// `view` is gone or shows another room: nobody waits any more for what it
+    /// asked for.
+    fn leave(&mut self, view: &V, now: Duration) {
+        self.clear_view(view, now);
+        self.left.clear();
     }
 
     /// Some view that tells says it shows `key`.
@@ -168,12 +191,21 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         self.visible.values().any(|keys| keys.contains(key))
     }
 
-    fn in_use(&self, key: &K, entry: &Entry, now: Duration) -> bool {
-        self.shown(key) || (!self.hidden && now.saturating_sub(entry.drawn) < DRAWN_NOW)
+    /// Whether only rows off screen wait for `key`, as far as is known.
+    fn is_off_screen(&self, key: &K) -> bool {
+        self.left.contains_key(key) && !self.shown(key)
     }
 
-    fn scrolled_past(&self, key: &K, view: Option<V>) -> bool {
-        view.is_some_and(|id| self.visible.contains_key(&id)) && !self.shown(key)
+    fn in_use(&self, key: &K, entry: &Entry, now: Duration) -> bool {
+        let recent = |drawn| now.saturating_sub(drawn) < DRAWN_NOW;
+        self.shown(key) || (!self.hidden && entry.drawn.is_some_and(recent))
+    }
+
+    fn scrolled_past(&self, key: &K, view: Option<V>, now: Duration) -> bool {
+        let long_ago = |left: &Duration| now.saturating_sub(*left) >= STILL_WANTED;
+        view.is_some_and(|id| self.visible.contains_key(&id))
+            && !self.shown(key)
+            && self.left.get(key).is_none_or(long_ago)
     }
 
     fn over_budget(&self) -> bool {
@@ -359,7 +391,7 @@ pub fn begin<V: 'static>(cx: &mut Context<V>) {
         cx.on_release(move |_, cx| {
             let media = cx.default_global::<Media>();
             let now = media.now();
-            media.ledger.clear_view(&view, now);
+            media.ledger.leave(&view, now);
             media.ledger.visible.remove(&view);
             trim(cx);
         })
@@ -379,9 +411,12 @@ pub fn is_shown(key: &Key, cx: &mut App) -> bool {
 }
 
 /// A request may have spent its entire lifetime off screen by the time
-/// the download and a decoder are ready. Other views can still need it.
+/// the download and a decoder are ready. Other views can still need it, and
+/// one that `view` asked for a moment ago is for a row next to the screen.
 pub fn scrolled_past(key: &Key, view: Option<EntityId>, cx: &mut App) -> bool {
-    cx.default_global::<Media>().ledger.scrolled_past(key, view)
+    let media = cx.default_global::<Media>();
+    let now = media.now();
+    media.ledger.scrolled_past(key, view, now)
 }
 
 /// `images` are what `key` was decoded to; they take `extra` bytes besides
@@ -422,7 +457,7 @@ pub fn leave_room<V: 'static>(cx: &mut Context<V>) {
     let view = cx.entity_id();
     let media = cx.default_global::<Media>();
     let now = media.now();
-    media.ledger.clear_view(&view, now);
+    media.ledger.leave(&view, now);
     trim(cx);
 }
 
@@ -599,11 +634,48 @@ mod tests {
             ledger.draw(&"gif", Some(view), NOW);
         }
         ledger.visible.get_mut(&1).unwrap().clear();
-        assert!(!ledger.scrolled_past(&"gif", Some(1)));
+        assert!(!ledger.scrolled_past(&"gif", Some(1), NOW));
         ledger.visible.remove(&2);
-        assert!(ledger.scrolled_past(&"gif", Some(1)));
-        assert!(!ledger.scrolled_past(&"gif", None));
-        assert!(!ledger.scrolled_past(&"gif", Some(3)));
+        assert!(ledger.scrolled_past(&"gif", Some(1), NOW));
+        assert!(!ledger.scrolled_past(&"gif", None, NOW));
+        assert!(!ledger.scrolled_past(&"gif", Some(3), NOW));
+    }
+
+    #[test]
+    fn a_download_for_a_row_next_to_the_screen_is_kept() {
+        let mut ledger = Ledger::default();
+        ledger.visible.entry(1).or_default();
+        ledger.draw(&"photo", Some(1), NOW);
+        // The list rests, and then renders without the row, which it has measured.
+        ledger.clear_view(&1, later(60));
+        for (seconds, past) in [(60, false), (62, false), (63, true)] {
+            let told = ledger.scrolled_past(&"photo", Some(1), later(seconds));
+            assert_eq!(told, past, "after {seconds} s");
+        }
+        // Not for the room that was left.
+        ledger.draw(&"photo", Some(1), later(70));
+        ledger.leave(&1, later(70));
+        assert!(ledger.scrolled_past(&"photo", Some(1), later(70)));
+    }
+
+    #[test]
+    fn what_flew_by_does_not_pile_up() {
+        let mut ledger = Ledger::default();
+        ledger.visible.entry(1).or_default();
+        for photo in 0..100 {
+            ledger.clear_view(&1, NOW);
+            ledger.draw(&photo, Some(1), NOW);
+        }
+        // All but the first come at once. Only the last one is on screen.
+        for photo in (1..100).rev() {
+            assert!(!ledger.scrolled_past(&photo, Some(1), NOW));
+            ledger.insert(photo, PHOTO, NOW);
+            assert!(!ledger.trim(NOW).contains(&99));
+            assert!(ledger.bytes <= MAX_BYTES);
+        }
+        assert_eq!(ledger.left.len(), 1);
+        ledger.clear_view(&1, later(3));
+        assert!(ledger.left.is_empty());
     }
 
     #[test]

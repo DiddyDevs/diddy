@@ -12,12 +12,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use diddy_core::{Core, CoreFuture, FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
-use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
+use gpui::{App, AppContext as _, AsyncApp, EntityId, Global, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::animations::Reel;
 use crate::download_mark::mark_from_internet;
 use crate::media_budget::{self, Key, Source};
+use crate::media_decoder::Decoder;
 use crate::media_model::{
     VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, safe_file_name, video_container,
 };
@@ -114,6 +115,18 @@ pub fn text_picture(
     })
 }
 
+/// A decoder for the file of `key`. One that is not on screen lets those go
+/// first that wait already.
+pub(crate) async fn decoder_for(key: &Key, cx: &AsyncApp) -> Option<Decoder> {
+    {
+        let decoder = Decoder::acquire().await;
+        if decoder.is_none() || cx.update(|cx| media_budget::is_shown(key, cx)) {
+            return decoder;
+        }
+    }
+    Decoder::acquire().await
+}
+
 /// Keep the final pixels directly so GPUI cannot decode a second copy or
 /// turn a still fallback into an unbounded multi-frame GIF.
 fn still(
@@ -143,7 +156,7 @@ fn still(
     let request = fetch(AppState::global(cx).read(cx).core());
     cx.spawn(async move |cx| {
         let result = request.await;
-        let decoder = crate::media_decoder::Decoder::acquire().await;
+        let decoder = decoder_for(&Key::Preview(key.clone()), cx).await;
         // One that did not come is remembered also off screen, or scrolling
         // would ask for it each time.
         if result.is_ok()

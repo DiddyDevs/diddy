@@ -426,11 +426,11 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
             _ => (None, kept),
         };
         let file = result.as_ref().ok().cloned();
+        let key = Key::Film(reel.clone());
         let (turn, decoder) = match at_once {
             Some(_) => (Some(Turn::wait().await), None),
-            None => (None, crate::media_decoder::Decoder::acquire().await),
+            None => (None, crate::media_cache::decoder_for(&key, cx).await),
         };
-        let key = Key::Film(reel.clone());
         // One that did not come is remembered also off screen, or scrolling
         // would ask for it each time.
         if result.is_ok()

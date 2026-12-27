@@ -48,7 +48,9 @@ impl std::fmt::Debug for Sorted {
         }
         let mut visible: Vec<_> = self.0.visible.values().flatten().collect();
         visible.sort_unstable();
-        write!(f, "{visible:?} {}", self.0.hidden)
+        let mut left: Vec<_> = self.0.left.iter().collect();
+        left.sort_unstable();
+        write!(f, "{visible:?} {left:?} {}", self.0.hidden)
     }
 }
 
