@@ -639,7 +639,7 @@ impl ThreadPanel {
     fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
         match update {
             TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
-            TimelineUpdate::Snapshot(items) => {
+            TimelineUpdate::Snapshot { items, .. } => {
                 self.items = items.clone();
                 self.event_rcs = vec![None; self.items.len()];
                 self.index.rebuild(&self.items);

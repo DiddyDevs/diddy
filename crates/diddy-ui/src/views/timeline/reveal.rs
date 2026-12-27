@@ -1,7 +1,9 @@
 //! Bringing a row on screen in a list that follows its newest one, like the
 //! messages of a room or a thread.
 
-use gpui::ListState;
+use gpui::{ListOffset, ListState, px};
+
+use crate::timeline_model::jump_offset;
 
 /// Scrolls until row `ix` shows. A list that follows its end goes back there
 /// each time it is laid out, so it has to stop that first; it goes on
@@ -9,6 +11,16 @@ use gpui::ListState;
 pub(in crate::views) fn reveal_row(list: &ListState, ix: usize) {
     list.pause_following_tail();
     list.scroll_to_reveal_item(ix);
+}
+
+/// Has the list start at row `ix`, below some rows before it, if there is
+/// enough after them to fill the view.
+pub(super) fn start_at_row(list: &ListState, ix: usize) {
+    list.pause_following_tail();
+    list.scroll_to(ListOffset {
+        item_ix: jump_offset(ix),
+        offset_in_item: px(0.),
+    });
 }
 
 /// Whether the end of `list` shows, as it was laid out last. Right after
@@ -20,7 +32,7 @@ pub(in crate::views) fn shows_end(list: &ListState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{FollowMode, ListAlignment, px};
+    use gpui::{FollowMode, ListAlignment};
 
     use super::*;
 
@@ -42,12 +54,35 @@ mod tests {
     }
 
     #[test]
+    fn a_list_starts_at_a_row_below_the_ones_before_it() {
+        let list = at_the_end(10);
+        start_at_row(&list, 5);
+        assert!(!list.is_following_tail());
+        assert_eq!(list.logical_scroll_top().item_ix, jump_offset(5));
+        // In the same place after the rows were replaced.
+        list.reset(10);
+        start_at_row(&list, 5);
+        assert_eq!(list.logical_scroll_top().item_ix, jump_offset(5));
+    }
+
+    #[test]
     fn new_rows_do_not_move_a_revealed_one() {
         let list = at_the_end(10);
         reveal_row(&list, 3);
         list.splice(10..10, 2);
         assert_eq!(list.logical_scroll_top().item_ix, 3);
         assert!(!list.is_following_tail());
+    }
+
+    #[test]
+    fn a_row_is_revealed_again_after_all_rows_were_replaced() {
+        let list = at_the_end(10);
+        reveal_row(&list, 3);
+        // Older rows came along, and newer ones.
+        list.reset(30);
+        reveal_row(&list, 13);
+        assert!(!list.is_following_tail());
+        assert_eq!(list.logical_scroll_top().item_ix, 13);
     }
 
     #[test]
