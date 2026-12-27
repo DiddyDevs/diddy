@@ -1295,9 +1295,7 @@ impl SecurityCenter {
         let failed = self.error.is_some();
         let busy = self.busy;
         let mut alert = Alert::new("logout", diddy_i18n::t!("Log Out"))
-            .text(diddy_i18n::t!(
-                "You\u{2019}re about to log out. Are you sure?"
-            ))
+            .text(diddy_i18n::t!("Do you want to sign out?"))
             .from_below();
         if let Some(notice) = &notice {
             alert = alert.child(
@@ -1831,9 +1829,7 @@ fn logout_notice(
             && status.recovery == RecoveryStatus::Enabled;
         return (has_encrypted_rooms && !kept).then_some(LogoutNotice {
             title: diddy_i18n::t!("Alert"),
-            text: diddy_i18n::t!(
-                "Export your encrypted data from settings to avoid losing access to your messages."
-            ),
+            text: diddy_i18n::t!("Export your keys first, or you may lose your encrypted history."),
             offer_recovery: false,
         });
     }
@@ -1854,7 +1850,7 @@ fn logout_notice(
         return Some(LogoutNotice {
             title: diddy_i18n::t!("Alert"),
             text: diddy_i18n::t!(
-                "Enable device verification or export your encrypted data from settings to avoid losing access to your messages."
+                "Verify this session or export your keys first, or you may lose your encrypted history."
             ),
             offer_recovery: false,
         });
@@ -1862,7 +1858,7 @@ fn logout_notice(
     (status.device == DeviceVerification::Unverified).then_some(LogoutNotice {
         title: diddy_i18n::t!("Unverified Device"),
         text: diddy_i18n::t!(
-            "Verify your device before logging out to save your encrypted messages."
+            "This session is not verified. Verify it first, or you may lose your encrypted history."
         ),
         offer_recovery: false,
     })
@@ -1996,7 +1992,11 @@ mod tests {
         let unverified = status(DeviceVerification::Unverified, RecoveryStatus::Incomplete);
         for check in [None, last] {
             let notice = logout_notice(true, &unverified, check, true).unwrap();
-            assert!(notice.text.starts_with("Export your encrypted data"));
+            assert!(
+                notice
+                    .text
+                    .starts_with("Export your keys first, or you may lose your encrypted history.")
+            );
             assert!(!notice.offer_recovery);
         }
         assert_eq!(logout_notice(false, &unverified, None, true), None);

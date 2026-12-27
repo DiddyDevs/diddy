@@ -72,7 +72,7 @@ impl Gnome {
     const UNKNOWN: u64 = u64::MAX;
 
     fn new() -> Result<Self, String> {
-        let connection = zbus::blocking::Connection::session()
+        let connection = zbus::block_on(zbus::Connection::session())
             .map_err(|err| format!("no session bus: {err}"))?;
         // Asking once here tells a GNOME session from any other: elsewhere the
         // name is not on the bus and the call fails at once.
@@ -107,17 +107,15 @@ impl Gnome {
         Ok(Self { idle_ms })
     }
 
-    fn query(connection: &zbus::blocking::Connection) -> zbus::Result<u64> {
-        connection
-            .call_method(
-                Some(Self::DESTINATION),
-                Self::PATH,
-                Some(Self::DESTINATION),
-                "GetIdletime",
-                &(),
-            )?
-            .body()
-            .deserialize::<u64>()
+    fn query(connection: &zbus::Connection) -> zbus::Result<u64> {
+        let answer = connection.call_method(
+            Some(Self::DESTINATION),
+            Self::PATH,
+            Some(Self::DESTINATION),
+            "GetIdletime",
+            &(),
+        );
+        zbus::block_on(answer)?.body().deserialize::<u64>()
     }
 
     fn idle_time(&self) -> Option<Duration> {

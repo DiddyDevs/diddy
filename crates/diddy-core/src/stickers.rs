@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::reply_relation::{reply_relation, thread_root_of};
 use crate::service::{Core, CoreFuture};
+use crate::visible_text::clean_name;
 
 /// Account data with the user's own pack.
 pub const USER_EMOTES: &str = "im.ponies.user_emotes";
@@ -37,8 +38,8 @@ pub struct StickerPack {
     pub stickers: Vec<StickerRef>,
     /// Images usable as custom emoji, sorted by shortcode.
     pub emoticons: Vec<StickerRef>,
-    /// `mxc://` URI of the pack icon, if the pack sets one. Cinny falls back
-    /// to the first image; see [`StickerPack::avatar_for_stickers`].
+    /// `mxc://` URI of the pack icon, if the pack sets one; see
+    /// [`StickerPack::avatar_for_stickers`].
     pub avatar_url: Option<String>,
     pub attribution: Option<String>,
     /// Where the pack lives; `None` for the user's pack.
@@ -49,8 +50,7 @@ pub struct StickerPack {
 }
 
 impl StickerPack {
-    /// The name to show. A pack without one is "Personal Pack" when it is the
-    /// user's, else "Unknown" (as Cinny names them).
+    /// The name to show.
     pub fn label(&self) -> &str {
         if !self.name.trim().is_empty() {
             &self.name
@@ -61,11 +61,11 @@ impl StickerPack {
         }
     }
 
-    /// The icon of the pack on the sticker board: its avatar or first sticker.
+    /// The icon of the pack on the sticker board.
     pub fn avatar_for_stickers(&self) -> Option<&str> {
         self.avatar_url
             .as_deref()
-            .or_else(|| self.stickers.first().map(|s| s.mxc_uri.as_str()))
+            .or_else(|| Some(self.stickers.first()?.mxc_uri.as_str()))
     }
 }
 
@@ -73,8 +73,7 @@ impl StickerPack {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StickerRef {
     pub shortcode: String,
-    /// The text sent as the sticker's `body`: the image's `body`, else its
-    /// shortcode (as Cinny's board labels it).
+    /// The text sent as the sticker's `body`.
     pub body: String,
     pub mxc_uri: String,
     /// The `info` of the image in the pack, if it has one.
@@ -130,9 +129,8 @@ impl PackUsage {
 
     pub(crate) fn parse(value: Option<&Value>) -> Option<Self> {
         let list = value?.as_array()?;
-        let emoji = list.iter().any(|item| item == "emoticon");
-        let sticker = list.iter().any(|item| item == "sticker");
-        match (emoji, sticker) {
+        let has = |wanted| list.iter().any(|entry| entry.as_str() == Some(wanted));
+        match (has("emoticon"), has("sticker")) {
             (true, true) => Some(Self::Both),
             (true, false) => Some(Self::Emoji),
             (false, true) => Some(Self::Sticker),
@@ -157,105 +155,84 @@ impl ParsedPack {
     }
 }
 
-fn string(value: Option<&Value>) -> Option<String> {
-    value?.as_str().map(str::to_owned)
+/// The string at `key`, unless it is empty.
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
 }
 
 fn parse_info(value: Option<&Value>) -> StickerInfo {
-    let Some(info) = value.and_then(Value::as_object) else {
+    let Some(info) = value else {
         return StickerInfo::default();
     };
-    let dimension = |key: &str| {
-        info.get(key)
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-    };
+    let number = |key: &str| info.get(key).and_then(Value::as_u64);
     StickerInfo {
-        width: dimension("w"),
-        height: dimension("h"),
-        mimetype: string(info.get("mimetype")),
-        size: info.get("size").and_then(Value::as_u64),
+        width: number("w").and_then(|w| u32::try_from(w).ok()),
+        height: number("h").and_then(|h| u32::try_from(h).ok()),
+        mimetype: text(info, "mimetype").map(str::to_owned),
+        size: number("size"),
     }
 }
 
-/// Reads the content of an image pack (`pack` metadata and `images`).
-///
-/// Images without a string `url` are skipped. A deleted pack (`{}`) parses to
-/// an empty one. Images are sorted by shortcode, as the board shows them.
+/// Reads the content of an image pack event.
 pub(crate) fn parse_pack(content: &Value) -> ParsedPack {
-    let meta = content.get("pack").and_then(Value::as_object);
-    let meta_field = |key: &str| meta.and_then(|m| m.get(key));
-    let pack_usage = PackUsage::parse(meta_field("usage")).unwrap_or_default();
-
+    let meta = &content["pack"];
+    let name = |key: &str| clean_name(text(meta, key));
+    let pack_usage = PackUsage::parse(meta.get("usage")).unwrap_or_default();
     let mut pack = ParsedPack {
-        display_name: crate::visible_text::clean_name(
-            meta_field("display_name").and_then(Value::as_str),
-        ),
-        avatar_url: string(meta_field("avatar_url")),
-        attribution: string(meta_field("attribution")),
+        display_name: name("display_name"),
+        avatar_url: text(meta, "avatar_url").map(str::to_owned),
+        attribution: name("attribution"),
         ..ParsedPack::default()
     };
-    let Some(images) = content.get("images").and_then(Value::as_object) else {
+    let Some(images) = content["images"].as_object() else {
         return pack;
     };
+    let mut images: Vec<(&String, &Value)> = images.iter().collect();
+    images.sort_by_cached_key(|(shortcode, _)| shortcode.to_lowercase());
     for (shortcode, image) in images {
-        let Some(url) = image.get("url").and_then(Value::as_str) else {
+        let (Some(shortcode), Some(url)) = (clean_name(Some(shortcode)), text(image, "url")) else {
             continue;
         };
-        let body = image
-            .get("body")
-            .and_then(Value::as_str)
-            .filter(|body| !body.is_empty())
-            .unwrap_or(shortcode);
-        let usage = PackUsage::parse(image.get("usage")).unwrap_or(pack_usage);
-        let image = StickerRef {
-            shortcode: shortcode.clone(),
-            body: body.to_owned(),
+        let sticker = StickerRef {
+            body: clean_name(text(image, "body")).unwrap_or_else(|| shortcode.clone()),
             mxc_uri: url.to_owned(),
             info: parse_info(image.get("info")),
+            shortcode,
         };
-        if usage != PackUsage::Sticker {
-            pack.emoticons.push(image.clone());
-        }
-        if usage != PackUsage::Emoji {
-            pack.stickers.push(image);
+        match PackUsage::parse(image.get("usage")).unwrap_or(pack_usage) {
+            PackUsage::Both => {
+                pack.stickers.push(sticker.clone());
+                pack.emoticons.push(sticker);
+            }
+            PackUsage::Sticker => pack.stickers.push(sticker),
+            PackUsage::Emoji => pack.emoticons.push(sticker),
         }
     }
-    let by_shortcode = |a: &StickerRef, b: &StickerRef| {
-        a.shortcode
-            .to_lowercase()
-            .cmp(&b.shortcode.to_lowercase())
-            .then_with(|| a.shortcode.cmp(&b.shortcode))
-    };
-    pack.stickers.sort_by(by_shortcode);
-    pack.emoticons.sort_by(by_shortcode);
     pack
 }
 
-/// JavaScript truthiness, which is what Cinny checks the per-state-key value
-/// of `im.ponies.emote_rooms` with (`{}` enables a pack, `false` does not).
+/// Whether a value in `im.ponies.emote_rooms` enables its pack.
 pub(crate) fn is_truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
+        Value::Bool(on) => *on,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
         Value::Array(_) | Value::Object(_) => true,
     }
 }
 
 /// The `(room id, state key)` pairs `im.ponies.emote_rooms` enables.
 pub(crate) fn global_pack_refs(content: &Value) -> Vec<(String, String)> {
-    let Some(rooms) = content.get("rooms").and_then(Value::as_object) else {
-        return Vec::new();
-    };
+    let rooms = content["rooms"].as_object().into_iter().flatten();
     rooms
-        .iter()
-        .filter_map(|(room_id, keys)| Some((room_id, keys.as_object()?)))
-        .flat_map(|(room_id, keys)| {
-            keys.iter()
-                .filter(|(_, enabled)| is_truthy(enabled))
-                .map(move |(state_key, _)| (room_id.clone(), state_key.clone()))
+        .flat_map(|(room, keys)| {
+            let keys = keys.as_object().into_iter().flatten();
+            keys.filter(|(_, value)| is_truthy(value))
+                .map(|(key, _)| (room.clone(), key.clone()))
         })
         .collect()
 }
@@ -315,12 +292,12 @@ fn room_pack(event: &RoomPackEvent, global: bool) -> Option<StickerPack> {
     if parsed.is_empty() {
         return None;
     }
+    let name = parsed
+        .display_name
+        .or_else(|| clean_name(event.room_name.as_deref()));
     Some(StickerPack {
         id: format!("{}/{}", event.room_id, event.state_key),
-        name: parsed
-            .display_name
-            .or_else(|| event.room_name.clone())
-            .unwrap_or_default(),
+        name: name.unwrap_or_default(),
         stickers: parsed.stickers,
         emoticons: parsed.emoticons,
         avatar_url: parsed.avatar_url,
@@ -331,40 +308,29 @@ fn room_pack(event: &RoomPackEvent, global: bool) -> Option<StickerPack> {
     })
 }
 
-/// The packs in board order: user, global, then room packs not global
-/// already. Packs without a single usable image are left out.
+/// The packs to offer, in board order.
 pub(crate) fn merge_packs(sources: &PackSources) -> Vec<StickerPack> {
-    let mut packs = Vec::new();
-    if let Some(content) = &sources.user_pack {
-        let parsed = parse_pack(content);
-        if !parsed.is_empty() {
-            packs.push(StickerPack {
-                id: sources.user_id.clone(),
-                name: parsed.display_name.unwrap_or_default(),
-                stickers: parsed.stickers,
-                emoticons: parsed.emoticons,
-                avatar_url: parsed.avatar_url,
-                attribution: parsed.attribution,
-                ..StickerPack::default()
-            });
-        }
-    }
-    let mut seen: HashSet<(&str, &str)> = HashSet::new();
-    let events = sources
-        .global
-        .iter()
-        .map(|event| (event, true))
-        .chain(sources.rooms.iter().map(|event| (event, false)));
-    for (event, global) in events {
-        if !seen.insert((&event.room_id, &event.state_key)) {
-            continue;
-        }
-        packs.extend(room_pack(event, global));
-    }
-    packs
+    let own = sources.user_pack.as_ref().map(parse_pack);
+    let own = own.filter(|pack| !pack.is_empty()).map(|pack| StickerPack {
+        id: sources.user_id.clone(),
+        name: pack.display_name.unwrap_or_default(),
+        stickers: pack.stickers,
+        emoticons: pack.emoticons,
+        avatar_url: pack.avatar_url,
+        attribution: pack.attribution,
+        ..StickerPack::default()
+    });
+    let global = sources.global.iter().filter_map(|e| room_pack(e, true));
+    let local = sources.rooms.iter().filter_map(|e| room_pack(e, false));
+    let mut seen = HashSet::new();
+    own.into_iter()
+        .chain(global)
+        .chain(local)
+        .filter(|pack| seen.insert(pack.id.clone()))
+        .collect()
 }
 
-/// The `m.sticker` content: body, url and info, as Cinny sends it.
+/// The `m.sticker` content.
 pub(crate) fn sticker_content(sticker: &StickerRef) -> Result<StickerEventContent> {
     let url = OwnedMxcUri::from(sticker.mxc_uri.as_str());
     url.validate()
@@ -377,8 +343,7 @@ pub(crate) fn sticker_content(sticker: &StickerRef) -> Result<StickerEventConten
     Ok(StickerEventContent::new(sticker.body.clone(), info, url))
 }
 
-/// Fills what the pack left out of `info` from the picture itself, as Cinny
-/// does (it always measures the image before sending).
+/// Fills what the pack left out of `info` from the picture itself.
 pub(crate) fn complete_info(info: &StickerInfo, bytes: &[u8]) -> StickerInfo {
     let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format();
     let format = reader.as_ref().ok().and_then(|r| r.format());
@@ -665,6 +630,49 @@ mod tests {
                 size: Some(4096),
             }
         );
+    }
+
+    #[test]
+    fn fields_of_the_wrong_type_count_as_absent() {
+        let pack = parse_pack(&json!({
+            "pack": { "display_name": 5, "avatar_url": [], "usage": "sticker" },
+            "images": {
+                "a": {
+                    "url": "mxc://s/a",
+                    "body": "",
+                    "usage": {},
+                    "info": { "w": -1, "h": 5_000_000_000_u64, "mimetype": 1, "size": "9" },
+                },
+                "\u{202E}": { "url": "mxc://s/hidden" },
+                "empty": { "url": "" },
+                "text": "mxc://s/t",
+            }
+        }));
+        assert_eq!(pack.display_name, None);
+        assert_eq!(pack.avatar_url, None);
+        assert_eq!(shortcodes(&pack.stickers), ["a"]);
+        assert_eq!(shortcodes(&pack.emoticons), ["a"]);
+        assert_eq!(pack.stickers[0].body, "a");
+        assert_eq!(pack.stickers[0].info, StickerInfo::default());
+    }
+
+    #[test]
+    fn a_usage_reads_back_as_it_was_written() {
+        for usage in PackUsage::ALL {
+            assert_eq!(PackUsage::parse(Some(&usage.json())), Some(usage));
+        }
+        assert_eq!(PackUsage::parse(Some(&json!([]))), None);
+        assert_eq!(PackUsage::parse(Some(&json!(null))), None);
+    }
+
+    #[test]
+    fn only_empty_values_disable_a_global_pack() {
+        for off in [json!(null), json!(false), json!(0), json!(0.0), json!("")] {
+            assert!(!is_truthy(&off), "{off}");
+        }
+        for on in [json!(true), json!(-1), json!("no"), json!([]), json!({})] {
+            assert!(is_truthy(&on), "{on}");
+        }
     }
 
     #[test]

@@ -1108,11 +1108,12 @@ mod tests {
 
     #[test]
     fn a_thread_takes_the_commands_that_write_a_message() {
-        let names: Vec<_> = COMMANDS
+        let mut names: Vec<_> = COMMANDS
             .iter()
             .map(|command| command.name)
             .filter(|name| writes_a_message(name))
             .collect();
+        names.sort_unstable();
         assert_eq!(names, ["me", "notice", "shrug", "tableflip", "unflip"]);
     }
 

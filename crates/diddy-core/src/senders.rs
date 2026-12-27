@@ -56,37 +56,36 @@ fn tag(word: &'static str, color: &str) -> PowerTag {
     }
 }
 
+/// The built-in role of a power level, if it has one.
 fn default_tag(power: i64) -> Option<PowerTag> {
     Some(match power {
-        9001 => tag("Goku", "#ff6a00"),
-        150 => tag(t_mark!("Manager"), "#ff6a7f"),
-        101 => tag(t_mark!("Founder"), "#5b5fe0"),
-        100 => tag(t_mark!("Admin"), "#0088ff"),
-        50 => tag(t_mark!("Moderator"), "#2fb556"),
-        0 => tag(t_mark!("Member"), "#91cfdf"),
-        -1 => tag(t_mark!("Muted"), "#888888"),
+        100 => tag(t_mark!("Admin"), "#d9574a"),
+        50 => tag(t_mark!("Moderator"), "#23998a"),
+        0 => tag(t_mark!("Member"), "#7b879c"),
         _ => return None,
     })
 }
 
-const DEFAULT_POWERS: [i64; 7] = [9001, 150, 101, 100, 50, 0, -1];
+/// The levels that can always be chosen, used in the room or not.
+const DEFAULT_POWERS: [i64; 3] = [100, 50, 0];
 
-/// The tag of a room creator (room version 12 on).
+/// The role of a room creator (room version 12 on).
 pub fn creator_tag() -> PowerTag {
-    tag(t_mark!("Founder"), "#5b5fe0")
+    tag(t_mark!("Founder"), "#a567d6")
 }
 
-/// A name for a power level nobody named: "Moderator 75" after the next lower
-/// default tag, or "Team 75".
+/// The role of a level that neither the room nor we name.
 fn fallback_tag(power: i64) -> PowerTag {
-    let below = DEFAULT_POWERS.iter().find(|p| **p < power);
-    let word = below
-        .and_then(|p| default_tag(*p))
-        .and_then(|tag| tag.built_in)
-        .map_or(t_mark!("Team"), |name| name.word);
+    // Named after the nearest usual role below it, whose rights it has too.
+    let (word, color) = match power {
+        101.. => (t_mark!("Admin"), "#d9574a"),
+        50.. => (t_mark!("Moderator"), "#23998a"),
+        0.. => (t_mark!("Member"), "#7b879c"),
+        _ => (t_mark!("Muted"), "#98807a"),
+    };
     PowerTag {
         name: format!("{word} {power}"),
-        color: None,
+        color: Some(color.to_owned()),
         icon: None,
         built_in: Some(BuiltInName {
             word,
@@ -148,9 +147,8 @@ pub fn parse_tags(content: &Value) -> BTreeMap<i64, PowerTag> {
         .collect()
 }
 
-/// The tag of a power level: the room's own, else the default one, else
-/// one named after the next lower default ("Moderator 75"). Room creators
-/// get [`creator_tag`] instead.
+/// The role of a power level: the room's own, else ours. Room creators get
+/// [`creator_tag`] instead.
 pub fn power_tag(power: i64, room_tags: &BTreeMap<i64, PowerTag>) -> PowerTag {
     room_tags
         .get(&power)
@@ -159,22 +157,17 @@ pub fn power_tag(power: i64, room_tags: &BTreeMap<i64, PowerTag>) -> PowerTag {
         .unwrap_or_else(|| fallback_tag(power))
 }
 
-/// Every number in the power levels, at any depth: these are the levels that
-/// can come up as somebody's level.
+/// The levels that can come up as somebody's level.
 fn used_powers(levels: &Value) -> BTreeSet<i64> {
-    fn walk(value: &Value, out: &mut BTreeSet<i64>) {
+    fn collect(value: &Value, out: &mut BTreeSet<i64>) {
         match value {
-            Value::Number(number) => {
-                if let Some(power) = number.as_i64() {
-                    out.insert(power);
-                }
-            }
-            Value::Object(map) => map.values().for_each(|value| walk(value, out)),
-            _ => {}
+            Value::Object(map) => map.values().for_each(|value| collect(value, out)),
+            Value::Array(list) => list.iter().for_each(|value| collect(value, out)),
+            _ => out.extend(value.as_i64()),
         }
     }
     let mut out = BTreeSet::new();
-    walk(levels, &mut out);
+    collect(levels, &mut out);
     out
 }
 
@@ -238,6 +231,7 @@ impl RoomSenders {
         // A level that is not written down is the default one, so it has a tag too.
         let mut used = used_powers(levels);
         used.insert(levels["users_default"].as_i64().unwrap_or(0));
+        used.extend(DEFAULT_POWERS);
         for power in used {
             tags.entry(power)
                 .or_insert_with(|| default_tag(power).unwrap_or_else(|| fallback_tag(power)));
@@ -292,49 +286,67 @@ impl RoomSenders {
     }
 }
 
-/// The server part of a Matrix ID.
-fn server_of(user_id: &str) -> Option<&str> {
-    user_id
-        .split_once(':')
-        .map(|(_, server)| server)
-        .filter(|server| !server.is_empty())
+/// How many servers a room link names at most.
+const MAX_VIA: usize = 3;
+
+/// The server of a user ID, unless it is a bare IP address: those change
+/// hands, so links should not rely on them.
+fn routable_server(user_id: &str) -> Option<&str> {
+    let (_, server) = user_id.split_once(':')?;
+    let is_ip = server.starts_with('[')
+        || server
+            .split(':')
+            .next()
+            .is_some_and(|host| host.parse::<std::net::Ipv4Addr>().is_ok());
+    (!server.is_empty() && !is_ip).then_some(server)
 }
 
+/// The servers to name in a link to a room, best first: that of the most
+/// powerful person in it, then those with the most members.
 pub fn via_servers(
     levels: &Value,
     creators: &HashSet<String>,
     creator_sender: Option<&str>,
     members: &[impl AsRef<str>],
 ) -> Vec<String> {
-    let strongest = if creators.is_empty() {
-        let default = levels["users_default"].as_i64().unwrap_or(0);
-        levels["users"].as_object().and_then(|map| {
-            map.iter()
-                .filter_map(|(user, level)| Some((user.as_str(), level.as_i64()?)))
-                .filter(|(_, level)| *level > default)
-                // The highest level; ties go to the first by ID so the order is stable.
-                .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(a.0)))
-                .map(|(user, _)| user)
-        })
-    } else {
-        creator_sender
-    };
-    let mut population: HashMap<&str, usize> = HashMap::new();
+    let mut population: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut joined: HashSet<&str> = HashSet::new();
     for member in members {
-        if let Some(server) = server_of(member.as_ref()) {
+        let member = member.as_ref();
+        joined.insert(member);
+        if let Some(server) = routable_server(member) {
             *population.entry(server).or_default() += 1;
         }
     }
-    let mut popular: Vec<_> = population.into_iter().collect();
-    popular.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-    let mut popular: Vec<&str> = popular.into_iter().map(|(server, _)| server).collect();
-    popular.truncate(3);
-    let Some(first) = strongest.and_then(server_of) else {
-        return popular.into_iter().map(str::to_owned).collect();
+
+    // Somebody who left says nothing about where the room is.
+    let creator = creator_sender.filter(|user| !creators.is_empty() && joined.contains(user));
+    let users_default = levels["users_default"].as_i64().unwrap_or(0);
+    let highest = || {
+        levels["users"]
+            .as_object()?
+            .iter()
+            .filter(|(user, _)| joined.contains(user.as_str()))
+            .filter_map(|(user, level)| Some((level.as_i64()?, user.as_str())))
+            .filter(|(level, _)| *level > users_default)
+            // The first in the alphabet among equals.
+            .max_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(a.1)))
+            .map(|(_, user)| user)
     };
-    popular.retain(|server| *server != first);
-    std::iter::once(first)
-        .chain(popular.into_iter().take(2))
+    let first = creator.or_else(highest).and_then(routable_server);
+
+    let mut by_size: Vec<(&str, usize)> = population.into_iter().collect();
+    // Stable: equally large ones stay in the order of their names.
+    by_size.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    first
+        .into_iter()
+        .chain(
+            by_size
+                .into_iter()
+                .map(|(server, _)| server)
+                .filter(|server| Some(*server) != first),
+        )
+        .take(MAX_VIA)
         .map(str::to_owned)
         .collect()
 }
@@ -371,28 +383,6 @@ mod tests {
     }
 
     #[test]
-    fn default_tags_name_the_usual_levels() {
-        let room = senders(
-            json!({"users": {"@a:x.org": 100, "@m:x.org": 50}, "users_default": 0}),
-            Value::Null,
-        );
-        assert_eq!(room.tag_of("@a:x.org").name, "Admin");
-        assert_eq!(room.tag_of("@m:x.org").name, "Moderator");
-        assert_eq!(room.tag_of("@someone:x.org").name, "Member");
-        assert_eq!(room.tag_of("@a:x.org").color.as_deref(), Some("#0088ff"));
-    }
-
-    #[test]
-    fn unnamed_levels_are_named_after_the_next_lower_default() {
-        let room = senders(json!({"users": {"@a:x.org": 75}}), Value::Null);
-        assert_eq!(room.tag_of("@a:x.org").name, "Moderator 75");
-        let room = senders(json!({"users": {"@a:x.org": -50}}), Value::Null);
-        assert_eq!(room.tag_of("@a:x.org").name, "Team -50");
-        // A level that is not in the levels at all gets the same fallback.
-        assert_eq!(room.tag_of("@b:x.org").name, "Member");
-    }
-
-    #[test]
     fn room_tags_win_over_the_defaults() {
         let room = senders(
             json!({"users": {"@a:x.org": 100}}),
@@ -417,15 +407,6 @@ mod tests {
     }
 
     #[test]
-    fn power_tags_by_level() {
-        let tags = parse_tags(&json!({"100": {"name": "Boss"}}));
-        assert_eq!(power_tag(100, &tags).name, "Boss");
-        assert_eq!(power_tag(50, &tags).name, "Moderator");
-        assert_eq!(power_tag(75, &tags).name, "Moderator 75");
-        assert_eq!(power_tag(-5, &tags).name, "Team -5");
-    }
-
-    #[test]
     fn creators_get_the_founder_tag() {
         let create = json!({
             "sender": "@c:x.org",
@@ -440,10 +421,69 @@ mod tests {
             HashSet::new(),
             Vec::new(),
         );
-        assert_eq!(room.tag_of("@c:x.org").name, "Founder");
+        assert_eq!(room.tag_of("@c:x.org"), creator_tag());
         // Older rooms have no creators with special power.
         let old = json!({"sender": "@c:x.org", "content": {"room_version": "10"}});
         assert!(creators(&old).is_empty());
+    }
+
+    #[test]
+    fn unnamed_levels_tell_their_number() {
+        let room = senders(json!({}), Value::Null);
+        for (power, name) in [
+            (150, "Admin 150"),
+            (75, "Moderator 75"),
+            (1, "Member 1"),
+            (-1, "Muted -1"),
+        ] {
+            let tag = power_tag(power, &BTreeMap::new());
+            assert_eq!((tag.name.as_str(), tag.label().as_str()), (name, name));
+        }
+        // Offered in every room, written down or not.
+        let offered: Vec<i64> = room.levels().into_iter().map(|(power, _)| power).collect();
+        assert_eq!(offered, [100, 50, 0]);
+    }
+
+    #[test]
+    fn every_level_in_the_content_is_used() {
+        let used = used_powers(&json!({
+            "ban": 60,
+            "events": {"a": 10},
+            "custom": {"deep": [{"er": -5}]},
+            "text": "70",
+            "broken": 1.5,
+        }));
+        assert_eq!(used.into_iter().collect::<Vec<_>>(), [-5, 10, 60]);
+        assert!(used_powers(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn via_servers_skip_addresses_that_may_change_and_people_who_left() {
+        let levels = json!({"users": {
+            "@gone:left.org": 100,
+            "@ip:1.2.3.4": 90,
+            "@b:two.org": 50,
+            "@a:one.org": 50,
+        }});
+        let members = [
+            "@ip:1.2.3.4",
+            "@v6:[::1]:8448",
+            "@b:two.org",
+            "@a:one.org",
+            "@c:two.org",
+            "broken",
+            "@d:",
+        ];
+        // The strongest is on an IP address, so there is no first choice.
+        assert_eq!(
+            via_servers(&levels, &HashSet::new(), None, &members),
+            ["two.org", "one.org"]
+        );
+        let levels = json!({"users": {"@b:two.org": 50, "@a:one.org": 50}});
+        assert_eq!(
+            via_servers(&levels, &HashSet::new(), None, &members),
+            ["one.org", "two.org"]
+        );
     }
 
     #[test]

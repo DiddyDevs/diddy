@@ -180,7 +180,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
     let held = held_back(key, media, cx);
     // A spoiler is not even downloaded until it is clicked open, nor is a
-    // picture while "Disable Media Auto Load" holds it back.
+    // picture while "Don’t Load Media Automatically" holds it back.
     let shown = media.preview.as_ref().filter(|_| !hidden && !held);
     // A GIF or WebP plays at its own pace (`crate::animations`); one that
     // turns out to have a single frame is shown like any other picture.
@@ -294,7 +294,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .into_any_element()
 }
 
-/// Whether "Disable Media Auto Load" holds the media under `key` back until
+/// Whether "Don’t Load Media Automatically" holds the media under `key` back until
 /// its "View" button is clicked.
 pub(super) fn held_back(key: &str, media: &MediaContent, cx: &mut gpui::App) -> bool {
     let auto_load = prefs::get(cx).media_auto_load;

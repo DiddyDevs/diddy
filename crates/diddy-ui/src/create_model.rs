@@ -55,15 +55,12 @@ pub fn access_text(access: RoomAccess) -> (&'static str, &'static str) {
     match access {
         RoomAccess::Restricted => (
             t_mark!("Restricted"),
-            t_mark!("Only member of parent space can join."),
+            t_mark!("Only members of the surrounding space can join."),
         ),
-        RoomAccess::Private => (
-            t_mark!("Private"),
-            t_mark!("Only people with invite can join."),
-        ),
+        RoomAccess::Private => (t_mark!("Private"), t_mark!("You need an invite to join.")),
         RoomAccess::Public => (
             t_mark!("Public"),
-            t_mark!("Anyone with the address can join."),
+            t_mark!("Anyone who knows the address can join."),
         ),
     }
 }
@@ -98,7 +95,7 @@ pub enum Address {
 }
 
 pub const ADDRESS_TAKEN: &str =
-    t_mark!("This address is already taken. Please select a different one.");
+    t_mark!("This address is already taken. Please choose another one.");
 
 /// Why the form cannot be sent, or `None`.
 pub fn refusal(

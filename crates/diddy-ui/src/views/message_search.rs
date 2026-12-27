@@ -659,9 +659,7 @@ impl MessageSearchView {
                 SearchStatus::Idle if theme.cell.is_some() => return div().into_any_element(),
                 SearchStatus::Idle => {
                     return EmptyState::new(Icon::Search, diddy_i18n::t!("Search Messages"))
-                        .text(diddy_i18n::t!(
-                            "Find helpful messages in your community by searching with related keywords."
-                        ))
+                        .text(diddy_i18n::t!("Type a keyword to find messages."))
                         .compact()
                         .into_any_element();
                 }

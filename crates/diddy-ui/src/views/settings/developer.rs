@@ -235,7 +235,7 @@ impl SettingsView {
                     prefs::edit(cx, |s| s.show_startup_stats = v)
                 }),
             Setting::AccessToken => row
-                .note(diddy_i18n::t!("Copy access token to clipboard."))
+                .note(diddy_i18n::t!("Copy your access token to the clipboard."))
                 .button(
                     "copy-access-token",
                     diddy_i18n::t!("Copy"),

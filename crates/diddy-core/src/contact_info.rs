@@ -119,7 +119,7 @@ impl Core {
             let emails = email_addresses(&fetch_ids(&client).await?);
             let first = emails.first().ok_or_else(|| {
                 anyhow!(diddy_i18n::t!(
-                    "Your account does not have any email attached."
+                    "No email address is connected to your account."
                 ))
             })?;
             let existing = matching_email_pushers(&emails, &fetch_email_pushers(&client).await?);

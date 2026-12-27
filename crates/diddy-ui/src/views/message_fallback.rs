@@ -9,7 +9,7 @@ use crate::theme::{Theme, font_size, fs};
 pub const UNSUPPORTED: &str = diddy_i18n::t_mark!("Unsupported message");
 pub const BROKEN: &str = diddy_i18n::t_mark!("Broken message");
 pub const UNABLE_TO_DECRYPT: &str = diddy_i18n::t_mark!("Unable to decrypt message");
-pub const NOT_DECRYPTED_YET: &str = diddy_i18n::t_mark!("This message is not decrypted yet");
+pub const NOT_DECRYPTED_YET: &str = diddy_i18n::t_mark!("This message is not decrypted yet.");
 pub const OPEN_LOCATION: &str = diddy_i18n::t_mark!("Open Location");
 
 const FALLBACK_OPACITY: f32 = 0.75;
@@ -149,7 +149,7 @@ mod tests {
         use Undecryptable as U;
         assert_eq!(
             undecryptable_text(U::WaitingForKey),
-            "This message is not decrypted yet"
+            "This message is not decrypted yet."
         );
         assert_eq!(undecryptable_text(U::Failed), "Unable to decrypt message");
         assert_eq!(

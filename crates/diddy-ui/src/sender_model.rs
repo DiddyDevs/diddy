@@ -63,17 +63,44 @@ fn lab_to_rgb((l, a, b): (f32, f32, f32)) -> (f32, f32, f32) {
     (from_linear(r), from_linear(g), from_linear(b))
 }
 
+/// The least L* a name may have on a dark background, and the most on a light
+/// one.
+const MIN_ON_DARK: f32 = 62.;
+const MAX_ON_LIGHT: f32 = 48.;
+
+/// `color` made readable on the theme's background, with the same hue.
 pub fn accessible_color(color: Hsla, dark: bool) -> Hsla {
-    let rgb = gpui::Rgba::from(color);
-    let (mut l, a, b) = rgb_to_lab((rgb.r, rgb.g, rgb.b));
-    if dark && l < 60. {
-        l = 60.;
+    let rgba = gpui::Rgba::from(color);
+    let (lightness, a, b) = rgb_to_lab((rgba.r, rgba.g, rgba.b));
+    let target = if dark {
+        lightness.max(MIN_ON_DARK)
+    } else {
+        lightness.min(MAX_ON_LIGHT)
+    };
+    if target == lightness {
+        return color;
     }
-    if !dark && l > 50. {
-        l = 50.;
+    // Not every hue is as colourful at every lightness: fade it towards grey
+    // until the screen can show it, rather than let clipping turn the hue.
+    let (r, g, blue) = (0..=20)
+        .rev()
+        .map(|step| step as f32 / 20.)
+        .find_map(|chroma| {
+            let wanted = (target, a * chroma, b * chroma);
+            let rgb = lab_to_rgb(wanted);
+            let got = rgb_to_lab(rgb);
+            let close = |x: f32, y: f32| (x - y).abs() < 1.;
+            (close(got.0, wanted.0) && close(got.1, wanted.1) && close(got.2, wanted.2))
+                .then_some(rgb)
+        })
+        .unwrap_or_else(|| lab_to_rgb((target, 0., 0.)));
+    gpui::Rgba {
+        r,
+        g,
+        b: blue,
+        a: rgba.a,
     }
-    let (r, g, b) = lab_to_rgb((l, a, b));
-    gpui::Rgba { r, g, b, a: 1. }.into()
+    .into()
 }
 
 pub fn sender_color(
@@ -125,41 +152,46 @@ mod tests {
     }
 
     #[test]
-    fn dark_themes_lift_dark_colours_and_keep_light_ones() {
-        let navy: Hsla = rgb(0x1a237e).into();
-        let lifted = accessible_color(navy, true);
-        assert!(
-            (lightness(lifted) - 60.).abs() < 1.5,
-            "{}",
-            lightness(lifted)
-        );
-        let pale: Hsla = rgb(0x91cfdf).into();
-        let kept = accessible_color(pale, true);
-        assert!((lightness(kept) - lightness(pale)).abs() < 1.5);
-    }
-
-    #[test]
-    fn light_themes_darken_light_colours() {
-        let pale: Hsla = rgb(0x91cfdf).into();
-        let darker = accessible_color(pale, false);
-        assert!(
-            (lightness(darker) - 50.).abs() < 1.5,
-            "{}",
-            lightness(darker)
-        );
-        let navy: Hsla = rgb(0x1a237e).into();
-        assert!((lightness(accessible_color(navy, false)) - lightness(navy)).abs() < 1.5);
-    }
-
-    #[test]
     fn lab_round_trips() {
-        for value in [0x336699, 0xff6a00, 0x888888, 0x000000, 0xffffff] {
+        for value in [0x336699, 0xff8800, 0x777777, 0x000000, 0xffffff] {
             let color = gpui::Rgba::from(Hsla::from(rgb(value)));
             let back = lab_to_rgb(rgb_to_lab((color.r, color.g, color.b)));
             assert!((back.0 - color.r).abs() < 0.01, "{value:x}");
             assert!((back.1 - color.g).abs() < 0.01, "{value:x}");
             assert!((back.2 - color.b).abs() < 0.01, "{value:x}");
         }
+    }
+
+    /// The angle of the colour in the a*b* plane.
+    fn hue(color: Hsla) -> f32 {
+        let rgb = gpui::Rgba::from(color);
+        let (_, a, b) = rgb_to_lab((rgb.r, rgb.g, rgb.b));
+        b.atan2(a)
+    }
+
+    #[test]
+    fn colours_are_made_readable_and_keep_their_hue() {
+        for value in [
+            0x000000, 0xffffff, 0x0000ff, 0xffff00, 0xff0000, 0x00ff00, 0x101040, 0xffe0e0,
+        ] {
+            let color = Hsla::from(rgb(value));
+            let on_dark = accessible_color(color, true);
+            let on_light = accessible_color(color, false);
+            assert!(lightness(on_dark) >= MIN_ON_DARK - 1., "{value:x}");
+            assert!(lightness(on_light) <= MAX_ON_LIGHT + 1., "{value:x}");
+            let grey = matches!(value, 0x000000 | 0xffffff);
+            for made in [on_dark, on_light] {
+                assert!(grey || (hue(made) - hue(color)).abs() < 0.1, "{value:x}");
+            }
+        }
+    }
+
+    #[test]
+    fn readable_colours_stay_as_they_are() {
+        let light = Hsla::from(rgb(0xb0c8ff));
+        assert_eq!(accessible_color(light, true), light);
+        let deep = Hsla::from(rgb(0x204080));
+        assert_eq!(accessible_color(deep, false), deep);
     }
 
     #[test]

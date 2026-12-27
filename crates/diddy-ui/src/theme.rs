@@ -536,15 +536,15 @@ pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> ThemeDef 
     theme_def(settings, active_theme_id(settings, system_dark))
 }
 
+/// Which of the eight name colours `seed` gets.
 pub fn color_index(seed: &str) -> usize {
-    let mut hash: i32 = 0;
-    for unit in seed.encode_utf16() {
-        hash = hash
-            .wrapping_shl(5)
-            .wrapping_sub(hash)
-            .wrapping_add(i32::from(unit));
-    }
-    (hash.unsigned_abs() % 8) as usize
+    // FNV-1a, whose low bits are then mixed with the high ones. Changing this
+    // changes everybody's colour.
+    let hash = seed.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let mixed = (hash ^ (hash >> 32)).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    (mixed >> 61) as usize
 }
 
 /// Whether the palette is dark. Forced modes win; `System` follows the OS.
@@ -639,6 +639,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn name_colours_are_fixed_and_spread_over_all_eight() {
+        // The same on every device and after every update.
+        assert_eq!(
+            color_index("@ava:example.org"),
+            color_index("@ava:example.org")
+        );
+        let mut counts = [0; 8];
+        for user in 0..8000 {
+            counts[color_index(&format!("@user{user}:example.org"))] += 1;
+        }
+        assert!(
+            counts.iter().all(|count| (800..1200).contains(count)),
+            "{counts:?}"
+        );
+        assert!(color_index("") < 8);
+    }
+
+    #[test]
     fn system_mode_follows_appearance() {
         assert!(is_dark(ThemeMode::System, WindowAppearance::VibrantDark));
         assert!(!is_dark(ThemeMode::System, WindowAppearance::Light));
@@ -720,16 +738,6 @@ mod tests {
     fn default_accent_keeps_the_previous_clients_primary() {
         assert_eq!(Theme::light(None).primary, Hsla::from(rgb(0x1858d5)));
         assert_eq!(Theme::dark(None).primary, Hsla::from(rgb(0xbdb6ec)));
-    }
-
-    #[test]
-    fn color_index_matches_the_previous_clients_hash() {
-        assert_eq!(color_index(""), 0);
-        let mut hash: i64 = 0;
-        for unit in "@ava:localhost".encode_utf16() {
-            hash = ((hash << 5) - hash + i64::from(unit)) as i32 as i64;
-        }
-        assert_eq!(color_index("@ava:localhost"), (hash.abs() % 8) as usize);
     }
 
     #[test]

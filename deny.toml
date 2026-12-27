@@ -44,10 +44,11 @@ ignore = [
     # zbus before 6.9 stops reading from D-Bus at a message with a header field it
     # does not know (RUSTSEC-2026-0724, denial of service). On the session bus only
     # programs of the same user can send one, and all it takes from Diddy is what
-    # goes over D-Bus, until the next start: notifications, tray, keyring, idle
-    # time. There is no fixed 5.x, and accesskit_unix, ashpd, atspi, ksni and
-    # secret-service still need 5. Revisit when those move to 6.9 or later.
-    { id = "RUSTSEC-2026-0724", reason = "denial of service by the user's own programs; accesskit_unix, ashpd, atspi, ksni and secret-service have no version with zbus 6.9" },
+    # goes over D-Bus with zbus 5, until the next start: the keyring, the file and
+    # settings portals and screen readers. There is no fixed 5.x. accesskit_unix and
+    # atspi need 5, GPUI 0.3 needs ashpd 0.13 and zbus-secret-service-keyring-store
+    # needs secret-service 5, which do too. Revisit when those move to 6.9 or later.
+    { id = "RUSTSEC-2026-0724", reason = "denial of service by the user's own programs; accesskit_unix, atspi, GPUI and the keyring store have no version with zbus 6.9" },
 ]
 
 [licenses]

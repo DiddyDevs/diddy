@@ -143,15 +143,13 @@ impl PowerChange {
         match self {
             Self::ConfirmSelfDemotion => Some((
                 t!("Self Demotion"),
-                t!(
-                    "You are about to demote yourself! You will not be able to regain this power yourself. Are you sure?"
-                ),
+                t!("You are lowering your own level and cannot raise it again yourself. Go ahead?"),
                 t!("Demote"),
             )),
             Self::ConfirmSharedPower => Some((
                 t!("Shared Power"),
                 t!(
-                    "You are promoting the user to have the same power as yourself! You will not be able to change their power afterward. Are you sure?"
+                    "You are giving them the same level as yours. After that you cannot lower it again. Go ahead?"
                 ),
                 t!("Promote"),
             )),

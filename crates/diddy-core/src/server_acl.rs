@@ -97,27 +97,17 @@ pub fn glob_matches(pattern: &str, name: &str) -> bool {
     pattern[p..].iter().all(|ch| *ch == '*')
 }
 
-/// The list after `change`: additions first, then removals, sorted. A room
-/// without the event starts from "everyone is allowed", so denying one server
-/// does not lock out all the others (the empty allow list of the spec).
+/// The list after `change`.
 pub fn apply_change(current: Option<&ServerAcl>, change: &AclChange) -> ServerAcl {
     let mut acl = current.cloned().unwrap_or_else(ServerAcl::open);
-    for server in &change.allow {
-        if !acl.allow.contains(server) {
-            acl.allow.push(server.clone());
-        }
-    }
-    for server in &change.deny {
-        if !acl.deny.contains(server) {
-            acl.deny.push(server.clone());
-        }
-    }
-    acl.allow
-        .retain(|server| !change.remove_allow.contains(server));
-    acl.deny
-        .retain(|server| !change.remove_deny.contains(server));
-    acl.allow.sort();
-    acl.deny.sort();
+    let edit = |list: &mut Vec<String>, add: &[String], remove: &[String]| {
+        list.extend_from_slice(add);
+        list.retain(|server| !remove.contains(server));
+        list.sort();
+        list.dedup();
+    };
+    edit(&mut acl.allow, &change.allow, &change.remove_allow);
+    edit(&mut acl.deny, &change.deny, &change.remove_deny);
     acl
 }
 
@@ -185,6 +175,21 @@ mod tests {
         assert_eq!(acl.allow, ["a.org", "c.org"]);
         assert_eq!(acl.deny, ["w.org"]);
         assert!(!acl.allow_ip_literals);
+    }
+
+    #[test]
+    fn removing_wins_over_adding_and_nothing_is_listed_twice() {
+        let current = ServerAcl {
+            allow: vec!["a.org".into(), "a.org".into()],
+            deny: Vec::new(),
+            allow_ip_literals: true,
+        };
+        let acl = apply_change(
+            Some(&current),
+            &change(&[], &["b.org", "b.org", "c.org"], &[], &["c.org", "no.org"]),
+        );
+        assert_eq!(acl.allow, ["a.org"]);
+        assert_eq!(acl.deny, ["b.org"]);
     }
 
     #[test]
