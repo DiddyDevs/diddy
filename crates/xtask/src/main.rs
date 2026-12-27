@@ -31,6 +31,9 @@
 //! cargo xtask i18n [--check]       collect the interface texts into
 //!                                  crates/diddy-i18n/locales/en.json, or check that it is
 //!                                  up to date
+//! cargo xtask themes [--check]     make the colours of the built-in themes,
+//!                                  crates/diddy-ui/src/theme_colors.rs, or check that it is
+//!                                  up to date
 //! cargo xtask plant-bugs [<name>]  put known bugs into a copy of the sources, one at a time,
 //!                                  and check that the specs (crates/diddy-spec) find them
 //! cargo xtask test                 run every test of the workspace, several programs at a time
@@ -52,6 +55,7 @@ mod prune_target;
 mod retry;
 mod run_tests;
 mod target_dir;
+mod themes;
 mod time;
 mod version;
 
@@ -83,6 +87,11 @@ fn main() -> Result<()> {
         {
             prune_target::run(Path::new(".").canonicalize()?.as_path(), flag.is_some())
         }
+        (Some("themes"), flag @ (None | Some(_)), None, None)
+            if flag.as_deref().is_none_or(|flag| flag == "--check") =>
+        {
+            themes::run(Path::new("."), flag.is_some())
+        }
         (Some("plugins"), flag @ (None | Some(_)), None, None)
             if flag.as_deref().is_none_or(|flag| flag == "--check") =>
         {
@@ -109,7 +118,7 @@ fn main() -> Result<()> {
              cargo xtask prune-target [--dry-run] | cargo xtask ci-scope | \
              cargo xtask claim | cargo xtask claim-sweep | \
              cargo xtask plugins [--check] | cargo xtask i18n [--check] | \
-             cargo xtask plant-bugs [<name>] | cargo xtask test"
+             cargo xtask themes [--check] | cargo xtask plant-bugs [<name>] | cargo xtask test"
         ),
     }
 }
