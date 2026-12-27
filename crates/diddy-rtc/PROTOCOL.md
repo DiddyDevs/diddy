@@ -124,7 +124,9 @@ and the slot event has a different state key as well.
 
 lk-jwt-service maps `m.call#ROOM` to `m.call#room`, so both spellings reach the same LiveKit room (`jwt-doc:` release v0.10.0).
 
-[recommend] Treat the two as one slot when reading (members and slot state). If either spelling already has members, or an open slot, join with that spelling. Otherwise use `m.call#ROOM` until js-sdk changes. Keep the choice in one function. Diddy uses `m.call#room` at present (`diddy:` diddy-call/src/session/control.rs, `SLOT_ID`).
+Seen in a test on 2026-12-27: Diddy up to that day (matrix-rust-rtc) finds only `m.call#room`.
+
+[recommend] Treat the two as one slot when reading (members and slot state). If either spelling already has members, or an open slot, join with that spelling. Otherwise use `m.call#ROOM` until js-sdk changes. Keep the choice in one function.
 
 In the state format the slot is `call_id: ""`, which js-sdk treats as `m.call#ROOM` (`js:` CallMembership.ts:227-254).
 
@@ -272,7 +274,7 @@ Errors:
 | Retry after a network error | 3 s, 10 times (:478, 503) | 0.1 s | |
 | `expires` (state format) | 4 h | 2 h | |
 
-[recommend] Delay 30 s, restart every 5 s, request timeout 5 s, no retry beyond the next tick. The Diddy membership hold (`diddy:` diddy-call/src/membership_hold.rs) already assumes 30 s from others.
+[recommend] Delay 30 s, restart every 5 s, request timeout 5 s, no retry beyond the next tick. The membership hold (`hold.rs`) already assumes 30 s from others.
 
 **Order and recovery** (`js:` MembershipManager.ts:66-109, 576-770, 934-1009):
 
@@ -361,7 +363,7 @@ Left: the same state key with content `{}`. ruma also knows `{"leave_reason": "m
 - Refresh: same content with `created_ts` pinned and `expires` raised by one period, so the end moves forward: 4 h, 8 h, 12 h... (`js:` MembershipManager.ts:1015-1016). The interval is `min(4 h, 60 min)` minus 5 s, i.e. hourly (:486-492). The content must change each time, or the server treats it as a no-op and nobody notices.
 - Rejoin after a leave: a new chain, so no `created_ts`. If it were inherited, the end could lie in the past (:873-886).
 - The sender must be joined to the room (`js:` MatrixRTCSession.ts:1020).
-- Synchronised clocks are assumed; Diddy extends members whose media still arrives (`diddy:` diddy-call/src/membership_hold.rs, `outlast_our_clock`).
+- Synchronised clocks are assumed; Diddy keeps members whose media still arrives (`hold.rs`).
 
 ### 2.3 Choosing the focus
 
@@ -910,24 +912,6 @@ Invariants:
 
 ---
 
-## 10. What Diddy needs from the replacement
-
-From the uses in `diddy:` diddy-call and diddy-core:
-
-- join with format, slot, one-to-one or group, announce or not, intent; leave with a guarantee that the leave was attempted (`LEAVE_WITHIN`, 45 s);
-- watch: member list with user, device, member id, format; status connecting / calling (ringing) / connected / degraded / ended with a reason (declined, unanswered, others left, slot closed, connection lost, refused, never connected, no token endpoint);
-- observe rooms without joining, cheaply, for many rooms;
-- publish microphone, camera, screen, screen sound as tracks fed with PCM and I420, with limits per encoding, mute, unpublish, statistics; subscribe with demand (size, on/off) per stream;
-- per member: media connected or not, key received or refused and why, streams;
-- a filter on the state memberships before the session sees them (`membership_hold`);
-- hand and reactions; notification, withdrawal, decline of our ring, timeout;
-- media key trust: all attributable devices, or verified only, changeable per join;
-- `Room` access for round-trip statistics.
-
-[recommend] Split: a pure core (membership parsing, sticky/state merge, joined rules, expiry, key schedule, delayed-leave state machine, identity hash, ring rules) that takes events and a clock and returns actions, checked with `diddy-spec`; a Matrix port (8.) and a media port (LiveKit native, livekit-client on the web). The two traps of 3.6 (index per track, set versus select) belong into the media port, so that the core has one operation "encrypt with index i from now on".
-
----
-
 ## 11. Uncertain or contradictory
 
 1. **Slot id** `room` (MSC) against `ROOM` (js-sdk, exact match). Sending the MSC's value hides us from Element Call in sticky mode (1.2).
@@ -1107,12 +1091,28 @@ console.log("plain frame", hex(Buffer.concat([header, body])));
 
 ## 13. Clean-room record
 
-Read: the sources in 0.1. Not opened: any checkout or web page of `matrix-rust-rtc`, any source file in `vendor/matrix-rtc-matrix-sdk` or `crates/diddy-call/src/browser`, and the source of Element Call, Element Web, Element X, lk-jwt-service and Synapse.
+`diddy-rtc` and the code in `diddy-call` that drives it replaced matrix-rust-rtc (AGPL-3.0 or commercial). Nobody
+who wrote this document or that code opened a source file of matrix-rust-rtc, of Diddy's patched copy of one of its
+crates, or the parts of Diddy's browser client that were adapted from it. One reviewer who did, and who wrote no code, said which
+of Diddy's files came from there; those were deleted and written anew by somebody who had not seen them. Element
+Call, Element Web, Element X, lk-jwt-service and Synapse were not opened either: of these projects only READMEs,
+documentation and release notes were read.
 
-To be known by whoever judges this:
+What was seen all the same, none of it program code of the library:
 
-- **Breach, small:** a search of Diddy's `Cargo.toml` files for a feature name had a wrong exclusion pattern and printed three lines of `vendor/matrix-rtc-matrix-sdk/Cargo.toml` (lines 45, 58, 79): a comment fragment, and the names of two `matrix-sdk` features it switches on. No source code. Nothing in this document rests on it.
-- **Breach, small:** a GitHub-wide code search for `io.element.call.reaction` returned, among others, the *names* of two files of `matrix-rust-rtc` (`CHANGELOG.md`, `ARCHITECTURE.md`). They were not opened, and no content was shown.
-- READMEs, `docs/` and release notes of AGPL projects were read (tags `jwt-doc:`, `ec-doc:`, `syn-doc:`).
-- `rc:` is MIT, but its authors read AGPL sources. Everything resting on it alone is tagged.
-- Diddy's own files that were read call the AGPL crate, so its type and function names appear in them, and Diddy's comments state some of its behaviour. No signature or structure of it is proposed here.
+- Before the work began: the list of its source files with their lengths, the start of its `README.md` and of its
+  workspace `Cargo.toml`, and the README of Diddy's copy with one line about what that crate does.
+- Lines of the `Cargo.toml` of Diddy's copy (a comment fragment, the names of two `matrix-sdk` features, a `tokio`
+  dependency), printed by a search and by Cargo's warnings.
+- The names of two files of matrix-rust-rtc in the result of a code search.
+- A description, in a conversation about issue #1000, of where a join waited for the media keys, and of a suspected
+  bug: that a key changed by a timer was sent to others but not used by us.
+- Log lines of the old version while both talked to each other in a test.
+- Diddy's own code called the library, so the names of its public types were known.
+
+`rc:` is MIT, but its authors read AGPL sources. Everything that rests on it alone is tagged.
+
+Checked on 2026-12-27 over Synapse, LiveKit 1.14.1 and lk-jwt-service. Between Diddy with matrix-rust-rtc and Diddy
+with this crate, both ways, in the pre-2026 format: keys and their rotation, rings, hands, reactions, screen shares
+and a crash. Between two with this crate: the current format, a restart of the media server and an unreachable
+homeserver. Not checked: against Element Call and Element X.
