@@ -3052,6 +3052,7 @@
     "{{error}} Check your internet connection and the server address.": "{{error}} Prüfe deine Internetverbindung und die Serveradresse.",
     "No Matrix server found at {{server}}. Check the spelling, for example matrix.org.": "Unter {{server}} ist kein Matrix-Server zu finden. Prüfe die Schreibweise, zum Beispiel matrix.org.",
     "Too many attempts. Wait a moment, then try again.": "Zu viele Versuche. Warte kurz und probier es dann noch einmal.",
+    "Not sent yet. Diddy keeps trying.": "Noch nicht gesendet. Diddy versucht es weiter.",
     "Diddy can’t reach the server. Check your internet connection and try again.": "Diddy erreicht den Server nicht. Prüfe deine Internetverbindung und probier es noch einmal.",
     "This account is deactivated. Ask the server’s administrator.": "Dieses Konto ist deaktiviert. Frag die Administration des Servers.",
     "Wrong username or password. Try again or reset your password.": "Benutzername oder Passwort falsch. Probier es noch einmal oder setz dein Passwort zurück.",

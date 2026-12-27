@@ -1708,7 +1708,7 @@ impl TimelineView {
             return self.render_state_event(ix, event, &content, cx);
         }
         let phone = self.state.read(cx).phone;
-        let sending = event.send_state == SendState::Sending;
+        let sending = matches!(event.send_state, SendState::Sending | SendState::Waiting);
         let layout = model::fitting_layout(self.layout, phone);
         let edited = (self.editing.as_ref())
             .is_some_and(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()));
@@ -1840,22 +1840,32 @@ impl TimelineView {
                 .child(header_time())
         });
 
-        let failed = match &event.send_state {
-            SendState::Failed { error, verify } => Some((error.clone(), *verify)),
-            _ => None,
-        };
-        let not_sent = failed.map(|(error, verify)| {
-            let retry = event.transaction_id.clone().map(|id| {
-                Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| this.retry(id.clone(), cx)))
-                    as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
-            });
-            let remove = event.transaction_id.clone().map(|id| {
+        let remove = |cx: &mut Context<Self>| {
+            event.transaction_id.clone().map(|id| {
                 Box::new(
                     cx.listener(move |this, _: &ClickEvent, _, cx| this.discard(id.clone(), cx)),
                 ) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
-            });
-            actions::not_sent(ix, &error, verify, retry, remove, &theme)
-        });
+            })
+        };
+        let not_sent = match &event.send_state {
+            SendState::Sent | SendState::Sending => None,
+            SendState::Waiting => Some(actions::waiting(ix, remove(cx), &theme)),
+            SendState::Failed { error, verify } => {
+                let retry = event.transaction_id.clone().map(|id| {
+                    Box::new(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.retry(id.clone(), cx)),
+                    ) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
+                });
+                let room = place.map_or_else(
+                    || model::message_width(self.width, layout, self.columns, phone),
+                    |place| place.most,
+                );
+                let remove = remove(cx);
+                Some(actions::not_sent(
+                    ix, error, *verify, retry, remove, room, &theme,
+                ))
+            }
+        };
 
         // A card replaces the text, links and all.
         let link_cards = match (&event.card, &body) {

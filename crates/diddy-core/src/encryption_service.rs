@@ -2,13 +2,13 @@
 //! backup. Everything here is `impl Core`; the data types live in
 //! [`crate::encryption`].
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, anyhow, bail};
-use futures_util::{Stream, StreamExt as _};
+use futures_util::{Stream, StreamExt as _, stream};
 use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
 use matrix_sdk::encryption::CrossSigningResetAuthType;
 use matrix_sdk::encryption::identities::Device;
@@ -42,6 +42,9 @@ use crate::service::{Core, CoreFuture};
 /// private cross-signing keys can arrive through to-device messages that no
 /// stream reports.
 const STATUS_POLL: Duration = Duration::from_secs(30);
+
+/// Keys that a page of messages fetches from the backup at the same time.
+const KEY_DOWNLOADS: usize = 6;
 
 /// Methods we advertise. Scanning is left out on purpose: a desktop client
 /// has no camera path, so the other device must scan *our* code instead.
@@ -786,35 +789,81 @@ impl Core {
     }
 }
 
+/// The session whose key a locked event needs.
+fn locked_session(event: &TimelineEvent) -> Option<&str> {
+    match &event.kind {
+        TimelineEventKind::UnableToDecrypt { utd_info, .. } => utd_info.session_id.as_deref(),
+        _ => None,
+    }
+}
+
+/// Of these `sessions` each that is not in `asked` yet, once and in order.
+/// They are in there from then on.
+fn not_asked_yet<'a>(
+    sessions: impl Iterator<Item = &'a str>,
+    asked: &mut HashSet<String>,
+) -> Vec<String> {
+    sessions
+        .filter(|session| asked.insert((*session).to_owned()))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `event`, decrypted if it was locked and its key is here by now.
+async fn read_again(room: &Room, event: TimelineEvent) -> TimelineEvent {
+    if locked_session(&event).is_none() {
+        return event;
+    }
+    let raw = event.raw().cast_ref_unchecked();
+    let read = room.decrypt_event(raw, None).await;
+    match read {
+        Ok(read) if !read.kind.is_utd() => read,
+        _ => event,
+    }
+}
+
 /// `event`, decrypted with its key from the backup if it was locked. For what
 /// reads a message once and hears of no later change: the SDK asks for the key
 /// too, but hands out the locked message before it has it.
 pub(crate) async fn with_backed_up_key(room: &Room, event: TimelineEvent) -> TimelineEvent {
-    let TimelineEventKind::UnableToDecrypt { utd_info, .. } = &event.kind else {
-        return event;
-    };
-    let Some(session) = utd_info.session_id.clone() else {
+    // Another message may have brought the key meanwhile.
+    let event = read_again(room, event).await;
+    let Some(session) = locked_session(&event).map(str::to_owned) else {
         return event;
     };
     let backups = room.client().encryption().backups();
-    // Another message may have brought the key meanwhile.
-    for download in [false, true] {
-        if download
-            && !matches!(
-                backups.download_room_key(room.room_id(), &session).await,
-                Ok(true)
-            )
-        {
-            break;
-        }
-        let raw = event.raw().cast_ref_unchecked();
-        if let Ok(read) = room.decrypt_event(raw, None).await
-            && !read.kind.is_utd()
-        {
-            return read;
-        }
+    match backups.download_room_key(room.room_id(), &session).await {
+        Ok(true) => read_again(room, event).await,
+        _ => event,
     }
-    event
+}
+
+/// [`with_backed_up_key`] for a page of the room's messages, in the same
+/// order. Their keys are fetched together, as one after another each costs a
+/// round trip. `asked` holds the sessions the backup was asked about, for the
+/// next page: it is asked once about each.
+pub(crate) async fn with_backed_up_keys(
+    room: &Room,
+    events: Vec<TimelineEvent>,
+    asked: &mut HashSet<String>,
+) -> Vec<TimelineEvent> {
+    let sessions = not_asked_yet(events.iter().filter_map(locked_session), asked);
+    let backups = room.client().encryption().backups();
+    stream::iter(sessions)
+        .for_each_concurrent(KEY_DOWNLOADS, |session| {
+            let backups = &backups;
+            async move {
+                if let Err(err) = backups.download_room_key(room.room_id(), &session).await {
+                    debug!("no key from the backup: {err:#}");
+                }
+            }
+        })
+        .await;
+    let mut read = Vec::with_capacity(events.len());
+    for event in events {
+        read.push(read_again(room, event).await);
+    }
+    read
 }
 
 /// What a flow looks like independent of its stage.
@@ -1072,6 +1121,16 @@ mod tests {
     use matrix_sdk::test_utils::mocks::{MatrixMockServer, encryption::PendingToDeviceMessages};
 
     use super::*;
+
+    #[test]
+    fn the_backup_is_asked_once_about_each_session() {
+        let mut asked = HashSet::new();
+        let page = ["b", "a", "b", "c", "a"];
+        assert_eq!(not_asked_yet(page.into_iter(), &mut asked), ["b", "a", "c"]);
+        // The next page, with a session that goes on from the one before.
+        assert_eq!(not_asked_yet(["c", "d"].into_iter(), &mut asked), ["d"]);
+        assert!(not_asked_yet(page.into_iter(), &mut asked).is_empty());
+    }
 
     /// Hands the to-device messages waiting for `recipient` to its sync, once each.
     async fn deliver(

@@ -2,11 +2,14 @@
 //! could not read. That also has to work for messages it saw before the
 //! session was recovered, while there was no backup to ask.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use matrix_sdk::Client;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::deserialized_responses::TimelineEventKind;
+use matrix_sdk::encryption::{BackupDownloadStrategy, EncryptionSettings};
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, RoomId, event_id, room_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use matrix_sdk::test_utils::wiremock::matchers::{method, path_regex};
@@ -20,6 +23,7 @@ use matrix_sdk_ui::timeline::RoomExt as _;
 use serde_json::{Value, json};
 
 use crate::encryption::encryption_settings;
+use crate::encryption_service::with_backed_up_keys;
 #[cfg(not(target_family = "wasm"))]
 use crate::key_export::download_backed_up_keys;
 use crate::quotes::{self, Loaded};
@@ -40,6 +44,11 @@ struct Locked {
 }
 
 async fn locked(room: &RoomId, id: &EventId) -> Locked {
+    locked_together(room, &[id]).await.remove(0)
+}
+
+/// Messages of one session, so with the same key.
+async fn locked_together(room: &RoomId, ids: &[&EventId]) -> Vec<Locked> {
     let mut group = GroupSession::new(SessionConfig::version_1());
     let ratchet = Ratchet::new(&group.session_key(), SessionConfig::version_1())
         .export_at(0)
@@ -65,23 +74,26 @@ async fn locked(room: &RoomId, id: &EventId) -> Locked {
         "room_id": room,
         "content": { "msgtype": "m.text", "body": "old news" },
     });
-    Locked {
-        event: json!({
-            "type": "m.room.encrypted",
-            "event_id": id,
-            "sender": "@bob:example.org",
-            "origin_server_ts": 1,
-            "content": {
-                "algorithm": "m.megolm.v1.aes-sha2",
-                "ciphertext": group.encrypt(payload.to_string()).to_base64(),
-                "sender_key": SENDER_KEY,
-                "device_id": "BOB",
-                "session_id": group.session_id(),
-            },
-        }),
-        session: group.session_id(),
-        backed_up: serde_json::to_value(backed_up).unwrap(),
-    }
+    let backed_up = serde_json::to_value(backed_up).unwrap();
+    ids.iter()
+        .map(|id| Locked {
+            event: json!({
+                "type": "m.room.encrypted",
+                "event_id": id,
+                "sender": "@bob:example.org",
+                "origin_server_ts": 1,
+                "content": {
+                    "algorithm": "m.megolm.v1.aes-sha2",
+                    "ciphertext": group.encrypt(payload.to_string()).to_base64(),
+                    "sender_key": SENDER_KEY,
+                    "device_id": "BOB",
+                    "session_id": group.session_id(),
+                },
+            }),
+            session: group.session_id(),
+            backed_up: backed_up.clone(),
+        })
+        .collect()
 }
 
 async fn get(server: &MatrixMockServer, path: &str, body: Value) {
@@ -314,6 +326,76 @@ async fn messages_seen_before_recovery_get_their_keys_after_it() {
             .all(|path| !path.ends_with("/room_keys/keys")),
         "{requests:?}"
     );
+}
+
+#[tokio::test]
+async fn a_page_of_locked_messages_asks_once_for_each_key() {
+    let room = room_id!("!page:example.org");
+    let server = MatrixMockServer::new().await;
+    // Without the SDK's own requests, which are none of the page's.
+    let settings = EncryptionSettings {
+        backup_download_strategy: BackupDownloadStrategy::Manual,
+        ..encryption_settings()
+    };
+    let client = server
+        .client_builder()
+        .on_builder(|builder| builder.with_encryption_settings(settings))
+        .build()
+        .await;
+    client
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+
+    let same = locked_together(room, &[event_id!("$one"), event_id!("$two")]).await;
+    let other = locked(room, event_id!("$other")).await;
+    let lost = locked(room, event_id!("$lost")).await;
+    set_up_recovery(&server, &[&same[0], &other]).await;
+    let newer = json!({
+        "type": "m.room.message",
+        "event_id": "$newer",
+        "sender": "@bob:example.org",
+        "origin_server_ts": 2,
+        "content": { "msgtype": "m.text", "body": "newer" },
+    });
+    sync(&server, &client, "1", &[(room, &newer)]).await;
+    client
+        .encryption()
+        .secret_storage()
+        .open_secret_store(PASSPHRASE)
+        .await
+        .unwrap()
+        .import_secrets()
+        .await
+        .unwrap();
+
+    let room = client.get_room(room).unwrap();
+    let mut page = Vec::new();
+    for message in [&lost, &same[0], &other, &same[1]] {
+        let raw = Raw::new(&message.event).unwrap().cast_unchecked();
+        page.push(room.decrypt_event(&raw, None).await.unwrap());
+    }
+    assert!(page.iter().all(|event| event.kind.is_utd()));
+    assert_eq!(key_requests(&server).await, Vec::<String>::new());
+
+    // The second time stands for the next page, with the same sessions.
+    let mut asked = HashSet::new();
+    for _ in 0..2 {
+        let read = with_backed_up_keys(&room, page.clone(), &mut asked).await;
+        let read: Vec<(String, bool)> = read
+            .iter()
+            .map(|event| (event.event_id().unwrap().to_string(), event.kind.is_utd()))
+            .collect();
+        let expected = [
+            ("$lost", true),
+            ("$one", false),
+            ("$other", false),
+            ("$two", false),
+        ];
+        assert_eq!(read, expected.map(|(id, locked)| (id.to_owned(), locked)));
+    }
+    let requests = key_requests(&server).await;
+    assert_eq!(requests.len(), 3, "{requests:?}");
 }
 
 #[cfg(not(target_family = "wasm"))]

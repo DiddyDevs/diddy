@@ -100,6 +100,10 @@ pub enum SendState {
     Sent,
     /// A local echo that is queued or in flight.
     Sending,
+    /// It did not go out for a reason that passes, such as a lost connection.
+    /// Diddy keeps trying (`send_retry`), so nobody has to do anything.
+    Waiting,
+    /// It does not go out by itself.
     Failed {
         error: String,
         /// Verifying this session fixes it.
@@ -1272,6 +1276,10 @@ fn order_receipts(receipts: &mut [(Option<u64>, UserRef)]) {
 fn map_send_state(state: &EventSendState, content: &EventContent) -> SendState {
     match state {
         EventSendState::NotSentYet { .. } => SendState::Sending,
+        EventSendState::SendingFailed {
+            is_recoverable: true,
+            ..
+        } => SendState::Waiting,
         EventSendState::SendingFailed { error, .. } => {
             let file = match content {
                 EventContent::Media(media) => Some((media.filename.as_str(), media.size)),
@@ -1584,6 +1592,20 @@ mod tests {
         ImageMessageEventContent, RoomMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
+
+    #[test]
+    fn a_message_that_is_tried_again_waits_and_has_not_failed() {
+        let failed = |is_recoverable| EventSendState::SendingFailed {
+            error: Arc::new(matrix_sdk::Error::ConcurrentRequestFailed),
+            is_recoverable,
+        };
+        let text = EventContent::Unsupported;
+        assert_eq!(map_send_state(&failed(true), &text), SendState::Waiting);
+        assert!(matches!(
+            map_send_state(&failed(false), &text),
+            SendState::Failed { verify: false, .. }
+        ));
+    }
 
     #[test]
     fn distinct_users_keep_the_first_of_each() {
