@@ -8,19 +8,18 @@ use matrix_sdk::ruma::room_id;
 
 use super::*;
 
-/// How often each of these happens.
-const CHANGES: u64 = 2;
-const LISTS: u8 = 1;
-const FAILURES: u8 = 1;
-
 static NOW: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 fn room() -> &'static RoomId {
     room_id!("!a:example.org")
 }
 
-/// A room that is on screen, and lists that hold messages of it.
-struct OpenRoom;
+/// A room that is on screen, and lists that hold messages of it. How often each of these happens.
+struct OpenRoom {
+    changes: u64,
+    lists: u8,
+    failures: u8,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Purpose {
@@ -113,10 +112,10 @@ impl Model for OpenRoom {
 
     fn actions(&self, state: &State) -> Vec<Action> {
         let mut actions = Vec::new();
-        if state.changes < CHANGES {
+        if state.changes < self.changes {
             actions.extend([Action::Change, Action::Save]);
         }
-        if state.lists < LISTS {
+        if state.lists < self.lists {
             actions.push(Action::LoadList);
         }
         if state.due > 0 {
@@ -127,7 +126,7 @@ impl Model for OpenRoom {
                 None => Action::Answer(i),
                 Some(_) => Action::Arrive(i),
             });
-            if state.failures < FAILURES {
+            if state.failures < self.failures {
                 actions.push(Action::Fail(i));
             }
         }
@@ -231,5 +230,15 @@ impl Model for OpenRoom {
 
 #[test]
 fn the_limit_of_a_room_is_right_in_the_end() {
-    check(&OpenRoom);
+    // Both at once would be too many orders to go through.
+    check(&OpenRoom {
+        changes: 1,
+        lists: 2,
+        failures: 1,
+    });
+    check(&OpenRoom {
+        changes: 2,
+        lists: 1,
+        failures: 0,
+    });
 }
