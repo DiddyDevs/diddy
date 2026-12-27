@@ -29,8 +29,9 @@ struct State {
     asked: BTreeSet<Asked>,
     /// The newest request to show the room: the core answers no older one.
     newest: u64,
-    /// Whether the core sends the messages of the room.
-    sends: bool,
+    /// The messages of the room that the core sends: those around an event (`true`), the newest
+    /// ones, or none yet.
+    sends: Option<bool>,
     /// Pages of history it has loaded. None of them has a message to show, as in a room of
     /// hidden updates.
     pages: u8,
@@ -54,6 +55,8 @@ enum Action {
         to: Asked,
         ok: bool,
     },
+    /// The answer to [`Asked::Around`] where the message is among the newest ones: these come.
+    HasEvent(u64),
     /// "Try again", or the connection is back.
     Again,
 }
@@ -63,6 +66,14 @@ impl State {
         let visit = self.loading.open(kept).0;
         self.newest = visit;
         self.asked.insert(Asked::Live(visit));
+    }
+
+    /// The core shows the room for a request, unless a newer one came meanwhile.
+    fn send(&mut self, id: u64, around: bool) {
+        if id == self.newest {
+            self.loading.snapshot(around);
+            (self.rows, self.pages, self.sends) = (0, 0, Some(around));
+        }
     }
 
     /// What the view does after every change.
@@ -96,7 +107,7 @@ impl Model for Room {
             loading: Loading::default(),
             asked: BTreeSet::new(),
             newest: 0,
-            sends: false,
+            sends: None,
             pages: 0,
             rows: 0,
             clicks: 0,
@@ -112,6 +123,9 @@ impl Model for Room {
             actions.push(Action::Answer { to, ok: true });
             if state.failures < FAILURES {
                 actions.push(Action::Answer { to, ok: false });
+            }
+            if let Asked::Around(id) = to {
+                actions.push(Action::HasEvent(id));
             }
         }
         if state.clicks < CLICKS {
@@ -132,7 +146,7 @@ impl Model for Room {
     }
 
     fn must_happen(&self, action: &Action) -> bool {
-        matches!(action, Action::Answer { .. })
+        matches!(action, Action::Answer { .. } | Action::HasEvent(_))
     }
 
     fn apply(&self, state: &mut State, action: &Action) {
@@ -144,7 +158,7 @@ impl Model for Room {
                 if !(*at_event && state.is_open()) {
                     state.loading.close();
                     state.rows = usize::from(*kept);
-                    state.sends = false;
+                    state.sends = None;
                 }
                 if *at_event {
                     let visit = state.loading.open_around().0;
@@ -158,12 +172,16 @@ impl Model for Room {
                 state.clicks += 1;
                 state.loading.close();
                 state.jump_failed = false;
-                (state.rows, state.newest, state.sends) = (0, 0, false);
+                (state.rows, state.newest, state.sends) = (0, 0, None);
             }
             Action::Again => {
                 state.clicks += 1;
                 let again = state.loading.again();
                 state.follow(again);
+            }
+            Action::HasEvent(id) => {
+                state.asked.remove(&Asked::Around(*id));
+                state.send(*id, false);
             }
             Action::Answer { to, ok } => {
                 state.asked.remove(to);
@@ -172,13 +190,8 @@ impl Model for Room {
                 let (Asked::Live(id) | Asked::Around(id) | Asked::Older(id)) = *to;
                 let current = Visit(id) == before.visit;
                 match to {
-                    // The core sends nothing for a request that is not the newest.
-                    Asked::Live(id) | Asked::Around(id) if *ok => {
-                        if *id == state.newest {
-                            state.loading.snapshot();
-                            (state.rows, state.pages, state.sends) = (0, 0, true);
-                        }
-                    }
+                    Asked::Live(id) if *ok => state.send(*id, false),
+                    Asked::Around(id) if *ok => state.send(*id, true),
                     Asked::Live(id) => {
                         state.loading.open_failed(Visit(*id), "offline".to_owned());
                     }
@@ -241,9 +254,14 @@ impl Model for Room {
                 "◇□ (open ⇒ sends ∧ takes_changes ∨ failure ≠ ∅)",
                 |_, s: &State| {
                     !s.is_open()
-                        || (s.sends && s.loading.takes_changes())
+                        || (s.sends.is_some() && s.loading.takes_changes())
                         || s.loading.failure().is_some()
                 },
+            ),
+            Rule::always(
+                "the room counts as showing its newest messages exactly when it does",
+                "□ (is_open ⇒ (around ⇔ sends = around))",
+                |_, s: &State| !s.loading.is_open() || s.sends == Some(s.loading.is_around()),
             ),
             Rule::always(
                 "an answer to an earlier visit changes nothing",

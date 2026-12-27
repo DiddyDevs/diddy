@@ -268,7 +268,7 @@ pub enum CoreEvent {
     /// could not be loaded.
     Members {
         room_id: String,
-        result: Result<RoomMembers, String>,
+        result: Result<std::sync::Arc<RoomMembers>, String>,
     },
     /// The account-wide notification rules, sent after signing in and whenever
     /// they change.

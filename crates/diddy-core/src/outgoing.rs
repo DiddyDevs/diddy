@@ -13,6 +13,7 @@ use matrix_sdk::ruma::events::room::message::{
 use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
 use matrix_sdk::{Client, Room};
 
+use crate::private_reply::{PrivateQuote, with_quote};
 use crate::service::{Core, CoreFuture, via_for};
 
 /// A person or room named in a message.
@@ -52,6 +53,9 @@ pub struct Outgoing {
     /// Sent as typed, without Markdown (Settings → Chat → Markdown
     /// Formatting off). Mentions are still links.
     pub plain: bool,
+    /// A message of another room that this one answers, see
+    /// [`crate::private_reply`].
+    pub quote: Option<PrivateQuote>,
 }
 
 impl From<String> for Outgoing {
@@ -401,9 +405,17 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
         kind,
         mentions,
         plain,
+        quote,
     } = message;
     let named = mentions_of(&body, &mentions);
     let html = html_of(&body, &mentions, plain || kind == TextKind::Plain);
+    let (body, html) = match quote {
+        Some(quote) => {
+            let (body, html) = with_quote(&quote, &body, html);
+            (body, Some(html))
+        }
+        None => (body, html),
+    };
     let content = match (kind, html) {
         (TextKind::Emote, Some(html)) => RoomMessageEventContent::emote_html(body, html),
         (TextKind::Emote, None) => RoomMessageEventContent::emote_plain(body),
@@ -519,6 +531,43 @@ mod tests {
         Mention {
             label: label.into(),
             target: target.into(),
+        }
+    }
+
+    #[test]
+    fn every_kind_of_text_carries_the_quote_of_a_private_reply() {
+        let quote = PrivateQuote {
+            room_id: "!r:x".into(),
+            event_id: "$e".into(),
+            sender_id: "@a:x".into(),
+            sender: "Anna".into(),
+            snippet: "their words".into(),
+            via: Vec::new(),
+        };
+        for kind in [
+            TextKind::Text,
+            TextKind::Plain,
+            TextKind::Emote,
+            TextKind::Notice,
+        ] {
+            let content = text_content(Outgoing {
+                body: "**mine**".into(),
+                kind,
+                quote: Some(quote.clone()),
+                ..Outgoing::default()
+            });
+            let content = serde_json::to_value(content).unwrap();
+            let body = content["body"].as_str().unwrap();
+            assert_eq!(body, "> <@a:x> their words\n\n**mine**");
+            let html = content["formatted_body"].as_str().unwrap();
+            assert!(html.starts_with("<blockquote><a href=\"https://matrix.to/#/!r:x/$e\">"));
+            let own = if kind == TextKind::Plain {
+                "</blockquote>**mine**"
+            } else {
+                "</blockquote><strong>mine</strong>"
+            };
+            assert!(html.contains(own), "{html}");
+            assert!(content.get("m.mentions").is_none());
         }
     }
 
@@ -653,6 +702,7 @@ mod tests {
             kind: TextKind::Text,
             mentions: vec![room],
             plain: false,
+            quote: None,
         });
         let mentions = content.mentions.expect("m.mentions is set");
         assert!(mentions.room);
@@ -829,6 +879,7 @@ mod tests {
             kind: TextKind::Text,
             mentions: vec![mention("@Alice", "@alice:x")],
             plain: false,
+            quote: None,
         });
         let MessageType::Text(text) = &content.msgtype else {
             panic!("not text");
@@ -877,6 +928,7 @@ mod tests {
             kind: TextKind::Plain,
             mentions: Vec::new(),
             plain: false,
+            quote: None,
         });
         let MessageType::Text(text) = &content.msgtype else {
             panic!("not text");
@@ -931,6 +983,7 @@ mod tests {
             kind: TextKind::Text,
             mentions: mentions.to_vec(),
             plain: true,
+            quote: None,
         });
         assert!(content.mentions.as_ref().is_some_and(|named| named.room));
         let MessageType::Text(text) = &content.msgtype else {
@@ -948,6 +1001,7 @@ mod tests {
                 kind,
                 mentions,
                 plain: true,
+                quote: None,
             })
         };
         let content = send("**hi**\n- a", TextKind::Text, Vec::new());

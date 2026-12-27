@@ -102,6 +102,11 @@ impl<T> LeftRooms<T> {
         self.rooms.iter().map(|(_, room)| room)
     }
 
+    pub fn get(&self, room_id: &str) -> Option<&T> {
+        let (_, room) = self.rooms.iter().find(|(id, _)| id == room_id)?;
+        Some(room)
+    }
+
     pub fn take(&mut self, room_id: &str) -> Option<T> {
         let ix = self.rooms.iter().position(|(id, _)| id == room_id)?;
         self.rooms.remove(ix).map(|(_, room)| room)
@@ -126,6 +131,10 @@ fn event_id(item: &TimelineItem) -> Option<&str> {
         ItemKind::Event(event) => event.event_id.as_deref(),
         _ => None,
     }
+}
+
+fn has_event(items: &[TimelineItem], event: &str) -> bool {
+    items.iter().any(|item| event_id(item) == Some(event))
 }
 
 /// Where the row `row` of `old` is in `new`. Item ids do not tell: a timeline that is built again
@@ -180,6 +189,12 @@ impl TimelineView {
         );
     }
 
+    /// Whether `room_id` can be shown at `event` as it was left.
+    pub(super) fn left_room_has(&self, room_id: &str, event: &str) -> bool {
+        let room = self.left_rooms.get(room_id);
+        room.is_some_and(|room| has_event(&room.items, event))
+    }
+
     /// Shows `room_id` as it was left, if it is one of the last ones, until
     /// the core answers. Returns whether it is. The caller has cleared the room before.
     pub(super) fn show_left_room(&mut self, room_id: &str) -> bool {
@@ -201,11 +216,24 @@ impl TimelineView {
         true
     }
 
-    /// Replaces what was kept with the core's `items`. If the reader has
+    /// Replaces what was kept with the core's `items`. The message the room was
+    /// opened at stays on screen, however many came after it. If the reader has
     /// scrolled up meanwhile, the row at the top of the view stays there.
     pub(super) fn take_over(&mut self, items: &[TimelineItem], cx: &mut Context<Self>) {
-        self.load.snapshot();
+        let target = self.jump_target.take();
+        if let Some(target) = &target
+            && !has_event(items, target)
+        {
+            // So much is new that the core starts after it. What was kept shows
+            // until the messages around it are there.
+            self.load_around(target.clone(), cx);
+            return;
+        }
+        self.load.snapshot(false);
         if self.items == items {
+            if let Some(target) = target {
+                self.start_at_event(&target, cx);
+            }
             return;
         }
         let top = self.list.logical_scroll_top();
@@ -218,7 +246,9 @@ impl TimelineView {
         self.index.rebuild(&self.items);
         self.invalidate_readers();
         self.list.reset(self.items.len());
-        if let Some(item_ix) = anchor {
+        if let Some(target) = target {
+            self.start_at_event(&target, cx);
+        } else if let Some(item_ix) = anchor {
             self.list.scroll_to(ListOffset {
                 item_ix,
                 offset_in_item: top.offset_in_item,
@@ -290,6 +320,24 @@ mod tests {
         assert_eq!(row_in(&new, &old, 1), Some(0));
         assert_eq!(row_in(&items(0, &["$9"]), &old, 1), None);
         assert_eq!(row_in(&new, &old, 9), None);
+    }
+
+    #[test]
+    fn a_room_is_shown_at_a_message_only_if_it_was_kept() {
+        let kept = items(7, &["-", "$1", "$2"]);
+        assert!(has_event(&kept, "$1"));
+        assert!(!has_event(&kept, "$3"));
+        // The number of an item is no event.
+        assert!(!has_event(&kept, "7"));
+    }
+
+    #[test]
+    fn looking_at_a_kept_room_does_not_take_it() {
+        let mut left = rooms(&["!a", "!b"]);
+        assert_eq!(left.get("!a"), Some(&0));
+        assert_eq!(left.get("!c"), None);
+        assert_eq!(left.take("!a"), Some(0));
+        assert_eq!(left.get("!a"), None);
     }
 
     fn rooms(ids: &[&str]) -> LeftRooms<u32> {
