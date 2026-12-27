@@ -1,5 +1,6 @@
 //! A video in the timeline: its poster with a play button, then the video
-//! itself with play/pause, the position bar, mute and the full-size view.
+//! itself with play/pause, the position bar, mute and the full-size view. On a
+//! phone a tap plays it in the full-size view.
 //! A video that does not play says so in the same place, with what helps: the
 //! system's video player for a format Diddy has no decoder for, or another try.
 
@@ -21,8 +22,11 @@ use crate::components::{Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_budget;
 use crate::media_cache::{self, PlayState};
-use crate::media_model::{PICTURE_RADIUS, fit_within, inline_box, view_key};
-use crate::theme::{ActiveTheme as _, fs, img};
+use crate::media_model::{
+    PICTURE_RADIUS, fit_within, format_duration, has_file_row, video_box, view_key,
+};
+use crate::messenger_model;
+use crate::theme::{ActiveTheme as _, font_size, fs, img};
 use crate::video_model::{Remedy, VideoFailure, fits_words, play_label};
 use crate::video_player::{self, VideoPlayback};
 use crate::views::image_viewer::thumbnails;
@@ -94,7 +98,51 @@ pub(super) fn press(media: &MediaContent, failure: Option<&VideoFailure>, cx: &m
     }
 }
 
-/// The video of a message and the file row.
+/// How large the video of a message is drawn, if nothing may be wider than `max_width`.
+pub(super) fn drawn_size(media: &MediaContent, max_width: f32, cx: &App) -> (f32, f32) {
+    let learned = video_player::learned_size(&media.source, cx);
+    let phone = cx.theme().cell.is_some();
+    fit_within(video_box(media, learned, phone), (max_width, f32::MAX))
+}
+
+/// Whether the file row is below the video.
+pub(super) fn shows_file_row(media: &MediaContent, cx: &mut App) -> bool {
+    let failed = matches!(
+        video_player::playback(&media.source, cx),
+        VideoPlayback::Failed(_)
+    );
+    let messenger = messenger_model::is_on(crate::settings::get(cx).message_layout);
+    has_file_row(cx.theme().cell.is_some(), messenger, failed)
+}
+
+/// Whether the controls of the player lie over the lower edge of the video. A phone has them in
+/// the full-size view, where a tap on the video leads.
+pub(super) fn shows_controls(media: &MediaContent, cx: &mut App) -> bool {
+    cx.theme().cell.is_none()
+        && matches!(
+            video_player::playback(&media.source, cx),
+            VideoPlayback::Active { .. }
+        )
+}
+
+/// How long the video is, in the corner across from the time of the message.
+fn length_note(ms: u64) -> AnyElement {
+    div()
+        .absolute()
+        .left(px(6.))
+        .bottom(px(6.))
+        .px(px(7.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(gpui::black().opacity(0.5))
+        .text_size(fs(font_size::CAPTION2))
+        .line_height(fs(14.))
+        .text_color(gpui::white())
+        .child(SharedString::from(format_duration(ms)))
+        .into_any_element()
+}
+
+/// The video of a message, and the file row where there is one.
 pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
@@ -102,7 +150,9 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
     cx: &mut Context<V>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let (width, height) = fit_within(inline_box(media), (max_width, f32::MAX));
+    let phone = theme.cell.is_some();
+    let (width, height) = drawn_size(media, max_width, cx);
+    let row = shows_file_row(media, cx);
     let hidden = media.spoiler.is_some() && !media_cache::is_revealed(key, cx);
     let held = held_back(key, media, cx);
     let uploading = media.upload.is_some();
@@ -148,8 +198,19 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
         })
         .when(playable, |el| {
             let (media, failure) = (owned.clone(), state.error.clone());
+            let idle = !state.active || state.paused;
             el.cursor_pointer()
-                .on_click(move |_, _, cx| press(&media, failure.as_ref(), cx))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    if phone && failure.is_none() {
+                        // It plays where one sees something of it.
+                        cx.emit(OpenViewer(media.clone()));
+                        if idle {
+                            video_player::toggle(&media, cx);
+                        }
+                    } else {
+                        press(&media, failure.as_ref(), cx);
+                    }
+                }))
         })
         .when_some(blur, |el, blur| {
             el.child(
@@ -193,9 +254,15 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
             el.child(failure_cover(key, media, failure, (width, height), cx))
         })
         .when(playable && state.active, |el| {
-            el.child(controls(key, media, &state, cx))
+            el.when(!phone, |el| el.child(controls(key, media, &state, cx)))
                 .child(paint_hook(media))
         })
+        .when_some(
+            media.duration_ms.filter(|_| {
+                !uploading && (!state.active || phone) && state.error.is_none() && width >= 120.
+            }),
+            |el, ms| el.child(length_note(ms)),
+        )
         .when_some(media.upload, |el, progress| {
             el.child(upload_overlay(progress, &theme))
         });
@@ -205,7 +272,9 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
         .items_start()
         .child(stage)
         .children(play_failure(external.as_ref(), &theme))
-        .child(file_row(key, media, width.max(240.).min(max_width), cx))
+        .when(row, |el| {
+            el.child(file_row(key, media, width.max(240.).min(max_width), cx))
+        })
         .into_any_element()
 }
 
@@ -387,14 +456,23 @@ fn controls<V: EventEmitter<OpenViewer> + 'static>(
         cx.stop_propagation();
         cx.emit(OpenViewer(open.clone()));
     }));
-    playback_controls(key, media, state, Some(fullscreen.into_any_element()), cx)
+    playback_controls(
+        key,
+        media,
+        state,
+        Some(fullscreen.into_any_element()),
+        px(PICTURE_RADIUS),
+        cx,
+    )
 }
 
+/// The bar itself. `corner` is how round the video under it is.
 pub(super) fn playback_controls(
     key: &str,
     media: &MediaContent,
     state: &Shown,
     fullscreen: Option<AnyElement>,
+    corner: gpui::Pixels,
     cx: &mut App,
 ) -> AnyElement {
     let muted = video_player::muted(cx);
@@ -407,6 +485,8 @@ pub(super) fn playback_controls(
         .left_0()
         .right_0()
         .bottom_0()
+        // GPUI does not clip to the round corners of the video.
+        .rounded_b(corner)
         .px_2()
         .pt_4()
         .pb_1()

@@ -327,6 +327,7 @@ impl ImageViewer {
         focus.focus(window, cx);
         let (original, task) = load_original(&media, originals::side_in(window), cx);
         cx.on_release(|this, cx| {
+            this.stop_on_phone(cx);
             if let Some(Ok(original)) = this.original.take() {
                 cx.drop_image(original.image, None);
             }
@@ -402,11 +403,20 @@ impl ImageViewer {
         }));
     }
 
+    /// A phone plays its videos here, so one that is left stops. On a computer it goes on in the
+    /// room it was started in.
+    fn stop_on_phone(&self, cx: &mut gpui::App) {
+        if self.media.kind == MediaKind::Video && crate::state::on_phone(cx) {
+            video_player::pause(&self.media.source, cx);
+        }
+    }
+
     /// Shows the next or the previous picture.
     fn step(&mut self, forward: bool, window: &Window, cx: &mut Context<Self>) {
         let Some(entry) = self.gallery.step(forward) else {
             return;
         };
+        self.stop_on_phone(cx);
         let before = self.original.take().and_then(Result::ok);
         if crate::state::on_phone(cx) {
             self.phone
