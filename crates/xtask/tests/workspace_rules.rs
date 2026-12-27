@@ -115,7 +115,13 @@ fn audio_and_call_know_nothing_of_the_ui() {
         &["gpui*", "matrix-*", "diddy-*"],
         "UI-agnostic",
     );
-    assert_no_dependency("diddy-call", &["gpui*", "diddy-*"], "UI-agnostic");
+    // The call crate joins calls through diddy-rtc and shares data with diddy-to-device; no
+    // view or app crate may reach it.
+    assert_no_dependency(
+        "diddy-call",
+        &["gpui*", "diddy-ui*", "diddy-web*", "diddy-browser*", "diddy-ios", "diddy"],
+        "UI-agnostic",
+    );
 }
 
 #[test]
