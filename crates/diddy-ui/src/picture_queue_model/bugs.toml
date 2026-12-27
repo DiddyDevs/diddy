@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "picture-queue-starts-the-oldest"
+file = "picture_queue_model.rs"
+find = "(*wanted, *at)"
+plant = "(*wanted, usize::MAX - *at)"
+rule = "what is on screen goes first, and the newest of it"
+
+[[bug]]
+name = "picture-queue-forgets-what-is-on-screen"
+file = "picture_queue_model.rs"
+find = "(*wanted, *at)"
+plant = "(Wanted::Now, *at)"
+rule = "what is on screen goes first, and the newest of it"
+
+[[bug]]
+name = "picture-queue-reads-ahead-in-every-place"
+file = "picture_queue_model.rs"
+find = "wanted == Wanted::Now"
+plant = "true"
+rule = "reading ahead leaves a place for what comes on screen"
+
+[[bug]]
+name = "picture-queue-keeps-the-places"
+file = "picture_queue_model.rs"
+find = "self.taken.saturating_sub(1)"
+plant = "self.taken"
+rule = "what is on screen comes, whatever hangs"

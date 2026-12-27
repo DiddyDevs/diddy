@@ -104,6 +104,8 @@ pub mod profile_model;
 pub use agent_voice::agent_voice_launch;
 pub use outside_link_model::launch_arguments;
 mod people_search_model;
+mod picture_queue;
+mod picture_queue_model;
 mod picture_retry;
 mod picture_retry_model;
 mod presence_watch;

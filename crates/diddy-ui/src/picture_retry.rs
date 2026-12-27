@@ -81,7 +81,8 @@ pub fn loaded<T>(key: &Key, outcome: &Outcome<T>, cx: &mut App) {
     schedule_soon(cx);
 }
 
-/// `key` came, but nothing showed it any more, so it was not kept.
+/// Nothing showed `key` any more when it came, or when it was its turn to be
+/// downloaded, so it was not kept.
 pub fn unloaded(key: &Key, cx: &mut App) {
     cx.default_global::<Missing>().retries.arrived(key);
     schedule_soon(cx);

@@ -25,6 +25,7 @@ use diddy_core::{FetchFormat, MediaSourceRef, PreviewImage};
 use gpui::{App, Context, EntityId, Global, RenderImage, Task};
 
 use crate::animations::Reel;
+use crate::picture_queue_model::Wanted;
 
 /// Room for some 50 photos on a 1× screen: those of the last few rooms, so that going back to one
 /// shows them at once instead of reading and decoding them again.
@@ -233,12 +234,21 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         self.shown(key) || (!self.hidden && entry.drawn.is_some_and(recent))
     }
 
+    /// How much `key` is wanted, which `view` asked for.
+    fn wanted(&self, key: &K, view: Option<V>) -> Wanted {
+        let tells = view.is_some_and(|id| self.visible.contains_key(&id));
+        if !tells || self.shown(key) {
+            Wanted::Now
+        } else if self.is_near(key) {
+            Wanted::Soon
+        } else {
+            Wanted::Not
+        }
+    }
+
     fn scrolled_past(&self, key: &K, view: Option<V>, now: Duration) -> bool {
         let long_ago = |left: &Duration| now.saturating_sub(*left) >= STILL_WANTED;
-        view.is_some_and(|id| self.visible.contains_key(&id))
-            && !self.shown(key)
-            && !self.is_near(key)
-            && self.left.get(key).is_none_or(long_ago)
+        self.wanted(key, view) == Wanted::Not && self.left.get(key).is_none_or(long_ago)
     }
 
     fn over_budget(&self) -> bool {
@@ -455,6 +465,12 @@ pub fn read_ahead(view: EntityId, next: Vec<Key>, side: u32, cx: &mut App) -> Ve
 /// Whether a view that tells ([`begin`]) shows `key`.
 pub fn is_shown(key: &Key, cx: &mut App) -> bool {
     cx.default_global::<Media>().ledger.shown(key)
+}
+
+/// How much `key`, which `view` asked for, is wanted by now. Whoever does not
+/// tell what it shows wants it.
+pub(crate) fn wanted(key: &Key, view: Option<EntityId>, cx: &mut App) -> Wanted {
+    cx.default_global::<Media>().ledger.wanted(key, view)
 }
 
 /// A request may have spent its entire lifetime off screen by the time
@@ -741,6 +757,13 @@ mod tests {
         }
         assert_eq!(ledger.trim(NOW), []);
         assert!(ledger.scrolled_past(&99, Some(1), NOW));
+        let wanted = |photo, view| ledger.wanted(&photo, view);
+        assert_eq!(wanted(0, Some(1)), Wanted::Now);
+        assert_eq!(wanted(1, Some(1)), Wanted::Soon);
+        assert_eq!(wanted(99, Some(1)), Wanted::Not);
+        // Nobody knows what these show.
+        assert_eq!(wanted(99, Some(2)), Wanted::Now);
+        assert_eq!(wanted(99, None), Wanted::Now);
         // What another view shows comes before them. They do not come again
         // with the next render, but once they were near again.
         ledger.insert(100, PHOTO, NOW);

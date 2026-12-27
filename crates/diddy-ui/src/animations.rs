@@ -23,7 +23,7 @@ use web_time::{Duration, Instant};
 
 use async_channel::{Sender, bounded};
 use diddy_core::image_limits::{self, Measure};
-use diddy_core::{FetchFormat, MediaSourceRef};
+use diddy_core::{CoreFuture, FetchFormat, MediaSourceRef};
 #[cfg(not(target_family = "wasm"))]
 use gpui::AppContext as _;
 use gpui::{App, EntityId, Global, ImageFormat, RenderImage};
@@ -35,6 +35,7 @@ use crate::components::sheet;
 use crate::film_model::{Film, plays};
 use crate::images::sniff_format;
 use crate::media_budget::{self, Key, Source};
+use crate::picture_queue;
 use crate::picture_retry;
 use crate::picture_retry_model::Outcome;
 use crate::state::AppState;
@@ -370,14 +371,10 @@ async fn decode_whole(
         .await
 }
 
-fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
-    let kept = kept_pace(&reel, side, cx);
-    let shape = match reel {
-        Reel::Emoticon(..) => Shape::Whole,
-        _ => Shape::Square,
-    };
+/// The file of `reel`.
+fn file_of(reel: &Reel, cx: &mut App) -> CoreFuture<Arc<Vec<u8>>> {
     let core = |cx: &App| AppState::global(cx).read(cx).core().clone();
-    let request = match &reel {
+    match reel {
         Reel::Media((source, format)) => core(cx).fetch_media_source(source.clone(), *format),
         Reel::Viewer(source) => core(cx).fetch_media_source(source.clone(), FetchFormat::File),
         Reel::Avatar(uri, pixels) => {
@@ -402,9 +399,33 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
                 Box::pin(cx.background_spawn(async move { Ok(Arc::new(std::fs::read(path)?)) }))
             }
         }
+    }
+}
+
+/// Nobody shows `reel` any more. Whoever does again asks for it.
+fn forget(reel: &Reel, cx: &mut App) {
+    picture_retry::unloaded(&Key::Film(reel.clone()), cx);
+    let films = cx.default_global::<Films>();
+    films.entries.remove(reel);
+    films.waiting.arrived(reel);
+}
+
+fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
+    let kept = kept_pace(&reel, side, cx);
+    let shape = match reel {
+        Reel::Emoticon(..) => Shape::Whole,
+        _ => Shape::Square,
+    };
+    // Of the others only a few come at a time, or they are small.
+    let turn = match reel {
+        Reel::Media(_) => picture_queue::ask(Key::Film(reel.clone()), view, cx),
+        _ => picture_queue::Turn::AtOnce,
     };
     cx.spawn(async move |cx| {
-        let result = request.await;
+        let Some(result) = turn.download(|cx| file_of(&reel, cx), cx).await else {
+            cx.update(|cx| forget(&reel, cx));
+            return;
+        };
         if let Err(err) = &result
             && matches!(reel, Reel::Original(..) | Reel::Emoticon(..))
         {
@@ -435,14 +456,11 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         // would ask for it each time.
         if result.is_ok()
             && cx.update(|cx| {
-                if !media_budget::scrolled_past(&key, view, cx) {
-                    return false;
+                let gone = media_budget::scrolled_past(&key, view, cx);
+                if gone {
+                    forget(&reel, cx);
                 }
-                picture_retry::unloaded(&key, cx);
-                let films = cx.default_global::<Films>();
-                films.entries.remove(&reel);
-                films.waiting.arrived(&reel);
-                true
+                gone
             })
         {
             return;

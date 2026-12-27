@@ -9,6 +9,7 @@ use super::media_message::held_back;
 use crate::animations::Reel;
 use crate::media_budget::{self, Key};
 use crate::media_cache;
+use crate::picture_queue;
 use crate::preview_shrink;
 use crate::read_ahead_model::{Way, row_height};
 use crate::viewer_gallery_model::picture_key;
@@ -60,12 +61,15 @@ fn read_ahead(rows: Rows<'_>, view: EntityId, cx: &mut App) {
         .collect();
     let keys = next.iter().map(|(key, _)| key.clone()).collect();
     let load = media_budget::read_ahead(view, keys, preview_shrink::side(), cx);
-    for (key, preview) in &next {
+    // The nearest last: the newest request goes first.
+    for (key, preview) in next.iter().rev() {
         // A moving picture would play from here on.
         if matches!(key, Key::Preview(_)) && load.contains(key) {
             media_cache::read_ahead(preview, view, cx);
         }
     }
+    // What came on screen goes first now.
+    picture_queue::call_next(cx);
 }
 
 /// The picture that `item` loads by itself once it is on screen, unless it is

@@ -22,6 +22,7 @@ use crate::media_decoder::Decoder;
 use crate::media_model::{
     VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, safe_file_name, video_container,
 };
+use crate::picture_queue::{self, Turn};
 use crate::picture_retry;
 use crate::picture_retry_model::Outcome;
 use crate::state::AppState;
@@ -91,8 +92,9 @@ pub fn preview(
 ) -> Option<Arc<RenderImage>> {
     let key = (preview.source.clone(), preview.format);
     let side = crate::preview_shrink::side();
-    still(key, side, view, cx, |core| {
-        core.fetch_preview(preview.clone())
+    let preview = preview.clone();
+    still(key, side, view, picture_queue::ask, cx, move |core| {
+        core.fetch_preview(preview)
     })
 }
 
@@ -110,7 +112,9 @@ pub fn text_picture(
     };
     let side = asked.min(crate::preview_shrink::side());
     let key = (source, format);
-    still(key.clone(), side, view, cx, |core| {
+    // A text can have dozens, all of them small.
+    let turn = |_: Key, _: Option<EntityId>, _: &mut App| Turn::AtOnce;
+    still(key.clone(), side, view, turn, cx, move |core| {
         core.fetch_media_source(key.0, format)
     })
 }
@@ -133,8 +137,9 @@ fn still(
     key: Source,
     side: u32,
     view: Option<EntityId>,
+    turn: fn(Key, Option<EntityId>, &mut App) -> Turn,
     cx: &mut App,
-    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>>,
+    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>> + 'static,
 ) -> Option<Arc<RenderImage>> {
     media_budget::draw(&Key::Preview(key.clone()), view, cx);
     let ui = cx.default_global::<MediaUi>();
@@ -152,7 +157,8 @@ fn still(
     }
     let ui = cx.default_global::<MediaUi>();
     ui.previews_waiting.wait(key.clone(), view);
-    load_still(key, side, view, cx, fetch);
+    let turn = turn(Key::Preview(key.clone()), view, cx);
+    load_still(key, side, view, turn, cx, fetch);
     None
 }
 
@@ -166,39 +172,42 @@ pub fn read_ahead(preview: &MediaPreview, view: EntityId, cx: &mut App) {
     let (picture, view) = (Key::Preview(key.clone()), Some(view));
     if picture_retry::may_load(&picture, view, cx) {
         let side = crate::preview_shrink::side();
-        load_still(key, side, view, cx, |core| {
-            core.fetch_preview(preview.clone())
+        let turn = picture_queue::ask(picture, view, cx);
+        let preview = preview.clone();
+        load_still(key, side, view, turn, cx, move |core| {
+            core.fetch_preview(preview)
         });
     }
 }
 
-/// Loads the picture `key` for `view`.
+/// Loads the picture `key` for `view` when it is its `turn`.
 fn load_still(
     key: Source,
     side: u32,
     view: Option<EntityId>,
+    turn: Turn,
     cx: &mut App,
-    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>>,
+    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>> + 'static,
 ) {
     let ui = cx.default_global::<MediaUi>();
     ui.previews.insert(key.clone(), Entry::Loading);
-    let request = fetch(AppState::global(cx).read(cx).core());
     cx.spawn(async move |cx| {
-        let result = request.await;
+        let start = |cx: &mut App| fetch(AppState::global(cx).read(cx).core());
+        let Some(result) = turn.download(start, cx).await else {
+            cx.update(|cx| forget_still(&key, cx));
+            return;
+        };
         let decoder = decoder_for(&Key::Preview(key.clone()), cx).await;
         // One that did not come is remembered also off screen, or scrolling
         // would ask for it each time.
         if result.is_ok()
             && cx.update(|cx| {
                 let picture = Key::Preview(key.clone());
-                if !media_budget::scrolled_past(&picture, view, cx) {
-                    return false;
+                let gone = media_budget::scrolled_past(&picture, view, cx);
+                if gone {
+                    forget_still(&key, cx);
                 }
-                picture_retry::unloaded(&picture, cx);
-                let cache = cx.default_global::<MediaUi>();
-                cache.previews.remove(&key);
-                cache.previews_waiting.arrived(&key);
-                true
+                gone
             })
         {
             return;
@@ -237,6 +246,14 @@ fn load_still(
         });
     })
     .detach();
+}
+
+/// Nobody shows the picture `key` any more. Whoever does again asks for it.
+fn forget_still(key: &Source, cx: &mut App) {
+    picture_retry::unloaded(&Key::Preview(key.clone()), cx);
+    let ui = cx.default_global::<MediaUi>();
+    ui.previews.remove(key);
+    ui.previews_waiting.arrived(key);
 }
 
 pub(crate) fn evict_preview(source: &Source, cx: &mut App) {
