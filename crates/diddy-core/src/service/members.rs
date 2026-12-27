@@ -2,7 +2,7 @@
 //! with the room's power tags and bots.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
@@ -202,6 +202,7 @@ impl Core {
             let (tags, bots) = (updates.tags(), updates.bots());
             let result = load_members(&room, include_historic, &tags, &bots)
                 .await
+                .map(Arc::new)
                 .map_err(|err| {
                     warn!("loading the members failed: {err:#}");
                     diddy_i18n::t!("Could not load the members: {{error}}", error = err)
