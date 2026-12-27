@@ -24,7 +24,7 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::media_cache;
-use crate::media_model::is_previewable_image;
+use crate::media_model::{is_previewable_image, is_previewable_video};
 use crate::room_files_model::RoomFiles;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -106,6 +106,20 @@ fn pasted_name(format: ImageFormat, index: usize) -> String {
         format!("pasted-image.{ext}")
     } else {
         format!("pasted-image-{}.{ext}", index + 1)
+    }
+}
+
+/// Whether a card shows a picture of the file.
+fn has_preview(name: &str) -> bool {
+    is_previewable_image(name) || is_previewable_video(name)
+}
+
+/// The picture of a file, still encoded: itself, or one out of a video. Blocking.
+fn picture_of(source: AttachmentSource, film: bool) -> Option<Vec<u8>> {
+    if film {
+        diddy_core::video_poster(source)
+    } else {
+        source.read()
     }
 }
 
@@ -309,7 +323,7 @@ impl Attachments {
                     continue;
                 }
             };
-            let preview = is_previewable_image(name).then(|| source.clone());
+            let preview = has_preview(name).then(|| source.clone());
             let id = self.stage(
                 name.to_owned(),
                 size,
@@ -421,7 +435,7 @@ impl Attachments {
     pub fn stage_again(&mut self, files: Vec<UnsentFile>, cx: &mut Context<Self>) {
         for file in files {
             let pasted = matches!(file.source, AttachmentSource::Bytes { .. });
-            let preview = (pasted || is_previewable_image(&file.name)).then_some(Preview::Loading);
+            let preview = (pasted || has_preview(&file.name)).then_some(Preview::Loading);
             let load = preview.is_some();
             let source = file.source.clone();
             let id = self.push_staged(file.name, file.size, file.source, preview);
@@ -436,9 +450,14 @@ impl Attachments {
         cx.notify();
     }
 
+    fn is_film(&self, id: u64) -> bool {
+        (self.staged.iter()).any(|staged| staged.id == id && is_previewable_video(&staged.name))
+    }
+
     fn load_preview(&self, id: u64, source: AttachmentSource, cx: &mut Context<Self>) {
+        let film = self.is_film(id);
         let decoded = cx.background_spawn(async move {
-            crate::preview_shrink::decode(&source.read()?, crate::preview_shrink::side())
+            crate::preview_shrink::decode(&picture_of(source, film)?, crate::preview_shrink::side())
         });
         self.finish_preview(id, decoded, cx);
     }
@@ -488,7 +507,11 @@ impl Attachments {
     }
 
     fn load_cover(&self, id: u64, source: AttachmentSource, cx: &mut Context<Self>) {
-        let hash = cx.background_spawn(async move { diddy_core::image_blurhash(&source.read()?) });
+        let film = self.is_film(id);
+        let hash =
+            cx.background_spawn(
+                async move { diddy_core::image_blurhash(&picture_of(source, film)?) },
+            );
         cx.spawn(async move |this, cx| {
             let hash = hash.await;
             this.update(cx, |this, cx| {
@@ -743,6 +766,7 @@ fn preview(staged: &Staged, theme: &Theme, cx: &mut Context<Attachments>) -> Div
     let loading = matches!(staged.preview, Some(Preview::Loading));
     let badge = file_stem_badge(Path::new(&staged.name));
     let picture = staged.preview.is_some();
+    let film = is_previewable_video(&staged.name) && source.is_some() && !marked;
     // Over a picture the buttons need a plate to be seen on.
     let plate = || {
         div()
@@ -824,6 +848,18 @@ fn preview(staged: &Staged, theme: &Theme, cx: &mut Context<Attachments>) -> Div
                         ),
                 )
             }
+        })
+        .when(film, |el| {
+            el.child(
+                h_flex().absolute().inset_0().justify_center().child(
+                    h_flex()
+                        .size(px(32.))
+                        .justify_center()
+                        .rounded_full()
+                        .bg(gpui::black().opacity(0.55))
+                        .child(icon(Icon::Play, px(16.)).filled(true).color(gpui::white())),
+                ),
+            )
         })
         .child(
             h_flex()

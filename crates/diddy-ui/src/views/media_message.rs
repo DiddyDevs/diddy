@@ -59,13 +59,24 @@ pub(super) fn ends_in_a_line(media: &MediaContent, cx: &mut App) -> bool {
     (media.caption.as_ref()).is_some_and(|caption| cached_caption(caption, cx).ends_in_a_line())
 }
 
-/// Whether the files of the message are still on their way to the server.
-pub(super) fn uploads(event: &EventItem) -> bool {
-    matches!(&event.content, EventContent::Media(media) if media.upload.is_some())
+/// Whether something lies over the lower edge of the picture or video, where the time of the
+/// message would be: the bar of an upload, or the controls of the player.
+pub(super) fn covers_the_edge(event: &EventItem, cx: &mut App) -> bool {
+    match &event.content {
+        EventContent::Media(media) => {
+            media.upload.is_some()
+                || (media.kind == MediaKind::Video && video_message::shows_controls(media, cx))
+        }
+        _ => false,
+    }
 }
 
-/// How wide the picture is, if the message is a picture and nothing else.
+/// How wide the picture or video is, if the message is that and nothing else.
 pub(super) fn lone_picture(media: &MediaContent, max_width: f32, cx: &mut App) -> Option<f32> {
+    if media.kind == MediaKind::Video {
+        let alone = media.caption.is_none() && !video_message::shows_file_row(media, cx);
+        return alone.then(|| video_message::drawn_size(media, max_width, cx).0);
+    }
     let failed = (media.preview.as_ref())
         .is_some_and(|preview| media_cache::failed(&preview.source, preview.format, cx));
     // One that cannot be shown is offered as a file.
@@ -578,6 +589,8 @@ pub(super) fn upload_overlay(
         .left_0()
         .right_0()
         .bottom_0()
+        // GPUI does not clip to the round corners of the picture.
+        .rounded_b(px(PICTURE_RADIUS))
         .p_1p5()
         .bg(gpui::hsla(0., 0., 0., 0.55))
         .text_xs()

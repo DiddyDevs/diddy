@@ -93,6 +93,8 @@ struct VideoUi {
     current: Option<Current>,
     loading: Vec<MediaSourceRef>,
     failed: HashMap<MediaSourceRef, VideoFailure>,
+    /// The sizes of the videos that were opened, for senders that do not say them.
+    sizes: HashMap<MediaSourceRef, (u32, u32)>,
     muted: bool,
     /// A position bar being dragged: which video and where the pointer is.
     scrub: Option<(MediaSourceRef, f32)>,
@@ -113,6 +115,8 @@ impl Global for VideoUi {}
 
 /// Upper bound on remembered per-video failure messages.
 const MAX_FAILED: usize = 64;
+/// The same for the sizes of opened videos.
+const MAX_SIZES: usize = 512;
 /// Frames pulled from the decoder thread ahead of the clock.
 const QUEUED: usize = 2;
 
@@ -225,6 +229,19 @@ pub fn playback(source: &MediaSourceRef, cx: &mut App) -> VideoPlayback {
         Some(error) => VideoPlayback::Failed(error.clone()),
         None => VideoPlayback::Idle,
     }
+}
+
+/// The size of a video that was opened before.
+pub fn learned_size(source: &MediaSourceRef, cx: &App) -> Option<(u32, u32)> {
+    cx.try_global::<VideoUi>()?.sizes.get(source).copied()
+}
+
+fn learn_size(source: &MediaSourceRef, size: (u32, u32), cx: &mut App) {
+    let sizes = &mut cx.default_global::<VideoUi>().sizes;
+    if sizes.len() >= MAX_SIZES {
+        sizes.clear();
+    }
+    sizes.insert(source.clone(), size);
 }
 
 pub fn muted(cx: &mut App) -> bool {
@@ -552,6 +569,8 @@ fn play(
     cx: &mut App,
 ) {
     tracing::debug!(ms = requested.elapsed().as_millis(), "video opened");
+    let info = opened.stream.info();
+    learn_size(&source, (info.width, info.height), cx);
     let ui = cx.default_global::<VideoUi>();
     ui.stop_current();
     let Opened {

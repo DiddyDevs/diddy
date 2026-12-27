@@ -20,7 +20,7 @@ use gpui::{
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
-use super::media_message::{render_media, uploads};
+use super::media_message::{covers_the_edge, render_media};
 use super::message_actions::{
     self as actions, ActionHandler, FloatingBoard, MessageAction, MessageIntent, ReactionPicker,
 };
@@ -1779,7 +1779,7 @@ impl ThreadPanel {
                 quote,
                 body: content,
                 cards: None,
-                stamp: stamp.filter(|_| !uploads(&event)),
+                stamp: stamp.filter(|_| !covers_the_edge(&event, cx)),
                 mark,
                 bar: bar.map(IntoElement::into_any_element),
                 below: chips.into_iter().chain(failed).collect(),

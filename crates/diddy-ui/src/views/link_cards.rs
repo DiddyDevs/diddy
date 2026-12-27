@@ -860,7 +860,12 @@ fn post_media(
                 })
                 .when(state.active, |el| {
                     el.child(video_message::playback_controls(
-                        key, &media, &state, None, cx,
+                        key,
+                        &media,
+                        &state,
+                        None,
+                        px(8.),
+                        cx,
                     ))
                     .child(video_message::paint_hook(&media))
                 })
