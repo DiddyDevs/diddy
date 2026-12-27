@@ -400,6 +400,8 @@ struct ServerState {
     requests: Vec<String>,
     /// These get no answer before each of them was asked for.
     together: &'static [&'static str],
+    /// The requests it picks, as `GET /path`, get no answer.
+    unanswered: Option<fn(&str) -> bool>,
     registrations: u32,
     /// Number of the valid token pair; 0 before anybody signed in.
     generation: u32,
@@ -452,6 +454,11 @@ impl MockServer {
     /// Whoever asks for `paths` one after the other gets no answer at all.
     fn answer_together(&self, paths: &'static [&'static str]) {
         self.state().together = paths;
+    }
+
+    /// The server falls silent for the requests that `picked` picks.
+    pub(in crate::service) fn leave_unanswered(&self, picked: fn(&str) -> bool) {
+        self.state().unanswered = Some(picked);
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ServerState> {
@@ -525,6 +532,7 @@ fn serve(stream: TcpStream, base: &str, state: &Mutex<ServerState>) -> Option<()
     let mut reader = BufReader::new(stream);
     let mut request_line = String::new();
     reader.read_line(&mut request_line).ok()?;
+    let method = request_line.split(' ').next()?.to_owned();
     let path = request_line
         .split(' ')
         .nth(1)?
@@ -548,7 +556,17 @@ fn serve(stream: TcpStream, base: &str, state: &Mutex<ServerState>) -> Option<()
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
 
-    state.lock().unwrap().requests.push(path.clone());
+    let unanswered = {
+        let mut state = state.lock().unwrap();
+        state.requests.push(path.clone());
+        let request = format!("{method} {path}");
+        state.unanswered.is_some_and(|picked| picked(&request))
+    };
+    if unanswered {
+        // Longer than the client waits.
+        std::thread::sleep(Duration::from_secs(60));
+        return None;
+    }
     let deadline = web_time::Instant::now() + Duration::from_secs(20);
     while waits_for_another(&path, &state.lock().unwrap()) {
         if web_time::Instant::now() > deadline {
@@ -685,6 +703,9 @@ fn answer(
             }
             if path.ends_with("/account/whoami") {
                 return ("200 OK", json!({"user_id": "@alice:localhost"}));
+            }
+            if path.contains("/profile/") && !body.is_empty() {
+                return ("200 OK", json!({}));
             }
             if path.contains("/presence/") {
                 let set: Value = serde_json::from_slice(body).unwrap_or_default();

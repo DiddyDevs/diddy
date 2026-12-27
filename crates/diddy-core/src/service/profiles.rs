@@ -484,10 +484,14 @@ impl Core {
             // Whatever happened, the next read must see the server's state.
             core.inner.profiles.invalidate(&own);
             let outcome = outcome?;
-            // The change is saved; failing to read it back is not a failure.
-            if let Err(err) = core.request_profile(own, true).await {
-                warn!("reloading the own profile failed: {err:#}");
-            }
+            // The change is saved: nobody has to wait until it is read back,
+            // and failing to do so is not a failure.
+            let read_back = core.request_profile(own, true);
+            core.spawn(async move {
+                if let Err(err) = read_back.await {
+                    warn!("reloading the own profile failed: {err:#}");
+                }
+            });
             Ok(outcome)
         })
     }
@@ -675,8 +679,16 @@ impl Core {
         own: &str,
         update: ProfileUpdate,
     ) -> Result<SaveOutcome> {
+        let ProfileUpdate {
+            display_name,
+            avatar,
+            banner,
+            banner_pos,
+            diddy,
+        } = update;
         let account = client.account();
-        if let Some(name) = update.display_name.as_deref() {
+        // Before the picture: the server writes both into the same events.
+        if let Some(name) = display_name.as_deref() {
             let name = name.trim();
             account
                 .set_display_name((!name.is_empty()).then_some(name))
@@ -684,28 +696,34 @@ impl Core {
                 .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not change the display name."))?;
         }
-        match update.avatar {
-            Some(AvatarUpdate::Set(avatar)) => {
-                let mime = parse_mime(&avatar.mime)?;
-                account
-                    .upload_avatar(&mime, avatar.data)
+        let save_avatar = async {
+            match avatar {
+                Some(AvatarUpdate::Set(avatar)) => {
+                    let mime = parse_mime(&avatar.mime)?;
+                    account
+                        .upload_avatar(&mime, avatar.data)
+                        .await
+                        .map_err(crate::tasks::error)
+                        .context(diddy_i18n::t!("Could not upload the profile picture."))?;
+                }
+                Some(AvatarUpdate::Remove) => account
+                    .set_avatar_url(None)
                     .await
                     .map_err(crate::tasks::error)
-                    .context(diddy_i18n::t!("Could not upload the profile picture."))?;
+                    .context(diddy_i18n::t!("Could not remove the profile picture."))?,
+                None => {}
             }
-            Some(AvatarUpdate::Remove) => account
-                .set_avatar_url(None)
-                .await
-                .map_err(crate::tasks::error)
-                .context(diddy_i18n::t!("Could not remove the profile picture."))?,
-            None => {}
-        }
-        let mut diddy = update.diddy;
-        // A banner alone must not replace the rest of the stored profile.
-        if update.banner.is_some() && diddy.is_none() {
-            diddy = self.read_own_diddy(client, own).await?;
-        }
-        if let Some(banner) = update.banner {
+            anyhow::Ok(())
+        };
+        let with_banner = async {
+            let Some(banner) = banner else {
+                return anyhow::Ok(diddy);
+            };
+            // A banner alone must not replace the rest of the stored profile.
+            let stored = match diddy {
+                Some(diddy) => Some(diddy),
+                None => self.read_own_diddy(client, own).await?,
+            };
             let mime = parse_mime(&banner.mime)?;
             let uploaded = client
                 .media()
@@ -713,10 +731,12 @@ impl Core {
                 .await
                 .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not upload the banner."))?;
-            let diddy = diddy.get_or_insert_with(DiddyProfile::default);
+            let mut diddy = stored.unwrap_or_default();
             diddy.set_banner(Some(uploaded.content_uri.as_str()));
-            diddy.set_banner_pos(update.banner_pos);
-        }
+            diddy.set_banner_pos(banner_pos);
+            Ok(Some(diddy))
+        };
+        let ((), diddy) = at_once(save_avatar, with_banner).await?;
         let Some(mut diddy) = diddy else {
             return Ok(SaveOutcome { shared_rooms: 0 });
         };
@@ -734,27 +754,39 @@ impl Core {
             ));
         }
 
-        // The account data first: every device of the account reads it, also
-        // without an options room.
+        // Every device of the account reads the account data, also without an
+        // options room.
         let backup = Raw::<AnyGlobalAccountDataEventContent>::from_json_string(
             profile::backup_content(&content, now_ms()).to_string(),
         )?;
-        let backup_saved = account
-            .set_account_data_raw(OWN_PROFILE_EVENT.into(), backup)
-            .await
-            .map_err(|err| warn!("saving the profile to the account data failed: {err}"))
-            .is_ok();
-
+        let save_backup = async {
+            account
+                .set_account_data_raw(OWN_PROFILE_EVENT.into(), backup)
+                .await
+                .map_err(|err| warn!("saving the profile to the account data failed: {err}"))
+                .is_ok()
+        };
         let rooms = options_rooms(client, &self.inner.profiles.light_rooms());
+        let content = &content;
+        let write_rooms = futures_util::stream::iter(rooms.iter().cloned())
+            .map(|room| async move {
+                let written = write_to_room(client, &room, own, content).await;
+                if let Err(err) = &written {
+                    warn!(room_id = %room.room_id(), "writing the profile failed: {err:#}");
+                }
+                written
+            })
+            // In the order of the rooms, so that the same error is told.
+            .buffered(PARALLEL_WRITES - 1)
+            .collect::<Vec<_>>();
+        let (backup_saved, written) = tokio::join!(save_backup, write_rooms);
+
         let mut shared_rooms = 0;
         let mut last_error = None;
-        for room in &rooms {
-            match write_to_room(client, room, own, &content).await {
+        for room in written {
+            match room {
                 Ok(()) => shared_rooms += 1,
-                Err(err) => {
-                    warn!(room_id = %room.room_id(), "writing the profile failed: {err:#}");
-                    last_error = Some(err);
-                }
+                Err(err) => last_error = Some(err),
             }
         }
         if !backup_saved && shared_rooms == 0 {
@@ -837,6 +869,10 @@ fn set_matrix_profile(profile: &mut UserProfile, matrix: OwnProfile) {
     profile.avatar_url = matrix.avatar_url;
     profile.matrix_loaded = true;
 }
+
+/// How much of the own profile is written at once: the account data and the
+/// options rooms.
+const PARALLEL_WRITES: usize = 4;
 
 /// Where the state store keeps the signed-in user's name and picture.
 const OWN_PROFILE_KEY: &[u8] = b"app.diddy.own_profile";

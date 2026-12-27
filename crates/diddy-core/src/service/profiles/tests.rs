@@ -207,6 +207,78 @@ fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
 }
 
 #[test]
+fn both_pictures_are_uploaded_at_once() {
+    let server = MockServer::start(RoomKind::default());
+    let outcome = run_core(&server, async |core, client| {
+        server.answer_together(2, |request| request.ends_with("/upload"));
+        let picture = || ImageUpload {
+            mime: "image/png".into(),
+            data: vec![1, 2, 3],
+        };
+        let update = ProfileUpdate {
+            display_name: Some("Ava".into()),
+            avatar: Some(AvatarUpdate::Set(picture())),
+            banner: Some(picture()),
+            ..ProfileUpdate::default()
+        };
+        core.save_own_profile(&client, ME, update).await.unwrap()
+    });
+    assert!(!server.asked_alone());
+    assert_eq!(outcome.shared_rooms, 1);
+    assert_eq!(
+        server.writes(),
+        [
+            format!("PUT profile/{ME}/displayname"),
+            format!("PUT profile/{ME}/avatar_url"),
+            format!("PUT state/{PROFILE_EVENT}/{ME}"),
+        ],
+    );
+}
+
+#[test]
+fn the_account_data_and_the_options_room_are_written_at_once() {
+    let server = MockServer::start(RoomKind::default());
+    let outcome = run_core(&server, async |core, client| {
+        server.answer_together(2, |request| {
+            request.starts_with("PUT ")
+                && (request.contains("/account_data/") || request.contains("/state/"))
+        });
+        let update = ProfileUpdate {
+            diddy: Some(DiddyProfile {
+                bio: Some("hi".into()),
+                ..DiddyProfile::default()
+            }),
+            ..ProfileUpdate::default()
+        };
+        core.save_own_profile(&client, ME, update).await.unwrap()
+    });
+    assert!(!server.asked_alone());
+    assert_eq!(outcome.shared_rooms, 1);
+}
+
+/// Reading it back takes several requests, and the user would watch a spinner.
+#[test]
+fn a_saved_profile_does_not_wait_until_it_is_read_back() {
+    use crate::service::LoginRequest;
+    use crate::service::oauth::tests::{MockServer, quit, wait};
+
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    wait(core.login(LoginRequest {
+        homeserver: server.url.clone(),
+        username: "alice".to_owned(),
+        password: "secret".to_owned(),
+    }))
+    .unwrap();
+    server.leave_unanswered(|request| request.starts_with("GET ") && request.contains("/profile/"));
+    let started = Instant::now();
+    wait(core.set_display_name("Ava".to_owned())).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(20));
+    quit(core);
+}
+
+#[test]
 fn both_halves_of_the_own_profile_are_asked_for_at_once() {
     let server = MockServer::start(RoomKind::default());
     server.set_profile(Some(json!({"displayname": "Ava"})));
@@ -225,6 +297,7 @@ fn both_halves_of_the_own_profile_are_asked_for_at_once() {
             .await
             .unwrap()
     });
+    assert!(!server.asked_alone());
     assert_eq!(profile.name(), "Ava");
     assert!(profile.matrix_loaded);
     assert_eq!(profile.diddy.unwrap().bio.as_deref(), Some("hi"));
@@ -478,6 +551,7 @@ struct ServerState {
     /// The requests since [`MockServer::answer_together`], as `GET /path`.
     asked: Vec<String>,
     together: Option<(usize, fn(&str) -> bool)>,
+    asked_alone: bool,
 }
 
 impl ServerState {
@@ -530,6 +604,11 @@ impl MockServer {
         state.together = Some((count, picked));
     }
 
+    /// Whether one of those waited in vain.
+    fn asked_alone(&self) -> bool {
+        self.state.lock().unwrap().asked_alone
+    }
+
     /// Changing requests about the profile, without the transaction ids.
     fn writes(&self) -> Vec<String> {
         self.state.lock().unwrap().writes.clone()
@@ -573,6 +652,7 @@ fn serve(stream: TcpStream, kind: RoomKind, state: &Mutex<ServerState>) -> Optio
     }
 
     let (status, response) = if alone {
+        state.lock().unwrap().asked_alone = true;
         let error = json!({"errcode": "M_FORBIDDEN", "error": "asked alone"});
         ("403 Forbidden", error)
     } else {
@@ -671,6 +751,9 @@ fn answer(
                 json!({"errcode": "M_FORBIDDEN", "error": "no"}),
             ),
         };
+    }
+    if path.ends_with("/upload") {
+        return ok(json!({"content_uri": "mxc://mock/new"}));
     }
     if path.contains("/account_data/") && method == "GET" {
         return not_found();
