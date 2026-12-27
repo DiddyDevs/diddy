@@ -87,6 +87,23 @@ async fn a_bot_shows_in_the_menu_the_timeline_and_the_member_list() {
     show_bots(&events, &[BOT, "@new:x.org"]).await;
 }
 
+/// The list is read once, so it has to wait for the bots, which the server is
+/// asked for at the same time as for the members.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_members_in_the_room_settings_have_their_bots() {
+    let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;
+    homeserver.set(ROOM, BOT_EVENT, BOT, BOT, json!({"v": 1}));
+    sign_in(&homeserver, &core, &server, &events).await;
+    let members = core.room_member_list(ROOM.to_owned()).await.unwrap();
+    let mut members: Vec<_> = members
+        .members
+        .into_iter()
+        .map(|member| (member.user_id, member.bot))
+        .collect();
+    members.sort();
+    assert_eq!(members, [(ALICE.to_owned(), false), (BOT.to_owned(), true)]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_refuses_is_not_asked_at_every_key() {
     let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;

@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result};
+use matrix_sdk::room::RoomMember;
+use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{RoomId, UserId};
 use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{Room, RoomMemberships};
@@ -161,8 +163,9 @@ impl Core {
                 .get_room(&RoomId::parse(&room_id)?)
                 .context("unknown room")?;
             let tags = role_tags(&core.inner.role_tags, &room);
-            let (tags, bots) = tokio::join!(tags, core.bots_once(&room));
-            load_members(&room, true, &tags, &bots).await
+            let (tags, bots, fetched) =
+                tokio::join!(tags, core.bots_once(&room), fetch_members(&room, true));
+            Ok(summarize(&room, &fetched?, &tags, &bots))
         })
     }
 
@@ -268,14 +271,27 @@ impl MemberUpdates {
     }
 }
 
-/// The members who joined, are invited or asked to join, and with `all` also those who left, were
-/// kicked or were banned; with the room's power tags and bots.
+/// [`fetch_members`] with the room's power tags and bots.
 async fn load_members(
     room: &Room,
     all: bool,
     tags: &Value,
     bots: &RoomBots,
 ) -> Result<RoomMembers> {
+    let fetched = fetch_members(room, all).await?;
+    Ok(summarize(room, &fetched, tags, bots))
+}
+
+struct FetchedMembers {
+    members: Vec<RoomMember>,
+    levels: RoomPowerLevels,
+    /// The server did not answer: these are the ones the store has.
+    incomplete: bool,
+}
+
+/// The members who joined, are invited or asked to join, and with `all` also those who left, were
+/// kicked or were banned.
+async fn fetch_members(room: &Room, all: bool) -> Result<FetchedMembers> {
     let memberships = if all {
         RoomMemberships::JOIN
             | RoomMemberships::INVITE
@@ -304,10 +320,19 @@ async fn load_members(
     };
     let (members_result, levels) = tokio::join!(members_fut, room.power_levels_or_default());
     let (members, incomplete) = members_result?;
-    let can_invite = levels.user_can_invite(room.own_user_id());
+    Ok(FetchedMembers {
+        members,
+        levels,
+        incomplete,
+    })
+}
+
+fn summarize(room: &Room, fetched: &FetchedMembers, tags: &Value, bots: &RoomBots) -> RoomMembers {
+    let can_invite = fetched.levels.user_can_invite(room.own_user_id());
     let bots = bots.users();
     let power_tags = parse_tags(tags);
-    let members = members
+    let members = fetched
+        .members
         .iter()
         .filter_map(|member| {
             let event = member.event();
@@ -327,12 +352,12 @@ async fn load_members(
             })
         })
         .collect();
-    Ok(RoomMembers {
+    RoomMembers {
         members,
         can_invite,
-        incomplete,
+        incomplete: fetched.incomplete,
         power_tags,
-    })
+    }
 }
 
 /// Whether a sync update can have changed the member list. Most are messages,
