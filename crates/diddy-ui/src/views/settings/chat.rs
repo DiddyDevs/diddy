@@ -2,7 +2,7 @@
 
 use chrono::{Datelike, Local};
 use diddy_core::DeviceVerification;
-use diddy_core::settings::{MessageLayout, MessageSpacing, format_date};
+use diddy_core::settings::{MessageLayout, MessageSpacing, ReplySwipe, format_date};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, Window, div, px};
 
@@ -270,6 +270,17 @@ impl SettingsView {
                         prefs::edit(cx, |s| s.message_spacing = MessageSpacing::ALL[index])
                     },
                 ),
+            Setting::ReplySwipe => row
+                .note(diddy_i18n::t!(
+                    "Which way a finger drags a message to reply to it. Automatic is to the right in Messenger and to the left in the other layouts."
+                ))
+                .choice(
+                    "reply-swipe",
+                    Look::Menu,
+                    ReplySwipe::ALL.map(ReplySwipe::label),
+                    ReplySwipe::ALL.iter().position(|v| *v == s.reply_swipe),
+                    |index, _, cx| prefs::edit(cx, |s| s.reply_swipe = ReplySwipe::ALL[index]),
+                ),
             Setting::LegacyColor => row
                 .note(diddy_i18n::t!(
                     "Colors names by their user ID, as other Matrix apps do."
@@ -427,6 +438,7 @@ impl SettingsView {
                 &[
                     Setting::MessageLayout,
                     Setting::MessageSpacing,
+                    Setting::ReplySwipe,
                     Setting::LegacyColor,
                 ][..],
             ),

@@ -10,7 +10,7 @@ rule = "only a swipe let go past the threshold replies"
 [[bug]]
 name = "swipe-takes-a-finger-that-scrolls"
 file = "phone_model/swipe.rs"
-find = "left > down.abs()"
+find = "along > down.abs()"
 plant = "true"
 rule = "a finger that scrolls or began elsewhere is left alone"
 
@@ -34,3 +34,10 @@ file = "phone_model/swipe.rs"
 find = "*began != layers"
 plant = "false"
 rule = "only a swipe let go past the threshold replies"
+
+[[bug]]
+name = "swipe-goes-the-wrong-way"
+file = "phone_model/swipe.rs"
+find = "-right"
+plant = "right"
+rule = "a finger that scrolls or began elsewhere is left alone"

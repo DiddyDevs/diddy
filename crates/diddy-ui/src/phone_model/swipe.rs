@@ -1,11 +1,12 @@
-//! A message that a finger drags to the left is answered: the row follows with growing
-//! resistance, past the threshold one feels a tick, and letting go there starts the reply.
-//! Letting go before springs back. The measures are those of the previous client
+//! A message that a finger drags aside is answered: the row follows with growing resistance, past
+//! the threshold one feels a tick, and letting go there starts the reply. Letting go before
+//! springs back. Which way to drag is a setting. The measures are those of the previous client
 //! (`ios/Diddy/UI/SwipeReplyMath.swift` there).
 //!
 //! GPUI locks a pan to one axis with its first movement, so a finger either scrolls or swipes,
 //! and what it began as it stays.
 
+use diddy_core::settings::{MessageLayout, ReplySwipe};
 use web_time::Instant;
 
 use super::glide::{Glide, SCREEN};
@@ -23,13 +24,41 @@ pub const MOST: f32 = 90.;
 /// A finger that comes down this close to the left edge of the window is the system's swipe back.
 pub const EDGE: f32 = 32.;
 
-/// How far the finger went to the left of where it began; dragging back past that counts as
+/// The way a message is dragged to answer it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Toward {
+    Left,
+    Right,
+}
+
+impl Toward {
+    /// What the setting means in `layout`. In Messenger the messages of the others stand on the
+    /// left edge, so they are pulled out to the right, as other messengers do it.
+    pub fn of(setting: ReplySwipe, layout: MessageLayout) -> Self {
+        match setting {
+            ReplySwipe::Left => Self::Left,
+            ReplySwipe::Right => Self::Right,
+            ReplySwipe::Automatic if layout == MessageLayout::Messenger => Self::Right,
+            ReplySwipe::Automatic => Self::Left,
+        }
+    }
+
+    /// How far a step of `right` goes this way.
+    fn along(self, right: f32) -> f32 {
+        match self {
+            Self::Left => -right,
+            Self::Right => right,
+        }
+    }
+}
+
+/// How far the finger went that way from where it began; dragging back past that counts as
 /// nothing.
 fn distance(travel: f32) -> f32 {
     travel.max(0.)
 }
 
-/// How far aside the row is for a finger that went `travel` to the left: it follows with growing
+/// How far aside the row is for a finger that went `travel` that way: it follows with growing
 /// resistance and approaches [`MOST`] without reaching it.
 pub fn offset(travel: f32) -> f32 {
     MOST * (1. - (-distance(travel) / MOST).exp())
@@ -55,10 +84,16 @@ enum Finger {
     /// None that could swipe: it scrolls, or it began on something that is no message to answer.
     #[default]
     Elsewhere,
-    /// Down on a message and not yet moved. `layers` is what lay over the screen then.
-    Down { id: String, layers: u64 },
+    /// Down on a message and not yet moved. `layers` is what lay over the screen then, and
+    /// `toward` the way to drag it: another device can change the setting under the finger.
+    Down {
+        id: String,
+        toward: Toward,
+        layers: u64,
+    },
     Swiping {
         id: String,
+        toward: Toward,
         layers: u64,
         travel: f32,
         armed: bool,
@@ -71,6 +106,7 @@ enum Finger {
 #[derive(Clone, Debug)]
 struct Back {
     id: String,
+    toward: Toward,
     /// In shares of [`MOST`].
     slide: Glide,
 }
@@ -89,7 +125,9 @@ pub struct Step {
 /// How a row looks in a frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
-    /// How far the row is to the left of its place.
+    /// The side the row goes to.
+    pub toward: Toward,
+    /// How far it is from its place.
     pub offset: f32,
     /// How far the reply arrow is there, from 0 to 1.
     pub progress: f32,
@@ -105,35 +143,36 @@ pub struct Swipe {
 
 impl Swipe {
     /// A finger came down `from_left` of the window's edge, on the message `under` if it is one
-    /// that can be answered there.
-    pub fn start(&mut self, under: Option<String>, from_left: f32, layers: u64) {
+    /// that can be answered there by dragging it `toward` a side.
+    pub fn start(&mut self, under: Option<String>, from_left: f32, toward: Toward, layers: u64) {
         self.spring_back();
         self.finger = match under {
-            Some(id) if from_left > EDGE => Finger::Down { id, layers },
+            Some(id) if from_left > EDGE => Finger::Down { id, toward, layers },
             _ => Finger::Elsewhere,
         };
     }
 
     /// The finger went `(right, down)` further, or its momentum did.
     pub fn moved(&mut self, (right, down): (f32, f32), layers: u64) -> Step {
-        let left = -right;
         let mut step = Step::default();
         match &mut self.finger {
             Finger::Elsewhere => {}
             Finger::Spent => step.taken = true,
-            Finger::Down { id, layers } => {
+            Finger::Down { id, toward, layers } => {
                 // Nothing moved yet, so nothing is decided.
-                if left == 0. && down == 0. {
+                if right == 0. && down == 0. {
                     return step;
                 }
-                if left > down.abs() {
-                    let armed = is_armed(left, false);
+                let along = toward.along(right);
+                if along > down.abs() {
+                    let armed = is_armed(along, false);
                     step.taken = true;
                     step.tick = armed;
                     self.finger = Finger::Swiping {
                         id: std::mem::take(id),
+                        toward: *toward,
                         layers: *layers,
-                        travel: left,
+                        travel: along,
                         armed,
                     };
                     // One that springs back still is caught by the new one.
@@ -143,6 +182,7 @@ impl Swipe {
                 }
             }
             Finger::Swiping {
+                toward,
                 layers: began,
                 travel,
                 armed,
@@ -152,7 +192,7 @@ impl Swipe {
                 if *began != layers {
                     self.stop();
                 } else {
-                    *travel += left;
+                    *travel += toward.along(right);
                     let now = is_armed(*travel, *armed);
                     step.tick = now && !*armed;
                     *armed = now;
@@ -209,11 +249,15 @@ impl Swipe {
     }
 
     fn spring_back(&mut self) {
-        if let Finger::Swiping { id, travel, .. } = &self.finger {
+        if let Finger::Swiping {
+            id, toward, travel, ..
+        } = &self.finger
+        {
             let mut slide = Glide::new(offset(*travel) / MOST, SCREEN);
             slide.go(0.);
             self.back = Some(Back {
                 id: id.clone(),
+                toward: *toward,
                 slide,
             });
             self.finger = Finger::Spent;
@@ -236,20 +280,22 @@ impl Swipe {
     /// How the row of `id` looks, if it is out of its place or has the arrow beside it. With
     /// `still`, for less motion, the row stays where it is and only the arrow shows.
     pub fn pose(&self, id: &str, still: bool) -> Option<Pose> {
-        let (offset, progress, armed) = match &self.finger {
+        let (toward, offset, progress, armed) = match &self.finger {
             Finger::Swiping {
                 id: of,
+                toward,
                 travel,
                 armed,
                 ..
-            } if of == id => (offset(*travel), progress(*travel), *armed),
+            } if of == id => (*toward, offset(*travel), progress(*travel), *armed),
             _ => {
                 let back = self.back.as_ref().filter(|back| back.id == id)?;
                 let at = back.slide.at().max(0.) * MOST;
-                (at, (at / offset(THRESHOLD)).min(1.), false)
+                (back.toward, at, (at / offset(THRESHOLD)).min(1.), false)
             }
         };
         (progress > 0.).then_some(Pose {
+            toward,
             offset: if still { 0. } else { offset },
             progress,
             armed,
@@ -270,7 +316,7 @@ mod tests {
 
     fn down_on(id: &str) -> Swipe {
         let mut swipe = Swipe::default();
-        swipe.start(Some(id.to_owned()), 100., 0);
+        swipe.start(Some(id.to_owned()), 100., Toward::Left, 0);
         swipe
     }
 
@@ -323,6 +369,41 @@ mod tests {
     }
 
     #[test]
+    fn messenger_pulls_to_the_right_unless_the_setting_says_otherwise() {
+        for layout in MessageLayout::ALL {
+            let automatic = Toward::of(ReplySwipe::Automatic, layout);
+            assert_eq!(
+                automatic == Toward::Right,
+                layout == MessageLayout::Messenger
+            );
+            assert_eq!(Toward::of(ReplySwipe::Left, layout), Toward::Left);
+            assert_eq!(Toward::of(ReplySwipe::Right, layout), Toward::Right);
+        }
+    }
+
+    #[test]
+    fn a_swipe_to_the_right_is_the_mirror_of_one_to_the_left() {
+        for (toward, sign) in [(Toward::Left, -1.), (Toward::Right, 1.)] {
+            let mut swipe = Swipe::default();
+            let start = |swipe: &mut Swipe| swipe.start(Some("$a".into()), 100., toward, 0);
+            // The other way is not a swipe.
+            start(&mut swipe);
+            assert_eq!(swipe.moved((-80. * sign, 0.), 0), Step::default());
+            assert_eq!(swipe.lift((0., 0.), 0, |_| true).reply, None);
+
+            start(&mut swipe);
+            assert!(!swipe.moved((40. * sign, 0.), 0).tick);
+            assert!(swipe.moved((40. * sign, 0.), 0).tick);
+            let pose = swipe.pose("$a", false).unwrap();
+            assert_eq!((pose.toward, pose.offset), (toward, offset(80.)));
+            let step = swipe.lift((0., 0.), 0, |_| true);
+            assert_eq!(step.reply.as_deref(), Some("$a"));
+            // It goes back from the side it is on, whatever comes next.
+            assert_eq!(swipe.pose("$a", false).unwrap().toward, toward);
+        }
+    }
+
+    #[test]
     fn a_short_swipe_springs_back_without_a_tick_or_a_reply() {
         let mut swipe = down_on("$a");
         assert_eq!(drag(&mut swipe, &[10., 20., 20.]), 0);
@@ -366,8 +447,12 @@ mod tests {
     #[test]
     fn the_edge_of_the_screen_is_the_way_back() {
         let mut swipe = Swipe::default();
-        swipe.start(Some("$a".into()), EDGE, 0);
-        assert_eq!(swipe.moved((-80., 0.), 0), Step::default());
+        for toward in [Toward::Left, Toward::Right] {
+            swipe.start(Some("$a".into()), EDGE, toward, 0);
+            for right in [-80., 80.] {
+                assert_eq!(swipe.moved((right, 0.), 0), Step::default());
+            }
+        }
     }
 
     #[test]
@@ -405,7 +490,7 @@ mod tests {
                 ..Step::default()
             }
         );
-        swipe.start(None, 100., 0);
+        swipe.start(None, 100., Toward::Left, 0);
         assert!(!swipe.moved((0., -20.), 0).taken);
     }
 
