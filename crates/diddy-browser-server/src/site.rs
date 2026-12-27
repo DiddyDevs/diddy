@@ -55,6 +55,10 @@ impl File {
 
 pub struct Site {
     files: HashMap<String, File>,
+    /// Of all files together. Below `/v/<version>/` a file never changes, so browsers need not
+    /// ask for it again; an update brings another version. Only the page itself, which names the
+    /// version, is asked for every time.
+    version: String,
 }
 
 impl Site {
@@ -81,12 +85,6 @@ impl Site {
             };
             files.insert(url, file);
         }
-        // A wrong or empty directory would otherwise look like a healthy server.
-        anyhow::ensure!(
-            files.contains_key("/index.html"),
-            "no index.html in {}",
-            root.display()
-        );
         let config = serde_json::json!({ "homeserver": homeserver }).to_string();
         files.insert(
             "/config.json".to_owned(),
@@ -97,12 +95,55 @@ impl Site {
                 gzip: None,
             },
         );
-        Ok(Self { files })
+        // The headers count as well: browsers keep them with the file.
+        let policies = [
+            rules::SECURITY_HEADERS,
+            rules::PLUGIN_HEADERS,
+            rules::PLAYER_HEADERS,
+        ];
+        let version = rules::version(
+            files
+                .iter()
+                .map(|(url, file)| (url.as_str(), &file.identity.bytes[..]))
+                .chain(
+                    policies
+                        .into_iter()
+                        .flatten()
+                        .map(|(name, value)| (*name, value.as_bytes())),
+                ),
+        );
+        let is_file = |name: &str| files.contains_key(&format!("/{name}"));
+        let page = match files.get("/index.html") {
+            Some(page) => std::str::from_utf8(&page.identity.bytes)
+                .context("index.html is not UTF-8")
+                .map(|page| rules::with_version(page, &version, is_file))?,
+            // A wrong or empty directory would otherwise look like a healthy server.
+            None => anyhow::bail!("no index.html in {}", root.display()),
+        };
+        files.insert(
+            "/index.html".to_owned(),
+            File {
+                content_type: rules::content_type("index.html"),
+                identity: Body::new(page.into_bytes(), Encoding::Identity)?,
+                // Those on disk name no version. It is small enough to go out as it is.
+                brotli: None,
+                gzip: None,
+            },
+        );
+        Ok(Self { files, version })
     }
 
     pub fn respond(&self, request: &Request<impl Sized>) -> Response<Full<Bytes>> {
         let head = request.method() == Method::HEAD;
-        let key = rules::lookup_key(request.uri().path());
+        let path = rules::lookup_key(request.uri().path());
+        let (version, key) = path.as_deref().map(rules::split_version).unzip();
+        // A page opened before an update asks below the old version: it gets the file of today,
+        // which must not be kept under that name.
+        let caching = if version.flatten() == Some(self.version.as_str()) {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
         let mut response = if request.method() != Method::GET && !head {
             let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "Method Not Allowed\n");
             response
@@ -112,12 +153,12 @@ impl Site {
         } else if request.uri().path() == "/healthz" {
             plain(StatusCode::OK, "ok\n")
         } else {
-            match key.as_ref().and_then(|key| self.files.get(key)) {
-                Some(file) => serve(file, request.headers()),
+            match key.and_then(|key| self.files.get(key)) {
+                Some(file) => serve(file, request.headers(), caching),
                 None => plain(StatusCode::NOT_FOUND, "Not Found\n"),
             }
         };
-        let policy = match key.as_deref() {
+        let policy = match key {
             Some("/plugin.html") => rules::PLUGIN_HEADERS,
             Some("/watch.html") => rules::PLAYER_HEADERS,
             _ => rules::SECURITY_HEADERS,
@@ -149,7 +190,7 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Full<Bytes>> {
     response
 }
 
-fn serve(file: &File, request: &HeaderMap) -> Response<Full<Bytes>> {
+fn serve(file: &File, request: &HeaderMap, caching: &'static str) -> Response<Full<Bytes>> {
     let value = |name| request.get(name).and_then(|value| value.to_str().ok());
     let encoding = rules::pick_encoding(value(header::ACCEPT_ENCODING), &file.available());
     let body = file.body(encoding);
@@ -159,9 +200,7 @@ fn serve(file: &File, request: &HeaderMap) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::default());
     let headers = response.headers_mut();
     headers.insert(header::ETAG, body.etag.clone());
-    // The names carry no hash: asking every time is what lets an update of the container reach
-    // people at once.
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static(caching));
     headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     if unchanged {
         *response.status_mut() = StatusCode::NOT_MODIFIED;

@@ -29,6 +29,9 @@ DIDDY_BROWSER_DIR=/path/to/client cargo run -p diddy-browser-server
 
 Files are read once at startup: restart after changing them.
 
+The page names its files below `/v/<version>/`, a hash of all of them, and browsers keep those for
+good. Only the page is asked for on every visit, so an update reaches people at the next one.
+
 ## Plugins
 
 The image holds Games and Watch together. To offer others, put each as `<id>.json` (its

@@ -255,6 +255,65 @@ mod tests {
         assert!(health(port).await.expect("health"));
     }
 
+    #[tokio::test]
+    async fn an_update_reaches_people_although_browsers_keep_the_files() {
+        use http_body_util::BodyExt as _;
+        use hyper::{Request, header};
+
+        let directory = Directory::new("version");
+        fs::write(
+            directory.0.join("index.html"),
+            r#"<script src="start.js"></script>"#,
+        )
+        .expect("write");
+        fs::write(directory.0.join("start.js"), "1").expect("write");
+        // Status, `Cache-Control` and body.
+        let ask = async |site: &Site, path: &str| {
+            let request = Request::get(path).body(()).expect("request");
+            let response = site.respond(&request);
+            let status = response.status().as_u16();
+            let caching = response.headers()[header::CACHE_CONTROL]
+                .to_str()
+                .expect("text")
+                .to_owned();
+            let body = response.into_body().collect().await.expect("body");
+            let body = String::from_utf8(body.to_bytes().to_vec()).expect("text");
+            (status, caching, body)
+        };
+        let script = |page: &str| {
+            let name = page.split('"').nth(1).expect("script");
+            assert!(name.starts_with("v/"), "{page}");
+            format!("/{name}")
+        };
+        let forever = "public, max-age=31536000, immutable".to_owned();
+
+        let old = Site::load(&directory.0, None).expect("site");
+        let (status, caching, page) = ask(&old, "/").await;
+        assert_eq!((status, caching.as_str()), (200, "no-cache"));
+        let old_script = script(&page);
+        assert_eq!(
+            ask(&old, &old_script).await,
+            (200, forever.clone(), "1".into())
+        );
+        // By its own name a file is asked for every time.
+        assert_eq!(
+            ask(&old, "/start.js").await,
+            (200, "no-cache".into(), "1".into())
+        );
+        assert_eq!(ask(&old, "/v/0/gone.js").await.0, 404);
+
+        fs::write(directory.0.join("start.js"), "2").expect("write");
+        let new = Site::load(&directory.0, None).expect("site");
+        let new_script = script(&ask(&new, "/").await.2);
+        assert_ne!(old_script, new_script);
+        assert_eq!(ask(&new, &new_script).await, (200, forever, "2".into()));
+        // A tab from before the update still gets files, but does not keep them.
+        assert_eq!(
+            ask(&new, &old_script).await,
+            (200, "no-cache".into(), "2".into())
+        );
+    }
+
     #[test]
     fn refuses_a_directory_without_a_client() {
         let directory = Directory::new("empty");
