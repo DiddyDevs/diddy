@@ -174,7 +174,7 @@ impl OurKeys {
         };
         let mut steps = Vec::new();
         for identity in ours.difference(&keys.identities) {
-            // The newest one last would be the one in use where setting a key selects it.
+            // The one in use comes last, as in the browser setting a key also selects it.
             for key in [&keys.newest, &keys.in_use] {
                 steps.push(KeyStep::Set {
                     identity: identity.clone(),

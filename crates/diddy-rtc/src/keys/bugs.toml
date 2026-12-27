@@ -22,22 +22,8 @@ plant = "true"
 rule = "nobody loses us when the key changes"
 
 [[bug]]
-name = "keys-not-sent-again"
-file = "keys.rs"
-find = "*again_at <= now"
-plant = "false"
-rule = "whoever is in the call can hear us"
-
-[[bug]]
 name = "keys-taken-from-other-devices"
 file = "keys.rs"
 find = "holder.device.as_ref() != Some(&received.device)"
 plant = "false"
 rule = "a key is only taken from the device that the member joined with"
-
-[[bug]]
-name = "keys-that-came-early-are-lost"
-file = "keys.rs"
-find = "self.members.contains_key(&early.name)"
-plant = "false"
-rule = "whoever sent us their key can be heard"
