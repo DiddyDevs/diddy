@@ -187,8 +187,8 @@ impl CallView {
                 diddy_core::CALL_REACTIONS
                     .iter()
                     .enumerate()
-                    .map(|(index, reaction)| {
-                        let emoji = reaction.emoji;
+                    .map(|(index, (emoji, _))| {
+                        let emoji = *emoji;
                         let cell = div()
                             .id(("reaction-emoji", index))
                             .size(fs(40.))

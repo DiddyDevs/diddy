@@ -37,6 +37,9 @@ livekit = [
     "dep:tracing",
     "dep:tokio",
     "dep:async-channel",
+    "dep:diddy-to-device",
+    "dep:matrix-sdk-base",
+    "dep:reqwest",
     "dep:camera",
     "dep:image",
     "dep:libc",
@@ -68,7 +71,12 @@ livekit = { version = "0.9.7", features = ["rustls-tls-native-roots", "rustls-tl
 web-time = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
-matrix-sdk = { workspace = true, optional = true }
+matrix-sdk = { workspace = true, optional = true, features = ["experimental-send-custom-to-device", "unstable-msc4354"] }
+# Only to name `crypto::CollectStrategy`, which matrix-sdk does not re-export.
+matrix-sdk-base = { workspace = true, features = ["e2e-encryption"], optional = true }
+diddy-to-device = { workspace = true, optional = true }
+# Token services, over the TLS the SDK's own requests use.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "stream"], optional = true }
 tokio = { workspace = true, optional = true }
 async-channel = { workspace = true, optional = true }
 anyhow = { workspace = true, optional = true }
@@ -84,7 +92,14 @@ matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-r
     "markdown",
     "qrcode",
     "experimental-send-custom-to-device",
+    "unstable-msc4354",
 ] }
+matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+    "js",
+    "e2e-encryption",
+] }
+diddy-to-device.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["stream"] }
 
 tokio = { version = "1", features = ["sync", "macros"] }
 async-channel.workspace = true
@@ -105,6 +120,12 @@ pkg-config = "0.3"
 diddy-spec.workspace = true
 # A paused clock for what waits.
 tokio = { workspace = true, features = ["test-util"] }
+
+# A homeserver to run the requests of a call against.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+matrix-sdk = { workspace = true, features = ["testing"] }
+wiremock = "0.6"
+matrix-sdk-test = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
