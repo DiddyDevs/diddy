@@ -271,8 +271,7 @@ is under "Text input: GPUI Kit and GPUI" above.
 
 `crates/diddy-ui/src/bad_words.txt` is the word list of
 [badwords-list](https://www.npmjs.com/package/badwords-list) 2.0.1, which the previous client
-uses to sort invites into Spam, plus two words that client adds and without "God", which never
-matched there. License:
+uses to sort invites into Spam, without "God". License:
 
 ````text
 The MIT License (MIT)

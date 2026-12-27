@@ -122,7 +122,7 @@ pub fn browser_notice(form: &RegistrationForm) -> Option<&'static str> {
 /// client.
 pub fn email_sent_message(address: &str) -> String {
     diddy_i18n::t!(
-        "Please check your email \"{{address}}\" and validate before continuing further.",
+        "Open the verification email we sent to {{address}}, then continue.",
         address = address
     )
 }
@@ -272,7 +272,7 @@ mod tests {
     fn the_waiting_step_names_the_address() {
         assert_eq!(
             email_sent_message("alice@example.org"),
-            "Please check your email \"alice@example.org\" and validate before continuing further."
+            "Open the verification email we sent to alice@example.org, then continue."
         );
     }
 

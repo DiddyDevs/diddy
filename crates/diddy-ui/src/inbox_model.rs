@@ -165,8 +165,7 @@ impl NotificationList {
 }
 
 pub const NO_NOTIFICATIONS: &str = diddy_i18n::t_mark!("You're all caught up");
-pub const NO_NOTIFICATIONS_TEXT: &str =
-    diddy_i18n::t_mark!("You don't have any new notifications to display yet.");
+pub const NO_NOTIFICATIONS_TEXT: &str = diddy_i18n::t_mark!("New notifications will show up here.");
 
 // --- Saved ------------------------------------------------------------------
 
@@ -243,21 +242,19 @@ impl InviteGroup {
         match self {
             Self::Primary if public > 0 => (
                 diddy_i18n::t!("No Primary Invites"),
-                diddy_i18n::t!("You have invites from people outside your rooms."),
+                diddy_i18n::t!("Invites from people you do not know yet are waiting under Public."),
             ),
             Self::Primary => (
                 diddy_i18n::t!("You're all caught up"),
-                diddy_i18n::t!(
-                    "When someone you share a room with sends you an invite, it’ll show up here."
-                ),
+                diddy_i18n::t!("Invites from people you share a room with show up here."),
             ),
             Self::Public => (
                 diddy_i18n::t!("No Public Invites"),
-                diddy_i18n::t!("Invites from people outside your rooms will appear here."),
+                diddy_i18n::t!("Invites from people you do not share a room with show up here."),
             ),
             Self::Spam => (
                 diddy_i18n::t!("No Spam Invites"),
-                diddy_i18n::t!("Invites detected as spam appear here."),
+                diddy_i18n::t!("Invites that look like spam show up here."),
             ),
         }
     }
@@ -280,42 +277,42 @@ static BAD_WORD_SEARCH: LazyLock<AhoCorasick> = LazyLock::new(|| {
     AhoCorasick::new(BAD_WORDS.iter()).expect("the list is far below the limits of the search")
 });
 
+/// Whether the text contains a word of [`BAD_WORDS`].
 pub fn has_bad_words(text: &str) -> bool {
-    let lower = text.to_lowercase();
-    // Overlapping: a place that fails the edges must not hide a word that
-    // starts or ends inside it.
-    BAD_WORD_SEARCH.find_overlapping_iter(&lower).any(|found| {
-        let word = &lower[found.range()];
-        let before = lower[..found.start()].chars().next_back();
-        let after = lower[found.end()..].chars().next();
+    let text = text.to_lowercase();
+    // Overlapping: one that is part of a longer word must not hide another.
+    BAD_WORD_SEARCH.find_overlapping_iter(&text).any(|found| {
+        let word = &text[found.range()];
+        let before = text[..found.start()].chars().next_back();
+        let after = text[found.end()..].chars().next();
         at_edge(before, word.chars().next()) && at_edge(after, word.chars().next_back())
     })
 }
 
-/// Whether a match may end between `outside` (the text next to it, if any)
-/// and `inside` (its own character there).
+/// Whether a match may end here.
 fn at_edge(outside: Option<char>, inside: Option<char>) -> bool {
-    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    outside == Some('_') || is_word(outside) != is_word(inside)
+    let in_word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+    outside == Some('_') || in_word(outside) != in_word(inside)
 }
 
+/// The tab an invite belongs to.
 pub fn invite_group(invite: &InviteSummary, details: Option<&InviteDetails>) -> InviteGroup {
     let texts = [
         Some(invite.name.as_str()),
-        details.map(|details| details.topic.as_str()),
         invite.inviter_name.as_deref(),
         invite.inviter_id.as_deref(),
+        details.map(|details| details.topic.as_str()),
         details.and_then(|details| details.reason.as_deref()),
     ];
-    let bad = texts.into_iter().flatten().any(has_bad_words);
-    if bad || details.is_some_and(|details| details.sender_banned) {
-        return InviteGroup::Spam;
+    if details.is_some_and(|details| details.sender_banned)
+        || texts.into_iter().flatten().any(has_bad_words)
+    {
+        InviteGroup::Spam
+    } else if details.is_some_and(|details| details.shares_room) {
+        InviteGroup::Primary
+    } else {
+        InviteGroup::Public
     }
-    // Until the details arrive an invite counts as one from a stranger.
-    if !details.is_some_and(|details| details.shares_room) {
-        return InviteGroup::Public;
-    }
-    InviteGroup::Primary
 }
 
 /// The pending invites, their details and the tab of each. Telling spam apart
@@ -504,10 +501,10 @@ pub fn senders_to_block<'a>(invites: &[&'a InviteSummary], ignored: &[String]) -
 }
 
 pub const SPAM_WARNING: &str = diddy_i18n::t_mark!(
-    "Some of the following invites may contain harmful content or have been sent by banned users."
+    "Careful: invites here may be abusive or come from someone who was banned from a room."
 );
 /// The reason sent with "Report All".
-pub const SPAM_REPORT_REASON: &str = "Spam Invite";
+pub const SPAM_REPORT_REASON: &str = "This invite is spam.";
 
 #[cfg(test)]
 mod spec;
@@ -648,7 +645,6 @@ mod tests {
     fn bad_words_are_whole_words() {
         assert!(has_bad_words("Free SHIT here"));
         assert!(has_bad_words("my_shit_room"));
-        assert!(has_bad_words("torture."));
         assert!(has_bad_words("free-shit"));
         assert!(!has_bad_words("Shitake mushrooms"));
         assert!(!has_bad_words("Classic assignment"));
@@ -758,7 +754,19 @@ mod tests {
     }
 
     #[test]
-    fn invites_are_grouped_like_the_previous_client() {
+    fn a_word_ends_next_to_an_underscore_or_where_the_kind_changes() {
+        assert!(at_edge(None, Some('a')));
+        assert!(at_edge(Some('_'), Some('a')));
+        assert!(at_edge(Some(' '), Some('a')));
+        assert!(at_edge(Some('a'), Some('!')));
+        assert!(!at_edge(Some('a'), Some('b')));
+        assert!(!at_edge(Some('1'), Some('a')));
+        assert!(!at_edge(None, Some('*')));
+        assert!(!at_edge(Some(' '), Some('*')));
+    }
+
+    #[test]
+    fn invites_are_grouped_by_sender_and_texts() {
         let friend = invite("Friends", InviteKind::Room, Some("@f:x"));
         assert_eq!(
             invite_group(&friend, Some(&details("!Friends", true, false))),

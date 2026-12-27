@@ -109,7 +109,8 @@ impl AddExisting {
                     Ok(()) => cx.emit(AddExistingEvent::Added(this.space_id.clone())),
                     Err(err) => {
                         tracing::warn!("adding to a space failed: {err:#}");
-                        this.failed = Some(t!("Failed to apply changes! Please try again.").into());
+                        this.failed =
+                            Some(t!("Could not save the change. Please try again.").into());
                     }
                 }
                 cx.notify();
@@ -173,12 +174,12 @@ fn nothing(spaces: bool, query: &str) -> (&'static str, String) {
         };
         (
             title,
-            t!("You do not have any {{kind}} to display yet.", kind = kind),
+            t!("{{kind}} you can add will show up here.", kind = kind),
         )
     } else {
         (
             t!("No Match Found"),
-            t!("No match found for \"{{query}}\".", query = query),
+            t!("Nothing matches “{{query}}”.", query = query),
         )
     }
 }
@@ -232,7 +233,7 @@ impl Render for AddExisting {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(t!("Apply when ready. ({{count}} Selected)", count = picked)),
+                    .child(t!("{{count}} selected, ready to add.", count = picked)),
             )
             .footer(
                 Button::new("add-existing-reset", t!("Reset"))
@@ -260,15 +261,12 @@ mod tests {
     fn an_empty_list_says_why() {
         assert_eq!(
             nothing(false, " "),
-            (
-                "No Rooms",
-                "You do not have any Rooms to display yet.".into()
-            )
+            ("No Rooms", "Rooms you can add will show up here.".into())
         );
         assert_eq!(nothing(true, "").0, "No Spaces");
         assert_eq!(
             nothing(true, "zz "),
-            ("No Match Found", "No match found for \"zz\".".into())
+            ("No Match Found", "Nothing matches “zz”.".into())
         );
     }
 }

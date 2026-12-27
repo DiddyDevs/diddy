@@ -600,7 +600,7 @@ impl RegisterView {
                 let problem = problem_at(&self.problem, Field::Email);
                 if problem.is_none() {
                     content = content.child(diddy_i18n::t!(
-                        "Please provide email to send verification request."
+                        "Enter your email address, so we can send you the verification email."
                     ));
                 }
                 let input = auth::input_row(cx, self.email.clone(), None, problem.is_some());

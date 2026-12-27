@@ -252,7 +252,7 @@ pub fn intro_title(name: &str, is_direct: bool) -> String {
 pub fn intro_line(name: &str, is_direct: bool) -> String {
     if is_direct {
         t!(
-            "This is the beginning of your conversation with {{name}}.",
+            "This is where your conversation with {{name}} begins.",
             name = name
         )
     } else {
@@ -603,7 +603,7 @@ mod tests {
         assert_eq!(intro_title("Mia", true), "Mia");
         assert_eq!(
             intro_line("Mia", true),
-            "This is the beginning of your conversation with Mia."
+            "This is where your conversation with Mia begins."
         );
         assert_eq!(old_room_label(true), "Open Old Room");
         assert_eq!(old_room_label(false), "Join Old Room");

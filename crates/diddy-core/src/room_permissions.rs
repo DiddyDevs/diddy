@@ -17,9 +17,10 @@ const MAX_LEVEL: i64 = (1 << 53) - 1;
 pub const MAX_ROLE_NAME: usize = 40;
 /// The roles every room has: Admin, Moderator and Member.
 const BUILT_IN_LEVELS: [i64; 3] = [100, 50, 0];
-/// The colours a new role can be given, those of the built-in roles.
-pub const ROLE_COLORS: [&str; 7] = [
-    "#0088ff", "#2fb556", "#91cfdf", "#5b5fe0", "#ff6a7f", "#ff6a00", "#888888",
+/// The colours a new role can be given.
+/// Those of the usual roles first. All stay readable on light and dark.
+pub const ROLE_COLORS: [&str; 8] = [
+    "#a567d6", "#d9574a", "#23998a", "#7b879c", "#3d86d8", "#55983c", "#bd7a1a", "#d0578f",
 ];
 
 /// Where a permission is written in `m.room.power_levels`.
@@ -144,166 +145,223 @@ pub struct PermissionGroup {
     pub items: &'static [PermissionItem],
 }
 
-const fn item(name: &'static str, permission: Permission) -> PermissionItem {
-    PermissionItem { name, permission }
-}
-
-const OTHER_MESSAGES: PermissionItem =
-    item(t_mark!("Other Message Events"), Permission::OtherMessages);
-const OTHER_SETTINGS: PermissionItem = item(t_mark!("Other Settings"), Permission::OtherSettings);
-const INVITE: PermissionItem = item(t_mark!("Invite"), Permission::Invite);
-const KICK: PermissionItem = item(t_mark!("Kick"), Permission::Kick);
-const BAN: PermissionItem = item(t_mark!("Ban"), Permission::Ban);
-const PUBLISH_ADDRESS: PermissionItem = item(
-    t_mark!("Publish Address"),
-    Permission::State("m.room.canonical_alias"),
-);
-const CHANGE_PERMISSIONS: PermissionItem = item(
-    t_mark!("Change All Permission"),
-    Permission::State("m.room.power_levels"),
-);
-const EDIT_ROLES: PermissionItem = item(
-    t_mark!("Edit Power Levels"),
-    Permission::State(POWER_LEVEL_TAGS_EVENT),
-);
-const EMOJIS: PermissionItem = item(
-    t_mark!("Manage Emojis & Stickers"),
-    Permission::State("im.ponies.room_emotes"),
-);
-const SERVER_ACLS: PermissionItem = item(
-    t_mark!("Change Server ACLs"),
-    Permission::State("m.room.server_acl"),
-);
-
+/// The rows of a room, what is used most first.
 const ROOM_GROUPS: &[PermissionGroup] = &[
     PermissionGroup {
         name: t_mark!("Messages"),
         items: &[
-            item(
-                t_mark!("Send Messages"),
-                Permission::Message("m.room.message"),
-            ),
-            item(t_mark!("Send Stickers"), Permission::Message("m.sticker")),
-            item(t_mark!("Send Reactions"), Permission::Message("m.reaction")),
-            item(t_mark!("Ping @room"), Permission::PingRoom),
-            item(
-                t_mark!("Pin Messages"),
-                Permission::State("m.room.pinned_events"),
-            ),
-            OTHER_MESSAGES,
+            PermissionItem {
+                name: t_mark!("Send messages"),
+                permission: Permission::Message("m.room.message"),
+            },
+            PermissionItem {
+                name: t_mark!("Send stickers"),
+                permission: Permission::Message("m.sticker"),
+            },
+            PermissionItem {
+                name: t_mark!("React to messages"),
+                permission: Permission::Message("m.reaction"),
+            },
+            PermissionItem {
+                name: t_mark!("Delete own messages"),
+                permission: Permission::Message("m.room.redaction"),
+            },
+            PermissionItem {
+                name: t_mark!("Notify everyone with @room"),
+                permission: Permission::PingRoom,
+            },
+            PermissionItem {
+                name: t_mark!("Start and join calls"),
+                permission: Permission::Calls,
+            },
+            PermissionItem {
+                name: t_mark!("Send other events"),
+                permission: Permission::OtherMessages,
+            },
         ],
-    },
-    PermissionGroup {
-        name: t_mark!("Calls"),
-        items: &[item(t_mark!("Start or Join Call"), Permission::Calls)],
     },
     PermissionGroup {
         name: t_mark!("Moderation"),
         items: &[
-            INVITE,
-            KICK,
-            BAN,
-            item(t_mark!("Delete Others Messages"), Permission::Redact),
-            item(
-                t_mark!("Delete Self Messages"),
-                Permission::Message("m.room.redaction"),
-            ),
+            PermissionItem {
+                name: t_mark!("Invite people"),
+                permission: Permission::Invite,
+            },
+            PermissionItem {
+                name: t_mark!("Remove people"),
+                permission: Permission::Kick,
+            },
+            PermissionItem {
+                name: t_mark!("Ban people"),
+                permission: Permission::Ban,
+            },
+            PermissionItem {
+                name: t_mark!("Delete messages of others"),
+                permission: Permission::Redact,
+            },
+            PermissionItem {
+                name: t_mark!("Pin messages"),
+                permission: Permission::State("m.room.pinned_events"),
+            },
         ],
     },
     PermissionGroup {
-        name: t_mark!("Room Overview"),
+        name: t_mark!("Room profile"),
         items: &[
-            item(t_mark!("Room Avatar"), Permission::State("m.room.avatar")),
-            item(t_mark!("Room Name"), Permission::State("m.room.name")),
-            item(t_mark!("Room Topic"), Permission::State("m.room.topic")),
+            PermissionItem {
+                name: t_mark!("Change the name"),
+                permission: Permission::State("m.room.name"),
+            },
+            PermissionItem {
+                name: t_mark!("Change the picture"),
+                permission: Permission::State("m.room.avatar"),
+            },
+            PermissionItem {
+                name: t_mark!("Change the topic"),
+                permission: Permission::State("m.room.topic"),
+            },
+            PermissionItem {
+                name: t_mark!("Change the address"),
+                permission: Permission::State("m.room.canonical_alias"),
+            },
         ],
     },
     PermissionGroup {
-        name: t_mark!("Settings"),
+        name: t_mark!("Access and privacy"),
         items: &[
-            item(
-                t_mark!("Change Room Access"),
-                Permission::State("m.room.join_rules"),
-            ),
-            PUBLISH_ADDRESS,
-            CHANGE_PERMISSIONS,
-            EDIT_ROLES,
-            item(
-                t_mark!("Enable Encryption"),
-                Permission::State("m.room.encryption"),
-            ),
-            item(
-                t_mark!("History Visibility"),
-                Permission::State("m.room.history_visibility"),
-            ),
-            item(
-                t_mark!("Delete Messages Automatically"),
-                Permission::State("m.room.retention"),
-            ),
-            item(
-                t_mark!("Upgrade Room"),
-                Permission::State("m.room.tombstone"),
-            ),
-            OTHER_SETTINGS,
+            PermissionItem {
+                name: t_mark!("Change who can join"),
+                permission: Permission::State("m.room.join_rules"),
+            },
+            PermissionItem {
+                name: t_mark!("Change who can read the history"),
+                permission: Permission::State("m.room.history_visibility"),
+            },
+            PermissionItem {
+                name: t_mark!("Turn on encryption"),
+                permission: Permission::State("m.room.encryption"),
+            },
+            PermissionItem {
+                name: t_mark!("Change how long messages are kept"),
+                permission: Permission::State("m.room.retention"),
+            },
+            PermissionItem {
+                name: t_mark!("Allow and block servers"),
+                permission: Permission::State("m.room.server_acl"),
+            },
         ],
     },
     PermissionGroup {
-        name: t_mark!("Other"),
+        name: t_mark!("Administration"),
         items: &[
-            EMOJIS,
-            SERVER_ACLS,
-            item(
-                t_mark!("Modify Widgets"),
-                Permission::State("im.vector.modular.widgets"),
-            ),
+            PermissionItem {
+                name: t_mark!("Change permissions"),
+                permission: Permission::State("m.room.power_levels"),
+            },
+            PermissionItem {
+                name: t_mark!("Edit roles"),
+                permission: Permission::State(POWER_LEVEL_TAGS_EVENT),
+            },
+            PermissionItem {
+                name: t_mark!("Manage emojis and stickers"),
+                permission: Permission::State("im.ponies.room_emotes"),
+            },
+            PermissionItem {
+                name: t_mark!("Manage widgets"),
+                permission: Permission::State("im.vector.modular.widgets"),
+            },
+            PermissionItem {
+                name: t_mark!("Upgrade the room"),
+                permission: Permission::State("m.room.tombstone"),
+            },
+            PermissionItem {
+                name: t_mark!("Change other settings"),
+                permission: Permission::OtherSettings,
+            },
         ],
     },
 ];
 
-/// The shorter list of a space.
+/// The rows of a space.
 const SPACE_GROUPS: &[PermissionGroup] = &[
     PermissionGroup {
-        name: t_mark!("Manage"),
+        name: t_mark!("Members"),
         items: &[
-            item(
-                t_mark!("Manage space rooms"),
-                Permission::State("m.space.child"),
-            ),
-            item(t_mark!("Message Events"), Permission::OtherMessages),
+            PermissionItem {
+                name: t_mark!("Invite people"),
+                permission: Permission::Invite,
+            },
+            PermissionItem {
+                name: t_mark!("Remove people"),
+                permission: Permission::Kick,
+            },
+            PermissionItem {
+                name: t_mark!("Ban people"),
+                permission: Permission::Ban,
+            },
         ],
     },
     PermissionGroup {
-        name: t_mark!("Moderation"),
-        items: &[INVITE, KICK, BAN],
-    },
-    PermissionGroup {
-        name: t_mark!("Space Overview"),
+        name: t_mark!("Space profile"),
         items: &[
-            item(t_mark!("Space Avatar"), Permission::State("m.room.avatar")),
-            item(t_mark!("Space Name"), Permission::State("m.room.name")),
-            item(t_mark!("Space Topic"), Permission::State("m.room.topic")),
+            PermissionItem {
+                name: t_mark!("Add and remove rooms"),
+                permission: Permission::State("m.space.child"),
+            },
+            PermissionItem {
+                name: t_mark!("Change the name"),
+                permission: Permission::State("m.room.name"),
+            },
+            PermissionItem {
+                name: t_mark!("Change the picture"),
+                permission: Permission::State("m.room.avatar"),
+            },
+            PermissionItem {
+                name: t_mark!("Change the topic"),
+                permission: Permission::State("m.room.topic"),
+            },
+            PermissionItem {
+                name: t_mark!("Change the address"),
+                permission: Permission::State("m.room.canonical_alias"),
+            },
         ],
     },
     PermissionGroup {
-        name: t_mark!("Settings"),
+        name: t_mark!("Administration"),
         items: &[
-            item(
-                t_mark!("Change Space Access"),
-                Permission::State("m.room.join_rules"),
-            ),
-            PUBLISH_ADDRESS,
-            CHANGE_PERMISSIONS,
-            EDIT_ROLES,
-            item(
-                t_mark!("Upgrade Space"),
-                Permission::State("m.room.tombstone"),
-            ),
-            OTHER_SETTINGS,
+            PermissionItem {
+                name: t_mark!("Change who can join"),
+                permission: Permission::State("m.room.join_rules"),
+            },
+            PermissionItem {
+                name: t_mark!("Change permissions"),
+                permission: Permission::State("m.room.power_levels"),
+            },
+            PermissionItem {
+                name: t_mark!("Edit roles"),
+                permission: Permission::State(POWER_LEVEL_TAGS_EVENT),
+            },
+            PermissionItem {
+                name: t_mark!("Allow and block servers"),
+                permission: Permission::State("m.room.server_acl"),
+            },
+            PermissionItem {
+                name: t_mark!("Manage emojis and stickers"),
+                permission: Permission::State("im.ponies.room_emotes"),
+            },
+            PermissionItem {
+                name: t_mark!("Upgrade the space"),
+                permission: Permission::State("m.room.tombstone"),
+            },
+            PermissionItem {
+                name: t_mark!("Send messages"),
+                permission: Permission::OtherMessages,
+            },
+            PermissionItem {
+                name: t_mark!("Change other settings"),
+                permission: Permission::OtherSettings,
+            },
         ],
-    },
-    PermissionGroup {
-        name: t_mark!("Other"),
-        items: &[EMOJIS, SERVER_ACLS],
     },
 ];
 
@@ -852,7 +910,7 @@ mod tests {
         );
         // A level that is in use but has no name yet can be named.
         assert!(check_new_role(&room, "Regular", "20", None, None).is_ok());
-        assert!(check_new_role(&room, "Muted", "-1", None, None).is_ok());
+        assert!(check_new_role(&room, "Quiet", "-1", None, None).is_ok());
         for (name, level, error) in [
             ("  ", "75", "Give the role a name."),
             ("Bot", "", "Enter a whole number as the power, such as 75."),
@@ -1028,6 +1086,30 @@ mod tests {
     }
 
     #[test]
+    fn no_permission_is_listed_twice() {
+        for is_space in [false, true] {
+            let mut seen = BTreeSet::new();
+            for row in permission_groups(is_space)
+                .iter()
+                .flat_map(|group| group.items)
+            {
+                assert!(seen.insert(row.permission), "{}", row.name);
+            }
+            assert!(!seen.contains(&Permission::UsersDefault));
+        }
+    }
+
+    #[test]
+    fn the_usual_roles_have_colours_on_offer() {
+        for level in BUILT_IN_LEVELS {
+            let color = power_tag(level, &BTreeMap::new()).color.unwrap();
+            assert!(ROLE_COLORS.contains(&color.as_str()), "{level}");
+        }
+        let founder = crate::senders::creator_tag().color.unwrap();
+        assert!(ROLE_COLORS.contains(&founder.as_str()));
+    }
+
+    #[test]
     fn every_permission_is_written_where_it_is_read() {
         for is_space in [false, true] {
             for row in permission_groups(is_space)
@@ -1069,46 +1151,6 @@ mod tests {
         ];
         let next = with_permissions(&content, &both, Some(100)).unwrap();
         assert_eq!(Permission::State("m.room.topic").level_in(&next), 0);
-    }
-
-    #[test]
-    fn the_rows_are_the_previous_clients() {
-        let names = |is_space| -> Vec<&str> {
-            permission_groups(is_space)
-                .iter()
-                .map(|group| group.name)
-                .collect()
-        };
-        assert_eq!(
-            names(false),
-            [
-                "Messages",
-                "Calls",
-                "Moderation",
-                "Room Overview",
-                "Settings",
-                "Other"
-            ]
-        );
-        assert_eq!(
-            names(true),
-            [
-                "Manage",
-                "Moderation",
-                "Space Overview",
-                "Settings",
-                "Other"
-            ]
-        );
-        for is_space in [false, true] {
-            let mut seen = BTreeSet::new();
-            for row in permission_groups(is_space)
-                .iter()
-                .flat_map(|group| group.items)
-            {
-                assert!(seen.insert(row.permission), "{} twice", row.name);
-            }
-        }
     }
 
     #[test]

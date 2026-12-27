@@ -554,7 +554,7 @@ impl SettingsView {
                     .map(|id| id.address.clone())
                     .collect();
                 if emails.is_empty() {
-                    diddy_i18n::t!("Your account does not have any email attached.").into()
+                    diddy_i18n::t!("No email address is connected to your account.").into()
                 } else {
                     emails.join(", ").into()
                 }
@@ -581,10 +581,7 @@ impl SettingsView {
             cx,
             diddy_i18n::t!("Block User"),
             Some(
-                diddy_i18n::t!(
-                    "Prevent receiving messages or invites from a user by adding their user ID."
-                )
-                .into(),
+                diddy_i18n::t!("Add a user ID to block that person’s messages and invites.").into(),
             ),
             None,
             h_flex()
@@ -793,7 +790,7 @@ impl SettingsView {
                 &theme,
             ))
             .note(diddy_i18n::t!(
-                "Prevent receiving messages or invites from a user by adding their user ID."
+                "Add a user ID to block that person’s messages and invites."
             ))
             .error(self.account_error(Area::Blocked));
         let blocked = match &self.account.blocked {

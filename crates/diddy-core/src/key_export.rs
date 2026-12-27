@@ -16,7 +16,7 @@ pub const KEY_EXPORT_FILE_NAME: &str = "diddy-keys.txt";
 pub fn import_error_message(error: &RoomKeyImportError) -> String {
     match error {
         RoomKeyImportError::Export(KeyExportError::InvalidMac) => {
-            diddy_i18n::t!("Authentication check failed: Incorrect password?").to_owned()
+            diddy_i18n::t!("Could not open the file. The password is probably wrong.").to_owned()
         }
         RoomKeyImportError::Export(
             KeyExportError::InvalidHeaders
@@ -24,7 +24,7 @@ pub fn import_error_message(error: &RoomKeyImportError) -> String {
             | KeyExportError::InvalidUtf8(_)
             | KeyExportError::Json(_)
             | KeyExportError::Decode(_),
-        ) => diddy_i18n::t!("Not a valid keyfile").to_owned(),
+        ) => diddy_i18n::t!("This file is not a key export.").to_owned(),
         RoomKeyImportError::Export(KeyExportError::Io(err)) | RoomKeyImportError::Io(err) => {
             diddy_i18n::t!("Could not read the file: {{error}}", error = err)
         }
@@ -168,7 +168,7 @@ mod tests {
         let error = RoomKeyImportError::Export(KeyExportError::InvalidMac);
         assert_eq!(
             import_error_message(&error),
-            "Authentication check failed: Incorrect password?"
+            "Could not open the file. The password is probably wrong."
         );
     }
 
@@ -180,7 +180,7 @@ mod tests {
         ] {
             assert_eq!(
                 import_error_message(&RoomKeyImportError::Export(error)),
-                "Not a valid keyfile"
+                "This file is not a key export."
             );
         }
     }

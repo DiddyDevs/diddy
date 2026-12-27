@@ -602,7 +602,7 @@ fn email_send_error(kind: Option<&ErrorKind>, status: Option<u16>) -> Option<&'s
             | ErrorKind::ServerNotTrusted,
         ) => None,
         _ if matches!(status, Some(404 | 405 | 501)) => None,
-        _ => Some(diddy_i18n::t!("Failed to send verification Email request.")),
+        _ => Some(diddy_i18n::t!("Could not request the verification email.")),
     }
 }
 
@@ -1114,11 +1114,11 @@ mod tests {
         );
         assert_eq!(
             email_send_error(None, Some(500)),
-            Some("Failed to send verification Email request.")
+            Some("Could not request the verification email.")
         );
         assert_eq!(
             email_send_error(None, None),
-            Some("Failed to send verification Email request.")
+            Some("Could not request the verification email.")
         );
     }
 
