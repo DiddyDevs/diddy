@@ -47,6 +47,13 @@ pub enum MessageAction {
     OpenPicker,
     Reply,
     ReplyInThread,
+    /// Answer it in the direct chat with its sender.
+    ReplyPrivately,
+    /// Show the quoted message of another room (a private reply).
+    OpenElsewhere {
+        room_id: String,
+        event_id: String,
+    },
     Edit,
     Delete,
     Copy,
@@ -82,6 +89,17 @@ pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
 #[derive(Clone, Debug)]
 pub enum MessageIntent {
     Reply(Box<EventItem>),
+    /// "Reply Privately" to a message of `room_id`, which `via` knows.
+    ReplyPrivately {
+        event: Box<EventItem>,
+        room_id: String,
+        via: Vec<String>,
+    },
+    /// A quote of a message of another room was clicked.
+    OpenElsewhere {
+        room_id: String,
+        event_id: String,
+    },
     Delete {
         event: Box<EventItem>,
         /// Set if the message is in the thread panel.
@@ -669,6 +687,23 @@ pub(super) struct Quoted {
     pub text: String,
 }
 
+/// The name of the room `reply` quotes from, if it is another one that the
+/// user is in.
+pub(super) fn quoted_room(reply: &ReplyPreview, cx: &App) -> Option<String> {
+    let room_id = reply.elsewhere.as_deref()?;
+    let state = crate::state::AppState::global(cx).read(cx);
+    state.mentioned_room(room_id).map(|room| room.name.clone())
+}
+
+/// What a click on the quote of `reply` does.
+pub(super) fn quote_click(reply: &ReplyPreview) -> MessageAction {
+    let event_id = reply.event_id.clone();
+    match reply.elsewhere.clone() {
+        Some(room_id) => MessageAction::OpenElsewhere { room_id, event_id },
+        None => MessageAction::ScrollTo(event_id),
+    }
+}
+
 pub(super) fn quoted(reply: &ReplyPreview) -> Quoted {
     let nobody = |text: &str| Quoted {
         who: String::new(),
@@ -716,7 +751,8 @@ pub fn reply_quote(
         who_avatar,
         text,
     } = quoted(reply);
-    let event_id = reply.event_id.clone();
+    let click = quote_click(reply);
+    let room = quoted_room(reply, cx);
     let handler = handler.clone();
     let color = sender::name_colour(&who_id, senders, cx, theme).unwrap_or(theme.foreground);
     let name_style = crate::views::styled_name::name_style_of(
@@ -781,6 +817,14 @@ pub fn reply_quote(
                     )),
             )
         })
+        .children(room.map(|room| {
+            div()
+                .flex_none()
+                .max_w(px(140.))
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(format!("· {room}"))
+        }))
         .children(trust_mark::sign(
             ElementId::NamedInteger("reply-quote-trust".into(), row as u64),
             trust,
@@ -797,7 +841,7 @@ pub fn reply_quote(
         )
         .on_click(move |_, window, cx| {
             let action = match kind {
-                QuoteKind::Reply => MessageAction::ScrollTo(event_id.clone()),
+                QuoteKind::Reply => click.clone(),
                 QuoteKind::Thread => MessageAction::OpenThread,
             };
             handler(action, window, cx)

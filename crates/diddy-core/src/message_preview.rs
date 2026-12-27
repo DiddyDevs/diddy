@@ -58,6 +58,7 @@ impl Core {
             else {
                 return Ok(MessagePreview::NotJoined);
             };
+            core.prepare_retention(&room);
             let event = match room.load_or_fetch_event(&event_id, None).await {
                 Ok(event) => event,
                 Err(err)

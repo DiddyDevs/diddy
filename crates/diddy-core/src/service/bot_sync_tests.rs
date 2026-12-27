@@ -59,7 +59,7 @@ async fn a_bot_shows_in_the_menu_the_timeline_and_the_member_list() {
     core.open_members(ROOM.to_owned());
     let bots = events
         .wait("members", |event| match event {
-            CoreEvent::Members { result, .. } => Some(result.unwrap().members),
+            CoreEvent::Members { result, .. } => Some(result.unwrap().members.clone()),
             _ => None,
         })
         .await

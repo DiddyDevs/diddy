@@ -288,6 +288,37 @@ fn is_joined(client: &Client, room_id: &RoomId) -> bool {
         .is_some_and(|room| room.state() == RoomState::Joined)
 }
 
+fn joined_room(client: &Client, room_id: &RoomId) -> Result<Room> {
+    let room = client.get_room(room_id).context("unknown room")?;
+    anyhow::ensure!(room.state() == RoomState::Joined, "room is not joined");
+    Ok(room)
+}
+
+/// What a room shows that is opened at an event: its `live` timeline, and what is `around` the
+/// event unless the live one says that it has it. They load side by side, but nobody waits for the
+/// server, or hears that it did not answer, for a message that is there.
+async fn live_or_around<L, A>(
+    live: impl Future<Output = Result<(L, bool)>>,
+    around: impl Future<Output = Result<A>>,
+) -> Result<(L, Option<A>)> {
+    let mut live = std::pin::pin!(live);
+    let mut around = std::pin::pin!(around);
+    tokio::select! {
+        // A live timeline that was kept is there at once: then the server is not even asked.
+        biased;
+        result = &mut live => {
+            let (live, has_event) = result?;
+            let around = if has_event { None } else { Some(around.await?) };
+            Ok((live, around))
+        }
+        result = &mut around => {
+            let (live, has_event) = live.await?;
+            let around = if has_event { None } else { Some(result?) };
+            Ok((live, around))
+        }
+    }
+}
+
 /// The rooms to stay subscribed to once `opened` is shown: it goes to the end of `kept`, rooms
 /// the user left go, and so do those opened longest ago.
 fn rooms_to_keep<K: Clone + PartialEq>(
@@ -452,12 +483,17 @@ impl<T> Timelines<T> {
         true
     }
 
-    /// Builds a timeline of the messages around `target`.
+    /// Builds a timeline of the messages around `target`. May be given up at any time.
     async fn build_around(&self, room: &Room, target: OwnedEventId) -> Result<Timeline> {
         if !self.lock().around.contains(&target) {
             answers(room, &target).await?;
         }
-        let timeline = build_timeline_around(room, target.clone()).await?;
+        // In a task of its own, which goes on when nobody waits any more: a load
+        // that did not finish would never work again, see [`answers`].
+        let (of, around) = (room.clone(), target.clone());
+        let timeline = crate::tasks::spawn(async move { build_timeline_around(&of, around).await })
+            .await
+            .map_err(crate::tasks::error)??;
         self.lock().around.insert(target);
         Ok(timeline)
     }
@@ -567,10 +603,11 @@ impl Core {
         self.run(async move { core.open_room_inner(&parsed?, seq.unwrap_or(0), None).await })
     }
 
-    /// Like [`Core::open_room`], but streams a timeline around `event_id`
-    /// (loaded with `/context` if needed) instead of the live one, for jumping
-    /// to a message that is not loaded. Page with [`Core::paginate_backwards`]
-    /// and [`Core::paginate_forwards`]; [`Core::open_room`] goes back to live.
+    /// Like [`Core::open_room`], for jumping to a message that is not loaded: if
+    /// the live timeline does not have `event_id`, streams one around it instead
+    /// (loaded with `/context` if needed). The snapshot says which one it is.
+    /// Page with [`Core::paginate_backwards`] and [`Core::paginate_forwards`];
+    /// [`Core::open_room`] goes back to live.
     /// On failure the room keeps showing what it showed.
     pub fn open_room_at(&self, room_id: String, event_id: String) -> CoreFuture<()> {
         let core = self.clone();
@@ -831,11 +868,7 @@ impl Core {
     }
 
     pub(crate) async fn timeline_for(&self, room_id: &RoomId) -> Result<(Arc<Timeline>, Room)> {
-        let client = self.client().await?;
-        let room = client.get_room(room_id).context("unknown room")?;
-        if room.state() != RoomState::Joined {
-            anyhow::bail!("room is not joined");
-        }
+        let room = joined_room(&self.client().await?, room_id)?;
         let timelines = &self.inner.timelines;
         if let Some(timeline) = timelines.get(room_id) {
             return Ok((timeline, room));
@@ -940,13 +973,24 @@ impl Core {
         let room_id = room_id.to_owned();
         let started = Instant::now();
         let cached = self.inner.timelines.live(&room_id).is_some();
-        let (timeline, room) = self.timeline_for(&room_id).await?;
-        debug!(target: OPENING, %room_id, cached, "timeline ready after {:?}", started.elapsed());
-        let focused = match at_event {
-            Some(target) => Some(Arc::new(
-                self.inner.timelines.build_around(&room, target).await?,
-            )),
-            None => None,
+        let live = async {
+            let live = self.timeline_for(&room_id).await?;
+            debug!(target: OPENING, %room_id, cached, "timeline ready after {:?}", started.elapsed());
+            anyhow::Ok(live)
+        };
+        let ((timeline, room), focused) = match at_event {
+            Some(target) => {
+                let room = joined_room(&self.client().await?, &room_id)?;
+                let around = self.inner.timelines.build_around(&room, target.clone());
+                let live = async {
+                    let live = live.await?;
+                    let has_event = shows_in_room(&live.0, &target).await;
+                    anyhow::Ok((live, has_event))
+                };
+                let (live, around) = live_or_around(live, around).await?;
+                (live, around.map(Arc::new))
+            }
+            None => (live.await?, None),
         };
         // Stops the old forwarding before the new snapshot goes out, so no
         // diff of the timeline shown before lands on the new items.
@@ -963,6 +1007,7 @@ impl Core {
             None => NameCache::new(room.clone())
                 .with_originals(self.inner.timelines.originals(&room_id)),
         };
+        let around = focused.is_some();
         let shown = focused.unwrap_or_else(|| timeline.clone());
         let pins = self.inner.timelines.pins(&room_id);
         self.inner.timelines.start_tasks(&room_id, seq, || {
@@ -971,6 +1016,7 @@ impl Core {
                 self.spawn(self.clone().forward_timeline(
                     room_id.clone(),
                     shown,
+                    around,
                     names,
                     room.clone(),
                 )),
@@ -990,14 +1036,16 @@ impl Core {
         Ok(())
     }
 
+    /// `around`: the timeline is one around an event, not the live one.
     async fn forward_timeline(
         self,
         room_id: OwnedRoomId,
         timeline: Arc<Timeline>,
+        around: bool,
         mut names: NameCache,
         room: Room,
     ) {
-        // `None` for a timeline opened at an event: only the live one is restored.
+        // `None` for a timeline around an event: only the live one is restored.
         let started = Instant::now();
         let counter = self
             .inner
@@ -1034,12 +1082,16 @@ impl Core {
             target: OPENING,
             %room_id,
             items = items.len(),
+            around,
             "snapshot after {:?}, {restored:?} of it for its history",
             started.elapsed()
         );
         for update in [
             TimelineUpdate::Retention(hide_after),
-            TimelineUpdate::Snapshot(snapshot),
+            TimelineUpdate::Snapshot {
+                items: snapshot,
+                around,
+            },
         ] {
             self.emit(CoreEvent::Timeline {
                 room_id: room.clone(),
@@ -1210,6 +1262,13 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
         .map_err(crate::tasks::error)
 }
 
+/// Whether the live timeline shows `target` as the one around it would. One
+/// around a reply in a thread shows its thread alone, so that is for the server.
+async fn shows_in_room(live: &Timeline, target: &EventId) -> bool {
+    let item = live.item_by_event_id(target).await;
+    item.is_some_and(|item| item.content().thread_root().is_none())
+}
+
 /// Fails if the server does not have `target` or cannot be reached. To be asked
 /// before the first [`build_timeline_around`] it: when loading fails there, the
 /// SDK leaves something behind that makes every later try fail as well, until
@@ -1330,17 +1389,15 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_jump_that_failed_works_once_the_server_answers() {
+    /// What the server has around `target`: only the message itself.
+    fn found(
+        room_id: &RoomId,
+        target: &EventId,
+    ) -> matrix_sdk::test_utils::mocks::RoomContextResponseTemplate {
         use matrix_sdk::deserialized_responses::TimelineEvent;
-        use matrix_sdk::ruma::{event_id, room_id, serde::Raw};
-        use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomContextResponseTemplate};
+        use matrix_sdk::ruma::serde::Raw;
+        use matrix_sdk::test_utils::mocks::RoomContextResponseTemplate;
 
-        let server = MatrixMockServer::new().await;
-        let client = server.client_builder().build().await;
-        let room_id = room_id!("!r:example.org");
-        let room = server.sync_joined_room(&client, room_id).await;
-        let target = event_id!("$old");
         let message = serde_json::json!({
             "event_id": target,
             "room_id": room_id,
@@ -1349,7 +1406,20 @@ mod tests {
             "type": "m.room.message",
             "content": { "msgtype": "m.text", "body": "found" },
         });
-        let message = TimelineEvent::from_plaintext(Raw::new(&message).unwrap().cast_unchecked());
+        let message = Raw::new(&message).unwrap().cast_unchecked();
+        RoomContextResponseTemplate::new(TimelineEvent::from_plaintext(message))
+    }
+
+    #[tokio::test]
+    async fn a_jump_that_failed_works_once_the_server_answers() {
+        use matrix_sdk::ruma::{event_id, room_id};
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let target = event_id!("$old");
         let timelines = Timelines::<Timeline>::default();
         // Nothing is set up yet: 404.
         assert!(timelines.build_around(&room, target.into()).await.is_err());
@@ -1358,7 +1428,7 @@ mod tests {
         // for the second jump to the same one.
         server
             .mock_room_event_context()
-            .ok(RoomContextResponseTemplate::new(message))
+            .ok(found(room_id, target))
             .expect(2)
             .mount()
             .await;
@@ -1367,6 +1437,149 @@ mod tests {
             let timeline = timelines.build_around(&room, target.into()).await.unwrap();
             assert!(timeline.item_by_event_id(target).await.is_some());
         }
+    }
+
+    /// As a jump into a room that was not open does it.
+    #[tokio::test]
+    async fn a_room_and_the_messages_around_an_event_load_side_by_side() {
+        use matrix_sdk::ruma::{event_id, room_id};
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        server.sync_joined_room(&client, room_id).await;
+        let target = event_id!("$old");
+        server
+            .mock_room_event_context()
+            .ok(found(room_id, target))
+            .mount()
+            .await;
+
+        let room = joined_room(&client, room_id).unwrap();
+        let timelines = Timelines::<Timeline>::default();
+        let both = async {
+            tokio::join!(
+                build_timeline(&room),
+                timelines.build_around(&room, target.into())
+            )
+        };
+        // Neither may wait for what the other holds.
+        let (live, around) = tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .unwrap();
+        assert!(live.is_ok());
+        assert!(around.unwrap().item_by_event_id(target).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_load_that_nobody_waits_for_any_more_does_not_spoil_the_next() {
+        use matrix_sdk::ruma::{event_id, room_id};
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let target = event_id!("$old");
+        server
+            .mock_room_event_context()
+            .with_delay(Duration::from_millis(300))
+            .ok(found(room_id, target))
+            .mount()
+            .await;
+        let timelines = Timelines::<Timeline>::default();
+        // The server is known to have it, so this is the SDK's own load.
+        timelines.lock().around.insert(target.to_owned());
+        let given_up = timelines.build_around(&room, target.into());
+        let _ = tokio::time::timeout(Duration::from_millis(100), given_up).await;
+
+        let timeline = timelines.build_around(&room, target.into()).await.unwrap();
+        assert!(timeline.item_by_event_id(target).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_message_the_room_has_does_not_wait_for_the_server() {
+        use std::future::{pending, ready};
+
+        type Around = Result<&'static str>;
+        let offline = || Around::Err(anyhow::anyhow!("offline"));
+        let live = |has_event: bool| async move {
+            tokio::task::yield_now().await;
+            anyhow::Ok(("live", has_event))
+        };
+        // Neither for an answer nor for hearing that there is none.
+        let shown = live_or_around(live(true), pending::<Around>()).await;
+        assert_eq!(shown.unwrap(), ("live", None));
+        let shown = live_or_around(live(true), ready(offline())).await;
+        assert_eq!(shown.unwrap(), ("live", None));
+
+        // Whichever comes first, one that is not there comes from the server.
+        let shown = live_or_around(live(false), ready(Ok("around"))).await;
+        assert_eq!(shown.unwrap(), ("live", Some("around")));
+        let late = async {
+            for _ in 0..3 {
+                tokio::task::yield_now().await;
+            }
+            Around::Ok("around")
+        };
+        let shown = live_or_around(live(false), late).await;
+        assert_eq!(shown.unwrap(), ("live", Some("around")));
+        let shown = live_or_around(live(false), ready(offline())).await;
+        assert_eq!(shown.unwrap_err().to_string(), "offline");
+
+        // Without the room there is nothing to show either.
+        let failed = ready(Err::<((), bool), _>(anyhow::anyhow!("not joined")));
+        let shown = live_or_around(failed, pending::<Around>()).await;
+        assert_eq!(shown.unwrap_err().to_string(), "not joined");
+    }
+
+    #[tokio::test]
+    async fn the_server_is_not_asked_for_a_message_of_a_room_that_is_ready() {
+        let asked = std::cell::Cell::new(false);
+        let around = async {
+            asked.set(true);
+            anyhow::Ok("around")
+        };
+        let live = std::future::ready(anyhow::Ok(("live", true)));
+        let shown = live_or_around(live, around).await;
+        assert_eq!(shown.unwrap(), ("live", None));
+        assert!(!asked.get());
+    }
+
+    #[tokio::test]
+    async fn a_room_is_opened_at_a_message_it_shows_outside_of_threads() {
+        use crate::trust::server_tests::{ROOM, message, sync_room};
+        use matrix_sdk::ruma::event_id;
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let recent = message("$recent:example.org", 1);
+        let related = |id: &str, relation: &str| {
+            let mut event = message(id, 2);
+            event["content"]["m.new_content"] = event["content"].clone();
+            event["content"]["m.relates_to"] =
+                serde_json::json!({ "rel_type": relation, "event_id": "$recent:example.org" });
+            event
+        };
+        let events = [
+            recent,
+            related("$reply:example.org", "m.thread"),
+            related("$edit:example.org", "m.replace"),
+        ];
+        sync_room(&server, &client, "1", &events).await;
+
+        let room = joined_room(&client, &RoomId::parse(ROOM).unwrap()).unwrap();
+        let live = build_timeline(&room).await.unwrap();
+        assert!(shows_in_room(&live, event_id!("$recent:example.org")).await);
+        // It is there, but the server shows it in its thread.
+        let reply = event_id!("$reply:example.org");
+        assert!(live.item_by_event_id(reply).await.is_some());
+        assert!(!shows_in_room(&live, reply).await);
+        // Part of the message it changes, and one from before the newest ones.
+        assert!(!shows_in_room(&live, event_id!("$edit:example.org")).await);
+        assert!(!shows_in_room(&live, event_id!("$old:example.org")).await);
     }
 
     #[test]

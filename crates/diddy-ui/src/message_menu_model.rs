@@ -13,6 +13,7 @@ pub enum MenuItem {
     ViewReactions,
     Reply,
     ReplyInThread,
+    ReplyPrivately,
     EndPoll,
     Edit,
     ReadReceipts,
@@ -35,6 +36,7 @@ impl MenuItem {
             Self::ViewReactions => diddy_i18n::t!("View Reactions"),
             Self::Reply => diddy_i18n::t!("Reply"),
             Self::ReplyInThread => diddy_i18n::t!("Reply in Thread"),
+            Self::ReplyPrivately => diddy_i18n::t!("Reply Privately"),
             Self::EndPoll => diddy_i18n::t!("End Poll"),
             Self::Edit => diddy_i18n::t!("Edit Message"),
             Self::ReadReceipts => diddy_i18n::t!("Read Receipts"),
@@ -57,6 +59,7 @@ impl MenuItem {
             Self::ViewReactions => Icon::Smile,
             Self::Reply => Icon::ReplyArrow,
             Self::ReplyInThread => Icon::ThreadPlus,
+            Self::ReplyPrivately => Icon::Message,
             Self::EndPoll => return None,
             Self::Edit => Icon::Pencil,
             Self::ReadReceipts => Icon::CheckTwice,
@@ -83,6 +86,7 @@ pub fn menu_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIte
         (has_reactions, MenuItem::ViewReactions),
         (available.reply, MenuItem::Reply),
         (available.thread, MenuItem::ReplyInThread),
+        (available.reply_privately, MenuItem::ReplyPrivately),
         (available.end_poll, MenuItem::EndPoll),
         (available.edit, MenuItem::Edit),
         (available.receipts, MenuItem::ReadReceipts),
@@ -117,7 +121,15 @@ pub fn phone_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIt
     use MenuItem::*;
     let all: Vec<MenuItem> = menu_groups(available, has_reactions).concat();
     [
-        &[Reply, ReplyInThread, CopySelection, CopyText, Edit, EndPoll][..],
+        &[
+            Reply,
+            ReplyInThread,
+            ReplyPrivately,
+            CopySelection,
+            CopyText,
+            Edit,
+            EndPoll,
+        ][..],
         &[
             Pin,
             Unpin,
@@ -193,6 +205,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reply_privately_comes_after_reply_in_thread() {
+        let available = Available {
+            reply: true,
+            thread: true,
+            reply_privately: true,
+            copy: true,
+            ..Available::default()
+        };
+        let expected = [
+            MenuItem::Reply,
+            MenuItem::ReplyInThread,
+            MenuItem::ReplyPrivately,
+            MenuItem::CopyText,
+        ];
+        assert_eq!(menu_groups(available, false)[0], expected);
+        assert_eq!(phone_groups(available, false)[0], expected);
+    }
+
+    #[test]
     fn a_phone_groups_the_same_rows_and_offers_six_reactions() {
         let available = Available {
             react: true,
@@ -229,6 +260,7 @@ mod tests {
             vote: true,
             reply: true,
             thread: true,
+            reply_privately: false,
             edit: true,
             delete: true,
             copy: true,
