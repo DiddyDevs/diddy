@@ -297,6 +297,8 @@ impl Core {
         // A thread was read here, and the room's badge may still have to
         // follow; see `room_state::stale_after_reading`.
         let mut read_thread = false;
+        // The list shows what is known; it is drawn again when the server knows better.
+        let mut retention = self.watch_retention(watch.room.clone()).await;
         let mut update_at = Some(Instant::now() + SETTLE);
         // Messages of this room expire, also while nothing happens in it.
         let mut expiring = false;
@@ -348,6 +350,7 @@ impl Core {
                     Err(RecvError::Closed) => break,
                 },
                 () = watch.counts_changed.notified() => {}
+                Ok(()) = retention.changed() => {}
                 command = commands.recv() => match command {
                     Some(Command::LoadMore) => {
                         if loading.is_none() {
