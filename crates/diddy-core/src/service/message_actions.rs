@@ -25,7 +25,8 @@ use matrix_sdk::ruma::events::relation::{RelationType, Thread};
 use matrix_sdk::ruma::events::room::message::{
     AddMentions, Relation, ReplyWithinThread, RoomMessageEventContentWithoutRelation,
 };
-use matrix_sdk::ruma::events::{MessageLikeEventType, StateEventType};
+use matrix_sdk::ruma::events::{AnySyncTimelineEvent, MessageLikeEventType, StateEventType};
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::timeline::{
     RoomExt as _, Timeline, TimelineEventItemId, TimelineFocus, TimelineItemContent,
@@ -38,6 +39,7 @@ use web_time::Duration;
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
 use crate::outgoing::{Outgoing, text_content};
+use crate::private_reply::{PrivateQuote, take_quote};
 use crate::quotes::{self, Loaded};
 use crate::timeline::{NameCache, TimelineUpdate};
 use crate::trust;
@@ -193,6 +195,16 @@ async fn last_message(
     })
 }
 
+/// The quote of a private reply that `event` carries, see
+/// [`crate::private_reply`].
+fn quote_of_content(event: &Raw<AnySyncTimelineEvent>) -> Option<PrivateQuote> {
+    let content = event.get_field::<serde_json::Value>("content").ok()??;
+    let field = |name: &str| content.get(name)?.as_str();
+    let html =
+        field("formatted_body").filter(|_| field("format") == Some("org.matrix.custom.html"));
+    take_quote(field("body")?, html).map(|(quote, ..)| quote)
+}
+
 fn without_relation(message: Outgoing) -> RoomMessageEventContentWithoutRelation {
     text_content(message).into()
 }
@@ -261,7 +273,9 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let event_id = EventId::parse(&event_id)?;
-            look_up(timeline.room(), &event_id).await?;
+            let original = look_up(timeline.room(), &event_id).await?;
+            // The new text keeps the quote of a private reply.
+            message.quote = quote_of_content(original.raw());
             let id = TimelineEventItemId::EventId(event_id);
             timeline
                 .edit(&id, EditedContent::RoomMessage(without_relation(message)))
@@ -556,7 +570,10 @@ impl Core {
         let hide_after = *retention.borrow_and_update();
         for update in [
             TimelineUpdate::Retention(hide_after),
-            TimelineUpdate::Snapshot(snapshot),
+            TimelineUpdate::Snapshot {
+                items: snapshot,
+                around: false,
+            },
         ] {
             self.emit(CoreEvent::Thread {
                 room_id: room.clone(),
@@ -733,6 +750,32 @@ async fn edit_sources(room: &Room, event_id: &EventId) -> Vec<EventSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edit_finds_the_quote_of_a_private_reply() {
+        let quote = PrivateQuote {
+            room_id: "!r:x".into(),
+            event_id: "$e".into(),
+            sender_id: "@a:x".into(),
+            sender: "Anna".into(),
+            snippet: "their words".into(),
+            via: vec!["x".into()],
+        };
+        let message = Outgoing {
+            quote: Some(quote.clone()),
+            ..Outgoing::from("mine".to_owned())
+        };
+        let raw = |content: serde_json::Value| {
+            serde_json::from_value::<Raw<AnySyncTimelineEvent>>(
+                serde_json::json!({ "type": "m.room.message", "content": content }),
+            )
+            .unwrap()
+        };
+        let content = serde_json::to_value(text_content(message)).unwrap();
+        assert_eq!(quote_of_content(&raw(content)), Some(quote));
+        let plain = serde_json::json!({ "msgtype": "m.text", "body": "mine" });
+        assert_eq!(quote_of_content(&raw(plain)), None);
+    }
 
     #[test]
     fn slot_keeps_the_latest_request() {

@@ -1248,6 +1248,7 @@
     "View Reactions": "View Reactions",
     "Reply": "Reply",
     "Reply in Thread": "Reply in Thread",
+    "Reply Privately": "Reply Privately",
     "End Poll": "End Poll",
     "Edit Message": "Edit Message",
     "Read Receipts": "Read Receipts",
@@ -3312,6 +3313,7 @@
     "Send Later…": "Send Later…",
     "Attachments cannot be scheduled.": "Attachments cannot be scheduled.",
     "There is no text to schedule.": "There is no text to schedule.",
+    "A private reply cannot be scheduled.": "A private reply cannot be scheduled.",
     "The message was not scheduled: {{error}}": "The message was not scheduled: {{error}}",
     "The message is still scheduled: {{error}}": "The message is still scheduled: {{error}}",
     "Poll": "Poll"

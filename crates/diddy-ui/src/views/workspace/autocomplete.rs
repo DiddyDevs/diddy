@@ -12,7 +12,9 @@ use diddy_core::{
 };
 use gpui::Focusable as _;
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Entity, FontWeight, Pixels, ScrollHandle, Window, div, px, relative};
+use gpui::{
+    AnyElement, App, Entity, EntityId, FontWeight, Pixels, ScrollHandle, Window, div, px, relative,
+};
 use web_time::{Duration, Instant};
 
 use super::Workspace;
@@ -195,6 +197,7 @@ pub fn outgoing(text: String, mentions: Vec<Mention>, markdown: bool) -> Outgoin
         kind,
         mentions,
         plain: !markdown,
+        quote: None,
     }
 }
 
@@ -399,6 +402,15 @@ pub trait Completes: Sized + 'static {
     fn edits(&self) -> bool;
     /// Whether the composer understands the slash command.
     fn runs_command(&self, name: &str) -> bool;
+    /// The view to redraw for the menu.
+    fn menu_view(&self, cx: &Context<Self>) -> EntityId {
+        cx.entity_id()
+    }
+
+    fn redraw_menu(&self, cx: &mut Context<Self>) {
+        let view = self.menu_view(cx);
+        App::notify(cx, view);
+    }
 
     /// Closes or updates the open menu after the cursor moved or the text was
     /// replaced, neither of which is an edit.
@@ -456,7 +468,7 @@ pub trait Completes: Sized + 'static {
         self.composer()
             .clone()
             .update(cx, |input, _| input.set_intercept(true));
-        cx.notify();
+        self.redraw_menu(cx);
     }
 
     fn close_autocomplete(&mut self, cx: &mut Context<Self>) {
@@ -464,7 +476,7 @@ pub trait Completes: Sized + 'static {
             self.composer()
                 .clone()
                 .update(cx, |input, _| input.set_intercept(false));
-            cx.notify();
+            self.redraw_menu(cx);
         }
     }
 
@@ -750,7 +762,7 @@ pub trait Completes: Sized + 'static {
             let len = menu.items.len() as isize;
             menu.selected = (menu.selected as isize + delta).rem_euclid(len) as usize;
             menu.scroll.scroll_to_item(menu.selected);
-            cx.notify();
+            self.redraw_menu(cx);
         }
     }
 
@@ -768,7 +780,7 @@ pub trait Completes: Sized + 'static {
             .get(menu.selected)
             .is_some_and(|item| item.insert.is_empty())
         {
-            cx.notify();
+            self.redraw_menu(cx);
             return false;
         }
         if let Some(item) = menu.items.get(menu.selected) {
@@ -788,7 +800,7 @@ pub trait Completes: Sized + 'static {
                 }
             });
         }
-        cx.notify();
+        self.redraw_menu(cx);
         true
     }
 
@@ -817,7 +829,7 @@ pub trait Completes: Sized + 'static {
     /// The open menu itself, for whoever places it.
     fn autocomplete_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.completion().menu.as_ref()?;
-        let view = Some(cx.entity_id());
+        let view = Some(self.menu_view(cx));
         let theme = cx.theme().clone();
         let rows = menu
             .items
@@ -889,7 +901,7 @@ pub trait Completes: Sized + 'static {
                             && menu.selected != index
                         {
                             menu.selected = index;
-                            cx.notify();
+                            this.redraw_menu(cx);
                         }
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {

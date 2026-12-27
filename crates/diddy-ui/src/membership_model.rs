@@ -2,6 +2,7 @@
 //! filtering and wording, kept free of GPUI so it can be tested.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use diddy_core::membership::CREATOR_POWER;
 use diddy_core::senders::{creator_tag, power_tag};
@@ -159,6 +160,86 @@ impl MemberSearchIndex {
                 .collect(),
         }
     }
+}
+
+/// How a member list is shown, apart from who is there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberView {
+    pub filter: Membership,
+    pub sort: MemberSort,
+    pub search: String,
+    /// For a phone, see [`MemberList::in_one`].
+    pub one_list: bool,
+}
+
+impl MemberView {
+    pub fn rows(
+        &self,
+        list: &RoomMembers,
+        index: &MemberSearchIndex,
+        own_user_id: Option<&str>,
+        standing: impl Fn(&str) -> Standing,
+    ) -> MemberList {
+        let query = MemberQuery {
+            filter: self.filter,
+            sort: self.sort,
+            search: &self.search,
+            own_user_id,
+        };
+        let rows = member_rows_indexed(&list.members, index, &list.power_tags, &query, standing);
+        if self.one_list { rows.in_one() } else { rows }
+    }
+}
+
+/// Up to this many members are read into [`ReadMembers`] at once, so that the
+/// list is there without a frame in between. More would hold up the frame.
+const READ_AT_ONCE: usize = 500;
+
+pub fn reads_at_once(members: usize) -> bool {
+    members <= READ_AT_ONCE
+}
+
+/// A member list and what the panel shows of it, all of which takes a while to
+/// work out in a big room.
+#[derive(Debug)]
+pub struct ReadMembers {
+    pub list: Arc<RoomMembers>,
+    pub index: MemberSearchIndex,
+    pub joined: usize,
+    /// The rows in the view it was read for. Not in a small room, where they
+    /// also depend on who is online (see [`groups_offline`]).
+    pub rows: Option<(MemberView, MemberList)>,
+}
+
+impl ReadMembers {
+    pub fn new(list: Arc<RoomMembers>, view: MemberView) -> Self {
+        let index = MemberSearchIndex::build(&list.members);
+        let joined = list
+            .members
+            .iter()
+            .filter(|member| member.membership == Membership::Joined)
+            .count();
+        let rows = (!groups_offline(joined)).then(|| {
+            let rows = view.rows(&list, &index, None, |_| Standing::Unknown);
+            (view, rows)
+        });
+        Self {
+            list,
+            index,
+            joined,
+            rows,
+        }
+    }
+}
+
+/// Whether one of `rows` is about `user_id`.
+pub fn rows_show(rows: &[MemberRow], members: &[MemberSummary], user_id: &str) -> bool {
+    rows.iter().any(|row| match row {
+        MemberRow::Header { .. } => false,
+        MemberRow::Member { index, .. } => members
+            .get(*index)
+            .is_some_and(|member| member.user_id == user_id),
+    })
 }
 
 /// The part of `address`, a user ID or the address of a room, that a search
@@ -643,6 +724,95 @@ mod tests {
         };
         assert_eq!(found("example"), 0);
         assert!(found(":example.org") > 0);
+    }
+
+    /// A room with `joined` people in it and one who is invited.
+    fn room(joined: usize) -> Arc<RoomMembers> {
+        let joined = (0..joined).rev().map(|n| {
+            let power = if n % 50 == 0 { 100 } else { 0 };
+            member(&format!("Member{n:04}"), power, Membership::Joined)
+        });
+        let invited = member("Ivy", 0, Membership::Invited);
+        Arc::new(RoomMembers {
+            members: joined.chain([invited]).collect(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn a_big_room_is_read_with_the_rows_of_its_view() {
+        let list = room(600);
+        for (filter, search, one_list) in [
+            (Membership::Joined, "", false),
+            (Membership::Joined, "er05", true),
+            (Membership::Invited, "", false),
+        ] {
+            let view = MemberView {
+                filter,
+                sort: MemberSort::ZToA,
+                search: search.into(),
+                one_list,
+            };
+            let read = ReadMembers::new(list.clone(), view.clone());
+            assert_eq!(read.joined, 600);
+            let expected = member_rows(
+                &list.members,
+                &list.power_tags,
+                &MemberQuery {
+                    filter,
+                    sort: MemberSort::ZToA,
+                    ..query(search)
+                },
+                |_| Standing::Unknown,
+            );
+            let expected = if one_list {
+                expected.in_one()
+            } else {
+                expected
+            };
+            assert_eq!(read.rows, Some((view, expected)));
+        }
+    }
+
+    #[test]
+    fn the_rows_of_a_small_room_wait_for_who_is_online() {
+        let view = MemberView {
+            filter: Membership::Joined,
+            sort: MemberSort::AToZ,
+            search: String::new(),
+            one_list: false,
+        };
+        let read = ReadMembers::new(room(GROUPED_MEMBERS), view.clone());
+        assert_eq!((read.joined, &read.rows), (GROUPED_MEMBERS, &None));
+        let away = |user_id: &str| match user_id {
+            "@member0001:example.org" => Standing::Offline,
+            _ => Standing::Online,
+        };
+        let rows = view.rows(&read.list, &read.index, None, away);
+        let last = MemberRow::Member {
+            index: GROUPED_MEMBERS - 2,
+            offline: true,
+        };
+        assert_eq!(rows.rows.last(), Some(&last));
+        assert!(
+            ReadMembers::new(room(GROUPED_MEMBERS + 1), view)
+                .rows
+                .is_some()
+        );
+        assert!(reads_at_once(READ_AT_ONCE) && !reads_at_once(READ_AT_ONCE + 1));
+    }
+
+    #[test]
+    fn a_row_is_about_its_member_alone() {
+        let list = members();
+        let rows = member_rows(&list, &no_tags(), &query(""), |_| Standing::Unknown).rows;
+        assert!(rows_show(&rows, &list, "@zoe:example.org"));
+        // Invited, so not listed.
+        assert!(!rows_show(&rows, &list, "@ivy:example.org"));
+        // The header and the first member.
+        assert!(rows_show(&rows[..2], &list, "@ann:example.org"));
+        assert!(!rows_show(&rows[..2], &list, "@zoe:example.org"));
+        assert!(!rows_show(&rows, &[], "@zoe:example.org"));
     }
 
     #[test]

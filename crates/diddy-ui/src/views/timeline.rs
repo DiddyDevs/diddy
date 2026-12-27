@@ -16,8 +16,8 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, Focusable, FollowMode,
-    FontWeight, ListAlignment, ListOffset, ListScrollEvent, ListState, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Subscription, Task, Window, canvas, div, list, px,
+    FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels,
+    Point, SharedString, Subscription, Task, Window, canvas, div, list, px,
 };
 
 pub(super) mod dividers;
@@ -63,7 +63,7 @@ use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
-    apply_diff, is_group_start, jump_offset, neighbours, unread_chips_visible, wants_newer_page,
+    apply_diff, is_group_start, neighbours, unread_chips_visible, wants_newer_page,
 };
 
 mod cover;
@@ -81,7 +81,7 @@ use crate::warm_rooms_model::WarmRooms;
 use edit_field::{EditField, EditFieldEvent};
 use left_rooms::LeftRooms;
 use opening::Opening;
-use reveal::{reveal_row, shows_end};
+use reveal::{reveal_row, shows_end, start_at_row};
 pub use typing::TypingPill;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
@@ -142,7 +142,8 @@ pub struct TimelineView {
     drawn_unread: bool,
     /// How long the room took to show, for the log.
     opening: Opening,
-    /// The event to scroll to once the focused timeline's snapshot arrives.
+    /// The event to scroll to once the core has sent the messages with it, or to
+    /// stay at while it brings what is new in a room that was opened there.
     jump_target: Option<String>,
     /// The message that was jumped to, highlighted for [`HIGHLIGHT_FOR`].
     highlight: Option<String>,
@@ -494,6 +495,7 @@ impl TimelineView {
     fn available(&self, event: &EventItem) -> Available {
         let mut available = Available::for_event(event, self.permissions(), false);
         available.pinned = is_pinned(event.event_id.as_deref(), &self.pinned);
+        available.in_direct_chat(self.direct);
         available
     }
 
@@ -552,14 +554,58 @@ impl TimelineView {
     /// Scrolls to `event_id` and highlights it. If it is not loaded, shows
     /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
-        if let Some(ix) = self.index.event_at(event_id) {
+        if self.load.is_kept() {
+            self.start_at_event(event_id, cx);
+        } else if let Some(ix) = self.index.event_at(event_id) {
             self.load.dismiss_missed();
+            if self.load.is_open() {
+                self.jump_target = None;
+            }
             self.open_run_at(ix);
             self.reveal(ix);
             self.highlight(event_id.to_owned(), cx);
             cx.notify();
         } else {
             self.load_around(event_id.to_owned(), cx);
+        }
+    }
+
+    /// Has the live timeline of a room that was just opened start at `event_id`,
+    /// where one around it would. It stays there while it is highlighted, see
+    /// [`Self::stay_at_target`].
+    fn start_at_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
+        let Some(ix) = self.index.event_at(event_id) else {
+            self.load_around(event_id.to_owned(), cx);
+            return;
+        };
+        self.load.dismiss_missed();
+        self.jump_target = Some(event_id.to_owned());
+        self.open_run_at(ix);
+        self.start_at(ix);
+        self.highlight(event_id.to_owned(), cx);
+        cx.notify();
+    }
+
+    fn start_at(&mut self, ix: usize) {
+        // Whether the end shows is known once the rows are laid out, and the
+        // core's next messages may come before that.
+        self.at_bottom = false;
+        start_at_row(&self.list, ix);
+        self.revealed = true;
+    }
+
+    /// Opening a room has the sync bring what is new there: many messages at once,
+    /// or so many that the room starts again without the older ones. The message it
+    /// was opened at stays on screen all the same, as in a timeline around it.
+    /// `moved`: rows came at the end, or some went.
+    fn stay_at_target(&mut self, moved: bool, cx: &mut Context<Self>) {
+        let Some(target) = self.jump_target.clone().filter(|_| self.load.is_open()) else {
+            return;
+        };
+        match self.index.event_at(&target) {
+            Some(ix) if moved => self.start_at(ix),
+            Some(_) => {}
+            None => self.load_around(target, cx),
         }
     }
 
@@ -602,6 +648,9 @@ impl TimelineView {
             this.update(cx, |this, cx| {
                 if this.highlight_seq == seq {
                     this.highlight = None;
+                    if this.load.is_open() {
+                        this.jump_target = None;
+                    }
                     cx.notify();
                 }
             })
@@ -611,7 +660,8 @@ impl TimelineView {
     }
 
     /// Replaces the live timeline with the messages around `event_id`, which
-    /// the core loads from the server; scrolls there once they arrive.
+    /// the core loads from the server unless the room has it among its newest
+    /// ones; scrolls there once they arrive.
     fn load_around(&mut self, event_id: String, cx: &mut Context<Self>) {
         let Some(room_id) = self.room_id.clone() else {
             return;
@@ -735,6 +785,18 @@ impl TimelineView {
                 cx.notify();
             }
             MessageAction::Reply => cx.emit(MessageIntent::Reply(Box::new(event.clone()))),
+            MessageAction::ReplyPrivately => {
+                if let Some(room_id) = self.room_id.clone() {
+                    cx.emit(MessageIntent::ReplyPrivately {
+                        event: Box::new(event.clone()),
+                        room_id,
+                        via: self.senders.via.clone(),
+                    });
+                }
+            }
+            MessageAction::OpenElsewhere { room_id, event_id } => {
+                cx.emit(MessageIntent::OpenElsewhere { room_id, event_id });
+            }
             MessageAction::ReplyInThread | MessageAction::OpenThread => {
                 let root_event_id = event.relations.thread_root.clone().unwrap_or(event_id);
                 cx.emit(MessageIntent::OpenThread { root_event_id });
@@ -1128,6 +1190,7 @@ impl TimelineView {
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
         self.load.dismiss_missed();
+        self.jump_target = None;
         if self.load.is_around() {
             self.back_to_live(cx);
         }
@@ -1160,6 +1223,9 @@ impl TimelineView {
     /// is there.
     fn jump_to_unread(&mut self, cx: &mut Context<Self>) {
         self.jumping_to_unread = true;
+        if !self.load.is_around() {
+            self.jump_target = None;
+        }
         self.continue_jump_to_unread(cx);
     }
 
@@ -1271,7 +1337,14 @@ impl TimelineView {
             match target {
                 Some(target) => {
                     self.handled_target = target.seq;
-                    self.load_around(target.event_id, cx);
+                    if self.left_room_has(&new, &target.event_id) {
+                        let kept = self.show_left_room(&new);
+                        self.open_live(new.clone(), kept, cx);
+                        self.expire(cx);
+                        self.scroll_to_event(&target.event_id, cx);
+                    } else {
+                        self.load_around(target.event_id, cx);
+                    }
                 }
                 None => {
                     let kept = self.show_left_room(&new);
@@ -1328,36 +1401,41 @@ impl TimelineView {
     }
 
     fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
-        let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot(_));
+        let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot { .. });
         match update {
             TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
-            TimelineUpdate::Snapshot(items) if self.load.is_kept() => self.take_over(items, cx),
-            // Of the stream that ended when the room was left.
+            // Of the stream that ended when the room was left, or when the user
+            // went back to its newest messages.
+            TimelineUpdate::Snapshot { around: true, .. } if !self.load.is_around() => return,
             TimelineUpdate::Diffs(_) if !self.load.takes_changes() => return,
-            TimelineUpdate::Snapshot(items) => {
+            TimelineUpdate::Snapshot { items, .. } if self.load.is_kept() => {
+                self.take_over(items, cx)
+            }
+            TimelineUpdate::Snapshot { items, around } => {
                 self.items = items.clone();
                 self.event_rcs = vec![None; self.items.len()];
                 self.index.rebuild(&self.items);
                 self.invalidate_readers();
                 self.list.reset(self.items.len());
                 self.hover.clear();
-                self.load.snapshot();
+                self.load.snapshot(*around);
+                let target = self.jump_target.take();
                 if self.load.is_around() {
                     self.list.set_follow_mode(FollowMode::Normal);
                     self.at_bottom = false;
-                    if let Some(target) = self.jump_target.take()
+                    if let Some(target) = target
                         && let Some(ix) = self.index.event_at(&target)
                     {
                         self.open_run_at(ix);
-                        self.list.scroll_to(ListOffset {
-                            item_ix: jump_offset(ix),
-                            offset_in_item: px(0.),
-                        });
+                        start_at_row(&self.list, ix);
                         self.highlight(target, cx);
                     }
                 } else {
                     self.list.set_follow_mode(FollowMode::Tail);
                     self.at_bottom = true;
+                    if let Some(target) = target {
+                        self.start_at_event(&target, cx);
+                    }
                 }
             }
             TimelineUpdate::Diffs(diffs) => {
@@ -1370,9 +1448,12 @@ impl TimelineView {
                 }
                 // A phone has no button for the little that is left below, so nothing would tell
                 // of a message that came in there.
-                let near =
-                    self.state.read(cx).phone && !self.at_bottom && !self.is_far_from_latest();
+                let near = self.state.read(cx).phone
+                    && !self.at_bottom
+                    && self.jump_target.is_none()
+                    && !self.is_far_from_latest();
                 let mut appended = false;
+                let mut moved = false;
                 let mut batch = IndexBatch::default();
                 // Looked up in the index, so remeasured once it is up to date.
                 let mut thread_roots = HashSet::new();
@@ -1384,7 +1465,9 @@ impl TimelineView {
                     if let Some(change) = apply_diff(&mut self.items, diff.clone()) {
                         sync_event_rcs(&mut self.event_rcs, &change);
                         batch.note(&change, self.items.len());
-                        appended |= model::adds_at_end(&change, self.items.len());
+                        let at_end = model::adds_at_end(&change, self.items.len());
+                        appended |= at_end;
+                        moved |= at_end || model::replaces_rows(&change);
                         self.invalidate_readers();
                         self.update_rows(&change, &mut thread_roots);
                     }
@@ -1396,6 +1479,7 @@ impl TimelineView {
                 if near && appended {
                     self.jump_to_latest(cx);
                 }
+                self.stay_at_target(moved, cx);
             }
         }
         if refresh_runs {
@@ -1461,6 +1545,10 @@ impl TimelineView {
         self.look_below();
         self.first_visible = event.visible_range.start;
         self.load.scrolled();
+        if !self.load.is_around() {
+            // The user goes on from the message the room was opened for.
+            self.jump_target = None;
+        }
         let older = event.visible_range.start <= PAGINATE_WITHIN_ROWS;
         let newer = self.load.is_around()
             && wants_newer_page(
