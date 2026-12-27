@@ -1,0 +1,46 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+# How it was: a room was read again for every message that came.
+[[bug]]
+name = "warm-rooms-every-message-is-read"
+file = "warm_rooms_model.rs"
+find = "now.saturating_duration_since(at)"
+plant = "REST"
+rule = "a room rests between two reads"
+
+[[bug]]
+name = "warm-rooms-the-last-messages-are-lost"
+file = "warm_rooms_model.rs"
+find = "wait.map_or(Next::Nothing, Next::Wait)"
+plant = "Next::Nothing"
+rule = "the newest messages of every room are at hand in the end"
+
+[[bug]]
+name = "warm-rooms-one-that-rests-holds-up-the-others"
+file = "warm_rooms_model.rs"
+find = "at < planned"
+plant = "false"
+rule = "news are looked at soon, however long another room rests"
+
+[[bug]]
+name = "warm-rooms-the-timer-is-never-set-again"
+file = "warm_rooms_model.rs"
+find = "self.planned = None"
+plant = "()"
+rule = "the newest messages of every room are at hand in the end"
+
+[[bug]]
+name = "warm-rooms-read-behind-other-windows"
+file = "warm_rooms_model.rs"
+find = "!active"
+plant = "false"
+rule = "nothing is read while no window is active"
+
+# How it was: opening a room let the next read begin while the one of that room was still under way.
+# What that one brought then counted as the newest messages.
+[[bug]]
+name = "warm-rooms-an-old-read-counts"
+file = "warm_rooms_model.rs"
+find = "self.reading.is_some()"
+plant = "self.reading.as_ref().is_some_and(|reading| reading.wanted)"
+rule = "the newest messages of every room are at hand in the end"

@@ -275,6 +275,9 @@ impl TimelineView {
         cx.observe_window_activation(window, |this, window, cx| {
             // The computer may have slept.
             this.expire(cx);
+            if window.is_window_active() {
+                this.warm_again(cx);
+            }
             this.mark_read(window.is_window_active(), cx)
         })
         .detach();

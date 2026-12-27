@@ -68,8 +68,11 @@ const KEPT_ROOMS: usize = 5;
 /// The log target of what opening a room takes, step by step (`DIDDY_LOG=diddy::opening=debug`).
 const OPENING: &str = "diddy::opening";
 
-/// One room at a time: the one that is really opened must not wait for guesses.
-static PREPARING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+/// Rooms that may be opened next are read one at a time: the one that is really opened must not
+/// wait for guesses.
+static GUESSED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+/// So are the rooms the pointer rests on. That is more than a guess, so they do not wait for those.
+static HOVERED: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// The most items in a [`RoomMessages`]: some screens of messages.
 const PREVIEW_ITEMS: usize = 80;
@@ -878,13 +881,22 @@ impl Core {
         Ok((timeline?, room))
     }
 
-    /// Builds the timeline of a room that is likely to be opened next, so
-    /// that opening it shows its messages at once.
+    /// Builds the timeline of a room the pointer rests on, which is likely to
+    /// be opened next, so that opening it shows its messages at once.
     pub fn prepare_room(&self, room_id: String) -> CoreFuture<()> {
+        self.prepare_in_turn(room_id, &HOVERED)
+    }
+
+    /// One room at a time in each `turn`.
+    fn prepare_in_turn(
+        &self,
+        room_id: String,
+        turn: &'static tokio::sync::Semaphore,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
-            let _one = PREPARING.acquire().await?;
+            let _one = turn.acquire().await?;
             core.timeline_for(&room_id).await?;
             Ok(())
         })
@@ -897,7 +909,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let room_id = RoomId::parse(&room_id)?;
-            let _one = PREPARING.acquire().await?;
+            let _one = GUESSED.acquire().await?;
             let room = core.client().await?.get_room(&room_id);
             let room = room
                 .filter(|room| room.state() == RoomState::Joined)
@@ -917,15 +929,15 @@ impl Core {
         })
     }
 
-    /// [`Self::prepare_room`] for the rooms people go to first after a start,
-    /// once the start is over.
+    /// Builds the timelines of the rooms people go to first after a start, once
+    /// the start is over.
     pub(super) async fn prepare_first_rooms(self) {
         crate::tasks::time::sleep(PREPARE_AFTER).await;
         if !self.is_on_screen() {
             return;
         }
         for room_id in rooms_to_prepare(&self.known_rooms(), PREPARED_ROOMS) {
-            if let Err(err) = self.prepare_room(room_id).await {
+            if let Err(err) = self.prepare_in_turn(room_id, &GUESSED).await {
                 debug!("preparing a room failed: {err:#}");
             }
         }
