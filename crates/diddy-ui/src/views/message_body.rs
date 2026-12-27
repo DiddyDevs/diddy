@@ -14,8 +14,8 @@ use crate::components::InputCopy;
 use crate::link_card_model::card_urls;
 use crate::message_model::BodySource;
 use crate::rich_text::{
-    ClearSelection, CopySelection, EDITED_NOTE, Mention, MentionContext, RichText,
-    SELECTION_CONTEXT, clear_active, copy_active, rich_text_element_in,
+    ClearSelection, CopySelection, EDITED_NOTE, EndRoom, Mention, MentionContext, RichText,
+    SELECTION_CONTEXT, clear_active, copy_active, rich_text_element,
 };
 use crate::state::AppState;
 use crate::theme::{Theme, fs};
@@ -249,10 +249,12 @@ pub fn on_mention<V: EventEmitter<MessageIntent>>(
 }
 
 /// The text of a message, with [`on_mention`] for the people and rooms in it.
+/// `end` is the room to leave after its last line.
 pub fn message_body<V: EventEmitter<MessageIntent>>(
     event: &EventItem,
     rich: &RichText,
     mentions: MentionContext,
+    end: Option<EndRoom>,
     theme: &Theme,
     cx: &mut Context<V>,
 ) -> AnyElement {
@@ -291,7 +293,7 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         })
         // Emotes: the name in bold, all of it in italics.
         .when(*style == MessageStyle::Emote, |el| el.italic())
-        .child(rich_text_element_in(rich, theme, mentions, on_mention))
+        .child(rich_text_element(rich, theme, mentions, on_mention, end))
         .into_any_element()
 }
 

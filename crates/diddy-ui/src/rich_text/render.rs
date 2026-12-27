@@ -24,7 +24,7 @@ use crate::theme::{Theme, font_size, fs, radius};
 use super::code::{self, Token};
 use super::code_text::CodeText;
 use super::flow::{self, MentionContext};
-use super::inline::{Env, InlineFlow, Palette};
+use super::inline::{EndRoom, Env, InlineFlow, Palette};
 use super::parse::{
     Block, Document, InlineImage, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
@@ -109,6 +109,18 @@ impl RichText {
 
     pub fn emoji_only(&self) -> bool {
         self.document.emoji_only
+    }
+
+    /// Whether the message ends in a line of text, and not in a list, a code
+    /// block, a picture or the like.
+    pub fn ends_in_a_line(&self) -> bool {
+        match self.document.blocks.last() {
+            Some(Block::Paragraph(runs)) => matches!(
+                flow::split_pictures(runs).last(),
+                Some(flow::Piece::Flow(_))
+            ),
+            _ => false,
+        }
     }
 
     /// Whether there is nothing to see: no text but spaces and characters that
@@ -215,22 +227,16 @@ impl RichText {
     }
 }
 
-/// Build GPUI elements from a parsed message. Mention targets are passed to the caller.
+/// Builds the elements of a parsed message. `mentions` is what is needed to
+/// label mentions: who is reading, in which room, and the names of members. A
+/// click on one is passed to the caller. A text that ends in a line
+/// ([`RichText::ends_in_a_line`]) leaves the room `end` after it.
 pub fn rich_text_element(
-    rich_text: &RichText,
-    theme: &Theme,
-    on_mention: impl Fn(Mention, &mut gpui::Window, &mut gpui::App) + 'static,
-) -> impl IntoElement {
-    rich_text_element_in(rich_text, theme, MentionContext::default(), on_mention)
-}
-
-/// Like [`rich_text_element`], with what is needed to label mentions: who is
-/// reading, in which room, and the names of members.
-pub fn rich_text_element_in(
     rich_text: &RichText,
     theme: &Theme,
     mentions: MentionContext,
     on_mention: impl Fn(Mention, &mut gpui::Window, &mut gpui::App) + 'static,
+    end: Option<EndRoom>,
 ) -> impl IntoElement {
     let ctx = Ctx {
         theme,
@@ -244,6 +250,7 @@ pub fn rich_text_element_in(
         toggled_details: rich_text.toggled_details.clone(),
         code: rich_text.code.clone(),
         units: Cell::new(0),
+        end,
     };
     div()
         .flex()
@@ -261,6 +268,8 @@ struct Ctx<'a> {
     code: Rc<RefCell<CodeState>>,
     /// The text units drawn so far, which numbers the next one in document order.
     units: Cell<usize>,
+    /// The room after the last line of the message.
+    end: Option<EndRoom>,
 }
 
 impl Ctx<'_> {
@@ -309,11 +318,12 @@ fn column(blocks: &[Block], ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
         let gap = index
             .checked_sub(1)
             .map_or(0., |before| gap_between(&blocks[before], block));
-        root = root.child(
-            div()
-                .when(gap > 0., |el| el.mt(px(gap)))
-                .child(render_block(block, ctx, &here)),
-        );
+        let last = path.is_empty() && index + 1 == blocks.len();
+        let drawn = match block {
+            Block::Paragraph(runs) if last => paragraph(runs, ctx, &here, ctx.end.clone()),
+            block => render_block(block, ctx, &here),
+        };
+        root = root.child(div().when(gap > 0., |el| el.mt(px(gap))).child(drawn));
     }
     root.into_any_element()
 }
@@ -330,7 +340,7 @@ fn scope(path: &[usize]) -> String {
 fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
     let theme = ctx.theme;
     match block {
-        Block::Paragraph(runs) => paragraph(runs, ctx, path),
+        Block::Paragraph(runs) => paragraph(runs, ctx, path, None),
         Block::Heading { level, content } => {
             let size = match level {
                 1 => 24.,
@@ -343,7 +353,7 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
                 .text_size(fs(size))
                 .line_height(fs((size * 1.35).max(LINE_HEIGHT)))
                 .font_weight(FontWeight::BOLD)
-                .child(paragraph(content, ctx, path))
+                .child(paragraph(content, ctx, path, None))
                 .into_any_element()
         }
         Block::CodeBlock { language, text } => code_block(language.as_deref(), text, ctx, path),
@@ -416,7 +426,10 @@ fn render_block(block: &Block, ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
                             .border_color(theme.border)
                             .px_2()
                             .py_1()
-                            .children(row.get(col_index).map(|cell| paragraph(cell, ctx, &here))),
+                            .children(
+                                row.get(col_index)
+                                    .map(|cell| paragraph(cell, ctx, &here, None)),
+                            ),
                     );
                 }
             }
@@ -480,7 +493,7 @@ fn details(
                 .child(if summary.is_empty() {
                     diddy_i18n::t!("Details").into_any_element()
                 } else {
-                    paragraph(summary, ctx, &inside(0))
+                    paragraph(summary, ctx, &inside(0), None)
                 }),
         );
     let toggled = ctx.toggled_details.clone();
@@ -820,24 +833,39 @@ fn list_marker(ordered: bool, start: u64, index: usize, depth: usize) -> String 
 }
 
 /// A paragraph: text, links, code, mentions and custom emoji as one flow, and
-/// the pictures between.
-fn paragraph(runs: &[InlineRun], ctx: &Ctx, path: &[usize]) -> gpui::AnyElement {
+/// the pictures between. `end` is the room to leave after its last line.
+fn paragraph(
+    runs: &[InlineRun],
+    ctx: &Ctx,
+    path: &[usize],
+    end: Option<EndRoom>,
+) -> gpui::AnyElement {
     let base = scope(path);
     let mut pieces = flow::split_pictures(runs);
     if let [flow::Piece::Flow(only)] = pieces.as_slice() {
-        return flow_element(only, ctx, base, 0);
+        return flow_element(only, ctx, base, 0, end);
     }
+    let last = pieces.len().saturating_sub(1);
     let mut column = div().flex().flex_col().items_start();
     for (index, piece) in pieces.drain(..).enumerate() {
         column = column.child(match piece {
-            flow::Piece::Flow(part) => flow_element(part, ctx, base.clone(), index),
+            flow::Piece::Flow(part) => {
+                let end = end.clone().filter(|_| index == last);
+                flow_element(part, ctx, base.clone(), index, end)
+            }
             flow::Piece::Picture(run) => picture(run, ctx),
         });
     }
     column.into_any_element()
 }
 
-fn flow_element(runs: &[InlineRun], ctx: &Ctx, scope: String, piece: usize) -> gpui::AnyElement {
+fn flow_element(
+    runs: &[InlineRun],
+    ctx: &Ctx,
+    scope: String,
+    piece: usize,
+    end: Option<EndRoom>,
+) -> gpui::AnyElement {
     InlineFlow::new(
         ElementId::Name(format!("rich-{scope}-{piece}").into()),
         // Spoilers are counted per flow; pieces keep their own count.
@@ -847,6 +875,7 @@ fn flow_element(runs: &[InlineRun], ctx: &Ctx, scope: String, piece: usize) -> g
         ctx.env.clone(),
         ctx.next_unit(),
     )
+    .ending(end)
     .into_any_element()
 }
 
@@ -941,6 +970,25 @@ mod tests {
             assert!(!RichText::from_html(html).is_blank(), "{html:?}");
         }
         assert!(!RichText::from_html("<img src=\"mxc://a.org/b\">").is_blank());
+    }
+
+    #[test]
+    fn only_a_text_at_the_end_has_a_last_line() {
+        for html in ["a", "<ul><li>a</li></ul><p>b</p>", "<h1>a</h1><p>b</p>"] {
+            assert!(RichText::from_html(html).ends_in_a_line(), "{html:?}");
+        }
+        for html in [
+            "",
+            "a<ul><li>b</li></ul>",
+            "<pre><code>a</code></pre>",
+            "<blockquote>a</blockquote>",
+            "a <img src=\"mxc://a.org/b\">",
+        ] {
+            assert!(!RichText::from_html(html).ends_in_a_line(), "{html:?}");
+        }
+        // The note of an edit is such a line, too.
+        let list = RichText::from_html("<ul><li>b</li></ul>").with_note(EDITED_NOTE);
+        assert!(list.ends_in_a_line());
     }
 
     #[test]

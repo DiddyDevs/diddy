@@ -9,7 +9,7 @@
 use std::rc::Rc;
 
 use crate::theme::img;
-use diddy_core::{Caption, EventItem, MediaContent, MediaKind};
+use diddy_core::{Caption, EventContent, EventItem, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, EventEmitter, FontWeight, ImageSource,
@@ -32,9 +32,9 @@ use crate::media_model::{
     upload_label, view_key, waits_for_view,
 };
 use crate::originals;
-use crate::rich_text::{MentionContext, RichText, rich_text_element};
+use crate::rich_text::{EndRoom, MentionContext, RichText, rich_text_element};
 use crate::settings as prefs;
-use crate::theme::{ActiveTheme as _, fs};
+use crate::theme::{ActiveTheme as _, Theme, fs};
 use crate::viewer_gallery_model::picture_key;
 use crate::views::image_viewer::thumbnails;
 
@@ -45,12 +45,43 @@ pub struct OpenViewer(pub MediaContent);
 impl EventEmitter<OpenViewer> for TimelineView {}
 impl EventEmitter<OpenViewer> for ThreadPanel {}
 
+/// How the caption of a picture sits below it.
+#[derive(Default)]
+pub(super) struct CaptionPlace {
+    /// Left and right of it.
+    pub side: f32,
+    /// The room after its last line.
+    pub end: Option<EndRoom>,
+}
+
+/// Whether the message ends with a line of its caption.
+pub(super) fn ends_in_a_line(media: &MediaContent, cx: &mut App) -> bool {
+    (media.caption.as_ref()).is_some_and(|caption| cached_caption(caption, cx).ends_in_a_line())
+}
+
+/// Whether the files of the message are still on their way to the server.
+pub(super) fn uploads(event: &EventItem) -> bool {
+    matches!(&event.content, EventContent::Media(media) if media.upload.is_some())
+}
+
+/// How wide the picture is, if the message is a picture and nothing else.
+pub(super) fn lone_picture(media: &MediaContent, max_width: f32, cx: &mut App) -> Option<f32> {
+    let failed = (media.preview.as_ref())
+        .is_some_and(|preview| media_cache::failed(&preview.source, preview.format, cx));
+    // One that cannot be shown is offered as a file.
+    let alone = media.kind == MediaKind::Image && media.caption.is_none() && !failed;
+    alone.then(|| fit_within(inline_box(media), (max_width, f32::MAX)).0)
+}
+
 /// The body of a media message: picture or card, then the caption. Nothing is
-/// drawn wider than `max_width`. Used by the room timeline and thread panel.
+/// drawn wider than `max_width`. Used by the room timeline and thread panel;
+/// `theme` is what the caption is drawn in.
 pub(super) fn render_media<V: EventEmitter<OpenViewer> + EventEmitter<MessageIntent>>(
     event: &EventItem,
     media: &MediaContent,
     max_width: f32,
+    caption: CaptionPlace,
+    theme: &Theme,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let key = picture_key(event, media);
@@ -67,7 +98,7 @@ pub(super) fn render_media<V: EventEmitter<OpenViewer> + EventEmitter<MessageInt
         .gap(px(4.))
         .items_start()
         .child(body)
-        .children(media.caption.as_ref().map(|c| render_caption(c, cx)))
+        .children((media.caption.as_ref()).map(|text| render_caption(text, caption, theme, cx)))
         .into_any_element()
 }
 
@@ -107,16 +138,20 @@ fn cached_caption(caption: &Caption, cx: &mut gpui::App) -> std::rc::Rc<RichText
 
 fn render_caption<V: EventEmitter<MessageIntent>>(
     caption: &Caption,
+    place: CaptionPlace,
+    theme: &Theme,
     cx: &mut Context<V>,
 ) -> AnyElement {
-    let theme = cx.theme().clone();
     let rich = cached_caption(caption, cx);
     div()
         .max_w(fs(crate::timeline_model::TEXT_MEASURE))
+        .px(px(place.side))
         .child(rich_text_element(
             &rich,
-            &theme,
+            theme,
+            MentionContext::default(),
             on_mention(MentionContext::default(), cx),
+            place.end,
         ))
         .into_any_element()
 }

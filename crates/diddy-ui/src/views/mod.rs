@@ -28,6 +28,7 @@ mod message_dialogs;
 mod message_fallback;
 mod message_menu;
 mod message_search;
+mod messenger;
 mod myinstants;
 mod oauth;
 pub(crate) mod onboarding;

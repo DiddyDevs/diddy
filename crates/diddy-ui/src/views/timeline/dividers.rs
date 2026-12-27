@@ -46,6 +46,23 @@ pub fn day_divider(label: impl Into<SharedString>, theme: &Theme) -> AnyElement 
     across(label, theme.border)
 }
 
+/// The same between bubbles: on a pill in the middle.
+pub fn day_pill(label: impl Into<SharedString>, theme: &Theme) -> AnyElement {
+    let label = label_text(label)
+        .px(px(10.))
+        .py(px(4.))
+        .rounded_full()
+        .bg(theme.background.blend(theme.foreground.opacity(0.08)))
+        .text_color(theme.foreground.opacity(0.7));
+    h_flex()
+        .w_full()
+        .justify_center()
+        .pt(px(16.))
+        .pb(px(4.))
+        .child(label)
+        .into_any_element()
+}
+
 /// The marker above the first unread message, in the accent colour.
 pub fn new_messages_divider(theme: &Theme) -> AnyElement {
     if theme.cell.is_some() {

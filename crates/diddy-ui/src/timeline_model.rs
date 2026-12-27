@@ -504,6 +504,13 @@ pub fn row_layout(layout: MessageLayout, group_start: bool) -> RowLayout {
             bubble: true,
             bubble_points: group_start,
         },
+        // Which side it is on and what is in the bubble: `messenger_model`.
+        MessageLayout::Messenger => RowLayout {
+            avatar_column: true,
+            header_above: false,
+            bubble: true,
+            bubble_points: group_start,
+        },
     }
 }
 
@@ -523,7 +530,7 @@ pub const BUBBLE_SIDE: f32 = 12.;
 
 /// The mark of a message nobody vouches for, with the space beside it, at the
 /// largest text.
-const MARK_WIDTH: f32 = 42.;
+pub const MARK_WIDTH: f32 = 42.;
 
 /// How wide pictures and cards are at most in a message that has `room`, in a
 /// bubble or not, and with a mark behind it or not.
@@ -534,7 +541,7 @@ pub fn widest_media(room: f32, bubble: bool, marked: bool) -> f32 {
 }
 
 /// Pictures do not get narrower than this, however little room there is.
-const MEDIA_MIN: f32 = 48.;
+pub const MEDIA_MIN: f32 = 48.;
 
 /// Where a message's text starts, from the row's left padding: after the
 /// avatar column, or after Compact's column and the 8 px beside it.
@@ -542,6 +549,7 @@ pub fn body_indent(layout: MessageLayout, columns: Columns) -> f32 {
     match layout {
         MessageLayout::Compact => columns.compact + 8.,
         MessageLayout::Modern | MessageLayout::Bubble => columns.gutter,
+        MessageLayout::Messenger => crate::messenger_model::avatar_column(columns),
     }
 }
 
@@ -1350,6 +1358,14 @@ mod tests {
         assert!(bubble.bubble && bubble.bubble_points);
         let follow_up = row_layout(MessageLayout::Bubble, false);
         assert!(follow_up.bubble && !follow_up.bubble_points && !follow_up.header_above);
+
+        // The name and the time are in the bubble.
+        let messenger = row_layout(MessageLayout::Messenger, true);
+        assert!(messenger.bubble && messenger.bubble_points && !messenger.header_above);
+        assert_eq!(
+            fitting_layout(MessageLayout::Messenger, true),
+            MessageLayout::Messenger
+        );
     }
 
     #[test]

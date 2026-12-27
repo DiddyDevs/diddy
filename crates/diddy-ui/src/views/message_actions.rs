@@ -618,6 +618,39 @@ pub enum QuoteKind {
     Thread,
 }
 
+/// What a quote says: nobody is named until the message is loaded.
+pub(super) struct Quoted {
+    pub who: String,
+    pub who_id: String,
+    pub who_avatar: Option<String>,
+    pub text: String,
+}
+
+pub(super) fn quoted(reply: &ReplyPreview) -> Quoted {
+    let nobody = |text: &str| Quoted {
+        who: String::new(),
+        who_id: String::new(),
+        who_avatar: None,
+        text: text.to_owned(),
+    };
+    match &reply.state {
+        ReplyState::Ready {
+            sender,
+            sender_id,
+            sender_avatar,
+            snippet,
+            ..
+        } => Quoted {
+            who: sender.clone(),
+            who_id: sender_id.clone(),
+            who_avatar: sender_avatar.clone(),
+            text: snippet.clone(),
+        },
+        ReplyState::Loading => nobody(diddy_i18n::t!("Loading…")),
+        ReplyState::Unavailable => nobody(diddy_i18n::t!("Original message not available")),
+    }
+}
+
 /// The height of the quote above a message at 100 % text size.
 const QUOTE_HEIGHT: f32 = 22.;
 
@@ -634,32 +667,12 @@ pub fn reply_quote(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
-    let (who, who_id, who_avatar, text) = match &reply.state {
-        ReplyState::Ready {
-            sender,
-            sender_id,
-            sender_avatar,
-            snippet,
-            ..
-        } => (
-            sender.clone(),
-            sender_id.clone(),
-            sender_avatar.clone(),
-            snippet.clone(),
-        ),
-        ReplyState::Loading => (
-            String::new(),
-            String::new(),
-            None,
-            diddy_i18n::t!("Loading…").to_owned(),
-        ),
-        ReplyState::Unavailable => (
-            String::new(),
-            String::new(),
-            None,
-            diddy_i18n::t!("Original message not available").to_owned(),
-        ),
-    };
+    let Quoted {
+        who,
+        who_id,
+        who_avatar,
+        text,
+    } = quoted(reply);
     let event_id = reply.event_id.clone();
     let handler = handler.clone();
     let color = sender::name_colour(&who_id, senders, cx, theme).unwrap_or(theme.foreground);
