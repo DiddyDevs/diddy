@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result};
+use futures_util::StreamExt as _;
 use matrix_sdk::Client;
 use serde_json::{Map, Value, json};
 
@@ -24,6 +25,8 @@ use crate::stickers::{PackUsage, StickerInfo, USER_EMOTES, complete_info};
 const FALLBACK_SHORTCODE: &str = "emoji";
 /// Longest shortcode the editor suggests, in characters.
 const MAX_SUGGESTED_LEN: usize = 32;
+/// Pictures uploaded at the same time.
+const UPLOADS_AT_ONCE: usize = 4;
 
 /// One picture of the user's pack, as the editor lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -249,22 +252,25 @@ pub(crate) fn with_images(
     Ok(next)
 }
 
-/// Uploads the pictures one after the other. One that cannot be uploaded does
-/// not stop the others: the second value says what was wrong, for the user.
+/// Uploads the pictures, a few at a time; they keep their order. One that cannot
+/// be uploaded does not stop the others: the second value says what was wrong,
+/// for the user.
 pub(crate) async fn upload_images(
     client: &Client,
     paths: &[PathBuf],
 ) -> (Vec<Uploaded>, Option<String>) {
+    let mut uploads = futures_util::stream::iter(paths.to_vec())
+        .map(|path| async move {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = name.into_owned();
+            (name, upload_image(client, path).await)
+        })
+        .buffered(UPLOADS_AT_ONCE);
     let mut uploaded = Vec::new();
     let mut failed = Vec::new();
-    for path in paths {
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        match upload_image(client, path.clone()).await {
-            Ok((uri, info)) => uploaded.push(Uploaded {
-                name: name.into_owned(),
-                uri,
-                info,
-            }),
+    while let Some((name, result)) = uploads.next().await {
+        match result {
+            Ok((uri, info)) => uploaded.push(Uploaded { name, uri, info }),
             Err(err) => failed.push(format!("{name}: {err:#}")),
         }
     }
@@ -363,6 +369,58 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// They get their shortcodes in this order, which is also the pack's.
+    #[tokio::test]
+    async fn uploads_keep_their_order_whichever_is_done_first() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use matrix_sdk::test_utils::wiremock::matchers::path_regex;
+        use matrix_sdk::test_utils::wiremock::{Mock, Request, ResponseTemplate};
+        use std::time::Duration;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        Mock::given(path_regex("/upload$"))
+            .respond_with(|request: &Request| {
+                let number = *request.body.last().unwrap();
+                // The first picture takes the longest.
+                let delay = Duration::from_millis(10 * u64::from(10 - number));
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({ "content_uri": format!("mxc://s/{number}") }))
+                    .set_delay(delay)
+            })
+            .mount(server.server())
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let pictures = (0..6_u8).map(|number| {
+            let path = dir.path().join(format!("{number}.png"));
+            let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+            data.push(number);
+            // One is no picture at all.
+            if number == 3 {
+                data = b"text".to_vec();
+            }
+            std::fs::write(&path, data).unwrap();
+            path
+        });
+        let paths: Vec<PathBuf> = pictures.collect();
+        let (uploaded, failed) = upload_images(&client, &paths).await;
+        let uploaded: Vec<_> = uploaded
+            .iter()
+            .map(|image| (&*image.name, &*image.uri))
+            .collect();
+        assert_eq!(
+            uploaded,
+            [
+                ("0.png", "mxc://s/0"),
+                ("1.png", "mxc://s/1"),
+                ("2.png", "mxc://s/2"),
+                ("4.png", "mxc://s/4"),
+                ("5.png", "mxc://s/5"),
+            ]
+        );
+        assert!(failed.unwrap().starts_with("3.png: "));
+    }
 
     #[test]
     fn shortcodes_need_text_without_colons_or_spaces() {
