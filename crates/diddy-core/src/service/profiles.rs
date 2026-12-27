@@ -28,7 +28,10 @@ use matrix_sdk::ruma::{
         state::get_state_event_for_key,
     },
     api::error::ErrorKind,
-    events::{AnyGlobalAccountDataEventContent, AnyInitialStateEvent, StateEventType},
+    events::{
+        AnyGlobalAccountDataEventContent, AnyInitialStateEvent, StateEventType,
+        room::member::MembershipState,
+    },
     serde::Raw,
 };
 use matrix_sdk::{Client, Room};
@@ -55,9 +58,11 @@ const PROFILE_SCAN_LIMIT: u32 = 20;
 const BADGE_SCAN_PAGES: usize = 5;
 const BADGE_SCAN_LIMIT: u32 = 100;
 const ENCRYPTED: &str = "m.room.encrypted";
-/// A timeline asks for all its visible senders at once; each profile takes
-/// several requests.
-const PARALLEL_LOADS: usize = 4;
+/// A timeline asks for all its visible senders at once. Those of a server that
+/// is gone keep their turn for up to a minute, the others must get past them.
+const MATRIX_LOADS: usize = 12;
+/// What the options rooms have about a person takes several requests.
+const EXTRA_LOADS: usize = 4;
 
 type BadgeCache = HashMap<String, (Instant, Arc<RoomBadges>)>;
 
@@ -84,8 +89,8 @@ impl Default for Profiles {
             cache: Default::default(),
             badges: Default::default(),
             badge_scans: Default::default(),
-            matrix_loads: Semaphore::new(PARALLEL_LOADS),
-            extra_loads: Semaphore::new(PARALLEL_LOADS),
+            matrix_loads: Semaphore::new(MATRIX_LOADS),
+            extra_loads: Semaphore::new(EXTRA_LOADS),
             writing: Default::default(),
             light_rooms: Default::default(),
         }
@@ -586,7 +591,11 @@ impl Core {
                 None
             }
         };
-        let (mut stored, backup) = tokio::join!(scan_rooms, backup_fut);
+        let scan_badges = futures_util::stream::iter(rooms.iter().cloned())
+            .map(|room| async move { self.room_badges(&room).await })
+            .buffer_unordered(4)
+            .collect::<Vec<Arc<RoomBadges>>>();
+        let (mut stored, backup, badge_rooms) = tokio::join!(scan_rooms, backup_fut, scan_badges);
         if let Some(backup) = backup {
             stored.push(backup);
         }
@@ -597,11 +606,6 @@ impl Core {
             .as_ref()
             .map(|d| d.shown_badges.clone())
             .unwrap_or_default();
-        let badge_rooms: Vec<Arc<RoomBadges>> = futures_util::stream::iter(rooms.iter().cloned())
-            .map(|room| async move { self.room_badges(&room).await })
-            .buffer_unordered(4)
-            .collect()
-            .await;
         let badge_refs: Vec<RoomBadges> = badge_rooms.iter().map(|b| (**b).clone()).collect();
         profile.badges = profile::badges_for_user(user_id, &shown, &badge_refs);
         Ok(profile)
@@ -917,6 +921,13 @@ fn options_rooms(client: &Client, light: &[String]) -> Vec<Room> {
 /// Newest profile `user` wrote into `room`, whatever way it was transported.
 async fn scan_profile(room: &Room, user: &UserId) -> Result<Option<profile::StoredProfile>> {
     let target = user.to_string();
+    let mut joined = HashMap::new();
+    // Most people in a timeline are not in the options rooms: no request to find
+    // out that they wrote nothing there, or something that would not count. Whom
+    // the store has as a member does not wait for the member list here.
+    if !is_known_member(room, user).await && !sender_is_joined(room, &target, &mut joined).await {
+        return Ok(None);
+    }
     let events = scan_events(
         room,
         &[PROFILE_EVENT, ENCRYPTED],
@@ -940,7 +951,6 @@ async fn scan_profile(room: &Room, user: &UserId) -> Result<Option<profile::Stor
         return Ok(None);
     };
     // Data of somebody who left the options room no longer counts.
-    let mut joined = HashMap::new();
     Ok(sender_is_joined(room, &target, &mut joined)
         .await
         .then_some(stored))
@@ -988,6 +998,14 @@ async fn scan_events(
     Ok(found)
 }
 
+/// Whether the store has `user` as a member of `room`, which may be outdated:
+/// only [`sender_is_joined`] says whether their data counts.
+async fn is_known_member(room: &Room, user: &UserId) -> bool {
+    room.get_member_no_sync(user)
+        .await
+        .is_ok_and(|member| member.is_some_and(|m| *m.membership() == MembershipState::Join))
+}
+
 /// Whether `sender` is currently a member of `room`. Unknown (the request
 /// failed) counts as joined: refusing would hide data on a flaky connection.
 async fn sender_is_joined(room: &Room, sender: &str, seen: &mut HashMap<String, bool>) -> bool {
@@ -996,10 +1014,7 @@ async fn sender_is_joined(room: &Room, sender: &str, seen: &mut HashMap<String, 
     }
     let joined = match UserId::parse(sender) {
         Ok(user) => match room.get_member(&user).await {
-            Ok(Some(member)) => {
-                *member.membership()
-                    == matrix_sdk::ruma::events::room::member::MembershipState::Join
-            }
+            Ok(Some(member)) => *member.membership() == MembershipState::Join,
             Ok(None) => false,
             Err(_) => true,
         },

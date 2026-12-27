@@ -97,6 +97,35 @@ fn a_profile_written_for_somebody_else_is_ignored() {
 }
 
 #[test]
+fn nothing_is_read_for_people_who_are_not_in_the_options_room() {
+    let server = MockServer::start(RoomKind::default());
+    let bob = "@bob:mock";
+    let old = json!({"v": 1, "bio": "from before they left"});
+    server.set_history(vec![event(PROFILE_EVENT, bob, Some(bob), 1_000, old)]);
+    let found = run(&server, async |client| {
+        let room = options_rooms(&client, &[]).remove(0);
+        scan_profile(&room, user_id!("@bob:mock")).await.unwrap()
+    });
+    assert!(found.is_none());
+    assert!(server.filters().is_empty(), "{:?}", server.filters());
+}
+
+#[test]
+fn a_profile_of_somebody_who_left_unnoticed_does_not_count() {
+    let server = MockServer::start(RoomKind {
+        alice_left: true,
+        ..RoomKind::default()
+    });
+    let old = json!({"v": 1, "bio": "from before they left"});
+    server.set_history(vec![event(PROFILE_EVENT, ALICE, Some(ALICE), 1_000, old)]);
+    let found = run(&server, async |client| {
+        let room = options_rooms(&client, &[]).remove(0);
+        scan_profile(&room, user_id!("@alice:mock")).await.unwrap()
+    });
+    assert!(found.is_none());
+}
+
+#[test]
 fn badge_definitions_and_awards_fall_back_to_messages_together() {
     use crate::profile::badges::{BadgeEdit, prepare};
     let server = MockServer::start(RoomKind {
@@ -398,6 +427,8 @@ struct RoomKind {
     forbid_state: bool,
     /// Neither named nor tagged like an options room.
     unnamed: bool,
+    /// Only the member list says that Alice left, the sync did not.
+    alice_left: bool,
 }
 
 #[derive(Default)]
@@ -517,7 +548,11 @@ fn answer(
         return ok(json!({"start": "start", "chunk": state.history}));
     }
     if path.ends_with("/members") {
-        return ok(json!({"chunk": [member(ME), member(ALICE)]}));
+        let mut alice = member(ALICE);
+        if kind.alice_left {
+            alice["content"]["membership"] = json!("leave");
+        }
+        return ok(json!({"chunk": [member(ME), alice]}));
     }
     if path.ends_with("/keys/upload") {
         return ok(json!({"one_time_key_counts": {}}));
