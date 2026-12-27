@@ -14,22 +14,21 @@ use crate::port::{Outgoing, Place, Request, RoomEvent};
 
 /// The reactions we offer, with the names others may pick a sound by.
 pub const REACTIONS: &[(&str, &str)] = &[
-    ("👍", "thumbs up"),
-    ("👎", "thumbs down"),
-    ("👏", "applause"),
-    ("❤️", "heart"),
-    ("😂", "laughing"),
-    ("😮", "surprised"),
-    ("😢", "sad"),
-    ("🎉", "party"),
-    ("🤔", "thinking"),
-    ("👋", "wave"),
-    ("🙏", "thank you"),
-    ("🔥", "fire"),
-    ("✅", "yes"),
-    ("❌", "no"),
-    ("☕", "coffee"),
-    ("💯", "hundred"),
+    ("🎉", "celebration"),
+    ("❤️", "affection"),
+    ("👍", "approved"),
+    ("😂", "delighted"),
+    ("👏", "bravo"),
+    ("😮", "astonished"),
+    ("🙏", "grateful"),
+    ("😢", "tearful"),
+    ("🤔", "curious"),
+    ("🔥", "sparked"),
+    ("💯", "flawless"),
+    ("👎", "rejected"),
+    ("✅", "confirmed"),
+    ("☕", "pause"),
+    ("👋", "greeting"),
 ];
 
 const ANNOTATION: &str = "m.reaction";

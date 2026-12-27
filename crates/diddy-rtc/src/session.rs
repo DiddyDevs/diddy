@@ -27,7 +27,7 @@ const LEAVE_STICKS: Duration = Duration::from_secs(60 * 60);
 /// Hands that were up before we came are asked for, for this many members.
 const MOST_HANDS_ASKED: usize = 50;
 /// How long a reaction shows. We send no other before that.
-pub const REACTION_SHOWS: Duration = Duration::from_secs(4);
+pub const REACTION_SHOWS: Duration = Duration::from_secs(5);
 /// One thing leads to another, but never this often.
 const MOST_ROUNDS: usize = 16;
 

@@ -765,7 +765,7 @@ There is **no MSC and no permissively licensed implementation**. What is public:
 - Encryption: `m.reaction` is always sent in clear, also in encrypted rooms (`sdk:` matrix-sdk/src/room/futures.rs:403-407), so the server sees who raises a hand. `io.element.call.reaction` is encrypted by `send_raw`, but its `m.relates_to` stays outside in clear (`sdk:` matrix-sdk-crypto/src/olm/group_sessions/outbound.rs:592-596).
 - Late joiners learn raised hands from the relations of the member event (`/relations`, or the timeline).
 
-**Not verified**: how long Element Call shows a reaction, its list of names and sounds, whether it limits the rate, whether it accepts hands on superseded events, and behaviour in sticky mode. Diddy's present values come from the AGPL crate (`KNOWN_REACTIONS`, `DEFAULT_REACTION_ACTIVE_MS`) and **must be chosen anew**: the emoji and names on our own, an unknown `name` treated as generic. Confirm the rest by watching a call, not by reading the source.
+**Not verified**: how long Element Call shows a reaction, its list of names and sounds, whether it limits the rate, whether it accepts hands on superseded events, and behaviour in sticky mode. Diddy chooses its offered reactions, their wire names and its display duration itself (`hands::REACTIONS`, `session::REACTION_SHOWS`); a `name` Diddy does not offer is treated as generic. Confirm the rest by watching a call, not by reading the source.
 
 ---
 

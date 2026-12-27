@@ -168,7 +168,7 @@ impl CallView {
         self.opens(chevron(id, tip, tone, open, cx), menu, cx)
     }
 
-    /// Element Call's reactions, five to a row. Faded while ours still shows,
+    /// The reactions offered in calls, five to a row. Faded while ours still shows,
     /// since another one would be ignored until it is gone.
     fn reaction_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let showing = self
