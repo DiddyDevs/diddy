@@ -326,6 +326,8 @@ struct Inner {
     account_lists: crate::account_lists::AccountLists,
     /// The direct chats the user closed, see [`Core::close_dm`].
     closed_dms: closed_dms::ClosedDmCache,
+    /// Changes at every [`Core::woke`].
+    woken: tokio::sync::watch::Sender<()>,
     /// Counts `SessionChange::TokensRefreshed` notifications seen by
     /// `watch_session` (which subscribes before startup tasks and sync begin).
     #[cfg(test)]
@@ -598,6 +600,7 @@ impl Core {
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
                 scheduled: Default::default(),
+                woken: tokio::sync::watch::Sender::new(()),
                 #[cfg(not(target_family = "wasm"))]
                 clearing_cache: AtomicBool::new(false),
                 #[cfg(test)]
@@ -785,24 +788,11 @@ impl Core {
         })
     }
 
-    /// The device has slept, or the system had suspended the app: asks the homeserver at once
-    /// what is new, over a connection that works.
+    /// The device has slept, or the system had suspended the app, or the network is back: asks
+    /// the homeserver at once what is new, over a connection that works. If there is none yet,
+    /// as soon as there is; see [`crate::sync_watch`].
     pub fn woke(&self) {
-        let core = self.clone();
-        self.spawn(async move {
-            let active = core.inner.active.lock().await;
-            let session = active
-                .as_ref()
-                .map(|active| (active.client.clone(), active.sync_control.clone()));
-            drop(active);
-            let Some((client, sync)) = session else {
-                return;
-            };
-            core.spawn(probe_connections(client));
-            // They have to take the old connections first, or the sync gets one.
-            crate::tasks::time::sleep(PROBE_HEAD_START).await;
-            sync.woke().await;
-        });
+        self.inner.woken.send_replace(());
     }
 
     /// The access token of the signed-in session, for Settings → Developer
@@ -1404,6 +1394,14 @@ impl Core {
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(self.clone().prepare_first_rooms()),
             self.spawn(self.clone().run_sync(sync.clone(), sync_requests)),
+            self.spawn(crate::sync_watch::watch(
+                Connection {
+                    client: client.clone(),
+                    sync: sync_control.clone(),
+                },
+                sync.state(),
+                self.inner.woken.subscribe(),
+            )),
             self.spawn(self.clone().watch_session(
                 session_changes,
                 sync_control.clone(),
@@ -1895,6 +1893,38 @@ async fn probe_connections(client: Client) {
         .filter(|answer| answer.is_err())
         .count();
     tracing::debug!(dead, "looked at the connections after waking");
+}
+
+/// What the sync of a session runs over, for [`crate::sync_watch`].
+struct Connection {
+    client: Client,
+    sync: SyncControl,
+}
+
+impl crate::sync_watch::Link for Connection {
+    async fn answered(&self) {
+        self.client.wait_for_sync().await;
+    }
+
+    async fn reachable(&self) -> bool {
+        let Ok(url) = self.client.homeserver().join("_matrix/client/versions") else {
+            return false;
+        };
+        let request = self.client.http_client().raw().get(url);
+        let answer = request.timeout(PROBE_TIMEOUT).send().await;
+        answer.is_ok_and(|answer| answer.status().is_success())
+    }
+
+    async fn renew(&self) {
+        crate::tasks::spawn(probe_connections(self.client.clone()));
+        // They have to take the old connections first, or the sync gets one.
+        crate::tasks::time::sleep(PROBE_HEAD_START).await;
+        self.sync.woke().await;
+    }
+
+    async fn restart(&self) {
+        self.sync.woke().await;
+    }
 }
 
 /// Case-insensitive string ordering without heap allocations.

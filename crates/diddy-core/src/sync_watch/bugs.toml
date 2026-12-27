@@ -1,0 +1,71 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "sync-watch-does-not-wait-for-it-to-work"
+file = "sync_watch.rs"
+find = "answering >= SILENT"
+plant = "true"
+rule = "only a sync that has worked for a while is started afresh"
+
+[[bug]]
+name = "sync-watch-does-not-hear-answers"
+file = "sync_watch.rs"
+find = "self.silent = 0"
+plant = "()"
+rule = "a sync that answers is left alone"
+
+[[bug]]
+name = "sync-watch-does-not-rest"
+file = "sync_watch.rs"
+find = "self.rest == 0"
+plant = "true"
+rule = "it is not started afresh again and again"
+
+[[bug]]
+name = "sync-watch-forgets-to-rest"
+file = "sync_watch.rs"
+find = "self.rest = rest"
+plant = "()"
+rule = "it is not started afresh again and again"
+
+[[bug]]
+name = "sync-watch-notices-nothing"
+file = "sync_watch.rs"
+find = "self.silent >= SILENT"
+plant = "false"
+rule = "a sync that worked does not stay dead"
+
+[[bug]]
+name = "sync-knock-does-not-hear-the-sync"
+file = "sync_watch.rs"
+find = "*self = Knocks::Off"
+plant = "()"
+rule = "a sync that got through is left alone"
+
+[[bug]]
+name = "sync-knock-goes-on-after-the-restart"
+file = "sync_watch.rs"
+find = "*self = Self::Off"
+plant = "()"
+rule = "a wake starts the sync afresh once more at most"
+
+[[bug]]
+name = "sync-knock-has-no-patience"
+file = "sync_watch.rs"
+find = "waited < PATIENCE"
+plant = "false"
+rule = "a sync that runs gets time to answer once the network is there"
+
+[[bug]]
+name = "sync-knock-takes-each-for-the-first"
+file = "sync_watch.rs"
+find = "sent == 0"
+plant = "true"
+rule = "once the server has answered a knock the sync gets through"
+
+[[bug]]
+name = "sync-knock-leaves-an-offline-sync-to-the-sdk"
+file = "sync_watch.rs"
+find = "!running"
+plant = "false"
+rule = "once the server has answered a knock the sync gets through"

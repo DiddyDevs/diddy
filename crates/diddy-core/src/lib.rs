@@ -126,6 +126,7 @@ mod spaces;
 pub mod state_text;
 pub mod stickers;
 mod sync_state;
+mod sync_watch;
 pub mod threads;
 pub mod timeline;
 mod trust;

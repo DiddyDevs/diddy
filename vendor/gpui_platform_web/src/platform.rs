@@ -46,6 +46,7 @@ pub struct WebPlatform {
     last_cursor_css: Rc<Cell<&'static str>>,
     gestures: Rc<WebGestures>,
     _cursor_restore_listeners: Vec<EventListenerHandle>,
+    online_listener: RefCell<Option<EventListenerHandle>>,
 }
 
 /// Gesture feel for the browser, chosen so touch scrolling matches the host
@@ -210,6 +211,7 @@ impl WebPlatform {
             last_cursor_css,
             gestures,
             _cursor_restore_listeners: cursor_restore_listeners,
+            online_listener: RefCell::new(None),
         }
     }
 
@@ -521,7 +523,15 @@ impl Platform for WebPlatform {
     // Page Visibility API, which drives `WindowVisibility` instead.
     fn on_system_sleep(&self, _callback: Box<dyn FnMut()>) {}
 
-    fn on_system_wake(&self, _callback: Box<dyn FnMut()>) {}
+    // Diddy patch: the network coming back stands in for it. It does after most
+    // sleeps, and connections from before are as dead as after one.
+    fn on_system_wake(&self, mut callback: Box<dyn FnMut()>) {
+        *self.online_listener.borrow_mut() = Some(EventListenerHandle::add(
+            self.browser_window.as_ref(),
+            "online",
+            move |_event: JsValue| callback(),
+        ));
+    }
 
     fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {}
 
