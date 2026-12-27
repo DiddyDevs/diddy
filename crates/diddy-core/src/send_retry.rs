@@ -50,6 +50,12 @@ impl Failures {
     fn sent(&mut self, room: &OwnedRoomId) {
         self.0.remove(room);
     }
+
+    /// The connection is back. What failed without it says nothing about now: a send that still
+    /// waits for the old connection and fails next is tried again soon.
+    fn connected(&mut self) {
+        self.0.clear();
+    }
 }
 
 /// Runs until the client is dropped. `connected` changes whenever the sync gets through again:
@@ -85,7 +91,10 @@ pub(crate) async fn watch(client: Client, mut connected: tokio::sync::watch::Rec
                 }
                 Err(RecvError::Closed) => break,
             },
-            Ok(()) = connected.changed() => queue.set_enabled(true).await,
+            Ok(()) = connected.changed() => {
+                failures.connected();
+                queue.set_enabled(true).await;
+            }
             update = updates.recv() => match update {
                 Ok(SendQueueUpdate { room_id, update: RoomSendQueueUpdate::SentEvent { .. } }) => {
                     failures.sent(&room_id);
@@ -227,5 +236,18 @@ mod tests {
         failures.sent(&a);
         assert_eq!(failures.failed(&a), 1);
         assert_eq!(failures.failed(&b), 2);
+    }
+
+    #[test]
+    fn failures_without_a_connection_do_not_count_once_it_is_back() {
+        let (a, b) = (room("!a:example.org"), room("!b:example.org"));
+        let mut failures = Failures::default();
+        for _ in 0..5 {
+            failures.failed(&a);
+        }
+        failures.failed(&b);
+        failures.connected();
+        assert_eq!(retry_delay(failures.failed(&a)), FIRST_RETRY);
+        assert_eq!(retry_delay(failures.failed(&b)), FIRST_RETRY);
     }
 }

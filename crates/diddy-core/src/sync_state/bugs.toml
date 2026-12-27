@@ -29,6 +29,34 @@ plant = "false"
 rule = "no state is reported twice in a row"
 
 [[bug]]
+name = "sync-connected-waits-for-the-hold"
+file = "sync_state.rs"
+find = "start_hold && !lately"
+plant = "false"
+rule = "what failed is tried again as soon as the service runs"
+
+[[bug]]
+name = "sync-connected-storm"
+file = "sync_state.rs"
+find = "start_hold && !lately"
+plant = "start_hold"
+rule = "a sync that goes back and forth has it tried at most once in a hold"
+
+[[bug]]
+name = "sync-connected-not-without-an-outage"
+file = "sync_state.rs"
+find = "report == Some(SyncState::Running)"
+plant = "false"
+rule = "what failed is tried again as soon as the service runs"
+
+[[bug]]
+name = "sync-connected-too-soon-is-forgotten"
+file = "sync_state.rs"
+find = "std::mem::take(&mut self.holding)"
+plant = "false"
+rule = "nothing that failed is forgotten once the service runs"
+
+[[bug]]
 name = "sync-pace-none"
 file = "sync_state.rs"
 find = "self.failures.checked_sub(1)"

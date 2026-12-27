@@ -2,7 +2,7 @@
 //! [`crate::picture_retry_model`]. A picture is loaded when a view draws it,
 //! so asking again means to redraw the views that show it.
 
-use diddy_core::SyncState;
+use diddy_core::{CoreEvent, SyncState};
 use gpui::{App, EntityId, Global, Task};
 use web_time::{Duration, Instant};
 
@@ -42,19 +42,30 @@ impl Missing {
 impl Global for Missing {}
 
 pub fn init(cx: &mut App) {
-    let mut online = None;
-    // Back online, or another account.
-    cx.observe(&AppState::global(cx), move |state, cx| {
-        let state = state.read(cx);
-        let ready = (state.sync == SyncState::Running).then(|| state.core_generation());
-        if std::mem::replace(&mut online, ready) != ready && ready.is_some() {
-            let missing = cx.default_global::<Missing>();
-            let now = missing.now_ms();
-            missing.retries.start_over(now);
-            schedule_soon(cx);
+    let state = AppState::global(cx);
+    cx.subscribe(&state, |_, event: &CoreEvent, cx| {
+        if matches!(event, CoreEvent::Connected) {
+            start_over(cx);
         }
     })
     .detach();
+    // Another account, whose server is there.
+    let mut account = None;
+    cx.observe(&state, move |state, cx| {
+        let state = state.read(cx);
+        let shown = state.core_generation();
+        if state.sync == SyncState::Running && account.replace(shown) != Some(shown) {
+            start_over(cx);
+        }
+    })
+    .detach();
+}
+
+fn start_over(cx: &mut App) {
+    let missing = cx.default_global::<Missing>();
+    let now = missing.now_ms();
+    missing.retries.start_over(now);
+    schedule_soon(cx);
 }
 
 /// Whether `key`, which `view` draws and no cache has, may be loaded now. If

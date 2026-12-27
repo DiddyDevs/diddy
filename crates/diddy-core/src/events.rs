@@ -165,6 +165,11 @@ pub struct UserPresence {
 pub enum CoreEvent {
     Session(SessionState),
     Sync(SyncState),
+    /// The sync gets through, for the first time or again: what failed without
+    /// a connection can be asked for once more. After an outage it comes at
+    /// once, while `Sync(Running)` waits until the sync is steady, and a second
+    /// time with that.
+    Connected,
     /// The complete, sorted list of joined rooms, without spaces.
     Rooms(Vec<RoomSummary>),
     /// All joined spaces, sorted by name. Sent right before the matching

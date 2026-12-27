@@ -135,9 +135,8 @@ pub struct TimelineView {
     /// Which rooms' newest messages are read ahead into `left_rooms`.
     warm: WarmRooms,
     warm_timer: Option<Task<()>>,
-    /// What [`Self::follow_core`] has seen last.
+    /// What [`Self::follow_rooms`] has seen last.
     rooms_revision: Option<u64>,
-    online: bool,
     /// Whether the room had unread messages when it was drawn last, for [`unread_chips_visible`].
     drawn_unread: bool,
     /// How long the room took to show, for the log.
@@ -251,7 +250,7 @@ impl TimelineView {
         cx.observe_in(&state, window, |this, state, window, cx| {
             this.sync_room(cx);
             this.follow_event_target(cx);
-            this.follow_core(window.is_window_active(), cx);
+            this.follow_rooms(cx);
             // Messages that arrived behind a page count as read once it closes.
             let covered = state.read(cx).page.is_some();
             if std::mem::replace(&mut this.covered, covered) && !covered {
@@ -334,7 +333,6 @@ impl TimelineView {
             warm: WarmRooms::default(),
             warm_timer: None,
             rooms_revision: None,
-            online: false,
             drawn_unread: false,
             opening: Opening::default(),
             jump_target: None,
@@ -1284,25 +1282,22 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Follows the room list, and the connection: once it is back, what did
-    /// not come is asked for again without a click, and what the user has seen
-    /// meanwhile is read.
-    fn follow_core(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let rooms = state.rooms_spaces_revision;
-        let online = state.sync == diddy_core::SyncState::Running;
+    /// Reads ahead when the room list has changed.
+    fn follow_rooms(&mut self, cx: &mut Context<Self>) {
+        let rooms = self.state.read(cx).rooms_spaces_revision;
         if self.rooms_revision.replace(rooms) != Some(rooms) {
             self.warm_soon(cx);
         }
-        if online && !std::mem::replace(&mut self.online, online) && self.room_id.is_some() {
-            self.retry_load(cx);
-            self.mark_read(window_active, cx);
-        }
-        self.online = online;
     }
 
     fn on_core_event(&mut self, event: &CoreEvent, window: &Window, cx: &mut Context<Self>) {
         match event {
+            // What did not come is asked for again without a click, and what
+            // the user has seen meanwhile is read.
+            CoreEvent::Connected if self.room_id.is_some() => {
+                self.retry_load(cx);
+                self.mark_read(window.is_window_active(), cx);
+            }
             CoreEvent::Timeline { room_id, update } if self.is_current(room_id) => {
                 self.apply_update(update, cx);
                 self.mark_read(window.is_window_active(), cx);

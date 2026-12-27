@@ -1,6 +1,7 @@
-//! What the UI hears of the sync service, in every order in which its states
-//! and the end of the wait can come; and when a failing sync is tried again, in
-//! every order of failures, pauses and clicks.
+//! What the UI hears of the sync service, and when what failed without a
+//! connection is tried again, in every order in which its states and the end of
+//! the wait can come; and when a failing sync is tried again, in every order of
+//! failures, pauses and clicks.
 
 use diddy_spec::{Model, Rule, check};
 
@@ -22,6 +23,14 @@ struct State {
     running_for: u8,
     /// What is left of the wait.
     timer: Option<u8>,
+    /// The time since what failed was tried again last, up to [`HOLD`].
+    since_tried: u8,
+    /// The last step had it tried again.
+    tried: bool,
+    /// The service has been down since then, so something may have failed.
+    missed: bool,
+    /// It was tried again too soon while the service went back and forth.
+    stormed: bool,
     /// What the UI has heard last, and whether it heard that twice in a row.
     shown: Option<SyncState>,
     repeated: bool,
@@ -31,7 +40,7 @@ struct State {
 #[derive(Clone, Debug)]
 enum Action {
     Service(SyncState),
-    /// Time passes while a wait is on.
+    /// Time passes while a wait is on, or what failed was tried again just now.
     Tick,
 }
 
@@ -41,6 +50,12 @@ impl State {
             self.repeated |= self.shown.as_ref() == Some(&state);
             self.shown = Some(state);
         }
+    }
+
+    /// What failed is tried again; the UI has yet to hear of the state that is the reason.
+    fn try_again(&mut self) {
+        self.stormed |= self.shown == Some(SyncState::Offline) && self.since_tried < HOLD;
+        (self.since_tried, self.tried, self.missed) = (0, true, false);
     }
 }
 
@@ -54,6 +69,10 @@ impl Model for Watcher {
             service: SyncState::Idle,
             running_for: 0,
             timer: None,
+            since_tried: HOLD,
+            tried: false,
+            missed: false,
+            stormed: false,
             shown: None,
             repeated: false,
             changes: 0,
@@ -73,7 +92,7 @@ impl Model for Watcher {
                 .map(Action::Service),
             );
         }
-        if state.steady.holding && state.timer.is_some() {
+        if (state.steady.holding && state.timer.is_some()) || state.since_tried < HOLD {
             actions.push(Action::Tick);
         }
         actions
@@ -84,16 +103,22 @@ impl Model for Watcher {
     }
 
     fn apply(&self, state: &mut State, action: &Action) {
+        state.tried = false;
         match action {
             Action::Service(next) => {
                 state.changes += 1;
                 if *next != SyncState::Running || state.service != SyncState::Running {
                     state.running_for = 0;
                 }
+                state.missed |= *next != SyncState::Running;
                 state.service = next.clone();
-                let entered = state.steady.entered(next.clone());
+                let lately = state.since_tried < HOLD;
+                let entered = state.steady.entered(next.clone(), lately);
                 if entered.start_hold {
                     state.timer = Some(HOLD);
+                }
+                if entered.connected {
+                    state.try_again();
                 }
                 state.hear(entered.report);
             }
@@ -101,9 +126,13 @@ impl Model for Watcher {
                 if state.service == SyncState::Running {
                     state.running_for = (state.running_for + 1).min(HOLD);
                 }
+                state.since_tried = (state.since_tried + 1).min(HOLD);
                 state.timer = state.timer.map(|left| left - 1).filter(|&left| left > 0);
                 if state.timer.is_none() {
                     let report = state.steady.held();
+                    if report.is_some() {
+                        state.try_again();
+                    }
                     state.hear(report);
                 }
             }
@@ -141,6 +170,26 @@ impl Model for Watcher {
                 "no state is reported twice in a row",
                 "□ ¬repeated",
                 |_, s: &State| !s.repeated,
+            ),
+            Rule::step(
+                "what failed is tried again as soon as the service runs",
+                "□ (service(Running) ∧ service ≠ Running ∧ since_tried = HOLD ⇒ tried′)",
+                |_, before: &State, action: &Action, after: &State| {
+                    !matches!(action, Action::Service(SyncState::Running))
+                        || before.service == SyncState::Running
+                        || before.since_tried < HOLD
+                        || after.tried
+                },
+            ),
+            Rule::always(
+                "a sync that goes back and forth has it tried at most once in a hold",
+                "□ (tried′ ∧ shown = Offline ⇒ since_tried = HOLD)",
+                |_, s: &State| !s.stormed,
+            ),
+            Rule::settled(
+                "nothing that failed is forgotten once the service runs",
+                "◇□ (service = Running ⇒ ¬missed)",
+                |_, s: &State| s.service != SyncState::Running || !s.missed,
             ),
             Rule::possible(
                 "it runs again after being offline",

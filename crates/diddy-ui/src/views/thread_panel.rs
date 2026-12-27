@@ -9,7 +9,7 @@ use web_time::Instant;
 use diddy_core::retention::now_ms;
 use diddy_core::{
     Core, CoreEvent, CoreFuture, EventContent, EventItem, ItemKind, RoomPermissions, RoomSenders,
-    SendState, StickerRef, SyncState, TimelineFilter, TimelineItem, TimelineUpdate, VoiceClip,
+    SendState, StickerRef, TimelineFilter, TimelineItem, TimelineUpdate, VoiceClip,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -267,7 +267,7 @@ impl ThreadPanel {
         .detach();
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
             // The connection is back: does again what failed without it.
-            if matches!(event, CoreEvent::Sync(SyncState::Running)) {
+            if matches!(event, CoreEvent::Connected) {
                 this.retry_load(cx);
                 this.mark_read(window.is_window_active(), cx);
             }

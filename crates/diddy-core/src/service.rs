@@ -285,7 +285,8 @@ struct Inner {
     /// Caps concurrent reply-quote fetches when opening or paginating timelines.
     reply_fetches: Arc<tokio::sync::Semaphore>,
     /// Changes whenever the sync runs again: what failed without a connection
-    /// can be asked for once more.
+    /// can be asked for once more. The UI hears the same as
+    /// [`CoreEvent::Connected`].
     connected: tokio::sync::watch::Sender<()>,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
@@ -1604,13 +1605,12 @@ impl Core {
         let hold = crate::sync_state::RUNNING_HOLD;
         #[cfg(test)]
         let hold = *self.inner.running_hold.lock().unwrap();
-        crate::sync_state::drive(sync, states, requests, hold, |state| {
-            if state == crate::SyncState::Running {
-                self.inner.connected.send_replace(());
-            }
-            self.emit(CoreEvent::Sync(state))
-        })
-        .await;
+        let emit = |state| self.emit(CoreEvent::Sync(state));
+        let connected = || {
+            self.inner.connected.send_replace(());
+            self.emit(CoreEvent::Connected);
+        };
+        crate::sync_state::drive(sync, states, requests, hold, emit, connected).await;
     }
 
     /// Stops the sync of an expired session and reports it. Refreshed tokens

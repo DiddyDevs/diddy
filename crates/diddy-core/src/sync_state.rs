@@ -50,6 +50,9 @@ pub(crate) fn sync_state(state: State) -> SyncState {
 /// `/versions`, and then as running again. An error that lasts while the server
 /// answers makes it go back and forth several times a second, and the bar above
 /// the app with it.
+///
+/// What failed without a connection does not have to wait for that: see
+/// [`Entered::connected`].
 #[derive(Clone, Debug, Default)]
 struct Steady {
     /// The state reported last.
@@ -63,20 +66,32 @@ struct Entered {
     report: Option<SyncState>,
     /// [`RUNNING_HOLD`] starts now; [`Steady::held`] is due at its end.
     start_hold: bool,
+    /// What failed without a connection can be tried again now. A `Running` that is held back
+    /// says so already when it comes, and once more when it is reported: a request may still
+    /// have failed in the first moments.
+    connected: bool,
 }
 
 impl Steady {
-    /// The service moved to `state`.
-    fn entered(&mut self, state: SyncState) -> Entered {
+    /// The service moved to `state`. `lately` is whether what failed was tried again less than
+    /// [`RUNNING_HOLD`] ago: a sync that goes back and forth must not have it tried each time.
+    fn entered(&mut self, state: SyncState, lately: bool) -> Entered {
         let hold = state == SyncState::Running && self.reported == Some(SyncState::Offline);
         let start_hold = hold && !self.holding;
         // Any other state ends the wait: the short `Running` is dropped.
         self.holding = hold;
+        let early = start_hold && !lately;
         let report = if hold { None } else { self.report(state) };
-        Entered { report, start_hold }
+        let connected = early || report == Some(SyncState::Running);
+        Entered {
+            report,
+            start_hold,
+            connected,
+        }
     }
 
-    /// The held `Running` lasted long enough, or nothing more will come.
+    /// The held `Running` lasted long enough, or nothing more will come. With a state to report,
+    /// what failed can be tried again.
     fn held(&mut self) -> Option<SyncState> {
         if !std::mem::take(&mut self.holding) {
             return None;
@@ -233,6 +248,10 @@ impl SyncControl {
 /// state twice in a row. While the service is stopped for a pause, the UI goes
 /// on seeing it as offline.
 ///
+/// Calls `connected` when what failed without a connection can be tried again:
+/// as soon as the service runs, but during an outage at most once in
+/// `running_hold`.
+///
 /// `updates` must have been subscribed before this is called. Such a
 /// subscriber only yields *changes* made after it was created. The service
 /// moves to `Running` as soon as it is started, which can happen before the
@@ -245,10 +264,12 @@ pub(crate) async fn drive(
     mut requests: mpsc::UnboundedReceiver<Request>,
     running_hold: Duration,
     emit: impl Fn(SyncState),
+    connected: impl Fn(),
 ) {
     let mut pacer = Pacer::default();
     let mut steady = Steady::default();
     let mut held_until = Instant::now();
+    let mut connected_at: Option<Instant> = None;
     let mut paused_until = Instant::now();
     let mut running_since = None;
     let mut next = Some(service.current());
@@ -259,12 +280,17 @@ pub(crate) async fn drive(
             if state == SyncState::Running {
                 running_since.get_or_insert_with(Instant::now);
             }
-            let entered = steady.entered(state);
+            let lately = connected_at.is_some_and(|at| at.elapsed() < running_hold);
+            let entered = steady.entered(state, lately);
             if entered.start_hold {
                 held_until = Instant::now() + running_hold;
             }
             if let Some(state) = entered.report {
                 emit(state);
+            }
+            if entered.connected {
+                connected_at = Some(Instant::now());
+                connected();
             }
             if offline {
                 let ran = running_since
@@ -311,6 +337,8 @@ pub(crate) async fn drive(
             () = async move { sleep_until(held_until).await }, if steady.holding => {
                 if let Some(state) = steady.held() {
                     emit(state);
+                    connected_at = Some(Instant::now());
+                    connected();
                 }
             }
             () = async move { sleep_until(paused_until).await }, if pacer.pausing => {
@@ -323,6 +351,7 @@ pub(crate) async fn drive(
     }
     if let Some(state) = steady.held() {
         emit(state);
+        connected();
     }
 }
 
@@ -381,7 +410,8 @@ mod tests {
         emit: impl Fn(SyncState),
     ) {
         let (_control, requests) = SyncControl::new();
-        drive(Fake::new(current), updates, requests, RUNNING_HOLD, emit).await;
+        let service = Fake::new(current);
+        drive(service, updates, requests, RUNNING_HOLD, emit, || {}).await;
     }
 
     fn collect(current: State, updates: Vec<State>) -> Vec<SyncState> {
@@ -507,6 +537,58 @@ mod tests {
         );
     }
 
+    /// When what failed without a connection is tried again, in milliseconds.
+    async fn tried_again(current: State, updates: Vec<(u64, State)>) -> Vec<u128> {
+        let start = Instant::now();
+        let seen = RefCell::new(Vec::new());
+        let (_control, requests) = SyncControl::new();
+        drive(
+            Fake::new(current),
+            timed(updates),
+            requests,
+            RUNNING_HOLD,
+            |_| {},
+            || seen.borrow_mut().push(start.elapsed().as_millis()),
+        )
+        .await;
+        seen.into_inner()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_failed_is_tried_again_before_running_is_reported() {
+        let updates = vec![
+            (100, State::Offline),
+            (60_000, State::Running),
+            (10_000, State::Idle),
+        ];
+        // At once, and once more when `Running` is reported.
+        assert_eq!(
+            tried_again(State::Running, updates).await,
+            [0, 60_100, 62_100]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn going_back_and_forth_does_not_try_again_each_time() {
+        let mut updates = Vec::new();
+        for _ in 0..20 {
+            updates.push((250, State::Offline));
+            updates.push((10, State::Running));
+        }
+        updates.push((250, State::Offline));
+        assert_eq!(tried_again(State::Running, updates).await, [0, 2080, 4160]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_connection_back_too_soon_is_not_forgotten() {
+        let updates = vec![
+            (100, State::Offline),
+            (100, State::Running),
+            (5000, State::Idle),
+        ];
+        assert_eq!(tried_again(State::Running, updates).await, [0, 2200]);
+    }
+
     #[test]
     fn a_sync_that_keeps_failing_is_tried_less_and_less_often() {
         let mut pacer = Pacer::default();
@@ -559,9 +641,8 @@ mod tests {
             (5000, State::Idle),
         ]);
         let seen = RefCell::new(Vec::new());
-        let driver = drive(service, updates, requests, RUNNING_HOLD, |state| {
-            seen.borrow_mut().push(state)
-        });
+        let emit = |state| seen.borrow_mut().push(state);
+        let driver = drive(service, updates, requests, RUNNING_HOLD, emit, || {});
         tokio::join!(driver, control.start());
         assert_eq!(
             *calls.lock().unwrap(),
@@ -588,7 +669,7 @@ mod tests {
             control.woke().await;
         };
         tokio::join!(
-            drive(service, updates, requests, RUNNING_HOLD, |_| {}),
+            drive(service, updates, requests, RUNNING_HOLD, |_| {}, || {}),
             commands
         );
         assert_eq!(
@@ -614,7 +695,7 @@ mod tests {
             control.stop().await;
         };
         tokio::join!(
-            drive(service, updates, requests, RUNNING_HOLD, |_| {}),
+            drive(service, updates, requests, RUNNING_HOLD, |_| {}, || {}),
             stop
         );
         assert_eq!(

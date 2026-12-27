@@ -45,7 +45,8 @@ const RETRIES: [Duration; 4] = [
 ];
 
 /// How long to wait before asking again, after `failures` in a row. `None`
-/// gives up: by then most calls have made themselves known.
+/// gives up while the connection stays as it is: by then most calls have made
+/// themselves known.
 fn retry_delay(failures: usize) -> Option<Duration> {
     RETRIES.get(failures.checked_sub(1)?).copied()
 }
@@ -61,24 +62,37 @@ fn may_be_missing(event_type: &str, known: bool) -> bool {
 ///
 /// After signing in no room is known yet, and nothing is asked: the first sync
 /// has no position to go on from and brings the events itself.
-pub(crate) async fn find(client: Client, mut connected: watch::Receiver<()>) {
-    if connected.changed().await.is_err() {
-        return;
+pub(crate) async fn find(client: Client, connected: watch::Receiver<()>) {
+    if let Some(rooms) = until_answered(connected, || ask(&client)).await {
+        debug!(rooms, "asked for the calls that were already running");
     }
+}
+
+/// The answer to `question`, which is asked once `connected` changes and after
+/// a failure again, see [`retry_delay`]. The sync counts as running from its
+/// start, also without a connection. So when `connected` changes once more,
+/// the question is asked at once, and the failures before that do not count.
+/// `None` when the session is over.
+async fn until_answered<T, F: Future<Output = Result<T>>>(
+    mut connected: watch::Receiver<()>,
+    question: impl Fn() -> F,
+) -> Option<T> {
+    connected.changed().await.ok()?;
     let mut failures = 0;
     loop {
-        match ask(&client).await {
-            Ok(rooms) => {
-                debug!(rooms, "asked for the calls that were already running");
-                return;
-            }
+        match question().await {
+            Ok(answer) => return Some(answer),
             Err(err) => warn!("asking for the running calls failed: {err:#}"),
         }
         failures += 1;
-        let Some(delay) = retry_delay(failures) else {
-            return;
-        };
-        crate::tasks::time::sleep(delay).await;
+        let delay = retry_delay(failures);
+        tokio::select! {
+            () = crate::tasks::time::sleep(delay.unwrap_or_default()), if delay.is_some() => {}
+            back = connected.changed() => {
+                back.ok()?;
+                failures = 0;
+            }
+        }
     }
 }
 
@@ -190,7 +204,45 @@ fn sticky_events() -> msc4186::request::StickyEvents {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use tokio::time::{Instant, sleep_until};
+
     use super::*;
+
+    /// When the question is asked, in seconds, until it is answered after
+    /// `failures`. The connection is there from each of `connected` on.
+    async fn asked(failures: usize, connected: &[u64]) -> Vec<u64> {
+        let start = Instant::now();
+        let asked = RefCell::new(Vec::new());
+        let (sender, receiver) = watch::channel(());
+        let question = || {
+            asked.borrow_mut().push(start.elapsed().as_secs());
+            let answered = asked.borrow().len() > failures;
+            async move { answered.then_some(()).context("no connection") }
+        };
+        let connecting = async {
+            for second in connected {
+                sleep_until(start + Duration::from_secs(*second)).await;
+                sender.send_replace(());
+            }
+        };
+        let (answer, ()) = tokio::join!(until_answered(receiver, question), connecting);
+        assert_eq!(answer, Some(()));
+        asked.into_inner()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn asks_at_once_when_the_connection_is_back() {
+        assert_eq!(asked(0, &[3]).await, [3]);
+        // The connection stays: ever later.
+        assert_eq!(asked(4, &[0]).await, [0, 5, 35, 155, 455]);
+        assert_eq!(asked(2, &[0, 10]).await, [0, 5, 10]);
+        // The waits start over.
+        assert_eq!(asked(4, &[0, 10]).await, [0, 5, 10, 15, 45]);
+        // It had given up by then.
+        assert_eq!(asked(5, &[0, 1000]).await, [0, 5, 35, 155, 455, 1000]);
+    }
 
     #[test]
     fn asks_again_a_few_times_and_ever_later() {

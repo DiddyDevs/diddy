@@ -2336,7 +2336,8 @@ impl AppState {
                     return;
                 }
             }
-            CoreEvent::Timeline { .. }
+            CoreEvent::Connected
+            | CoreEvent::Timeline { .. }
             | CoreEvent::RoomSenders { .. }
             | CoreEvent::Pins { .. }
             | CoreEvent::Typing { .. }
