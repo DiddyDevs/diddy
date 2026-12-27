@@ -46,7 +46,10 @@ use matrix_sdk::{Client, Room};
 #[cfg(any(feature = "livekit", target_family = "wasm"))]
 use matrix_sdk_ui::room_list_service::State as RoomList;
 use std::collections::HashMap;
-use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::{
+    broadcast::{self, error::RecvError},
+    oneshot,
+};
 #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 use tracing::{debug, warn};
 
@@ -487,7 +490,9 @@ impl Core {
 
     /// Publishes which rooms have a call and who is in it, in the format
     /// matrix-sdk reads and, with call support, in the current one too.
-    pub(crate) async fn watch_room_calls(self, client: Client) {
+    ///
+    /// `rooms_shown` resolves once the UI has the first room list.
+    pub(crate) async fn watch_room_calls(self, client: Client, rooms_shown: oneshot::Receiver<()>) {
         // This runs once per login, on a client of its own.
         self.reset_call_observation();
         let mut updates = client.subscribe_to_all_room_updates();
@@ -504,6 +509,10 @@ impl Core {
             // no second time, so nothing else would show it.
             self.refresh_room_call(room);
         }
+        // Reads the store for every room. The room list does the same just
+        // now, and before it shows nobody can call. An error means that it does
+        // not come any more.
+        let _ = rooms_shown.await;
         self.refresh_call_access_batch(restored).await;
         loop {
             let (rooms, recheck_all) = match updates.recv().await {

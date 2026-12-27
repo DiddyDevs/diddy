@@ -1,8 +1,11 @@
 //! What a start does, and in which order the UI hears of it.
 
+use diddy_call::CallEvent;
 use matrix_sdk::media::MediaRetentionPolicy;
+use serde_json::json;
 
 use super::oauth::tests::{MockServer, quit, wait};
+use super::test_homeserver::{BOT, Events, Homeserver};
 use super::*;
 
 fn sign_in(server: &MockServer, paths: AppPaths) -> Core {
@@ -103,4 +106,34 @@ fn the_first_rooms_wait_for_the_session() {
         assert_eq!(lists(&events), if starts { 4 } else { 0 });
     }
     quit(signed_in);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_shows_the_rooms_before_it_checks_who_may_call() {
+    const ROOM: &str = "!room:x.org";
+    let (homeserver, server, dir, core, events) = Homeserver::start(ROOM).await;
+    // Alice may not call there, and the UI hears of that.
+    let levels = json!({"users": {(BOT): 100}, "events_default": 50, "state_default": 50});
+    homeserver.set(ROOM, "m.room.power_levels", "", BOT, levels);
+    test_homeserver::sign_in(&homeserver, &core, &server, &events).await;
+    tokio::task::spawn_blocking(move || quit(core))
+        .await
+        .unwrap();
+
+    let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    assert!(core.restore().await.unwrap());
+    let events = Events(events);
+    let mut heard = Vec::new();
+    while heard.last() != Some(&"calls") {
+        let next = events.wait("who may call", |event| match event {
+            CoreEvent::Session(SessionState::LoggedIn { .. }) => Some("session"),
+            CoreEvent::Rooms(_) => Some("rooms"),
+            CoreEvent::Call(CallEvent::RoomCallAccess { .. }) => Some("calls"),
+            _ => None,
+        });
+        heard.push(next.await);
+    }
+    // The sync may bring another list.
+    heard.dedup();
+    assert_eq!(heard, ["session", "rooms", "calls"]);
 }

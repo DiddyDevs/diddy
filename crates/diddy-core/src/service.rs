@@ -1284,7 +1284,12 @@ impl Core {
         // Read from the stores alone, and nothing takes longer here: it runs
         // while the rest of the session starts.
         let (announce_rooms, may_show_rooms) = tokio::sync::oneshot::channel();
-        let rooms = self.spawn(self.clone().watch_rooms(client.clone(), may_show_rooms));
+        let (rooms_shown, first_rooms) = tokio::sync::oneshot::channel();
+        let rooms = self.spawn(self.clone().watch_rooms(
+            client.clone(),
+            may_show_rooms,
+            rooms_shown,
+        ));
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();
         let startup_presence_gen = self
@@ -1410,7 +1415,7 @@ impl Core {
                 announced,
             )),
             self.spawn(self.clone().watch_encryption(client.clone())),
-            self.spawn(self.clone().watch_room_calls(client.clone())),
+            self.spawn(self.clone().watch_room_calls(client.clone(), first_rooms)),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
             self.spawn(crate::send_retry::watch(
@@ -1461,8 +1466,14 @@ impl Core {
         Ok(())
     }
 
-    /// `announced` resolves once the UI was told about the session.
-    async fn watch_rooms(self, client: Client, announced: tokio::sync::oneshot::Receiver<()>) {
+    /// `announced` resolves once the UI was told about the session; `shown` is
+    /// told once it has the rooms.
+    async fn watch_rooms(
+        self,
+        client: Client,
+        announced: tokio::sync::oneshot::Receiver<()>,
+        shown: tokio::sync::oneshot::Sender<()>,
+    ) {
         let mut updates = client.subscribe_to_all_room_updates();
         // The SDK counts unread messages itself (see `room_state::select_counts`)
         // once the event cache has processed a sync response, which is after
@@ -1473,6 +1484,7 @@ impl Core {
         if !self.emit_first_room_state(&client, announced).await {
             return;
         }
+        let _ = shown.send(());
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
