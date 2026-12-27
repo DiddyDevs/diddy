@@ -22,7 +22,7 @@ pub fn config(room: &matrix_sdk::Room, options: &JoinOptions) -> Result<Config> 
     let user = client.user_id().context("not logged in")?;
     let device = client.device_id().context("not logged in")?;
     let targets = room.direct_targets();
-    let other = targets.iter().map(|target| target.to_string());
+    let mut others = targets.iter().map(ToString::to_string);
     Ok(Config {
         format: if options.legacy_format {
             Format::State
@@ -45,7 +45,7 @@ pub fn config(room: &matrix_sdk::Room, options: &JoinOptions) -> Result<Config> 
             user_id: user.to_string(),
             device_id: device.to_string(),
         },
-        other: other.filter(|other| other != user.as_str()).next(),
+        other: others.find(|other| other != user.as_str()),
         random: rand::random(),
         make_key: |_| MediaKey(rand::random::<[u8; 32]>().to_vec()),
     })

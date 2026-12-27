@@ -22,7 +22,7 @@ use tracing::{debug, info, warn};
 use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
 use crate::camera::{self, CameraInput};
 use crate::early_camera::EarlyCamera;
-use crate::failure::{CallBlock, CallFailure, CallNotice};
+use crate::failure::{CallFailure, CallNotice};
 use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, Capturing, LocalFlags, SessionInputs};
