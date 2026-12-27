@@ -33,6 +33,7 @@ use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 use crate::avatar_film_model::{Ask, Cut, Dwell, Held, Pace, Turns, middle, pace};
 use crate::components::sheet;
 use crate::film_model::{Film, plays};
+use crate::film_wakes_model::Wakes;
 use crate::images::sniff_format;
 use crate::media_budget::{self, Key, Source};
 use crate::picture_retry;
@@ -108,8 +109,8 @@ impl Kept {
 
 struct Films {
     entries: HashMap<Reel, Entry>,
-    /// The next render each view asked for, so it is asked for once.
-    wakes: HashMap<EntityId, Instant>,
+    /// When each view is drawn again, and for which pictures.
+    wakes: Wakes<EntityId, Reel>,
     /// The views to redraw once a picture or a late frame is decoded.
     waiting: Waiting<Reel>,
     /// Avatars that may have a moving original.
@@ -123,7 +124,7 @@ impl Default for Films {
     fn default() -> Self {
         Self {
             entries: HashMap::new(),
-            wakes: HashMap::new(),
+            wakes: Wakes::default(),
             waiting: Waiting::default(),
             dwell: Dwell::default(),
             held: Held::default(),
@@ -176,6 +177,7 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
                 _ => {}
             }
             let shown = film.shown().clone();
+            let slack = if is_small(reel) { film.slack_ms() } else { 0 };
             if let Some((id, next)) = asked {
                 ask(reel.clone(), id, next, cx);
             }
@@ -183,7 +185,7 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
                 media_budget::turned(&Key::Film(reel.clone()), &shown, cx);
             }
             match (turn.wake_ms, view) {
-                (Some(wait), Some(view)) => wake_view(view, Duration::from_millis(wait), cx),
+                (Some(wait), Some(view)) => wake_view(view, reel, now + wait, slack, cx),
                 (None, Some(_)) => {
                     let films = cx.default_global::<Films>();
                     films.waiting.wait(reel.clone(), view);
@@ -225,12 +227,17 @@ fn may_play(reel: &Reel, view: Option<EntityId>, cx: &mut App) -> bool {
     if covered && let Some(view) = view {
         cx.default_global::<Films>().held.hold(view);
     }
-    let small = matches!(
-        reel,
-        Reel::Avatar(..) | Reel::Original(..) | Reel::Emoticon(..) | Reel::Banner(_)
-    );
+    let decorates = is_small(reel) || matches!(reel, Reel::Banner(_));
     plays(cx.reduce_motion(), cx.active_window().is_some(), covered)
-        && !(small && crate::settings::saves_power(cx))
+        && !(decorates && crate::settings::saves_power(cx))
+}
+
+/// The pictures beside and between the text, of which one view shows many.
+fn is_small(reel: &Reel) -> bool {
+    matches!(
+        reel,
+        Reel::Avatar(..) | Reel::Original(..) | Reel::Emoticon(..)
+    )
 }
 
 /// A sheet has closed: what lay under it goes on.
@@ -287,7 +294,7 @@ fn file_that_moves(
         let now = films.now_ms();
         if let Ask::In(wait) = films.dwell.drawn(reel, now) {
             if let Some(view) = view {
-                wake_view(view, Duration::from_millis(wait), cx);
+                wake_view(view, reel, now + wait, 0, cx);
             }
             return None;
         }
@@ -580,28 +587,34 @@ pub(crate) fn evict(reel: &Reel, cx: &mut App) {
     cx.default_global::<Films>().entries.remove(reel);
 }
 
-/// Renders `view` again after `wait`, once for all its moving pictures: a
-/// sooner request replaces a later one that is still pending.
-fn wake_view(view: EntityId, wait: Duration, cx: &mut App) {
-    let deadline = Instant::now() + wait;
-    let wakes = &mut cx.default_global::<Films>().wakes;
-    if wakes.get(&view).is_some_and(|pending| *pending <= deadline) {
-        return;
+/// Renders `view` again for `reel` at `from_ms`, or up to `slack_ms` later, once for all its moving
+/// pictures and together with the other views.
+fn wake_view(view: EntityId, reel: &Reel, from_ms: u64, slack_ms: u64, cx: &mut App) {
+    let films = cx.default_global::<Films>();
+    if let Some(at) = films.wakes.ask(view, reel.clone(), from_ms, slack_ms) {
+        set_timer(at, cx);
     }
-    wakes.insert(view, deadline);
+}
+
+fn set_timer(at: u64, cx: &mut App) {
+    let films = cx.default_global::<Films>();
+    let wait = Duration::from_millis(at.saturating_sub(films.now_ms()));
     cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
         cx.update(|cx| {
-            let wakes = &mut cx.default_global::<Films>().wakes;
-            // A sooner wake replaced this one and renders instead.
-            if wakes.get(&view) != Some(&deadline) {
-                return;
-            }
-            wakes.remove(&view);
+            let films = cx.default_global::<Films>();
+            let now = films.now_ms();
+            let views = films.wakes.ring(at, now);
+            let next = films.wakes.next_timer();
             // Like GPUI: no motion while the app is in the background. Its
             // windows render again when one becomes active.
             if cx.active_window().is_some() {
-                cx.notify(view);
+                for view in views {
+                    cx.notify(view);
+                }
+            }
+            if let Some(at) = next {
+                set_timer(at, cx);
             }
         });
     })

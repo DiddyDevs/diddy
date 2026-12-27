@@ -24,6 +24,17 @@ pub fn plays(reduce_motion: bool, window_active: bool, covered: bool) -> bool {
     !reduce_motion && window_active && !covered
 }
 
+/// How late a view may be drawn after it was asked for on a screen of 60 Hz, and the draw itself.
+const UNTIL_DRAWN_MS: u32 = 25;
+/// Hardly more than such a screen is late anyway.
+const MOST_SLACK_MS: u32 = 20;
+
+/// How much later a frame that lasts `delay_ms` can turn without the film losing time
+/// ([`Film::play`]).
+fn slack(delay_ms: u32) -> u64 {
+    u64::from(delay_ms.saturating_sub(UNTIL_DRAWN_MS).min(MOST_SLACK_MS))
+}
+
 #[derive(Clone, Debug)]
 pub struct Film<F> {
     /// The frame shown and how long it stays.
@@ -66,6 +77,12 @@ impl<F: Clone> Film<F> {
 
     pub fn shown(&self) -> &F {
         &self.shown.0
+    }
+
+    /// How much later than [`Turn::wake_ms`] says it may be drawn, to turn together with others.
+    pub fn slack_ms(&self) -> u64 {
+        let next = self.next.as_ref().map_or(self.shown.1, |next| next.1);
+        slack(self.shown.1.min(next))
     }
 
     fn due_ms(&self) -> u64 {
@@ -170,6 +187,17 @@ mod tests {
         assert_eq!([due(1010), due(1020), due(980)], [1050; 3]);
         // At most half a frame shorter or longer than the file says.
         assert_eq!((due(1024), due(1025)), (1050, 1100));
+    }
+
+    #[test]
+    fn only_a_frame_that_lasts_waits_for_others() {
+        assert_eq!([20, 25, 30, 40, 45, 100].map(slack), [0, 0, 5, 15, 20, 20]);
+        let mut film = Film::new('a', 100, 0);
+        film.play(0);
+        assert_eq!(film.slack_ms(), 20);
+        // The one after it would be over before it is drawn.
+        film.arrived('b', 20, 5);
+        assert_eq!(film.slack_ms(), 0);
     }
 
     #[test]

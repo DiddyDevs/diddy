@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "film-in-a-hurry-waits-for-a-later-timer"
+file = "film_wakes_model.rs"
+find = "self.timer.is_some_and(|at| at <= latest)"
+plant = "self.timer.is_some()"
+rule = "every picture has a timer that rings in time"
+
+[[bug]]
+name = "film-timer-that-rang-still-counts"
+file = "film_wakes_model.rs"
+find = "self.timer = None"
+plant = "()"
+rule = "every picture has a timer that rings in time"
+
+[[bug]]
+name = "film-timer-draws-every-view"
+file = "film_wakes_model.rs"
+find = "span.from_ms <= now_ms"
+plant = "span.from_ms <= u64::MAX"
+rule = "no view is drawn before its picture is over"

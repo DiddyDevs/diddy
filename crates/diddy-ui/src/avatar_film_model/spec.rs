@@ -94,10 +94,9 @@ impl State {
         }
     }
 
-    /// As `animations::wake_view`: the sooner of two.
+    /// As `animations::wake_view`: what a picture asked for last counts.
     fn wake_in(&mut self, wait: u64) {
-        let at = self.now + wait;
-        self.wake = Some(self.wake.map_or(at, |pending| pending.min(at)));
+        self.wake = Some(self.now + wait);
         self.set_timer = true;
     }
 }
