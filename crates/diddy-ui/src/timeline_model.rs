@@ -1719,7 +1719,7 @@ mod tests {
                 }
             }
         };
-        let mut items = Vec::new();
+        let mut items: Vec<TimelineItem> = Vec::new();
         let mut index = TimelineIndex::default();
         for round in 0..2000 {
             // Every other batch only adds at the end, which is read in part.
