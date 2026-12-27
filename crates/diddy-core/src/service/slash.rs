@@ -19,7 +19,7 @@ use matrix_sdk::ruma::events::room::member::{MembershipState, RoomMemberEventCon
 use matrix_sdk::ruma::events::room::server_acl::RoomServerAclEventContent;
 use matrix_sdk::ruma::events::{AnyGlobalAccountDataEventContent, StateEventType, SyncStateEvent};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{EventId, OwnedMxcUri, RoomId, UInt, UserId};
+use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedMxcUri, RoomId, UInt, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use tracing::warn;
 
@@ -308,16 +308,13 @@ impl Core {
                 };
                 let events: Vec<PastEvent> = chunk.iter().filter_map(past_event).collect();
                 let selection = select_for_redaction(&events, &filter);
-                for id in &selection.event_ids {
-                    let Ok(id) = EventId::parse(id) else {
-                        continue;
-                    };
-                    match with_retry(|| room.redact(&id, reason.as_deref(), None)).await {
-                        Ok(_) => report.deleted += 1,
-                        Err(err) => {
-                            warn!("deleting {id} failed: {err:#}");
-                            report.failed += 1;
-                        }
+                let ids = selection.event_ids.iter();
+                let ids = ids.filter_map(|id| EventId::parse(id).ok()).collect();
+                for deleted in redact_each(&room, ids, reason.as_deref()).await {
+                    if deleted {
+                        report.deleted += 1;
+                    } else {
+                        report.failed += 1;
                     }
                 }
                 if selection.reached_start || is_last {
@@ -411,6 +408,18 @@ async fn moderate(
         }
     }
     report
+}
+
+/// Deletes the messages `ids` and says for each whether it worked.
+async fn redact_each(room: &Room, ids: Vec<OwnedEventId>, reason: Option<&str>) -> Vec<bool> {
+    let answers = each(ids, |id| async move {
+        let result = with_retry(|| room.redact(&id, reason, None)).await;
+        if let Err(err) = &result {
+            warn!("deleting {id} failed: {err:#}");
+        }
+        result.is_ok()
+    });
+    answers.await
 }
 
 /// One request of a moderation run.
@@ -660,6 +669,34 @@ mod tests {
         assert_eq!(report.done, ["@a:x", "@b:x", "@c:x", "@d:x"]);
         let failed: Vec<_> = report.failed.iter().map(|(user, _)| user).collect();
         assert_eq!(failed, ["@admin1:x", "@admin2:x"]);
+    }
+
+    #[tokio::test]
+    async fn a_message_that_cannot_be_deleted_stops_no_other() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!r:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        // The room has never heard of the third one.
+        for (path, status, body) in [
+            (
+                "/redact/.*gone",
+                404_u16,
+                json!({ "errcode": "M_NOT_FOUND", "error": "no" }),
+            ),
+            ("/redact/.*old", 200, json!({ "event_id": "$redaction" })),
+        ] {
+            Mock::given(path_regex(path))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .mount(server.server())
+                .await;
+        }
+        let ids = ["$old1", "$old2", "$gone", "$old3", "$old4", "$old5"];
+        let ids = ids.map(|id| EventId::parse(id).unwrap()).to_vec();
+        assert_eq!(
+            redact_each(&room, ids, None).await,
+            [true, true, false, true, true, true]
+        );
     }
 
     /// Sync never asks for the event, so the store says "no list" for every
