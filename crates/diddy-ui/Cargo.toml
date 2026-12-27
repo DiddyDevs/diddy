@@ -61,7 +61,7 @@ blurhash = "0.2"
 # tray and the idle time.
 [target.'cfg(target_os = "linux")'.dependencies]
 notify-rust = "4"
-zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
+zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
 
 # Watch together (#89): the YouTube player page in a child webview of the call view. Only where
 # the system provides a webview without extra libraries (WebView2 on Windows, WKWebView on
