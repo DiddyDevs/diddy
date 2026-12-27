@@ -990,6 +990,14 @@ impl ThreadPanel {
         let (room, root) = (self.room_id.clone(), self.root_event_id.clone());
         let request = match written.mode.clone() {
             ComposerMode::Send => self.core.send_in_thread(room, root, message),
+            // Begun only in a room's composer.
+            ComposerMode::ReplyPrivately(quote) => {
+                let message = diddy_core::Outgoing {
+                    quote: Some(quote.clone()),
+                    ..message
+                };
+                self.core.send_in_thread(room, root, message)
+            }
             ComposerMode::Reply { event_id, .. } => {
                 self.core.send_reply(room, Some(root), event_id, message)
             }
@@ -1397,6 +1405,14 @@ impl ThreadPanel {
                 cx.notify();
             }
             MessageAction::Reply => self.begin_reply(event, window, cx),
+            MessageAction::ReplyPrivately => cx.emit(MessageIntent::ReplyPrivately {
+                event: Box::new(event.clone()),
+                room_id: self.room_id.clone(),
+                via: self.senders.via.clone(),
+            }),
+            MessageAction::OpenElsewhere { room_id, event_id } => {
+                cx.emit(MessageIntent::OpenElsewhere { room_id, event_id });
+            }
             // Everything here is in the thread already.
             MessageAction::ReplyInThread | MessageAction::OpenThread | MessageAction::Pin(_) => {}
             MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
@@ -2033,6 +2049,7 @@ impl ThreadPanel {
 
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = Available::for_event(&event, self.permissions(), true);
+            available.in_direct_chat(self.direct);
             available.selection = self.menu_selection.is_some();
             available.source = crate::settings::get(cx).developer_tools;
             crate::saved_store::fill_in(
@@ -2140,7 +2157,8 @@ impl ThreadPanel {
         });
 
         let mode_bar = match self.writing.mode() {
-            ComposerMode::Send => None,
+            // Begun only in a room's composer.
+            ComposerMode::Send | ComposerMode::ReplyPrivately(_) => None,
             ComposerMode::Reply {
                 sender,
                 sender_id,

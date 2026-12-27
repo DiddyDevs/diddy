@@ -494,6 +494,7 @@ impl TimelineView {
     fn available(&self, event: &EventItem) -> Available {
         let mut available = Available::for_event(event, self.permissions(), false);
         available.pinned = is_pinned(event.event_id.as_deref(), &self.pinned);
+        available.in_direct_chat(self.direct);
         available
     }
 
@@ -735,6 +736,18 @@ impl TimelineView {
                 cx.notify();
             }
             MessageAction::Reply => cx.emit(MessageIntent::Reply(Box::new(event.clone()))),
+            MessageAction::ReplyPrivately => {
+                if let Some(room_id) = self.room_id.clone() {
+                    cx.emit(MessageIntent::ReplyPrivately {
+                        event: Box::new(event.clone()),
+                        room_id,
+                        via: self.senders.via.clone(),
+                    });
+                }
+            }
+            MessageAction::OpenElsewhere { room_id, event_id } => {
+                cx.emit(MessageIntent::OpenElsewhere { room_id, event_id });
+            }
             MessageAction::ReplyInThread | MessageAction::OpenThread => {
                 let root_event_id = event.relations.thread_root.clone().unwrap_or(event_id);
                 cx.emit(MessageIntent::OpenThread { root_event_id });

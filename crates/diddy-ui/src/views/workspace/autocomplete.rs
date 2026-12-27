@@ -197,6 +197,7 @@ pub fn outgoing(text: String, mentions: Vec<Mention>, markdown: bool) -> Outgoin
         kind,
         mentions,
         plain: !markdown,
+        quote: None,
     }
 }
 

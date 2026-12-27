@@ -212,6 +212,13 @@ impl Workspace {
             });
             return;
         }
+        if matches!(self.message_ui.mode, ComposerMode::ReplyPrivately(_)) {
+            dialog.update(cx, |dialog, cx| {
+                let error = diddy_i18n::t!("A private reply cannot be scheduled.");
+                dialog.finish(Some(error.to_owned()), cx)
+            });
+            return;
+        }
         let reply = match &self.message_ui.mode {
             ComposerMode::Reply {
                 event_id,
