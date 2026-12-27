@@ -13,11 +13,19 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use matrix_sdk::config::RequestConfig;
+use matrix_sdk::reqwest::Url;
+use matrix_sdk::store::{StateStoreDataKey, StateStoreDataValue, SupportedVersionsResponse};
+use matrix_sdk::ttl::TtlValue;
 use matrix_sdk::{Client, ClientBuildError, ClientBuilder, HttpError};
 #[cfg(not(target_family = "wasm"))]
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 #[cfg(not(target_family = "wasm"))]
 use tokio::net::TcpStream;
+use tracing::debug;
+use web_time::Instant;
+
+use super::Core;
 
 /// Windows answers a closed port on loopback after about two seconds of
 /// retries; Linux and macOS at once.
@@ -30,6 +38,148 @@ const ENCRYPTED_ANSWER_GRACE: Duration = Duration::from_secs(5);
 /// The lookup asks up to two addresses several times and waits 30 seconds for
 /// each answer. Nobody watches a spinner for that long.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long signing in relies on the lookup of the login page: about as long
+/// as somebody takes to find their password.
+const FOUND_FOR: Duration = Duration::from_secs(10 * 60);
+
+/// How long a homeserver found before may take to answer. After that the
+/// lookup says what is wrong.
+const FOUND_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The homeserver that the last lookup found for what the user typed. The
+/// login page looks it up to say what the server offers, and signing in there
+/// goes to the same one without asking again.
+pub(super) struct Found {
+    typed: String,
+    homeserver: Url,
+    at: Instant,
+}
+
+impl Found {
+    fn new(typed: &str, homeserver: Url, at: Instant) -> Self {
+        Self {
+            typed: typed.to_owned(),
+            homeserver,
+            at,
+        }
+    }
+
+    /// Only for the very same text: `http://` in front of a name, or a port
+    /// behind it, may lead to another server or give up the encryption.
+    fn homeserver_for(&self, typed: &str, now: Instant) -> Option<&Url> {
+        (self.typed == typed && now.saturating_duration_since(self.at) < FOUND_FOR)
+            .then_some(&self.homeserver)
+    }
+}
+
+impl Core {
+    /// Looks the homeserver up for `typed`, also if it was found before.
+    pub(super) async fn look_up_homeserver(
+        &self,
+        builder: ClientBuilder,
+        typed: &str,
+    ) -> Result<Client> {
+        let client = build(builder.server_name_or_homeserver_url(typed), typed).await?;
+        let found = Found::new(typed, client.homeserver(), Instant::now());
+        *self
+            .inner
+            .found_homeserver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(found);
+        Ok(client)
+    }
+
+    /// As if a lookup of `typed` had found `homeserver`.
+    #[cfg(test)]
+    pub(super) fn pretend_found(&self, typed: &str, homeserver: &str) {
+        let homeserver = Url::parse(homeserver).unwrap();
+        let found = Found::new(typed, homeserver, Instant::now());
+        *self.inner.found_homeserver.lock().unwrap() = Some(found);
+    }
+
+    /// The client to sign in with at the server the user `typed`. It goes to
+    /// the homeserver found a moment ago for the same text; if that one does
+    /// not answer, or nothing was found yet, the lookup decides and words the
+    /// error.
+    pub(super) async fn sign_in_client(
+        &self,
+        builder: ClientBuilder,
+        typed: &str,
+    ) -> Result<Client> {
+        let found = self
+            .inner
+            .found_homeserver
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .and_then(|found| found.homeserver_for(typed, Instant::now()))
+            .cloned();
+        if let Some(found) = found
+            && let Some(client) = build_found(builder.clone(), &found).await
+        {
+            return Ok(client);
+        }
+        let client = self.look_up_homeserver(builder, typed).await?;
+        if let Err(err) = keep_versions(&client).await {
+            debug!("the homeserver did not say what it speaks: {err:#}");
+        }
+        Ok(client)
+    }
+}
+
+/// Builds the client for a `homeserver` found before. `None` if it does not
+/// answer.
+async fn build_found(builder: ClientBuilder, homeserver: &Url) -> Option<Client> {
+    let answer = async {
+        let client = builder
+            .homeserver_url(homeserver)
+            .build()
+            .await
+            .map_err(crate::tasks::error)?;
+        keep_versions(&client).await?;
+        anyhow::Ok(client)
+    };
+    match answer.await {
+        Ok(client) => Some(client),
+        Err(err) => {
+            debug!("the homeserver found before does not answer: {err:#}");
+            None
+        }
+    }
+}
+
+/// Asks the homeserver once what it speaks. As long as nobody is signed in,
+/// the SDK would ask before each request.
+///
+/// Users may be told more than strangers, so [`forget_versions`] has to follow
+/// once somebody is signed in.
+async fn keep_versions(client: &Client) -> Result<()> {
+    let once = RequestConfig::new().disable_retry().timeout(FOUND_TIMEOUT);
+    let answer = client
+        .fetch_server_versions(Some(once))
+        .await
+        .map_err(crate::tasks::error)?;
+    let versions = SupportedVersionsResponse {
+        versions: answer.versions,
+        unstable_features: answer.unstable_features,
+    };
+    client
+        .state_store()
+        .set_kv_data(
+            StateStoreDataKey::SupportedVersions,
+            StateStoreDataValue::SupportedVersions(TtlValue::new(versions)),
+        )
+        .await
+        .map_err(crate::tasks::error)
+}
+
+/// Has the SDK ask again what the homeserver speaks, now as the user.
+pub(super) async fn forget_versions(client: &Client) {
+    if let Err(err) = client.reset_supported_versions().await {
+        debug!("forgetting what the homeserver speaks failed: {err:#}");
+    }
+}
 
 /// Builds the client, which looks the homeserver up. `homeserver` is what the
 /// user typed, a server name or a URL.
@@ -294,6 +444,39 @@ mod tests {
         assert_eq!(
             could_not_connect(None),
             "Could not connect to the homeserver."
+        );
+    }
+
+    #[test]
+    fn only_the_same_text_leads_to_the_homeserver_found_for_it() {
+        let homeserver = Url::parse("https://matrix-client.example.org").unwrap();
+        let at = Instant::now();
+        let found = Found::new("example.org", homeserver.clone(), at);
+        assert_eq!(found.homeserver_for("example.org", at), Some(&homeserver));
+        for other in [
+            "http://example.org",
+            "https://example.org",
+            "example.org:8448",
+            "example.org/",
+            "Example.org",
+            "example.or",
+            "",
+        ] {
+            assert_eq!(found.homeserver_for(other, at), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_homeserver_found_is_looked_up_again_after_a_while() {
+        let homeserver = Url::parse("https://matrix-client.example.org").unwrap();
+        let at = Instant::now();
+        let found = Found::new("example.org", homeserver, at);
+        let soon = at + FOUND_FOR - Duration::from_secs(1);
+        assert!(found.homeserver_for("example.org", soon).is_some());
+        assert!(
+            found
+                .homeserver_for("example.org", at + FOUND_FOR)
+                .is_none()
         );
     }
 

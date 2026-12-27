@@ -210,6 +210,114 @@ fn the_client_is_registered_once_per_issuer() {
     assert_eq!(server.state().registrations, 1);
 }
 
+const WELL_KNOWN: &str = "/.well-known/matrix/client";
+const VERSIONS: &str = "/_matrix/client/versions";
+const METADATA: &str = "/_matrix/client/v1/auth_metadata";
+const LOGIN: &str = "/_matrix/client/v3/login";
+
+#[test]
+fn what_a_server_offers_is_asked_at_once() {
+    let server = MockServer::start();
+    server.answer_together(&[METADATA, LOGIN]);
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    let options = wait(core.login_options(server.url.clone())).unwrap();
+    // The mock lists no way to sign in there.
+    assert!(options.oauth && !options.password, "{options:?}");
+}
+
+#[test]
+fn signing_in_goes_where_the_login_page_has_looked() {
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    let begin = |homeserver: String| {
+        server.take_requests();
+        wait(core.oauth_begin(OAuthLoginRequest {
+            homeserver,
+            create_account: false,
+        }))
+        .unwrap()
+        .expect("not cancelled");
+        server.take_requests()
+    };
+
+    wait(core.login_options(server.url.clone())).unwrap();
+    assert_eq!(
+        begin(server.url.clone()),
+        [VERSIONS, METADATA, "/oauth/register"]
+    );
+    // The mock is its own issuer, so an id kept for it is only right as long
+    // as the server still says so.
+    assert_eq!(begin(server.url.clone()), [VERSIONS, METADATA, METADATA]);
+
+    // Another text is another server until it was looked up.
+    let other = format!("{}/", server.url);
+    assert_eq!(begin(other.clone())[0], WELL_KNOWN);
+    assert_eq!(begin(other)[0], VERSIONS);
+}
+
+#[test]
+fn a_password_goes_where_the_login_page_has_looked() {
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    wait(core.login_options(server.url.clone())).unwrap();
+    server.take_requests();
+    wait(core.login(LoginRequest {
+        homeserver: server.url.clone(),
+        username: "alice".to_owned(),
+        password: "secret".to_owned(),
+    }))
+    .unwrap();
+    let asked = server.take_requests();
+    assert_eq!(asked[..2], [VERSIONS, LOGIN]);
+    // What the server speaks was asked by a stranger. The user asks again.
+    let handle = core.clone();
+    wait(core.run(async move {
+        let client = handle.client().await?;
+        client.supported_versions().await?;
+        Ok(())
+    }))
+    .unwrap();
+    let asked = [&asked[2..], &server.take_requests()].concat();
+    assert!(asked.iter().any(|path| path == VERSIONS), "{asked:?}");
+    quit(core);
+}
+
+/// The homeserver may go between the look of the login page and the sign-in.
+#[test]
+fn a_server_that_is_gone_is_looked_up_for_the_error() {
+    let port = {
+        let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        server.local_addr().unwrap().port()
+    };
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    let gone = format!("http://127.0.0.1:{port}");
+
+    // The server has moved: the text leads to the new place.
+    core.pretend_found(&server.url, &gone);
+    wait(core.oauth_begin(server.request(false)))
+        .unwrap()
+        .expect("not cancelled");
+    assert_eq!(server.take_requests()[0], WELL_KNOWN);
+
+    // It is gone for good: the lookup says so.
+    core.pretend_found(&gone, &gone);
+    let login = core.login(LoginRequest {
+        homeserver: gone,
+        username: "alice".to_owned(),
+        password: "secret".to_owned(),
+    });
+    let err = wait(login).unwrap_err();
+    assert_eq!(
+        format!("{err:#}"),
+        format!("Could not connect to 127.0.0.1:{port}.")
+    );
+}
+
 // ---- helpers -----------------------------------------------------------------
 
 /// Drives a core command to its end, but never hangs the test run. The limit
@@ -288,6 +396,10 @@ pub(in crate::service) fn redirect(
 struct ServerState {
     /// When the last request came in.
     last_request: Option<web_time::Instant>,
+    /// The paths asked for, in order.
+    requests: Vec<String>,
+    /// These get no answer before each of them was asked for.
+    together: &'static [&'static str],
     registrations: u32,
     /// Number of the valid token pair; 0 before anybody signed in.
     generation: u32,
@@ -330,6 +442,16 @@ impl MockServer {
             homeserver: self.url.clone(),
             create_account,
         }
+    }
+
+    /// The paths asked for since the last time.
+    fn take_requests(&self) -> Vec<String> {
+        std::mem::take(&mut self.state().requests)
+    }
+
+    /// Whoever asks for `paths` one after the other gets no answer at all.
+    fn answer_together(&self, paths: &'static [&'static str]) {
+        self.state().together = paths;
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ServerState> {
@@ -426,6 +548,15 @@ fn serve(stream: TcpStream, base: &str, state: &Mutex<ServerState>) -> Option<()
     let mut body = vec![0; length];
     reader.read_exact(&mut body).ok()?;
 
+    state.lock().unwrap().requests.push(path.clone());
+    let deadline = web_time::Instant::now() + Duration::from_secs(20);
+    while waits_for_another(&path, &state.lock().unwrap()) {
+        if web_time::Instant::now() > deadline {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
     if path.ends_with("/account/whoami") {
         // Release the state lock while concurrent requests are served.
         let hold = state.lock().unwrap().hold_whoami.take();
@@ -459,6 +590,11 @@ fn serve(stream: TcpStream, base: &str, state: &Mutex<ServerState>) -> Option<()
         response.len()
     )
     .ok()
+}
+
+fn waits_for_another(path: &str, state: &ServerState) -> bool {
+    let asked = |path: &&str| state.requests.iter().any(|asked| asked == path);
+    state.together.contains(&path) && !state.together.iter().all(asked)
 }
 
 fn answer(

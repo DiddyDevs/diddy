@@ -11,13 +11,14 @@
 //! `/favicon.ico` or a stray local connection would abort the login.
 
 use diddy_i18n::t;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use matrix_sdk::Client;
+use matrix_sdk::authentication::oauth::ClientId;
 use matrix_sdk::authentication::oauth::registration::{
     ApplicationType, ClientMetadata, Localized, OAuthGrantType,
 };
@@ -186,14 +187,17 @@ pub(crate) fn web_url(url: &Url) -> Option<String> {
 /// Asks the homeserver what it offers. Never fails: a server that cannot be
 /// reached or does not know OAuth just gets the password form.
 pub(crate) async fn discover(client: &Client, ids: &ClientIds) -> LoginOptions {
-    let metadata = match client.oauth().server_metadata().await {
+    let (oauth, matrix_auth) = (client.oauth(), client.matrix_auth());
+    // Neither needs the answer of the other.
+    let (metadata, flows) = tokio::join!(oauth.server_metadata(), matrix_auth.get_login_types());
+    let metadata = match metadata {
         Ok(metadata) => Some(metadata),
         Err(err) => {
             debug!("no OAuth 2.0 support on this homeserver: {err}");
             None
         }
     };
-    let flows = match client.matrix_auth().get_login_types().await {
+    let flows = match flows {
         Ok(types) => Some(types.flows),
         Err(err) => {
             debug!("reading the login flows failed: {err}");
@@ -310,6 +314,18 @@ impl ClientIds {
             .get(issuer)
             .filter(|client| client.revision == REGISTRATION_REVISION)
             .map(|client| client.client_id.as_str())
+    }
+
+    /// Every id [`Self::get`] knows by its issuer, or only the one of `issuer`.
+    pub fn registrations(&self, issuer: Option<&Url>) -> HashMap<Url, ClientId> {
+        self.clients
+            .keys()
+            .filter_map(|known| {
+                let id = ClientId::new(self.get(known)?.to_owned());
+                Some((Url::parse(known).ok()?, id))
+            })
+            .filter(|(known, _)| issuer.is_none_or(|issuer| known == issuer))
+            .collect()
     }
 
     /// Remembers `client_id`; returns whether that changed anything.
@@ -857,6 +873,20 @@ mod tests {
         ids.save(&path).unwrap();
 
         let ids = ClientIds::load(&path);
+        let url = |url| Url::parse(url).unwrap();
+        let (a, b) = (
+            url("https://auth.example.org/"),
+            url("https://auth.other.example/"),
+        );
+        let all = ids.registrations(None);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[&a].as_str(), "client-a");
+        assert_eq!(all[&b].as_str(), "client-b");
+        let one = ids.registrations(Some(&b));
+        assert_eq!(one.keys().collect::<Vec<_>>(), [&b]);
+        let unknown = url("https://unknown.example/");
+        assert!(ids.registrations(Some(&unknown)).is_empty());
+
         assert_eq!(ids.get("https://auth.example.org/"), Some("client-a"));
         assert_eq!(ids.get("https://auth.other.example/"), Some("client-b"));
         assert_eq!(ids.get("https://unknown.example/"), None);
@@ -882,6 +912,7 @@ mod tests {
             ClientIds::load(&path).get("https://auth.example.org/"),
             None
         );
+        assert!(ClientIds::load(&path).registrations(None).is_empty());
 
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(ClientIds::load(&path), ClientIds::default());

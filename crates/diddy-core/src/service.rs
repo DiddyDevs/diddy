@@ -258,6 +258,8 @@ struct Inner {
     /// The same for `m.login.sso`, see [`Core::sso_begin`]. Shares the
     /// attempt counter below with the OAuth login.
     sso: Mutex<Option<sso::PendingSso>>,
+    /// See [`homeserver::Found`].
+    found_homeserver: std::sync::Mutex<Option<homeserver::Found>>,
     /// Number of the latest browser login. Starting or cancelling one moves it
     /// on, which ends whatever is still working on an older one.
     oauth_attempt: tokio::sync::watch::Sender<u64>,
@@ -563,6 +565,7 @@ impl Core {
                 session_change: Mutex::new(()),
                 oauth: Mutex::new(None),
                 sso: Mutex::new(None),
+                found_homeserver: Default::default(),
                 oauth_attempt: tokio::sync::watch::Sender::new(0),
                 presence: Mutex::new(PresenceSettings::default()),
                 presence_publish: Mutex::new(()),
@@ -1189,9 +1192,7 @@ impl Core {
 
         let result: Result<(Client, StoredSession)> = async {
             let homeserver = request.homeserver.trim();
-            let builder = self
-                .client_builder()
-                .server_name_or_homeserver_url(homeserver);
+            let builder = self.client_builder();
             #[cfg(target_family = "wasm")]
             let builder = self.browser_store(builder, &store_dir, &passphrase).await?;
             #[cfg(not(target_family = "wasm"))]
@@ -1204,7 +1205,7 @@ impl Core {
             let builder = builder
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
-            let client = homeserver::build(builder, homeserver).await?;
+            let client = self.sign_in_client(builder, homeserver).await?;
             client
                 .matrix_auth()
                 .login_username(request.username.trim(), &request.password)
@@ -1261,7 +1262,9 @@ impl Core {
         );
     }
 
+    /// For somebody who has just signed in.
     async fn activate(&self, client: Client, stored: StoredSession) -> Result<()> {
+        homeserver::forget_versions(&client).await;
         let session_changes = client.subscribe_to_session_changes();
         self.activate_with_session_changes(client, stored, session_changes)
             .await

@@ -7,14 +7,14 @@
 //! back and signs in. [`Core::oauth_cancel`] ends the wait from the Cancel
 //! button.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use matrix_sdk::Client;
-use matrix_sdk::authentication::oauth::{ClientId, ClientRegistrationData, CsrfToken};
+use matrix_sdk::authentication::oauth::error::OAuthDiscoveryError;
+use matrix_sdk::authentication::oauth::{ClientRegistrationData, CsrfToken, OAuthError};
 use matrix_sdk::ruma::api::client::discovery::get_authorization_server_metadata::v1::Prompt;
 use matrix_sdk::utils::UrlOrQuery;
 use tracing::{info, warn};
@@ -63,10 +63,9 @@ impl Core {
             if homeserver.is_empty() {
                 bail!(diddy_i18n::t!("Enter a homeserver."));
             }
-            let builder = core
-                .client_builder()
-                .server_name_or_homeserver_url(homeserver);
-            let client = super::homeserver::build(builder, homeserver).await?;
+            let client = core
+                .look_up_homeserver(core.client_builder(), homeserver)
+                .await?;
             let ids = ClientIds::load(&core.inner.paths.oauth_clients_file());
             Ok(oauth::discover(&client, &ids).await)
         })
@@ -183,41 +182,35 @@ impl Core {
             LoginStore::open(self, &self.inner.paths.stores_dir(), homeserver).await?;
 
         let oauth = client.oauth();
-        let metadata = oauth.server_metadata().await.map_err(|err| {
-            if err.is_not_supported() {
-                anyhow::anyhow!(diddy_i18n::t!(
-                    "This server does not support signing in with the browser."
-                ))
-            } else {
-                crate::tasks::error(err).context(diddy_i18n::t!(
-                    "Could not read the server's sign-in settings."
-                ))
-            }
-        })?;
-        let issuer = metadata.issuer.to_string();
-
         let clients_file = self.inner.paths.oauth_clients_file();
         let mut ids = ClientIds::load(&clients_file);
+        // `build` below asks for the issuer and takes the id kept for it. It
+        // prefers one kept for the homeserver's own address, though, which
+        // would be wrong if the server has another issuer by now: only then
+        // the issuer has to be known before.
+        let issuer = if ids.get(client.homeserver().as_str()).is_some() {
+            let metadata = oauth.server_metadata().await.map_err(discovery_error)?;
+            Some(metadata.issuer)
+        } else {
+            None
+        };
         let mut registration = ClientRegistrationData::new(oauth::client_metadata()?);
-        let reused_client_id = ids.get(&issuer).is_some();
-        if let Some(client_id) = ids.get(&issuer) {
-            // Reuse the earlier registration instead of registering Diddy again.
-            registration.static_registrations = Some(HashMap::from([(
-                metadata.issuer.clone(),
-                ClientId::new(client_id.to_owned()),
-            )]));
-        }
+        // Reuse an earlier registration instead of registering Diddy again.
+        registration.static_registrations = Some(ids.registrations(issuer.as_ref()));
 
         let listener = LoopbackListener::bind().await?;
         let mut login = oauth.login(listener.redirect_uri(), None, Some(registration), None);
         if request.create_account {
             login = login.prompt(vec![Prompt::Create]);
         }
-        let authorization = login
-            .build()
-            .await
-            .map_err(crate::tasks::error)
-            .context(diddy_i18n::t!("Could not start signing in."))?;
+        let authorization = login.build().await.map_err(|err| match err {
+            OAuthError::Discovery(err) => discovery_error(err),
+            err => crate::tasks::error(err).context(diddy_i18n::t!("Could not start signing in.")),
+        })?;
+        // What `build` was told, without asking again.
+        let metadata = oauth.cached_server_metadata().await;
+        let issuer = metadata.map_err(discovery_error)?.issuer.to_string();
+        let reused_client_id = ids.get(&issuer).is_some();
 
         if let Some(client_id) = oauth.client_id()
             && ids.set(&issuer, client_id.as_str())
@@ -369,9 +362,7 @@ impl LoginStore {
         let core = core.clone();
         crate::tasks::spawn(async move {
             let passphrase = session::random_string(32);
-            let builder = core
-                .client_builder()
-                .server_name_or_homeserver_url(&homeserver);
+            let builder = core.client_builder();
             #[cfg(not(target_family = "wasm"))]
             let builder = builder.sqlite_store_with_config_and_cache_path(
                 super::store_config(store.path(), &passphrase),
@@ -386,7 +377,7 @@ impl LoginStore {
             let builder = builder
                 .handle_refresh_tokens()
                 .with_encryption_settings(encryption::encryption_settings());
-            let client = super::homeserver::build(builder, &homeserver).await?;
+            let client = core.sign_in_client(builder, &homeserver).await?;
             Ok((client, store, passphrase))
         })
         .await
@@ -425,6 +416,19 @@ impl Drop for LoginStore {
                 path.display()
             );
         });
+    }
+}
+
+/// What to tell the user when the server does not say who its issuer is.
+fn discovery_error(err: OAuthDiscoveryError) -> anyhow::Error {
+    if err.is_not_supported() {
+        anyhow::anyhow!(diddy_i18n::t!(
+            "This server does not support signing in with the browser."
+        ))
+    } else {
+        crate::tasks::error(err).context(diddy_i18n::t!(
+            "Could not read the server's sign-in settings."
+        ))
     }
 }
 
