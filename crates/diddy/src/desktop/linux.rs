@@ -7,7 +7,7 @@ use std::sync::{
 use async_channel::Sender;
 use gpui::{App, QuitMode};
 use ksni::{Icon, MenuItem, TrayMethods as _, menu::StandardItem};
-use zbus::{Connection, zvariant::Value};
+use zbus::{Connection, Variant};
 
 use super::{ICON_SIZE, SetTrayIcon, TrayAction, observe_unread, tray_icons};
 
@@ -177,9 +177,9 @@ async fn send_launcher_count(bus: &Connection, count: u64) -> zbus::Result<()> {
     let properties = HashMap::from([
         (
             "count",
-            Value::from(i64::try_from(count).unwrap_or(i64::MAX)),
+            Variant::from(i64::try_from(count).unwrap_or(i64::MAX)),
         ),
-        ("count-visible", Value::from(count > 0)),
+        ("count-visible", Variant::from(count > 0)),
     ]);
     let desktop_uri = format!("application://{}.desktop", diddy_ui::APP_ID);
     bus.emit_signal(
