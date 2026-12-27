@@ -8,23 +8,31 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, anyhow};
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
 use matrix_sdk::ruma::api::client::space::{SpaceHierarchyRoomsChunk, get_hierarchy};
 use matrix_sdk::ruma::room::{JoinRuleSummary, RoomType};
 use matrix_sdk::ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, UInt};
 use matrix_sdk::{Client, RoomState};
 use tracing::{debug, warn};
-use web_time::{SystemTime, UNIX_EPOCH};
+use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::membership::rate_limit;
 use crate::service::{Core, CoreFuture};
 
 mod look;
+mod queue;
 
 use look::{Child, Look};
+use queue::{Queue, Tried, Turn};
 
 /// Pages of `/hierarchy` read at most, and rooms per page, as the previous
 /// client reads them.
 const MAX_PAGES: usize = 40;
 const PAGE_SIZE: u32 = 50;
+/// How long to leave a server alone that asks for it and does not say for how
+/// long.
+const PAUSE: Duration = Duration::from_secs(1);
 
 /// A room or sub-space somewhere below a space.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -250,60 +258,77 @@ impl StopSignal {
     }
 }
 
-/// Joins `rooms` one by one with `attempt`, which says whether it worked. A
-/// room can become joinable once the sub-space it is restricted to was
-/// joined, so failures get a second try. After `stop` no further room is
-/// tried; those left out are in neither list of the outcome.
-async fn join_each<'a, F: Future<Output = bool>>(
+/// Joins `rooms` in the order and as many at once as [`Queue`] says. `attempt`
+/// gets a room and whether it is the only one meanwhile. A room can become
+/// joinable once the sub-space it is restricted to was joined, so failures get
+/// a second try. After `stop` no further room is tried; those left out are in
+/// neither list of the outcome.
+async fn join_each<'a, F: Future<Output = Tried>>(
     rooms: &[&'a HierarchyRoom],
     stop: &StopSignal,
-    attempt: impl Fn(&'a HierarchyRoom) -> F,
+    attempt: impl Fn(&'a HierarchyRoom, bool) -> F,
 ) -> JoinOutcome {
-    let mut outcome = JoinOutcome::default();
-    let mut retry = Vec::new();
-    for &room in rooms {
-        if stop.is_stopped() {
-            return outcome;
+    let mut queue = Queue::new(rooms.iter().map(|room| room.is_space));
+    let mut under_way = FuturesUnordered::new();
+    // What the server asked for since the last room was tried.
+    let mut pause = Duration::ZERO;
+    loop {
+        if under_way.is_empty() && !pause.is_zero() && !queue.is_over() && !stop.is_stopped() {
+            crate::tasks::time::sleep(std::mem::take(&mut pause)).await;
         }
-        if attempt(room).await {
-            outcome.joined.push(room.room_id.clone());
-        } else {
-            retry.push(room);
+        while !stop.is_stopped()
+            && let Some(Turn { index, alone }) = queue.start_next()
+        {
+            let tried = attempt(rooms[index], alone);
+            under_way.push(async move { (index, tried.await) });
         }
+        let Some((index, tried)) = under_way.next().await else {
+            break;
+        };
+        if let Tried::Limited(wait) = tried {
+            pause = pause.max(wait);
+        }
+        queue.ended(index, tried);
     }
-    for room in retry {
-        if stop.is_stopped() {
-            return outcome;
-        }
-        if attempt(room).await {
-            outcome.joined.push(room.room_id.clone());
-        } else {
-            outcome.failed.push(room.room_id.clone());
+    let mut outcome = JoinOutcome::default();
+    for (index, room) in rooms.iter().enumerate() {
+        match queue.result(index) {
+            Some(true) => outcome.joined.push(room.room_id.clone()),
+            Some(false) => outcome.failed.push(room.room_id.clone()),
+            None => {}
         }
     }
     outcome
 }
 
-async fn join_room(client: &Client, room: &HierarchyRoom) -> bool {
+async fn join_room(client: &Client, room: &HierarchyRoom, alone: bool) -> Tried {
     let Ok(target) = OwnedRoomOrAliasId::try_from(room.room_id.as_str()) else {
-        return false;
+        return Tried::Failed;
     };
     let via: Vec<OwnedServerName> = room
         .via
         .iter()
         .filter_map(|server| OwnedServerName::try_from(server.as_str()).ok())
         .collect();
-    match crate::other_servers::join(client, &target, &via).await {
-        Ok(_) => true,
+    let joined = if alone {
+        crate::other_servers::join(client, &target, &via).await
+    } else {
+        crate::other_servers::join_once(client, &target, &via).await
+    };
+    match joined {
+        Ok(_) => Tried::Joined,
         Err(err) => {
             warn!("joining {} failed: {err:#}", room.room_id);
-            false
+            match rate_limit(err.client_api_error_kind()) {
+                Some(wait) => Tried::Limited(wait.unwrap_or(PAUSE)),
+                None => Tried::Failed,
+            }
         }
     }
 }
 
 async fn join_rooms(client: &Client, rooms: &[&HierarchyRoom], stop: &StopSignal) -> JoinOutcome {
-    join_each(rooms, stop, |room| join_room(client, room)).await
+    join_each(rooms, stop, |room, alone| join_room(client, room, alone)).await
 }
 
 impl Core {
@@ -408,6 +433,7 @@ mod tests {
     use std::cell::{Cell, RefCell};
 
     use super::*;
+    use crate::tasks::time::{Instant, sleep};
 
     fn room(id: &str, is_space: bool, open: bool) -> HierarchyRoom {
         HierarchyRoom {
@@ -473,13 +499,17 @@ mod tests {
         assert!(unsure(&rooms, &["!a".to_owned()], standing(true)));
     }
 
+    fn worked(it_did: bool) -> Tried {
+        if it_did { Tried::Joined } else { Tried::Failed }
+    }
+
     #[tokio::test]
     async fn a_room_that_fails_gets_a_second_try() {
         let (a, b) = (room("!a", false, true), room("!b", false, true));
         let tried = RefCell::new(Vec::new());
-        let outcome = join_each(&[&a, &b], &StopSignal::default(), |room| {
+        let outcome = join_each(&[&a, &b], &StopSignal::default(), |room, _| {
             tried.borrow_mut().push(room.room_id.clone());
-            std::future::ready(room.room_id == "!b")
+            std::future::ready(worked(room.room_id == "!b"))
         })
         .await;
         assert_eq!(tried.into_inner(), ["!a", "!b", "!a"]);
@@ -493,11 +523,11 @@ mod tests {
         let rooms: Vec<&HierarchyRoom> = rooms.iter().collect();
         let stop = StopSignal::default();
         // Stopped while the second join is on its way: that one still counts.
-        let outcome = join_each(&rooms, &stop, |room| {
+        let outcome = join_each(&rooms, &stop, |room, _| {
             if room.room_id == "!b" {
                 stop.stop();
             }
-            std::future::ready(true)
+            std::future::ready(worked(true))
         })
         .await;
         assert_eq!(outcome.joined, ["!a", "!b"]);
@@ -509,13 +539,110 @@ mod tests {
         let a = room("!a", false, true);
         let stop = StopSignal::default();
         let tries = Cell::new(0);
-        join_each(&[&a], &stop, |_| {
+        join_each(&[&a], &stop, |_, _| {
             tries.set(tries.get() + 1);
             stop.stop();
-            std::future::ready(false)
+            std::future::ready(worked(false))
         })
         .await;
         assert_eq!(tries.get(), 1);
+    }
+
+    /// Joins `rooms`, which takes a second each, and says when each was tried
+    /// and whether it was the only one. The server has too many requests from
+    /// `limited` if others come with it, and wants five seconds of peace.
+    async fn tries(rooms: &[HierarchyRoom], limited: &str) -> Vec<(String, u64, bool)> {
+        let rooms: Vec<&HierarchyRoom> = rooms.iter().collect();
+        let start = Instant::now();
+        let tries = RefCell::new(Vec::new());
+        let outcome = join_each(&rooms, &StopSignal::default(), |room, alone| {
+            let at = start.elapsed().as_secs();
+            tries.borrow_mut().push((room.room_id.clone(), at, alone));
+            let limited = !alone && room.room_id == limited;
+            async move {
+                if limited {
+                    return Tried::Limited(Duration::from_secs(5));
+                }
+                sleep(Duration::from_secs(1)).await;
+                Tried::Joined
+            }
+        })
+        .await;
+        assert_eq!(outcome.joined, ids(&rooms));
+        assert!(outcome.failed.is_empty());
+        tries.into_inner()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rooms_are_joined_three_at_once_after_the_sub_spaces() {
+        let mut rooms = ["!s", "!t", "!a", "!b", "!c", "!d"].map(|id| room(id, false, true));
+        rooms[0].is_space = true;
+        rooms[1].is_space = true;
+        let expected = [
+            ("!s", 0, true),
+            ("!t", 1, true),
+            ("!a", 2, false),
+            ("!b", 2, false),
+            ("!c", 2, false),
+            ("!d", 3, false),
+        ];
+        let expected = expected.map(|(id, at, alone)| (id.to_owned(), at, alone));
+        assert_eq!(tries(&rooms, "").await, expected);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_rate_limit_is_waited_out_and_then_it_goes_one_at_a_time() {
+        let rooms = ["!a", "!b", "!c", "!d"].map(|id| room(id, false, true));
+        let expected = [
+            ("!a", 0, false),
+            ("!b", 0, false),
+            ("!c", 0, false),
+            // The two others took a second, then the server had its five.
+            ("!b", 6, true),
+            ("!d", 7, true),
+        ];
+        let expected = expected.map(|(id, at, alone)| (id.to_owned(), at, alone));
+        assert_eq!(tries(&rooms, "!b").await, expected);
+    }
+
+    /// With the SDK's own patience every room would wait for itself, and ask
+    /// again at the same moment as the others.
+    #[tokio::test]
+    async fn a_rate_limit_is_told_at_once_and_from_a_refusal() {
+        use matrix_sdk::config::RequestConfig;
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use matrix_sdk::test_utils::wiremock::matchers::path_regex;
+        use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate};
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .on_builder(|builder| builder.request_config(RequestConfig::default()))
+            .build()
+            .await;
+        let limit = json!({
+            "errcode": "M_LIMIT_EXCEEDED", "error": "Too many requests", "retry_after_ms": 2000,
+        });
+        let refusal = json!({ "errcode": "M_FORBIDDEN", "error": "Not invited" });
+        for (path, status, body) in [
+            ("/join/.*busy", 429_u16, limit),
+            ("/join/.*closed", 403, refusal),
+        ] {
+            Mock::given(path_regex(path))
+                .respond_with(ResponseTemplate::new(status).set_body_json(body))
+                .expect(1)
+                .mount(server.server())
+                .await;
+        }
+        assert_eq!(
+            join_room(&client, &room("!busy:x.org", false, true), false).await,
+            Tried::Limited(Duration::from_secs(2))
+        );
+        assert_eq!(
+            join_room(&client, &room("!closed:x.org", false, true), false).await,
+            Tried::Failed
+        );
     }
 
     #[test]

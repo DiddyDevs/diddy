@@ -5,10 +5,11 @@ use crate::create_options::{CreateOptions, RoomAccess};
 use diddy_i18n::{t, tc};
 use std::collections::BTreeMap;
 
-use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::api::error::{ErrorKind, RetryAfter};
 use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::room::{JoinRule, JoinRuleSummary};
 use serde::{Deserialize, Serialize};
+use web_time::{Duration, SystemTime};
 
 use crate::senders::PowerTag;
 
@@ -505,6 +506,19 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
         return Err(t!("The address is too long.").into());
     }
     Ok(local.to_owned())
+}
+
+/// How long the server asks to wait, if it says that it had too many requests;
+/// the inner `None` if it does not say how long.
+pub(crate) fn rate_limit(kind: Option<&ErrorKind>) -> Option<Option<Duration>> {
+    let Some(ErrorKind::LimitExceeded(data)) = kind else {
+        return None;
+    };
+    Some(match data.retry_after {
+        Some(RetryAfter::Delay(delay)) => Some(delay),
+        Some(RetryAfter::DateTime(until)) => until.duration_since(SystemTime::now()).ok(),
+        None => None,
+    })
 }
 
 pub fn rate_limited_message(wait: Option<std::time::Duration>) -> String {

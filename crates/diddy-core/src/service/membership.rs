@@ -6,11 +6,11 @@
 //! have to wait for the next sync.
 
 use diddy_i18n::t;
-use web_time::{Duration, SystemTime};
+use web_time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::ruma::api::client::room::create_room::{self, RoomPowerLevelsContentOverride};
-use matrix_sdk::ruma::api::error::{ErrorKind, RetryAfter};
+use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::InitialStateEvent;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::room::encryption::RoomEncryptionEventContent;
@@ -33,7 +33,7 @@ use crate::create_options::{
 };
 use crate::membership::{
     AskFirst, CREATOR_POWER, CreatedRoom, JoinAccess, JoinRefusal, LeaveFacts, LeaveWarning,
-    NewRoom, OtherMember, alias_local_part, leave_warning, rate_limited_message,
+    NewRoom, OtherMember, alias_local_part, leave_warning, rate_limit, rate_limited_message,
 };
 use crate::room_address::{RoomAddress, parse_room_address};
 use crate::shared_rooms::{joined_memberships, rooms_joined_by};
@@ -596,12 +596,7 @@ pub(super) async fn create_dm(
         power_level_content_override: Some(levels?),
     });
     client.create_room(request).await.map_err(|err| {
-        if let Some(ErrorKind::LimitExceeded(data)) = err.client_api_error_kind() {
-            let wait = match data.retry_after {
-                Some(RetryAfter::Delay(delay)) => Some(delay),
-                Some(RetryAfter::DateTime(until)) => until.duration_since(SystemTime::now()).ok(),
-                None => None,
-            };
+        if let Some(wait) = rate_limit(err.client_api_error_kind()) {
             return anyhow!(rate_limited_message(wait));
         }
         crate::tasks::error(err).context(diddy_i18n::t!("Could not create the chat."))

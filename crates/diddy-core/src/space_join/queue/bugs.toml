@@ -1,0 +1,50 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "join-all-without-a-limit"
+file = "space_join/queue.rs"
+find = "under_way.len() >= AT_ONCE"
+plant = "false"
+rule = "at most three joins at once"
+
+[[bug]]
+name = "join-all-keeps-its-pace"
+file = "space_join/queue.rs"
+find = "self.slow || self.rooms[index].is_space"
+plant = "self.rooms[index].is_space"
+rule = "after a rate limit one at a time"
+
+[[bug]]
+name = "join-all-sub-space-next-to-rooms"
+file = "space_join/queue.rs"
+find = "self.slow || self.rooms[index].is_space"
+plant = "self.slow"
+rule = "a sub-space is joined by itself"
+
+[[bug]]
+name = "join-all-does-not-wait-for-the-sub-space"
+file = "space_join/queue.rs"
+find = "under_way.contains(&true)"
+plant = "false"
+rule = "a sub-space comes before its rooms"
+
+[[bug]]
+name = "join-all-second-try-too-early"
+file = "space_join/queue.rs"
+find = "room.stage == Stage::Waiting(which)"
+plant = "matches!(room.stage, Stage::Waiting(_))"
+rule = "a second try comes after every first one"
+
+[[bug]]
+name = "join-all-rate-limit-counts-as-a-try"
+file = "space_join/queue.rs"
+find = "!alone"
+plant = "false"
+rule = "a room is given up after two failed tries"
+
+[[bug]]
+name = "join-all-tries-for-ever"
+file = "space_join/queue.rs"
+find = "!alone"
+plant = "true"
+rule = "every room is joined or given up"

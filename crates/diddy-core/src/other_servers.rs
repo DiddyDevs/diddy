@@ -51,6 +51,26 @@ pub(crate) async fn join(
     target: &RoomOrAliasId,
     via: &[OwnedServerName],
 ) -> matrix_sdk::Result<Room> {
+    join_with(client, target, via, two_tries()).await
+}
+
+/// [`join`] with one try, for several rooms side by side. When the homeserver
+/// asks to slow down, that is for all of them to know, and nothing to wait out
+/// here.
+pub(crate) async fn join_once(
+    client: &Client,
+    target: &RoomOrAliasId,
+    via: &[OwnedServerName],
+) -> matrix_sdk::Result<Room> {
+    join_with(client, target, via, RequestConfig::new().disable_retry()).await
+}
+
+async fn join_with(
+    client: &Client,
+    target: &RoomOrAliasId,
+    via: &[OwnedServerName],
+    tries: RequestConfig,
+) -> matrix_sdk::Result<Room> {
     // With an invite the SDK reads who sent it before it joins, and does more
     // with it afterwards.
     let invited = <&RoomId>::try_from(target)
@@ -62,10 +82,7 @@ pub(crate) async fn join(
     }
     let mut request = join_room_by_id_or_alias::v3::Request::new(target.to_owned());
     request.via = via.to_vec();
-    let joined = client
-        .send(request)
-        .with_request_config(two_tries())
-        .await?;
+    let joined = client.send(request).with_request_config(tries).await?;
     // Changes nothing on the server any more, but tells the SDK's store.
     client.join_room_by_id(&joined.room_id).await
 }
