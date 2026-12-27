@@ -73,6 +73,10 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device"] }
 matrix-sdk-base.workspace = true
 matrix-sdk-ui.workspace = true
+# Encrypting the key of a store again, for a quick start.
+matrix-sdk-store-encryption.workspace = true
+rusqlite.workspace = true
+rmp-serde.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process"] }
 # The local server of a plugin's page: the versions diddy-web uses.
 hyper = { version = "1", features = ["http1", "server"] }

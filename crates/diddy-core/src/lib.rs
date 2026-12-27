@@ -125,6 +125,8 @@ mod space_survey;
 mod spaces;
 pub mod state_text;
 pub mod stickers;
+#[cfg(not(target_family = "wasm"))]
+mod store_key;
 mod sync_state;
 pub mod threads;
 pub mod timeline;

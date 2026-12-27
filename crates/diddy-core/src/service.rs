@@ -366,6 +366,9 @@ struct Active {
     /// The only way to start and stop `sync`.
     sync_control: SyncControl,
     tasks: Vec<JoinHandle<()>>,
+    /// Stopped before the files of the stores may be deleted.
+    #[cfg(not(target_family = "wasm"))]
+    store_keys: crate::store_key::StoreKeys,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -464,10 +467,10 @@ impl Core {
 }
 
 /// Opens the stores of a session as the SDK's builder does, but all at the same
-/// time. Each derives its key from the passphrase first, with 200,000 rounds of
-/// hashing that take a few hundred milliseconds of computing; the builder
-/// opens them in one task, where one waits for the other, and nothing shows
-/// until the last one is open.
+/// time. Until [`crate::store_key`] has seen to a new store, each derives its key
+/// from the passphrase with 200,000 rounds of hashing, which take a few hundred
+/// milliseconds of computing; the builder opens them in one task, where one waits
+/// for the other, and nothing shows until the last one is open.
 #[cfg(not(target_family = "wasm"))]
 async fn open_stores(
     path: &Path,
@@ -1375,6 +1378,8 @@ impl Core {
         let presence_core = self.downgrade();
         let (announce, announced) = tokio::sync::oneshot::channel();
         let (sync_control, sync_requests) = SyncControl::new();
+        #[cfg(not(target_family = "wasm"))]
+        let store_keys = crate::store_key::StoreKeys::default();
         let tasks = vec![
             self.spawn(async move {
                 let Some(core) = presence_core.upgrade() else {
@@ -1429,6 +1434,12 @@ impl Core {
                 client.clone(),
                 self.inner.connected.subscribe(),
             )),
+            #[cfg(not(target_family = "wasm"))]
+            self.spawn(
+                store_keys
+                    .clone()
+                    .lighten(stored.store_dir.clone(), stored.store_passphrase.clone()),
+            ),
         ];
         // Before the first sync, so no incoming verification request or call
         // is missed.
@@ -1446,6 +1457,8 @@ impl Core {
             sync,
             sync_control,
             tasks,
+            #[cfg(not(target_family = "wasm"))]
+            store_keys,
         });
         // Only now: the UI issues commands as soon as it sees this, and they
         // need the active client.
@@ -1682,6 +1695,8 @@ impl Core {
         for task in &active.tasks {
             task.abort();
         }
+        #[cfg(not(target_family = "wasm"))]
+        active.store_keys.stop().await;
         // What one of them has built since then belongs to the old session.
         self.inner.timelines.clear();
         self.reset_call_observation();
