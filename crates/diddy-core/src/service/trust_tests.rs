@@ -46,7 +46,9 @@ async fn the_last_message_of_a_room_has_its_mark() {
     latest.listen_to_room(&room_id).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
-    let watcher = tokio::spawn(core.clone().watch_rooms(talk.bob.clone()));
+    let (announce, announced) = tokio::sync::oneshot::channel();
+    announce.send(()).unwrap();
+    let watcher = tokio::spawn(core.clone().watch_rooms(talk.bob.clone(), announced));
     let shows = async |id: &str, mark: Option<TrustReason>| {
         let wanted = (PreviewText::Written(id.into()), mark);
         wait(&events, wanted, |event| {

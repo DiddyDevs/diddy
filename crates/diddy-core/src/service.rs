@@ -1281,6 +1281,10 @@ impl Core {
             .set_media_fetcher(crate::media_fetch::CappedMediaFetcher::shared())
             .await;
         self.persist_token_refreshes(&client, &stored);
+        // Read from the stores alone, and nothing takes longer here: it runs
+        // while the rest of the session starts.
+        let (announce_rooms, may_show_rooms) = tokio::sync::oneshot::channel();
+        let rooms = self.spawn(self.clone().watch_rooms(client.clone(), may_show_rooms));
         let settings = self.load_presence().await;
         *self.inner.presence.lock().await = settings.clone();
         let startup_presence_gen = self
@@ -1397,7 +1401,7 @@ impl Core {
                     warn!("publishing the DND marker failed: {err:#}");
                 }
             }),
-            self.spawn(self.clone().watch_rooms(client.clone())),
+            rooms,
             self.spawn(self.clone().prepare_first_rooms()),
             self.spawn(self.clone().run_sync(sync.clone(), sync_requests)),
             self.spawn(self.clone().watch_session(
@@ -1449,13 +1453,16 @@ impl Core {
         // Only now: the UI issues commands as soon as it sees this, and they
         // need the active client.
         self.emit(CoreEvent::Session(logged_in));
-        // Only now may an expiry be reported, see `watch_session`.
+        // Only now may an expiry be reported, see `watch_session`, and the
+        // rooms be shown, see `emit_first_room_state`.
         let _ = announce.send(());
+        let _ = announce_rooms.send(());
         self.record_account_login().await;
         Ok(())
     }
 
-    async fn watch_rooms(self, client: Client) {
+    /// `announced` resolves once the UI was told about the session.
+    async fn watch_rooms(self, client: Client, announced: tokio::sync::oneshot::Receiver<()>) {
         let mut updates = client.subscribe_to_all_room_updates();
         // The SDK counts unread messages itself (see `room_state::select_counts`)
         // once the event cache has processed a sync response, which is after
@@ -1463,7 +1470,9 @@ impl Core {
         let mut infos = client.room_info_notable_update_receiver();
         // Before the last messages are read, or a change in between is lost.
         let mut trust_changes = std::pin::pin!(crate::trust::refresh::changes(&client).await);
-        self.emit_room_state(&client).await;
+        if !self.emit_first_room_state(&client, announced).await {
+            return;
+        }
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
@@ -1552,17 +1561,50 @@ impl Core {
     /// Reuses cached DM partners and space children for unchanged rooms.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
         let mut reads = self.inner.room_reads.lock().await;
-        self.emit_room_state_with(client, &mut reads).await;
+        let state = self.read_room_state(client, &mut reads).await;
+        self.send_room_state(state).await;
     }
 
-    /// [`Self::emit_room_state`], reading again only what `reads` does not
-    /// hold.
-    async fn emit_room_state_with(&self, client: &Client, reads: &mut room_state::RoomReads) {
+    /// [`Self::emit_room_state`] for a session that is still starting: the
+    /// rooms are read already, and sent once `announced` says that the UI knows
+    /// about the session. It asks for things as soon as it has rooms, and that
+    /// needs the session; their notification levels need its push rules.
+    ///
+    /// `false` if the session does not start after all. Then nothing was sent,
+    /// and nothing read stays behind for the next one.
+    async fn emit_first_room_state(
+        &self,
+        client: &Client,
+        announced: tokio::sync::oneshot::Receiver<()>,
+    ) -> bool {
+        // Held while waiting: a rebuild in between comes after this one.
+        let mut reads = self.inner.room_reads.lock().await;
+        let state = self.read_room_state(client, &mut reads).await;
+        if announced.await.is_err() {
+            reads.clear();
+            self.inner.closed_dms.clear();
+            return false;
+        }
+        self.send_room_state(state).await;
+        true
+    }
+
+    /// The room state but for the notification levels. Reads again only what
+    /// `reads` does not hold.
+    async fn read_room_state(
+        &self,
+        client: &Client,
+        reads: &mut room_state::RoomReads,
+    ) -> room_state::RoomState {
         let show_options_rooms = self.show_options_rooms();
         let mut state =
             room_state::load(client, show_options_rooms, &self.inner.stale_counts, reads).await;
         let closed = self.closed_dms(client).await;
         crate::closed_dms::apply_closed(&mut state.rooms, &closed);
+        state
+    }
+
+    async fn send_room_state(&self, mut state: room_state::RoomState) {
         self.apply_notification_levels(&mut state.rooms).await;
         // Held while sending, so concurrent rebuilds cannot interleave.
         let mut echo = self
