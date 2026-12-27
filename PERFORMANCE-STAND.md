@@ -49,7 +49,7 @@ Beim Zusammenführen von #1171 und #1176 gibt es Konflikte in `cosmic_text_syste
 | `perf/moving-pictures` | Bewegte Bilder im gemeinsamen Takt | kein Gewinn | Getestet, ersetzt durch `small-films` |
 | `perf/profile-loads` | Profile laden, ohne auf Leute ohne Profil zu warten | im Aufbau nicht sichtbar, bräuchte Räume mit Diddy-Optionen | Getestet, nicht eingereicht |
 
-## Branches ohne PR: gebaut und getestet, nicht messbar in diesem Aufbau
+## Branches ohne PR: nur im Verbund mit anderen gebaut und getestet, hier nicht messbar
 
 - `perf/web-dispatcher`, `perf/web-loading`: Browser-Client. Nur Clippy für wasm32, nie im Browser ausprobiert.
 - `perf/phone-press`: nur auf dem Handy wirksam.
