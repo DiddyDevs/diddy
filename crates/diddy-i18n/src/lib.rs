@@ -408,5 +408,6 @@ mod tests {
         assert!(remove_language("de"));
         assert_eq!(select("de"), "de");
         assert_eq!(t!("Language"), "Sprache");
+        assert_eq!(t!("{{name}}’s Stream", name = "Luis"), "Stream von Luis");
     }
 }
