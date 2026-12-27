@@ -1,8 +1,9 @@
 # Dictionaries that are not part of Diddy
 
-Hunspell dictionaries for spell checking whose license differs from Diddy's. No crate builds them in and no package
-contains them: the app downloads one, from a fixed commit and with a checked SHA-256, when somebody writes in its
-language. The files here are kept in this repository only so that they have a stable address.
+Hunspell dictionaries for spell checking whose license differs from Diddy's. No crate builds them
+in and no package contains them: the app downloads one, from a fixed commit and with a checked
+SHA-256, when somebody writes in its language. The files here are kept in this repository only so
+that they have a stable address.
 
 | Folder | Files | Source | License |
 | --- | --- | --- | --- |
