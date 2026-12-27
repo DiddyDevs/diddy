@@ -1,16 +1,19 @@
 //! The public room directory of a homeserver, which Explore lists page by
 //! page.
 
-use anyhow::{Context, anyhow};
+use anyhow::{Context, Result, anyhow};
 use diddy_i18n::t;
 use matrix_sdk::config::RequestConfig;
+use matrix_sdk::room_preview::RoomPreview;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::directory::{PublicRoomsChunk, RoomTypeFilter};
 use matrix_sdk::ruma::room::{JoinRuleKind, JoinRuleSummary, RoomType};
-use matrix_sdk::ruma::{OwnedServerName, RoomAliasId, RoomOrAliasId, ServerName, UInt};
-use tracing::warn;
+use matrix_sdk::ruma::{OwnedServerName, RoomAliasId, RoomId, RoomOrAliasId, ServerName, UInt};
+use matrix_sdk::{Client, RoomState};
+use tracing::{debug, warn};
 
+use crate::matrix_link::MAX_VIA;
 use crate::room_address::{RoomAddress, route_to};
 use crate::service::{Core, CoreFuture};
 
@@ -221,45 +224,86 @@ impl Core {
     /// room ID, as Explore's "Featured" cards show it.
     pub fn room_preview(&self, address: String) -> CoreFuture<PublicRoom> {
         let core = self.clone();
-        self.run(async move {
-            let client = core.client().await?;
-            let target = RoomOrAliasId::parse(address.trim()).map_err(|_| {
-                anyhow!(t!("{{address}} is not a room address.", address = address))
-            })?;
-            let via: Vec<OwnedServerName> = target
-                .server_name()
-                .into_iter()
-                .map(ToOwned::to_owned)
-                .collect();
-            let failed = || diddy_i18n::t!("Could not load {{address}}", address = address);
-            // The SDK asks for the address first, and would ask for minutes.
-            if let Ok(alias) = <&RoomAliasId>::try_from(&*target) {
-                let known = crate::other_servers::room_alias(&client, alias).await;
-                known.map_err(crate::tasks::error).with_context(failed)?;
-            }
-            let preview = client
-                .get_room_preview(&target, via.clone())
-                .await
-                .map_err(crate::tasks::error)
-                .with_context(failed)?;
-            let alias = preview.canonical_alias.map(|alias| alias.to_string());
-            let route_alias = alias
-                .clone()
-                .or_else(|| target.is_room_alias_id().then(|| target.to_string()));
-            let room_id = preview.room_id;
-            Ok(PublicRoom {
-                room_id: room_id.to_string(),
-                name: Some(one_line(preview.name.as_deref())).filter(|name| !name.is_empty()),
-                alias,
-                topic: one_line(preview.topic.as_deref()),
-                avatar_url: preview.avatar_url.map(|url| url.to_string()),
-                member_count: preview.num_joined_members,
-                is_space: preview.room_type == Some(RoomType::Space),
-                invite_only: preview.join_rule.as_ref().is_some_and(is_closed),
-                address: route_to(&room_id, route_alias.as_deref(), &via),
-            })
-        })
+        self.run(async move { preview(&core.client().await?, &address).await })
     }
+}
+
+async fn preview(client: &Client, address: &str) -> Result<PublicRoom> {
+    let target = RoomOrAliasId::parse(address.trim())
+        .map_err(|_| anyhow!(t!("{{address}} is not a room address.", address = address)))?;
+    let via: Vec<OwnedServerName> = target
+        .server_name()
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+    let failed = || diddy_i18n::t!("Could not load {{address}}", address = address);
+    let mut summary = None;
+    // The SDK asks for the address first, and would ask for minutes.
+    if let Ok(alias) = <&RoomAliasId>::try_from(&*target) {
+        let known = crate::other_servers::room_alias(client, alias).await;
+        let known = known.map_err(crate::tasks::error).with_context(failed)?;
+        summary = known_room(client, &known.room_id, &via, known.servers).await;
+    }
+    let preview = match summary {
+        Some(summary) => summary,
+        None => client
+            .get_room_preview(&target, via.clone())
+            .await
+            .map_err(crate::tasks::error)
+            .with_context(failed)?,
+    };
+    let alias = preview.canonical_alias.map(|alias| alias.to_string());
+    let route_alias = alias
+        .clone()
+        .or_else(|| target.is_room_alias_id().then(|| target.to_string()));
+    let room_id = preview.room_id;
+    Ok(PublicRoom {
+        room_id: room_id.to_string(),
+        name: Some(one_line(preview.name.as_deref())).filter(|name| !name.is_empty()),
+        alias,
+        topic: one_line(preview.topic.as_deref()),
+        avatar_url: preview.avatar_url.map(|url| url.to_string()),
+        member_count: preview.num_joined_members,
+        is_space: preview.room_type == Some(RoomType::Space),
+        invite_only: preview.join_rule.as_ref().is_some_and(is_closed),
+        address: route_to(&room_id, route_alias.as_deref(), &via),
+    })
+}
+
+/// The preview of a room whose address was looked up already. Asked for by its
+/// address, the SDK and then the homeserver would each look that up again.
+/// `None` if there is no summary: the other ways to a preview need the address.
+async fn known_room(
+    client: &Client,
+    room_id: &RoomId,
+    of_address: &[OwnedServerName],
+    servers: Vec<OwnedServerName>,
+) -> Option<RoomPreview> {
+    let here = client
+        .get_room(room_id)
+        .is_some_and(|room| matches!(room.state(), RoomState::Joined | RoomState::Banned));
+    let result = if here {
+        // From the store.
+        client.get_room_preview(room_id.into(), Vec::new()).await
+    } else {
+        let via = servers_to_ask(of_address, servers);
+        RoomPreview::from_room_summary(client, room_id.to_owned(), room_id.into(), via).await
+    };
+    result
+        .inspect_err(|err| debug!("no summary of {room_id}: {err:#}"))
+        .ok()
+}
+
+/// The servers to ask about a room: first that of its address, then some of
+/// those that are in it, which can be thousands.
+fn servers_to_ask(
+    of_address: &[OwnedServerName],
+    in_room: Vec<OwnedServerName>,
+) -> Vec<OwnedServerName> {
+    let mut servers = of_address.to_vec();
+    servers.extend(in_room.into_iter().filter(|s| !of_address.contains(s)));
+    servers.truncate(MAX_VIA);
+    servers
 }
 
 /// Joining takes an invite (or a knock).
@@ -293,6 +337,62 @@ mod tests {
             .unwrap()
             .extend(json.as_object().unwrap().clone());
         serde_json::from_value(full).unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_address_is_looked_up_once_for_its_preview() {
+        use matrix_sdk::test_utils::mocks::MatrixMockServer;
+        use matrix_sdk::test_utils::wiremock::matchers::path_regex;
+        use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate};
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let answers = [
+            (
+                "/directory/room/",
+                json!({ "room_id": "!abc:origin.org", "servers": ["origin.org", "other.org"] }),
+            ),
+            // By its ID, or the homeserver would look up the address as well.
+            (
+                "abc.*/summary$",
+                json!({
+                    "room_id": "!abc:origin.org",
+                    "name": "Rust",
+                    "num_joined_members": 3,
+                    "world_readable": true,
+                    "guest_can_join": false,
+                    "join_rule": "public",
+                    "membership": "leave",
+                }),
+            ),
+        ];
+        for (path, body) in answers {
+            Mock::given(path_regex(path))
+                .respond_with(ResponseTemplate::new(200).set_body_json(body))
+                .expect(1)
+                .mount(server.server())
+                .await;
+        }
+        let room = preview(&client, "#rust:address.org").await.unwrap();
+        assert_eq!((&*room.room_id, room.title()), ("!abc:origin.org", "Rust"));
+        // Joined by the address, as it says in the directory.
+        assert_eq!(room.address.target, "#rust:address.org");
+        assert_eq!(room.address.via, ["address.org", "origin.org"]);
+    }
+
+    #[test]
+    fn a_few_servers_are_asked_about_a_room() {
+        let servers = |names: &[&str]| -> Vec<OwnedServerName> {
+            let parse = |name: &&str| ServerName::parse(*name).unwrap();
+            names.iter().map(parse).collect()
+        };
+        let address = servers(&["a.org"]);
+        assert_eq!(servers_to_ask(&address, Vec::new()), address);
+        let in_room = servers(&["b.org", "a.org", "c.org", "d.org", "e.org", "f.org"]);
+        let asked = servers_to_ask(&address, in_room);
+        assert_eq!(asked.len(), MAX_VIA);
+        assert_eq!(asked[..2], servers(&["a.org", "b.org"]));
     }
 
     #[test]
