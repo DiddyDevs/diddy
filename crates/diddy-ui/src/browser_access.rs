@@ -76,7 +76,7 @@ pub fn init(cx: &mut App) {
             .map_or("", |v| v.0.as_str()),
     );
     handler.forget();
-    cx.observe(&state, |_, cx| refresh(cx)).detach();
+    crate::state::on_unread(&state, cx, |cx| refresh(cx));
     refresh(cx);
 }
 

@@ -321,6 +321,8 @@ impl Workspace {
                 let room = this.state.read(cx).selected_room();
                 room.is_some_and(|room| room.dm_user_id.as_ref() == Some(user_id))
             }
+            // The badges of a phone's tabs.
+            StateChange::RoomActivity => this.state.read(cx).phone,
             StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
 

@@ -13,7 +13,7 @@ use crate::native::{self, Notice};
 pub use crate::phone_alerts_model::Access;
 use crate::phone_alerts_model::{self as model, Moment};
 use crate::settings as prefs;
-use crate::state::AppState;
+use crate::state::{AppState, on_unread};
 use crate::tapped_model::{Account, Next, Tapped};
 use crate::views::onboarding::GuideAhead;
 use crate::{components, desktop};
@@ -40,7 +40,7 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(Alerts::default());
     refresh_access(cx);
     let state = AppState::global(cx);
-    cx.observe(&state, |_, cx| changed(cx)).detach();
+    on_unread(&state, cx, changed);
     cx.observe(&prefs::store(cx), |_, cx| changed(cx)).detach();
     changed(cx);
 }

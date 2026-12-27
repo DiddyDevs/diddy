@@ -26,6 +26,7 @@ use crate::phone_alerts;
 use crate::presence_watch::{self, PresenceWatch};
 use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::recency::Recency;
+use crate::room_activity_model::only_activity;
 use crate::search_model::SearchScope;
 use crate::toast_model::{self, Toast};
 use crate::unsent_model::{Place, Unsent};
@@ -366,6 +367,9 @@ pub enum StateChange {
     Toasts,
     /// Who speaks or reacts in our call, or its ping.
     CallActivity,
+    /// The last message, its time and the unread counts of [`AppState::rooms`], and nothing else
+    /// about them. It follows each message in any room, so it is not worth a redraw of everything.
+    RoomActivity,
 }
 
 impl EventEmitter<StateChange> for AppState {}
@@ -380,6 +384,19 @@ pub fn redraw_on<V: 'static>(
     cx.subscribe(state, move |this, _, change: &StateChange, cx| {
         if shows(this, change, cx) {
             cx.notify();
+        }
+    })
+    .detach();
+}
+
+/// Calls `changed` when the unread counts of the rooms may be others.
+pub fn on_unread(state: &Entity<AppState>, cx: &mut App, changed: impl Fn(&mut App) + 'static) {
+    let changed = Rc::new(changed);
+    let again = changed.clone();
+    cx.observe(state, move |_, cx| again(cx)).detach();
+    cx.subscribe(state, move |_, change: &StateChange, cx| {
+        if *change == StateChange::RoomActivity {
+            changed(cx);
         }
     })
     .detach();
@@ -2075,6 +2092,7 @@ impl AppState {
             }
             CoreEvent::LeftRooms(left_rooms) => self.left_rooms = left_rooms,
             CoreEvent::Rooms(rooms) => {
+                let mut moved = false;
                 if let Some(wanted) = self
                     .waiting_room
                     .take_room(|id| rooms.iter().any(|room| room.id == id))
@@ -2087,6 +2105,7 @@ impl AppState {
                     self.selected_room = Some(wanted.id);
                     self.page = None;
                     self.update_focused_room();
+                    moved = true;
                 }
                 if let Some(id) = &self.selected_room
                     && !rooms.iter().any(|room| &room.id == id)
@@ -2094,7 +2113,9 @@ impl AppState {
                 {
                     self.selected_room = None;
                     self.update_focused_room();
+                    moved = true;
                 }
+                let activity = !moved && only_activity(&self.rooms, &rooms);
                 let read: Vec<String> = withdraw_model::newly_read(&self.rooms, &rooms)
                     .into_iter()
                     .map(str::to_owned)
@@ -2105,6 +2126,10 @@ impl AppState {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
                 }
                 self.ask_presences(cx);
+                if activity {
+                    cx.emit(StateChange::RoomActivity);
+                    return;
+                }
             }
             CoreEvent::SessionExpired => {
                 self.session_expired = true;
