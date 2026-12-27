@@ -64,14 +64,17 @@ pub fn receives(kind: StreamKind, watched: bool) -> bool {
 
 /// What we ask the server about a screen share, when we start or stop watching
 /// it. Off, it sends nothing. The picture of a share we watch starts when
-/// it is on the screen (see [`crate::video_demand`]); its sound plays anyway.
-pub fn share_demands(watched: bool) -> Vec<(StreamKind, Demand)> {
-    if watched {
-        return vec![(StreamKind::ScreenShareAudio, Demand::Full)];
-    }
-    vec![
-        (StreamKind::ScreenShareAudio, Demand::Off),
-        (StreamKind::ScreenShare, Demand::Off),
+/// it is on the screen (see [`crate::video_demand`]), which can only ask for
+/// pictures of a track that is there: paused, not off. Its sound plays anyway.
+pub fn share_demands(watched: bool) -> [(StreamKind, Demand); 2] {
+    let (sound, picture) = if watched {
+        (Demand::Full, Demand::Paused)
+    } else {
+        (Demand::Off, Demand::Off)
+    };
+    [
+        (StreamKind::ScreenShareAudio, sound),
+        (StreamKind::ScreenShare, picture),
     ]
 }
 
@@ -94,7 +97,10 @@ mod tests {
             share_demands(false),
             [(sound, Demand::Off), (picture, Demand::Off)]
         );
-        assert_eq!(share_demands(true), [(sound, Demand::Full)]);
+        assert_eq!(
+            share_demands(true),
+            [(sound, Demand::Full), (picture, Demand::Paused)]
+        );
         // Voices and cameras need no opening.
         assert!(receives(StreamKind::Microphone, false));
         assert!(receives(StreamKind::Camera, false));

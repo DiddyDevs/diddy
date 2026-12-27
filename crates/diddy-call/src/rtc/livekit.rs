@@ -166,8 +166,8 @@ impl LiveKit {
             .find_map(|link| link.track(identity, kind))
     }
 
-    /// Remembered for streams that come later. Until then microphones are received in full, and
-    /// nothing else.
+    /// Remembered for streams that come later. Until then microphones are received in full,
+    /// cameras are paused, and the rest is not received.
     pub fn set_demand(&self, identity: &str, kind: StreamKind, demand: Demand) {
         let of = (identity.to_owned(), kind);
         if lock(&self.call.demands).insert(of, demand) != Some(demand) {
@@ -287,11 +287,12 @@ mod tests {
         let calls = LiveKit::new(async_channel::unbounded().0);
         let demand = |kind| calls.call.demand("mia", kind);
         assert_eq!(demand(StreamKind::Microphone), Demand::Full);
-        assert_eq!(demand(StreamKind::Camera), Demand::Off);
-        calls.set_demand("mia", StreamKind::Camera, Demand::Paused);
-        calls.set_demand("mia", StreamKind::Microphone, Demand::Off);
         assert_eq!(demand(StreamKind::Camera), Demand::Paused);
+        calls.set_demand("mia", StreamKind::Camera, Demand::Full);
+        calls.set_demand("mia", StreamKind::Microphone, Demand::Off);
+        assert_eq!(demand(StreamKind::Camera), Demand::Full);
         assert_eq!(demand(StreamKind::Microphone), Demand::Off);
-        assert_eq!(calls.call.demand("tom", StreamKind::Camera), Demand::Off);
+        let other = calls.call.demand("tom", StreamKind::Camera);
+        assert_eq!(other, Demand::Paused);
     }
 }

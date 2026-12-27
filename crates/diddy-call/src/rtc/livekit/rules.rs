@@ -84,7 +84,9 @@ pub fn channels(kind: StreamKind) -> u32 {
 pub fn first_demand(kind: StreamKind) -> Demand {
     match kind {
         StreamKind::Microphone => Demand::Full,
-        _ => Demand::Off,
+        // Ready for whoever looks at it: only a track that is there can be asked for pictures.
+        StreamKind::Camera => Demand::Paused,
+        StreamKind::ScreenShare | StreamKind::ScreenShareAudio => Demand::Off,
     }
 }
 
@@ -337,7 +339,8 @@ mod tests {
     #[test]
     fn only_voices_are_received_without_asking() {
         assert_eq!(first_demand(Microphone), Demand::Full);
-        for kind in [Camera, ScreenShare, ScreenShareAudio] {
+        assert_eq!(first_demand(Camera), Demand::Paused);
+        for kind in [ScreenShare, ScreenShareAudio] {
             assert_eq!(first_demand(kind), Demand::Off);
         }
     }
