@@ -9,6 +9,7 @@ use matrix_sdk::ruma::{RoomId, UInt};
 use matrix_sdk::{Room, RoomState};
 use serde_json::Value;
 
+use crate::encryption_service::with_backed_up_keys;
 use crate::media_message::{MediaContent, MediaKind, map_media_message, spoiler_of};
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
@@ -170,6 +171,7 @@ async fn load_page(
         .map(|state| state.is_encrypted())
         .unwrap_or(true);
     let mut items = Vec::new();
+    let mut asked = HashSet::new();
     for _ in 0..MAX_REQUESTS {
         let mut options = MessagesOptions::backward();
         options.limit = UInt::from(PAGE_SIZE);
@@ -180,11 +182,11 @@ async fn load_page(
             .await
             .map_err(crate::tasks::error)
             .context(diddy_i18n::t!("Could not load older messages."))?;
-        let mut events: Vec<Value> = Vec::with_capacity(chunk.len());
-        for event in chunk {
-            let event = crate::encryption_service::with_backed_up_key(room, event).await;
-            events.extend(serde_json::from_str(event.raw().json().get()).ok());
-        }
+        let events: Vec<Value> = with_backed_up_keys(room, chunk, &mut asked)
+            .await
+            .iter()
+            .filter_map(|event| serde_json::from_str(event.raw().json().get()).ok())
+            .collect();
         let found = events
             .iter()
             .filter(|event| !event_expired(event, cutoff))

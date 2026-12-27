@@ -1709,23 +1709,29 @@ impl ThreadPanel {
             Some(cx.entity_id()),
             cx,
         );
-        let failed = match &event.send_state {
-            SendState::Failed { error, verify } => Some((error.clone(), *verify)),
-            _ => None,
-        };
-        let failed = failed.map(|(error, verify)| {
-            let retry = event.transaction_id.clone().map(|id| {
-                Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
-                    this.retry(id.clone(), cx)
-                })) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
-            });
-            let remove = event.transaction_id.clone().map(|id| {
+        let remove = |cx: &mut Context<Self>| {
+            event.transaction_id.clone().map(|id| {
                 Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
                     this.discard(id.clone(), cx)
                 })) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
-            });
-            actions::not_sent(ix, &error, verify, retry, remove, &theme)
-        });
+            })
+        };
+        let failed = match &event.send_state {
+            SendState::Sent | SendState::Sending => None,
+            SendState::Waiting => Some(actions::waiting(ix, remove(cx), &theme)),
+            SendState::Failed { error, verify } => {
+                let retry = event.transaction_id.clone().map(|id| {
+                    Box::new(cx.listener(move |this: &mut Self, _: &ClickEvent, _, cx| {
+                        this.retry(id.clone(), cx)
+                    })) as Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>
+                });
+                let room = place.map_or_else(|| phone::in_message(MEDIA_WIDTH), |it| it.most);
+                let remove = remove(cx);
+                Some(actions::not_sent(
+                    ix, error, *verify, retry, remove, room, &theme,
+                ))
+            }
+        };
         let pills_me = rich.as_ref().is_some_and(|rich| {
             let own = AppState::global(cx)
                 .read(cx)
@@ -1859,7 +1865,8 @@ impl ThreadPanel {
                 row.rounded(radius::ROW).bg(theme.primary.opacity(0.08))
             })
             .when(
-                event.send_state == SendState::Sending && place.is_none(),
+                matches!(event.send_state, SendState::Sending | SendState::Waiting)
+                    && place.is_none(),
                 |row| row.opacity(0.6),
             )
             .when(available.any(), |row| {
