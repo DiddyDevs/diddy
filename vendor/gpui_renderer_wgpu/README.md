@@ -46,6 +46,12 @@ The changes, each marked "Diddy patch":
   of 1024 × 1024 (1 instead of 4 MiB in colour), and images over 128 pixels get
   a texture of their own, which goes with them. On shared pages they left holes
   that the avatars next to them kept alive.
+- `src/wgpu_atlas.rs`: such an image goes to its texture when it is added and
+  not through a copy that waits for the frame, unless red and blue have to change
+  places or a lot is waiting already (`upload_texture`). When it is removed, its
+  texture is kept for up to a second for the next image of the same size, at most
+  two and 32 MB (`src/spares.rs`, not in the browser): a video needs a new one
+  with every frame. The test is in `crates/diddy/tests/spares.rs`.
 - `src/wgpu_renderer.rs`: no pipeline for `surfaces`, which this renderer never
   draws. The graphics context goes with the last window (`impl Drop for
   WgpuRenderer`), so an app in the tray keeps no driver memory; the next

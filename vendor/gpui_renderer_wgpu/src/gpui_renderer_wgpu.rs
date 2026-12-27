@@ -1,5 +1,7 @@
 mod cosmic_text_system;
 mod recent;
+#[cfg(not(target_family = "wasm"))]
+mod spares;
 mod wgpu_atlas;
 mod wgpu_context;
 mod wgpu_renderer;
