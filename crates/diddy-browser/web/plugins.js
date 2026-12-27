@@ -14,12 +14,15 @@ export async function preparePlugins() {
     const id = manifest.id;
     if (!/^[a-z0-9][a-z0-9_-]{0,47}$/.test(id)) throw new Error("Invalid plugin ID");
     const base = new URL(`./plugins/${id}/`, import.meta.url);
-    const {instantiate} = await import(new URL(id + ".js", base));
-    const modules = new Map();
-    await Promise.all(files.map(async file => {
-      if (!file.startsWith(id + ".core") || !/^[-_a-z0-9.]+\.wasm$/.test(file)) throw new Error("Invalid component");
-      modules.set(file, await WebAssembly.compileStreaming(fetch(new URL(file, base))));
-    }));
+    // Together: each is a round trip, and compiling can start before the script is there.
+    const [{instantiate}, ...compiled] = await Promise.all([
+      import(new URL(id + ".js", base)),
+      ...files.map(async file => {
+        if (!file.startsWith(id + ".core") || !/^[-_a-z0-9.]+\.wasm$/.test(file)) throw new Error("Invalid component");
+        return [file, await WebAssembly.compileStreaming(fetch(new URL(file, base)))];
+      }),
+    ]);
+    const modules = new Map(compiled);
     components.set(id, host => instantiate(file => modules.get(file), imports(host)));
     if (!["games","watch-together"].includes(id)) catalog.set(id,manifest);
   }));

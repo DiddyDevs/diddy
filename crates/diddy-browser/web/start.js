@@ -44,6 +44,18 @@ if (!navigator.clipboard) {
   });
 }
 
+async function loadApp() {
+  const { default: init, start: run } = await import("./diddy.js");
+  await init();
+  return run;
+}
+
+async function presetHomeserver() {
+  const response = await fetch("./config.json", { cache: "no-store" });
+  if (!response.ok) throw new Error("Cannot load config.json");
+  return (await response.json()).homeserver;
+}
+
 async function start() {
   if (typeof WebAssembly !== "object") {
     fail("This browser cannot run Diddy: it has no WebAssembly.");
@@ -73,11 +85,13 @@ async function start() {
   watcher.observe(document.body, { childList: true });
 
   try {
-    const { default: init, start: run } = await import("./diddy.js");
-    const response = await fetch("./config.json", { cache: "no-store" });
-    if (!response.ok) throw new Error("Cannot load config.json");
-    const { homeserver } = await response.json();
-    await Promise.all([init(), preparePlugins().catch(() => console.warn("Bundled plugins unavailable"))]);
+    // Together, as each is at least one round trip and none needs another. The plugins have to
+    // be there before the app starts: it reads the catalog and starts them without waiting.
+    const [run, homeserver] = await Promise.all([
+      loadApp(),
+      presetHomeserver(),
+      preparePlugins().catch(() => console.warn("Bundled plugins unavailable")),
+    ]);
     run(homeserver);
   } catch (error) {
     watcher.disconnect();

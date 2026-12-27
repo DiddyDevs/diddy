@@ -8,6 +8,23 @@
   <title>Diddy</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="style.css">
+  <!-- What start.js loads, asked for together instead of one after the other; tests/page.mjs keeps
+       the list complete. `crossorigin` makes a preload match fetch(): otherwise the browser would
+       download the file a second time. -->
+  <link rel="preload" href="diddy_bg.wasm" as="fetch" type="application/wasm" crossorigin>
+  <link rel="preload" href="plugins/catalog.json" as="fetch" type="application/json" crossorigin>
+  <link rel="modulepreload" href="access.js">
+  <link rel="modulepreload" href="push.js">
+  <link rel="modulepreload" href="preview.js">
+  <link rel="modulepreload" href="background.js">
+  <link rel="modulepreload" href="login.js">
+  <link rel="modulepreload" href="sounds.js">
+  <link rel="modulepreload" href="video.js">
+  <link rel="modulepreload" href="plugins.js">
+  <link rel="modulepreload" href="calls.js">
+  <link rel="modulepreload" href="diddy.js">
+  <link rel="modulepreload" href="plugins/games/games.js">
+  <link rel="modulepreload" href="plugins/watch-together/watch-together.js">
 </head>
 <body>
   <button id="access-open" aria-keyshortcuts="Alt+Shift+D">Open keyboard and screen reader controls</button>
