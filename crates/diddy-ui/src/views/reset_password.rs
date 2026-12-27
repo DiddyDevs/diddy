@@ -355,7 +355,10 @@ impl ResetPasswordView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(diddy_i18n::t!("Verification Request Sent")),
             )
-            .child(diddy_i18n::t!("CINNY-SPEC-35 {{email}}", email = email))
+            .child(diddy_i18n::t!(
+                "Open the verification email we sent to {{email}}, then continue.",
+                email = email
+            ))
             .children(self.render_error(cx))
             .child(
                 Button::new("reset-password-continue", diddy_i18n::t!("Continue"))
@@ -424,7 +427,7 @@ impl ResetPasswordView {
                     .justify_center()
                     .child(icon(Icon::CheckTwice, px(32.)).color(cx.theme().success)),
             )
-            .child(diddy_i18n::t!("CINNY-SPEC-68"))
+            .child(diddy_i18n::t!("Your new password is set. Sign in with it."))
             .child(
                 Button::new("reset-password-login", diddy_i18n::t!("Log In"))
                     .primary()

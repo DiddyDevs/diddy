@@ -32,7 +32,7 @@ pub(crate) const URL_PREVIEW_TEXT: &str = diddy_i18n::t_mark!(
     "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service."
 );
 
-/// What "CINNY-SPEC-46" says is contacted. It is on unless
+/// What "Link Previews in Encrypted Rooms" says is contacted. It is on unless
 /// turned off here (or on another device that shares this setting).
 pub(crate) const URL_PREVIEW_ENCRYPTED_TEXT: &str = diddy_i18n::t_mark!(
     "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service."
@@ -85,7 +85,7 @@ impl ChatState {
     }
 }
 
-/// Whether "CINNY-SPEC-51" shows as on: only when neither is
+/// Whether "Hide My Activity" shows as on: only when neither is
 /// sent.
 pub fn hides_activity(send_typing: bool, send_read_receipts: bool) -> bool {
     !send_typing && !send_read_receipts
@@ -99,8 +99,44 @@ pub fn custom_date_change(typed: &str, stored: &str) -> Option<String> {
 }
 
 /// The help of the custom date format: tokens and what they print, by group.
-// todo!("cinny-spec: date-help")
-pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 0] = [];
+pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 5] = [
+    (
+        diddy_i18n::t_mark!("Day"),
+        &[
+            ("D", diddy_i18n::t_mark!("1 to 31")),
+            ("DD", diddy_i18n::t_mark!("01 to 31")),
+        ],
+    ),
+    (
+        diddy_i18n::t_mark!("Month"),
+        &[
+            ("M", diddy_i18n::t_mark!("1 to 12")),
+            ("MM", diddy_i18n::t_mark!("01 to 12")),
+            ("MMM", diddy_i18n::t_mark!("short name")),
+            ("MMMM", diddy_i18n::t_mark!("full name")),
+        ],
+    ),
+    (
+        diddy_i18n::t_mark!("Year"),
+        &[
+            ("YY", diddy_i18n::t_mark!("two digits")),
+            ("YYYY", diddy_i18n::t_mark!("four digits")),
+        ],
+    ),
+    (
+        diddy_i18n::t_mark!("Weekday"),
+        &[
+            ("dd", diddy_i18n::t_mark!("two letters")),
+            ("ddd", diddy_i18n::t_mark!("short name")),
+            ("dddd", diddy_i18n::t_mark!("full name")),
+            ("d", diddy_i18n::t_mark!("number, Sunday is 0")),
+        ],
+    ),
+    (
+        diddy_i18n::t_mark!("Text"),
+        &[("[at]", diddy_i18n::t_mark!("printed as it is"))],
+    ),
+];
 
 /// What "Only verified devices" for messages does. `pending`: the running
 /// client still has the other value. `unverified`: this session is not.
@@ -288,7 +324,7 @@ impl SettingsView {
                 }),
             Setting::HideActivity => row
                 .note(diddy_i18n::t!(
-                    "CINNY-SPEC-9"
+                    "Send no typing notices and no read receipts, so others cannot see what you are doing."
                 ))
                 .switch(
                     "hide-activity",
@@ -520,7 +556,7 @@ impl SettingsView {
     }
 }
 
-/// What the return key does with "CINNY-SPEC-85". On a phone there is a button to send with.
+/// What the return key does with "Enter Starts a New Line". On a phone there is a button to send with.
 fn newline_text(phone: bool) -> String {
     if phone {
         return diddy_i18n::t!(
@@ -529,7 +565,7 @@ fn newline_text(phone: bool) -> String {
         .to_owned();
     }
     diddy_i18n::t!(
-        "CINNY-SPEC-19 {{newline_key}}",
+        "Enter starts a new line, and {{newline_key}} + Enter sends the message.",
         newline_key = if cfg!(target_os = "macos") {
             "⌘"
         } else {
@@ -584,6 +620,13 @@ mod tests {
         let text = message_trust_description(false, false, true);
         assert!(text.starts_with("Off:"));
         assert!(!text.contains("cannot send") && !text.contains("open it again"));
+    }
+
+    #[test]
+    fn every_listed_date_token_is_one() {
+        for (token, _) in DATE_TOKENS.iter().flat_map(|(_, tokens)| *tokens) {
+            assert_ne!(format_date(token, 2026, 3, 5, 4), *token, "{token}");
+        }
     }
 
     #[test]

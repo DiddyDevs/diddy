@@ -470,9 +470,9 @@ impl RoomDialogs {
             }
             if can_knock(access, &version) {
                 let text = if kind == Kind::Space {
-                    t!("CINNY-SPEC-25")
+                    t!("Anyone can ask to be let into the space.")
                 } else {
-                    t!("CINNY-SPEC-26")
+                    t!("Anyone can ask to be let into the room.")
                 };
                 parts.push(
                     self.option(
@@ -491,7 +491,7 @@ impl RoomDialogs {
                 self.option(
                     "create-federate",
                     t!("Allow Federation").into(),
-                    t!("CINNY-SPEC-33"),
+                    t!("People with accounts on other homeservers can join."),
                     form.federate,
                     |form, on| form.federate = on,
                     &theme,
@@ -517,12 +517,12 @@ impl RoomDialogs {
             Choice {
                 glyph: Icon::Hash,
                 title: t!("Chat Room"),
-                text: t!("CINNY-SPEC-54"),
+                text: t!("A normal room for text, pictures and videos."),
             },
             Choice {
                 glyph: Icon::VolumeHigh,
                 title: t!("Voice Room"),
-                text: t!("CINNY-SPEC-50"),
+                text: t!("A room for talking live, with voice and video."),
             },
         ];
         let selected = TYPES.iter().position(|t| *t == kind).unwrap_or(0);
@@ -590,7 +590,10 @@ impl RoomDialogs {
             .map(|(_, server)| server.to_owned())
             .unwrap_or_default();
         let note = match form.address_state {
-            Address::Unknown => (t!("CINNY-SPEC-67"), theme.muted_foreground),
+            Address::Unknown => (
+                t!("Optional: a unique address helps people find it."),
+                theme.muted_foreground,
+            ),
             Address::Checking => (t!("Checking…"), theme.muted_foreground),
             Address::Free => (t!("This address is available."), theme.success),
             Address::Taken => (diddy_i18n::text(ADDRESS_TAKEN), theme.danger),
@@ -719,7 +722,7 @@ impl RoomDialogs {
                 div()
                     .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
-                    .child(t!("CINNY-SPEC-63")),
+                    .child(t!("Founders you pick now have the highest rights. Only a room upgrade can change this list.")),
             )
             .child(
                 h_flex()

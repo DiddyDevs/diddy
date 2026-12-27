@@ -117,9 +117,11 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let emails = email_addresses(&fetch_ids(&client).await?);
-            let first = emails
-                .first()
-                .ok_or_else(|| anyhow!(diddy_i18n::t!("CINNY-SPEC-24")))?;
+            let first = emails.first().ok_or_else(|| {
+                anyhow!(diddy_i18n::t!(
+                    "No email address is connected to your account."
+                ))
+            })?;
             let existing = matching_email_pushers(&emails, &fetch_email_pushers(&client).await?);
             if enabled {
                 if existing.is_empty() {

@@ -99,7 +99,16 @@ pub fn glob_matches(pattern: &str, name: &str) -> bool {
 
 /// The list after `change`.
 pub fn apply_change(current: Option<&ServerAcl>, change: &AclChange) -> ServerAcl {
-    todo!("cinny-spec: server-acl")
+    let mut acl = current.cloned().unwrap_or_else(ServerAcl::open);
+    let edit = |list: &mut Vec<String>, add: &[String], remove: &[String]| {
+        list.extend_from_slice(add);
+        list.retain(|server| !remove.contains(server));
+        list.sort();
+        list.dedup();
+    };
+    edit(&mut acl.allow, &change.allow, &change.remove_allow);
+    edit(&mut acl.deny, &change.deny, &change.remove_deny);
+    acl
 }
 
 /// Refuses a list that would lock out the user's own server: the server would
@@ -166,6 +175,21 @@ mod tests {
         assert_eq!(acl.allow, ["a.org", "c.org"]);
         assert_eq!(acl.deny, ["w.org"]);
         assert!(!acl.allow_ip_literals);
+    }
+
+    #[test]
+    fn removing_wins_over_adding_and_nothing_is_listed_twice() {
+        let current = ServerAcl {
+            allow: vec!["a.org".into(), "a.org".into()],
+            deny: Vec::new(),
+            allow_ip_literals: true,
+        };
+        let acl = apply_change(
+            Some(&current),
+            &change(&[], &["b.org", "b.org", "c.org"], &[], &["c.org", "no.org"]),
+        );
+        assert_eq!(acl.allow, ["a.org"]);
+        assert_eq!(acl.deny, ["b.org"]);
     }
 
     #[test]

@@ -1333,7 +1333,7 @@ mod tests {
         ));
         check(&tags, "Guide", "#123456");
         assert!(replace_role_tags(&mut tags, Value::Null));
-        check(&tags, "Moderator", "#2fb556");
+        check(&tags, "Moderator", "#23998a");
     }
 
     #[test]

@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::reply_relation::{reply_relation, thread_root_of};
 use crate::service::{Core, CoreFuture};
+use crate::visible_text::clean_name;
 
 /// Account data with the user's own pack.
 pub const USER_EMOTES: &str = "im.ponies.user_emotes";
@@ -51,12 +52,20 @@ pub struct StickerPack {
 impl StickerPack {
     /// The name to show.
     pub fn label(&self) -> &str {
-        todo!("cinny-spec: image-packs")
+        if !self.name.trim().is_empty() {
+            &self.name
+        } else if self.room_id.is_none() {
+            diddy_i18n::t!("Personal Pack")
+        } else {
+            diddy_i18n::t!("Unknown")
+        }
     }
 
     /// The icon of the pack on the sticker board.
     pub fn avatar_for_stickers(&self) -> Option<&str> {
-        todo!("cinny-spec: image-packs")
+        self.avatar_url
+            .as_deref()
+            .or_else(|| Some(self.stickers.first()?.mxc_uri.as_str()))
     }
 }
 
@@ -111,11 +120,22 @@ impl PackUsage {
     }
 
     pub(crate) fn json(self) -> Value {
-        todo!("cinny-spec: image-packs")
+        match self {
+            Self::Both => serde_json::json!(["emoticon", "sticker"]),
+            Self::Emoji => serde_json::json!(["emoticon"]),
+            Self::Sticker => serde_json::json!(["sticker"]),
+        }
     }
 
     pub(crate) fn parse(value: Option<&Value>) -> Option<Self> {
-        todo!("cinny-spec: image-packs")
+        let list = value?.as_array()?;
+        let has = |wanted| list.iter().any(|entry| entry.as_str() == Some(wanted));
+        match (has("emoticon"), has("sticker")) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Emoji),
+            (false, true) => Some(Self::Sticker),
+            (false, false) => None,
+        }
     }
 }
 
@@ -135,23 +155,86 @@ impl ParsedPack {
     }
 }
 
+/// The string at `key`, unless it is empty.
+fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+}
+
 fn parse_info(value: Option<&Value>) -> StickerInfo {
-    todo!("cinny-spec: image-packs")
+    let Some(info) = value else {
+        return StickerInfo::default();
+    };
+    let number = |key: &str| info.get(key).and_then(Value::as_u64);
+    StickerInfo {
+        width: number("w").and_then(|w| u32::try_from(w).ok()),
+        height: number("h").and_then(|h| u32::try_from(h).ok()),
+        mimetype: text(info, "mimetype").map(str::to_owned),
+        size: number("size"),
+    }
 }
 
 /// Reads the content of an image pack event.
 pub(crate) fn parse_pack(content: &Value) -> ParsedPack {
-    todo!("cinny-spec: image-packs")
+    let meta = &content["pack"];
+    let name = |key: &str| clean_name(text(meta, key));
+    let pack_usage = PackUsage::parse(meta.get("usage")).unwrap_or_default();
+    let mut pack = ParsedPack {
+        display_name: name("display_name"),
+        avatar_url: text(meta, "avatar_url").map(str::to_owned),
+        attribution: name("attribution"),
+        ..ParsedPack::default()
+    };
+    let Some(images) = content["images"].as_object() else {
+        return pack;
+    };
+    let mut images: Vec<(&String, &Value)> = images.iter().collect();
+    images.sort_by_cached_key(|(shortcode, _)| shortcode.to_lowercase());
+    for (shortcode, image) in images {
+        let (Some(shortcode), Some(url)) = (clean_name(Some(shortcode)), text(image, "url")) else {
+            continue;
+        };
+        let sticker = StickerRef {
+            body: clean_name(text(image, "body")).unwrap_or_else(|| shortcode.clone()),
+            mxc_uri: url.to_owned(),
+            info: parse_info(image.get("info")),
+            shortcode,
+        };
+        match PackUsage::parse(image.get("usage")).unwrap_or(pack_usage) {
+            PackUsage::Both => {
+                pack.stickers.push(sticker.clone());
+                pack.emoticons.push(sticker);
+            }
+            PackUsage::Sticker => pack.stickers.push(sticker),
+            PackUsage::Emoji => pack.emoticons.push(sticker),
+        }
+    }
+    pack
 }
 
 /// Whether a value in `im.ponies.emote_rooms` enables its pack.
 pub(crate) fn is_truthy(value: &Value) -> bool {
-    todo!("cinny-spec: image-packs")
+    match value {
+        Value::Null => false,
+        Value::Bool(on) => *on,
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
 }
 
 /// The `(room id, state key)` pairs `im.ponies.emote_rooms` enables.
 pub(crate) fn global_pack_refs(content: &Value) -> Vec<(String, String)> {
-    todo!("cinny-spec: image-packs")
+    let rooms = content["rooms"].as_object().into_iter().flatten();
+    rooms
+        .flat_map(|(room, keys)| {
+            let keys = keys.as_object().into_iter().flatten();
+            keys.filter(|(_, value)| is_truthy(value))
+                .map(|(key, _)| (room.clone(), key.clone()))
+        })
+        .collect()
 }
 
 /// The given room first, then every space above it, nearest first.
@@ -205,12 +288,46 @@ pub(crate) struct PackSources {
 }
 
 fn room_pack(event: &RoomPackEvent, global: bool) -> Option<StickerPack> {
-    todo!("cinny-spec: image-packs")
+    let parsed = parse_pack(&event.content);
+    if parsed.is_empty() {
+        return None;
+    }
+    let name = parsed
+        .display_name
+        .or_else(|| clean_name(event.room_name.as_deref()));
+    Some(StickerPack {
+        id: format!("{}/{}", event.room_id, event.state_key),
+        name: name.unwrap_or_default(),
+        stickers: parsed.stickers,
+        emoticons: parsed.emoticons,
+        avatar_url: parsed.avatar_url,
+        attribution: parsed.attribution,
+        room_id: Some(event.room_id.clone()),
+        state_key: Some(event.state_key.clone()),
+        global,
+    })
 }
 
 /// The packs to offer, in board order.
 pub(crate) fn merge_packs(sources: &PackSources) -> Vec<StickerPack> {
-    todo!("cinny-spec: image-packs")
+    let own = sources.user_pack.as_ref().map(parse_pack);
+    let own = own.filter(|pack| !pack.is_empty()).map(|pack| StickerPack {
+        id: sources.user_id.clone(),
+        name: pack.display_name.unwrap_or_default(),
+        stickers: pack.stickers,
+        emoticons: pack.emoticons,
+        avatar_url: pack.avatar_url,
+        attribution: pack.attribution,
+        ..StickerPack::default()
+    });
+    let global = sources.global.iter().filter_map(|e| room_pack(e, true));
+    let local = sources.rooms.iter().filter_map(|e| room_pack(e, false));
+    let mut seen = HashSet::new();
+    own.into_iter()
+        .chain(global)
+        .chain(local)
+        .filter(|pack| seen.insert(pack.id.clone()))
+        .collect()
 }
 
 /// The `m.sticker` content.
@@ -513,6 +630,49 @@ mod tests {
                 size: Some(4096),
             }
         );
+    }
+
+    #[test]
+    fn fields_of_the_wrong_type_count_as_absent() {
+        let pack = parse_pack(&json!({
+            "pack": { "display_name": 5, "avatar_url": [], "usage": "sticker" },
+            "images": {
+                "a": {
+                    "url": "mxc://s/a",
+                    "body": "",
+                    "usage": {},
+                    "info": { "w": -1, "h": 5_000_000_000_u64, "mimetype": 1, "size": "9" },
+                },
+                "\u{202E}": { "url": "mxc://s/hidden" },
+                "empty": { "url": "" },
+                "text": "mxc://s/t",
+            }
+        }));
+        assert_eq!(pack.display_name, None);
+        assert_eq!(pack.avatar_url, None);
+        assert_eq!(shortcodes(&pack.stickers), ["a"]);
+        assert_eq!(shortcodes(&pack.emoticons), ["a"]);
+        assert_eq!(pack.stickers[0].body, "a");
+        assert_eq!(pack.stickers[0].info, StickerInfo::default());
+    }
+
+    #[test]
+    fn a_usage_reads_back_as_it_was_written() {
+        for usage in PackUsage::ALL {
+            assert_eq!(PackUsage::parse(Some(&usage.json())), Some(usage));
+        }
+        assert_eq!(PackUsage::parse(Some(&json!([]))), None);
+        assert_eq!(PackUsage::parse(Some(&json!(null))), None);
+    }
+
+    #[test]
+    fn only_empty_values_disable_a_global_pack() {
+        for off in [json!(null), json!(false), json!(0), json!(0.0), json!("")] {
+            assert!(!is_truthy(&off), "{off}");
+        }
+        for on in [json!(true), json!(-1), json!("no"), json!([]), json!({})] {
+            assert!(is_truthy(&on), "{on}");
+        }
     }
 
     #[test]

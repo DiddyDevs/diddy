@@ -200,11 +200,9 @@ impl ExploreNav {
                 this.dialog = None;
                 cx.notify();
             }))
-            .child(
-                div()
-                    .text_size(fs(font_size::BODY))
-                    .child(diddy_i18n::t!("CINNY-SPEC-32")),
-            )
+            .child(div().text_size(fs(font_size::BODY)).child(diddy_i18n::t!(
+                "Enter a server name to browse its public communities."
+            )))
             .child(
                 v_flex()
                     .gap(px(4.))

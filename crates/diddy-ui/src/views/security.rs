@@ -1295,7 +1295,7 @@ impl SecurityCenter {
         let failed = self.error.is_some();
         let busy = self.busy;
         let mut alert = Alert::new("logout", diddy_i18n::t!("Log Out"))
-            .text(diddy_i18n::t!("CINNY-SPEC-23"))
+            .text(diddy_i18n::t!("Do you want to sign out?"))
             .from_below();
         if let Some(notice) = &notice {
             alert = alert.child(
@@ -1829,7 +1829,7 @@ fn logout_notice(
             && status.recovery == RecoveryStatus::Enabled;
         return (has_encrypted_rooms && !kept).then_some(LogoutNotice {
             title: diddy_i18n::t!("Alert"),
-            text: diddy_i18n::t!("CINNY-SPEC-60"),
+            text: diddy_i18n::t!("Export your keys first, or you may lose your encrypted history."),
             offer_recovery: false,
         });
     }
@@ -1849,13 +1849,17 @@ fn logout_notice(
     if !status.has_identity {
         return Some(LogoutNotice {
             title: diddy_i18n::t!("Alert"),
-            text: diddy_i18n::t!("CINNY-SPEC-59"),
+            text: diddy_i18n::t!(
+                "Verify this session or export your keys first, or you may lose your encrypted history."
+            ),
             offer_recovery: false,
         });
     }
     (status.device == DeviceVerification::Unverified).then_some(LogoutNotice {
         title: diddy_i18n::t!("Unverified Device"),
-        text: diddy_i18n::t!("CINNY-SPEC-58"),
+        text: diddy_i18n::t!(
+            "This session is not verified. Verify it first, or you may lose your encrypted history."
+        ),
         offer_recovery: false,
     })
 }
@@ -1988,7 +1992,11 @@ mod tests {
         let unverified = status(DeviceVerification::Unverified, RecoveryStatus::Incomplete);
         for check in [None, last] {
             let notice = logout_notice(true, &unverified, check, true).unwrap();
-            assert!(notice.text.starts_with("CINNY-SPEC-60"));
+            assert!(
+                notice
+                    .text
+                    .starts_with("Export your keys first, or you may lose your encrypted history.")
+            );
             assert!(!notice.offer_recovery);
         }
         assert_eq!(logout_notice(false, &unverified, None, true), None);

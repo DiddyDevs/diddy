@@ -9,7 +9,7 @@ use crate::theme::{Theme, font_size, fs};
 pub const UNSUPPORTED: &str = diddy_i18n::t_mark!("Unsupported message");
 pub const BROKEN: &str = diddy_i18n::t_mark!("Broken message");
 pub const UNABLE_TO_DECRYPT: &str = diddy_i18n::t_mark!("Unable to decrypt message");
-pub const NOT_DECRYPTED_YET: &str = diddy_i18n::t_mark!("CINNY-SPEC-34");
+pub const NOT_DECRYPTED_YET: &str = diddy_i18n::t_mark!("This message is not decrypted yet.");
 pub const OPEN_LOCATION: &str = diddy_i18n::t_mark!("Open Location");
 
 const FALLBACK_OPACITY: f32 = 0.75;
@@ -147,7 +147,10 @@ mod tests {
     #[test]
     fn undecryptable_wording_depends_on_the_reason() {
         use Undecryptable as U;
-        assert_eq!(undecryptable_text(U::WaitingForKey), "CINNY-SPEC-34");
+        assert_eq!(
+            undecryptable_text(U::WaitingForKey),
+            "This message is not decrypted yet."
+        );
         assert_eq!(undecryptable_text(U::Failed), "Unable to decrypt message");
         assert_eq!(
             undecryptable_text(U::UnsignedDevice),

@@ -84,12 +84,30 @@ pub fn creators_supported(version: &str) -> bool {
 
 /// The content of `m.room.join_rules` for a new room.
 pub fn join_rules(access: RoomAccess, space_id: Option<&str>, knock: bool) -> Value {
-    todo!("cinny-spec: join-rules-and-creation")
+    match (access, space_id) {
+        (RoomAccess::Public, _) => json!({ "join_rule": "public" }),
+        (RoomAccess::Restricted, Some(space_id)) => json!({
+            "join_rule": if knock { "knock_restricted" } else { "restricted" },
+            "allow": [{ "type": "m.room_membership", "room_id": space_id }],
+        }),
+        // Without a space there is nothing to restrict it to.
+        _ => json!({ "join_rule": if knock { "knock" } else { "invite" } }),
+    }
 }
 
 /// The `creation_content` of `createRoom`, if it needs one.
 pub fn creation_content(room_type: Option<&str>, options: &CreateOptions) -> Option<Value> {
-    todo!("cinny-spec: join-rules-and-creation")
+    let mut content = Map::new();
+    if let Some(room_type) = room_type {
+        content.insert("type".to_owned(), json!(room_type));
+    }
+    if !options.federate {
+        content.insert("m.federate".to_owned(), json!(false));
+    }
+    if !options.creators.is_empty() {
+        content.insert("additional_creators".to_owned(), json!(options.creators));
+    }
+    (!content.is_empty()).then_some(Value::Object(content))
 }
 
 #[cfg(test)]

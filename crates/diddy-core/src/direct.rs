@@ -24,12 +24,21 @@ pub(crate) fn from_content(content: &Value) -> Result<DirectMap> {
 
 /// The map with `room_id` as a direct chat with `user_id`.
 pub fn mark_direct(map: &DirectMap, room_id: &str, user_id: &str) -> DirectMap {
-    todo!("cinny-spec: direct-chats")
+    let mut next = unmark_direct(map, room_id);
+    next.entry(user_id.to_owned())
+        .or_default()
+        .push(room_id.to_owned());
+    next
 }
 
 /// The map without `room_id`.
 pub fn unmark_direct(map: &DirectMap, room_id: &str) -> DirectMap {
-    todo!("cinny-spec: direct-chats")
+    let mut next = map.clone();
+    next.retain(|_, rooms| {
+        rooms.retain(|room| room != room_id);
+        !rooms.is_empty()
+    });
+    next
 }
 
 /// Whether a joined room counts as a direct chat: `m.direct` lists it and
@@ -52,7 +61,15 @@ pub struct MemberFacts {
 
 /// The person a room is most likely a direct chat with.
 pub fn guess_partner(members: &[MemberFacts], own: &str) -> Option<String> {
-    todo!("cinny-spec: direct-chats")
+    members
+        .iter()
+        .filter(|member| member.user_id != own)
+        // Joined before not joined, then the longest there.
+        .min_by_key(|member| {
+            let since = member.since.unwrap_or(u64::MAX);
+            (!member.joined, since, &member.user_id)
+        })
+        .map(|member| member.user_id.clone())
 }
 
 pub fn dm_invitees(users: &[String], own: &str) -> Vec<String> {
@@ -172,6 +189,13 @@ mod tests {
             member("@left:x", false, Some(5)),
         ];
         assert_eq!(guess_partner(&members, "@me:x").as_deref(), Some("@old:x"));
+    }
+
+    #[test]
+    fn a_partner_of_unknown_age_comes_last() {
+        let members = [member("@a:x", true, None), member("@b:x", true, Some(9))];
+        assert_eq!(guess_partner(&members, "@me:x").as_deref(), Some("@b:x"));
+        assert_eq!(guess_partner(&[], "@me:x"), None);
     }
 
     #[test]

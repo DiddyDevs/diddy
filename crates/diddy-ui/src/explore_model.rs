@@ -15,16 +15,24 @@ pub enum ExploreTarget {
 }
 
 /// The servers offered under "Servers".
-// todo!("cinny-spec: starting-lists")
-pub const CONFIG_SERVERS: [&str; 0] = [];
+pub const CONFIG_SERVERS: [&str; 3] = ["matrix.org", "mozilla.org", "gnome.org"];
 
 /// "Featured Spaces".
-// todo!("cinny-spec: starting-lists")
-pub const FEATURED_SPACES: [&str; 0] = [];
+pub const FEATURED_SPACES: [&str; 3] = [
+    "#community:matrix.org",
+    "#community:gnome.org",
+    "#rust-space:matrix.org",
+];
 
 /// "Featured Rooms".
-// todo!("cinny-spec: starting-lists")
-pub const FEATURED_ROOMS: [&str; 0] = [];
+pub const FEATURED_ROOMS: [&str; 6] = [
+    "#matrix:matrix.org",
+    "#twim:matrix.org",
+    "#fedora:fedoraproject.org",
+    "#kde:kde.org",
+    "#gnome:gnome.org",
+    "#matrix-dev:matrix.org",
+];
 
 /// A row under "Servers".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -470,7 +478,7 @@ mod tests {
     fn servers_are_listed_once_without_the_own_one() {
         let added = vec!["Example.com".to_owned(), "matrix.org".to_owned()];
         assert_eq!(
-            with_server(&[], "other.example", "own.org"),
+            with_server(&[], CONFIG_SERVERS[1], "own.org"),
             Vec::<String>::new()
         );
         assert_eq!(with_server(&[], "own.org", "own.org"), Vec::<String>::new());

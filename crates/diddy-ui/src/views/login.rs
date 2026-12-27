@@ -26,8 +26,7 @@ use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, fs};
 
-// todo!("cinny-spec: starting-lists")
-const SERVERS: [&str; 0] = [];
+const SERVERS: [&str; 4] = ["matrix.org", "mozilla.org", "tchncs.de", "4d2.org"];
 
 const MENU_GAP: Pixels = px(4.);
 

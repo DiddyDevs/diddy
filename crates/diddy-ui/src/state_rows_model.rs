@@ -251,7 +251,10 @@ pub fn intro_title(name: &str, is_direct: bool) -> String {
 /// The line under [`intro_title`].
 pub fn intro_line(name: &str, is_direct: bool) -> String {
     if is_direct {
-        t!("CINNY-SPEC-71 {{name}}", name = name)
+        t!(
+            "This is where your conversation with {{name}} begins.",
+            name = name
+        )
     } else {
         t!("This is the beginning of the room.").to_owned()
     }
@@ -598,7 +601,10 @@ mod tests {
     fn intro_texts() {
         assert_eq!(intro_title("dev", false), "Welcome to dev");
         assert_eq!(intro_title("Mia", true), "Mia");
-        assert_eq!(intro_line("Mia", true), "CINNY-SPEC-71 Mia");
+        assert_eq!(
+            intro_line("Mia", true),
+            "This is where your conversation with Mia begins."
+        );
         assert_eq!(old_room_label(true), "Open Old Room");
         assert_eq!(old_room_label(false), "Join Old Room");
     }

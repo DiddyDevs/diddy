@@ -161,13 +161,15 @@ impl StateContent {
             }
             S::Knocked { name } => one(t!("{{name}} asked to join the room"), name),
             S::AcceptedKnock { actor, target } => {
-                two(t!("CINNY-SPEC-76 {{actor}} {{target}}"), actor, target)
+                two(t!("{{actor}} let {{target}} in"), actor, target)
             }
             S::RetractedKnock { name } => one(t!("{{name}} took back their request to join"), name),
-            S::DeniedKnock { actor, target } => {
-                two(t!("CINNY-SPEC-77 {{actor}} {{target}}"), actor, target)
-            }
-            S::NoChange => split(t!("CINNY-SPEC-75"), &[]),
+            S::DeniedKnock { actor, target } => two(
+                t!("{{actor}} declined {{target}}’s request to join"),
+                actor,
+                target,
+            ),
+            S::NoChange => split(t!("Membership updated without any change"), &[]),
             S::ChangedDisplayName { old, new } => split(
                 t!("{{old}} changed display name to {{new}}"),
                 &[("old", old), ("new", new)],
@@ -196,9 +198,9 @@ impl StateContent {
 fn room_change_template(change: RoomChange) -> &'static str {
     use RoomChange as C;
     match change {
-        C::Name => t!("CINNY-SPEC-78 {{name}}"),
-        C::Topic => t!("CINNY-SPEC-79 {{name}}"),
-        C::Avatar => t!("CINNY-SPEC-80 {{name}}"),
+        C::Name => t!("{{name}} renamed the room"),
+        C::Topic => t!("{{name}} set a new topic"),
+        C::Avatar => t!("{{name}} set a new room picture"),
         C::Created => t!("{{name}} created the room"),
         C::Encrypted => t!("{{name}} turned on end-to-end encryption"),
         C::Address => t!("{{name}} changed the room address"),
@@ -394,10 +396,7 @@ mod tests {
             plain(MembershipChange::Knocked),
             "Leo asked to join the room"
         );
-        assert_eq!(
-            plain(MembershipChange::KnockAccepted),
-            "Ava accepted Leo's join request"
-        );
+        assert_eq!(plain(MembershipChange::KnockAccepted), "Ava let Leo in");
         assert_eq!(
             plain(MembershipChange::KnockDenied),
             "Ava rejected Leo's join request"
@@ -406,7 +405,10 @@ mod tests {
             plain(MembershipChange::KnockRetracted),
             "Leo took back their request to join"
         );
-        assert_eq!(membership(None, "Ava", "Leo").to_plain(), "CINNY-SPEC-75");
+        assert_eq!(
+            membership(None, "Ava", "Leo").to_plain(),
+            "Membership updated without any change"
+        );
     }
 
     #[test]
@@ -497,7 +499,7 @@ mod tests {
                 prev_content: None,
             });
         let text = other_state(&content, "Ava");
-        assert_eq!(text.to_plain(), "Ava changed room name");
+        assert_eq!(text.to_plain(), "Ava renamed the room");
         assert_eq!(text.kind, StateKind::RoomName);
     }
 

@@ -651,7 +651,7 @@ impl SettingsView {
                     .text_size(fs(12.))
                     .line_height(fs(16.))
                     .text_color(theme.muted_foreground)
-                    .child(diddy_i18n::t!("CINNY-SPEC-42"))
+                    .child(diddy_i18n::t!("Other people can see session names."))
                     .into_any_element(),
             })
             .into_any_element()
@@ -921,7 +921,10 @@ impl SettingsView {
                 vec![row(
                     cx,
                     diddy_i18n::t!("Device Dashboard"),
-                    Some(diddy_i18n::t!("CINNY-SPEC-40").into()),
+                    Some(
+                        diddy_i18n::t!("Sessions are managed on your identity provider’s website.")
+                            .into(),
+                    ),
                     Some(open.into_any_element()),
                 )],
             ));
@@ -1007,7 +1010,9 @@ impl SettingsView {
                             .end(End::Chevron)
                             .on_press(move |_, _, cx| cx.open_url(&url)),
                     )
-                    .note(diddy_i18n::t!("CINNY-SPEC-40")),
+                    .note(diddy_i18n::t!(
+                        "Sessions are managed on your identity provider’s website."
+                    )),
             );
         }
         groups.push(Cells::new().error(self.devices_page.error.clone()));
@@ -1112,7 +1117,7 @@ impl SettingsView {
         vec![
             Cells::new()
                 .cell(name)
-                .note(diddy_i18n::t!("CINNY-SPEC-42"))
+                .note(diddy_i18n::t!("Other people can see session names."))
                 .error(page.rename_error.clone()),
             Cells::new().cells(facts),
             actions,

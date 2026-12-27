@@ -1,4 +1,7 @@
+use std::collections::HashSet;
+
 use diddy_i18n::{t, t_mark};
+use matrix_sdk::ruma::ServerName;
 
 /// One entry of the `/` menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,8 +15,100 @@ pub const SHRUG: &str = "¯\\_(ツ)_/¯";
 pub const TABLEFLIP: &str = "(╯°□°)╯︵ ┻━┻";
 pub const UNFLIP: &str = "┬─┬ノ( º_ºノ)";
 
-// todo!("cinny-spec: slash-commands")
-pub const COMMANDS: [CommandSpec; 0] = [];
+/// What the `/` menu offers, the most used first.
+pub const COMMANDS: [CommandSpec; 21] = [
+    CommandSpec {
+        name: "me",
+        description: t_mark!("Say what you are doing: /me <message>"),
+    },
+    CommandSpec {
+        name: "shrug",
+        description: t_mark!("Send ¯\\_(ツ)_/¯: /shrug"),
+    },
+    CommandSpec {
+        name: "notice",
+        description: t_mark!("Send a notice, as bots do: /notice <message>"),
+    },
+    CommandSpec {
+        name: "join",
+        description: t_mark!("Join rooms: /join <room IDs or addresses>"),
+    },
+    CommandSpec {
+        name: "invite",
+        description: t_mark!("Invite people: /invite <user IDs> [-r reason]"),
+    },
+    CommandSpec {
+        name: "leave",
+        description: t_mark!("Leave this room or others: /leave [room IDs]"),
+    },
+    CommandSpec {
+        name: "startdm",
+        description: t_mark!("Start a chat: /startdm <user IDs>"),
+    },
+    CommandSpec {
+        name: "myroomnick",
+        description: t_mark!("Change your name in this room: /myroomnick <name>"),
+    },
+    CommandSpec {
+        name: "myroomavatar",
+        description: t_mark!("Change your picture in this room: /myroomavatar [mxc:// address]"),
+    },
+    CommandSpec {
+        name: "kick",
+        description: t_mark!("Remove people: /kick <user IDs or servers> [-r reason]"),
+    },
+    CommandSpec {
+        name: "ban",
+        description: t_mark!("Ban people: /ban <user IDs or servers> [-r reason]"),
+    },
+    CommandSpec {
+        name: "unban",
+        description: t_mark!("Lift a ban: /unban <user IDs>"),
+    },
+    CommandSpec {
+        name: "disinvite",
+        description: t_mark!("Take back invites: /disinvite <user IDs> [-r reason]"),
+    },
+    CommandSpec {
+        name: "ignore",
+        description: t_mark!("Hide all from people: /ignore <user IDs>"),
+    },
+    CommandSpec {
+        name: "unignore",
+        description: t_mark!("Stop ignoring people: /unignore <user IDs>"),
+    },
+    CommandSpec {
+        name: "delete",
+        description: t_mark!(
+            "Delete recent messages: /delete <user IDs or servers> -past <time, like 1h or 2d> [-t event types] [-r reason]"
+        ),
+    },
+    CommandSpec {
+        name: "tableflip",
+        description: t_mark!("Send (╯°□°)╯︵ ┻━┻: /tableflip"),
+    },
+    CommandSpec {
+        name: "unflip",
+        description: t_mark!("Send ┬─┬ノ( º_ºノ): /unflip"),
+    },
+    CommandSpec {
+        name: "converttodm",
+        description: t_mark!("Turn this room into a direct chat: /converttodm"),
+    },
+    CommandSpec {
+        name: "converttoroom",
+        description: t_mark!("Turn this direct chat into a room: /converttoroom"),
+    },
+    CommandSpec {
+        name: "acl",
+        description: t_mark!(
+            "Allow or block servers: /acl [-a allow] [-d deny] [-ra unallow] [-rd undeny]"
+        ),
+    },
+];
+
+/// Commands that only change the text that is sent; the composer runs them.
+const TEXT_COMMANDS: [&str; 5] = ["me", "notice", "shrug", "tableflip", "unflip"];
 
 /// The description of a command, as the usage hint of an error.
 pub fn description(name: &str) -> &'static str {
@@ -110,30 +205,156 @@ pub enum SlashCommand {
 /// act on rooms (so it goes out as typed, or is one of the text commands);
 /// `Some(Err)` is the message to show for a command that cannot run.
 pub fn parse_slash_command(text: &str) -> Option<Result<SlashCommand, String>> {
-    todo!("cinny-spec: slash-commands")
+    let command = text.strip_prefix('/')?;
+    let (name, payload) = command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""));
+    let known = COMMANDS.iter().any(|command| command.name == name);
+    if !known || TEXT_COMMANDS.contains(&name) {
+        return None;
+    }
+    Some(room_command(name, payload.trim()).ok_or_else(|| {
+        t!(
+            "Nothing to do. {{usage}}",
+            usage = diddy_i18n::text(description(name))
+        )
+    }))
+}
+
+/// The command `name` with what was typed after it; `None` if that lacks
+/// what the command needs.
+fn room_command(name: &str, payload: &str) -> Option<SlashCommand> {
+    use SlashCommand as C;
+    // A name or an address is taken as typed, dashes and all.
+    match name {
+        "myroomnick" => {
+            return (!payload.is_empty()).then(|| C::MyRoomNick {
+                nick: payload.to_owned(),
+            });
+        }
+        "myroomavatar" => {
+            if payload.is_empty() {
+                return Some(C::MyRoomAvatar { mxc: None });
+            }
+            return is_mxc_uri(payload).then(|| C::MyRoomAvatar {
+                mxc: Some(payload.to_owned()),
+            });
+        }
+        _ => {}
+    }
+    let (content, flags) = split_flags(payload);
+    let reason = flags.reason();
+    let users = || Some(parse_users(content)).filter(|users| !users.is_empty());
+    let targets = || {
+        let targets = Targets {
+            users: parse_users(content),
+            servers: parse_servers(content),
+        };
+        (!targets.users.is_empty() || !targets.servers.is_empty()).then_some(targets)
+    };
+    Some(match name {
+        "join" => {
+            let addresses = words(content, |word| is_room_id(word) || is_room_alias(word));
+            if addresses.is_empty() {
+                return None;
+            }
+            C::Join { addresses }
+        }
+        "leave" => {
+            let rooms = words(content, is_room_id);
+            // A mistyped room must not leave the one that is open instead.
+            if rooms.is_empty() && !payload.is_empty() {
+                return None;
+            }
+            C::Leave { rooms }
+        }
+        "invite" => C::Invite {
+            users: users()?,
+            reason,
+        },
+        "disinvite" => C::Disinvite {
+            users: users()?,
+            reason,
+        },
+        "kick" => C::Kick {
+            targets: targets()?,
+            reason,
+        },
+        "ban" => C::Ban {
+            targets: targets()?,
+            reason,
+        },
+        "unban" => C::Unban { users: users()? },
+        "ignore" => C::Ignore { users: users()? },
+        "unignore" => C::Unignore { users: users()? },
+        "startdm" => C::StartDm { users: users()? },
+        "converttodm" => C::ConvertToDm,
+        "converttoroom" => C::ConvertToRoom,
+        "delete" => C::Delete {
+            targets: targets()?,
+            past_ms: flags.get("past").and_then(parse_past)?,
+            event_types: words(flags.get("t").unwrap_or_default(), |_| true),
+            reason,
+        },
+        "acl" => {
+            let servers = |flag| parse_servers(flags.get(flag).unwrap_or_default());
+            C::Acl(AclChange {
+                allow: servers("a"),
+                deny: servers("d"),
+                remove_allow: servers("ra"),
+                remove_deny: servers("rd"),
+            })
+        }
+        _ => return None,
+    })
+}
+
+/// The words of `text` that are `wanted`, each once, in their order.
+fn words(text: &str, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut seen = HashSet::new();
+    text.split_whitespace()
+        .filter(|word| wanted(word) && seen.insert(*word))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The user IDs in a text.
 pub fn parse_users(text: &str) -> Vec<String> {
-    todo!("cinny-spec: slash-commands")
+    words(text, is_user_id)
 }
 
 /// The server names in a text.
 pub fn parse_servers(text: &str) -> Vec<String> {
-    todo!("cinny-spec: slash-commands")
+    words(text, is_server_name)
+}
+
+/// The longest a user ID or room address may be, in bytes.
+const MAX_ID_BYTES: usize = 255;
+
+/// Whether the text is `sigil`, a local part, `:` and a server.
+fn is_named_id(text: &str, sigil: char) -> bool {
+    text.len() <= MAX_ID_BYTES
+        && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+        && text
+            .strip_prefix(sigil)
+            .and_then(|rest| rest.split_once(':'))
+            // Unlike a server typed on its own, `localhost` is fine here.
+            .is_some_and(|(local, server)| !local.is_empty() && ServerName::parse(server).is_ok())
 }
 
 /// Whether the text is a user ID.
 pub fn is_user_id(text: &str) -> bool {
-    todo!("cinny-spec: slash-commands")
+    is_named_id(text, '@')
 }
 
 pub fn is_room_id(text: &str) -> bool {
-    todo!("cinny-spec: slash-commands")
+    text.len() <= MAX_ID_BYTES
+        && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+        && text.strip_prefix('!').is_some_and(|rest| !rest.is_empty())
 }
 
 pub fn is_room_alias(text: &str) -> bool {
-    todo!("cinny-spec: slash-commands")
+    is_named_id(text, '#')
 }
 
 pub fn is_mxc_uri(text: &str) -> bool {
@@ -142,7 +363,27 @@ pub fn is_mxc_uri(text: &str) -> bool {
 }
 
 pub fn is_server_name(text: &str) -> bool {
-    todo!("cinny-spec: slash-commands")
+    let (domain, port) = match text.split_once(':') {
+        Some((domain, port)) => (domain, Some(port)),
+        None => (text, None),
+    };
+    let port_fits = port.is_none_or(|port| {
+        port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+    });
+    let label_fits = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    port_fits
+        && domain.len() <= MAX_ID_BYTES
+        && domain.split('.').all(label_fits)
+        && domain
+            .rsplit_once('.')
+            .is_some_and(|(_, last)| last.bytes().all(|byte| byte.is_ascii_alphabetic()))
 }
 
 /// The flags (`-r reason`, `-past 1d`) at the end of a command.
@@ -169,12 +410,48 @@ impl Flags {
 
 /// Splits a command's payload into what comes before its flags, and the flags.
 pub fn split_flags(payload: &str) -> (&str, Flags) {
-    todo!("cinny-spec: slash-commands")
+    // Where each flag starts, its name, and where its value starts.
+    let mut found: Vec<(usize, &str, usize)> = Vec::new();
+    let mut after_space = true;
+    for (start, c) in payload.char_indices() {
+        if c == '-' && after_space {
+            let rest = &payload[start + 1..];
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let name = &rest[..end];
+            if !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                found.push((start, name, start + 1 + end));
+            }
+        }
+        after_space = c.is_whitespace();
+    }
+    let content_end = found.first().map_or(payload.len(), |flag| flag.0);
+    let flags = found
+        .iter()
+        .enumerate()
+        .map(|(index, &(_, name, value))| {
+            let end = found.get(index + 1).map_or(payload.len(), |next| next.0);
+            (name.to_owned(), payload[value..end].trim().to_owned())
+        })
+        .collect();
+    (payload[..content_end].trim(), Flags(flags))
 }
 
 /// A `-past` value in milliseconds; `None` if it is not one.
 pub fn parse_past(input: &str) -> Option<u64> {
-    todo!("cinny-spec: slash-commands")
+    let unit_ms = match input.chars().next_back()? {
+        's' => 1_000.0,
+        'm' => 60_000.0,
+        'h' => 3_600_000.0,
+        'd' => 86_400_000.0,
+        _ => return None,
+    };
+    let number = &input[..input.len() - 1];
+    // Only digits and a point: no sign, exponent, `inf` or `nan`.
+    if !number.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    let ms = (number.parse::<f64>().ok()? * unit_ms).round();
+    (ms >= 1.0).then_some(ms as u64)
 }
 
 /// How long a `-past` span reads in a sentence: `1 day`, `2 hours`.
@@ -208,7 +485,14 @@ pub fn users_on_servers<'a>(
     members: impl IntoIterator<Item = &'a str>,
     servers: &[String],
 ) -> Vec<String> {
-    todo!("cinny-spec: slash-commands")
+    members
+        .into_iter()
+        .filter(|user| {
+            user.split_once(':')
+                .is_some_and(|(_, server)| servers.iter().any(|wanted| wanted == server))
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
@@ -459,6 +743,57 @@ mod tests {
         assert_eq!(describe_past(129_600_000), "1.5 days");
         assert_eq!(describe_past(300_000), "5 minutes");
         assert_eq!(describe_past(1_000), "1 second");
+    }
+
+    #[test]
+    fn a_mistyped_room_does_not_leave_the_open_one() {
+        assert!(matches!(
+            parse_slash_command("/leave #room:x.org"),
+            Some(Err(_))
+        ));
+        assert!(matches!(parse_slash_command("/leave -r bye"), Some(Err(_))));
+    }
+
+    #[test]
+    fn hostile_input_is_not_an_identifier() {
+        let long = format!("@{}:x.org", "a".repeat(300));
+        for bad in [long.as_str(), "@a:", "@a:x org", "@a\u{0}:x.org", "@", ""] {
+            assert!(!is_user_id(bad), "{bad:?}");
+        }
+        assert!(is_user_id("@a:localhost"));
+        for bad in [
+            "a..org",
+            ".org",
+            "-a.org",
+            "a.org:99999",
+            "a.org:+1",
+            "*.org",
+        ] {
+            assert!(!is_server_name(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn spans_without_a_usable_number_are_refused() {
+        for bad in ["infs", "nand", "1e3s", "+1s", ".s", "0.0000001s", "1ü", "ü"] {
+            assert_eq!(parse_past(bad), None, "{bad:?}");
+        }
+        assert_eq!(parse_past(&format!("{}d", "9".repeat(40))), Some(u64::MAX));
+        for text in [
+            "/delete @a:x.org -past",
+            "/delete @a:x.org -past 1w",
+            "/delete -past 1d",
+        ] {
+            assert!(matches!(parse_slash_command(text), Some(Err(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn every_command_says_how_it_is_typed() {
+        for command in COMMANDS {
+            let usage = format!("/{}", command.name);
+            assert!(command.description.contains(&usage), "{usage}");
+        }
     }
 
     #[test]

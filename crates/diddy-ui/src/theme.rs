@@ -538,7 +538,13 @@ pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> ThemeDef 
 
 /// Which of the eight name colours `seed` gets.
 pub fn color_index(seed: &str) -> usize {
-    todo!("cinny-spec: name-colours")
+    // FNV-1a, whose low bits are then mixed with the high ones. Changing this
+    // changes everybody's colour.
+    let hash = seed.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
+    });
+    let mixed = (hash ^ (hash >> 32)).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    (mixed >> 61) as usize
 }
 
 /// Whether the palette is dark. Forced modes win; `System` follows the OS.
@@ -631,6 +637,24 @@ impl ActiveTheme for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_colours_are_fixed_and_spread_over_all_eight() {
+        // The same on every device and after every update.
+        assert_eq!(
+            color_index("@ava:example.org"),
+            color_index("@ava:example.org")
+        );
+        let mut counts = [0; 8];
+        for user in 0..8000 {
+            counts[color_index(&format!("@user{user}:example.org"))] += 1;
+        }
+        assert!(
+            counts.iter().all(|count| (800..1200).contains(count)),
+            "{counts:?}"
+        );
+        assert!(color_index("") < 8);
+    }
 
     #[test]
     fn system_mode_follows_appearance() {

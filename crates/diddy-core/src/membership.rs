@@ -510,8 +510,8 @@ pub fn alias_local_part(input: &str, own_server: &str) -> Result<String, String>
 pub fn rate_limited_message(wait: Option<std::time::Duration>) -> String {
     let minutes = wait.map_or(1, |wait| wait.as_secs().div_ceil(60).max(1));
     diddy_i18n::tn!(
-        "CINNY-SPEC-47 {{count}}",
-        "CINNY-SPEC-47 {{count}}",
+        "The server is limiting requests. Please wait {{count}} minute.",
+        "The server is limiting requests. Please wait {{count}} minutes.",
         minutes
     )
 }
@@ -536,18 +536,21 @@ mod tests {
     #[test]
     fn rate_limit_message_rounds_up_to_whole_minutes() {
         use std::time::Duration;
-        assert_eq!(rate_limited_message(None), "CINNY-SPEC-47 1");
+        assert_eq!(
+            rate_limited_message(None),
+            "The server is limiting requests. Please wait 1 minute."
+        );
         assert_eq!(
             rate_limited_message(Some(Duration::from_secs(5))),
-            "CINNY-SPEC-47 1"
+            "The server is limiting requests. Please wait 1 minute."
         );
         assert_eq!(
             rate_limited_message(Some(Duration::from_secs(61))),
-            "CINNY-SPEC-47 2"
+            "The server is limiting requests. Please wait 2 minutes."
         );
         assert_eq!(
             rate_limited_message(Some(Duration::from_secs(120))),
-            "CINNY-SPEC-47 2"
+            "The server is limiting requests. Please wait 2 minutes."
         );
     }
 

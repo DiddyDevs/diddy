@@ -106,7 +106,8 @@ pub(crate) fn password_flow_offered(info: &UiaaInfo) -> bool {
 }
 
 /// The message for a challenge Diddy cannot answer with a password.
-const UNSUPPORTED_AUTH: &str = diddy_i18n::t_mark!("CINNY-SPEC-13");
+const UNSUPPORTED_AUTH: &str =
+    diddy_i18n::t_mark!("Your server asks for a confirmation step that Diddy cannot do.");
 
 impl Core {
     /// The account's devices, the current one included (#75). The current

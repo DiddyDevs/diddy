@@ -554,7 +554,7 @@ impl SettingsView {
                     .map(|id| id.address.clone())
                     .collect();
                 if emails.is_empty() {
-                    diddy_i18n::t!("CINNY-SPEC-24").into()
+                    diddy_i18n::t!("No email address is connected to your account.").into()
                 } else {
                     emails.join(", ").into()
                 }
@@ -580,7 +580,9 @@ impl SettingsView {
         let mut rows = vec![row_with(
             cx,
             diddy_i18n::t!("Block User"),
-            Some(diddy_i18n::t!("CINNY-SPEC-70").into()),
+            Some(
+                diddy_i18n::t!("Add a user ID to block that person’s messages and invites.").into(),
+            ),
             None,
             h_flex()
                 .gap(px(8.))
@@ -787,7 +789,9 @@ impl SettingsView {
                 End::Own(block),
                 &theme,
             ))
-            .note(diddy_i18n::t!("CINNY-SPEC-70"))
+            .note(diddy_i18n::t!(
+                "Add a user ID to block that person’s messages and invites."
+            ))
             .error(self.account_error(Area::Blocked));
         let blocked = match &self.account.blocked {
             Some(Ok(users)) => {

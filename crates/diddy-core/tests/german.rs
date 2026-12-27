@@ -16,7 +16,6 @@ use diddy_core::scheduled::{
 use diddy_core::settings::{NotificationContent, format_date};
 use diddy_core::state_text::{StateContent, StateKind, StateSentence, StateSpan};
 use diddy_core::{EmojiEntry, PreviewText, Who};
-use serde_json::{Value, json};
 
 #[test]
 fn state_lines_are_worded_in_the_language_on_screen() {

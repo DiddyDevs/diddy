@@ -328,7 +328,8 @@ impl RoomSettingsDialog {
             .into_any_element();
         let description = match row {
             PickerRow::DefaultPower => {
-                let base = diddy_i18n::t!("CINNY-SPEC-43").to_owned();
+                let base =
+                    diddy_i18n::t!("Everyone has this level unless given another one.").to_owned();
                 Some(match locked {
                     Some(locked) => format!("{base} {locked}"),
                     None => base,
@@ -558,7 +559,7 @@ impl RoomSettingsDialog {
 
     fn new_role_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
         let title = diddy_i18n::t!("New Power Level");
-        let description = diddy_i18n::t!("CINNY-SPEC-52");
+        let description = diddy_i18n::t!("Add a role with its own level.");
         let denial = settings.access.denial(RoomSetting::Roles);
         if let Some(denial) = denial {
             let create = disabled_button(
