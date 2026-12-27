@@ -4,6 +4,7 @@
 //! reopening one after it closes, returns `WebWindowError`.
 
 pub mod canvas_fallback;
+pub mod task_queue;
 
 pub use canvas_fallback::CanvasFontFallback;
 

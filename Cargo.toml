@@ -172,7 +172,8 @@ gpui_renderer_wgpu = { path = "vendor/gpui_renderer_wgpu" }
 # GPUI 0.3.0 for iOS with dialogs for files and photos. Drop once upstream has them.
 gpui_platform_ios = { path = "vendor/gpui_platform_ios" }
 # GPUI 0.3.0 for the browser, which draws more characters with the browser's
-# fonts: every joined emoji, symbols and letters like 𝓗. Drop once upstream does.
+# fonts (every joined emoji, symbols and letters like 𝓗) and runs tasks without
+# a timer for each. Drop once upstream does both; see its README.
 gpui_platform_web = { path = "vendor/gpui_platform_web" }
 # GPUI 0.3.0 for Linux with files on the clipboard. Drop once upstream has them.
 gpui_platform_linux = { path = "vendor/gpui_platform_linux" }

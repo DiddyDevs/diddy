@@ -8,6 +8,8 @@ use std::time::Duration;
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
+use crate::task_queue::{Lane, TaskQueue};
+
 #[cfg(feature = "multithreaded")]
 const MIN_BACKGROUND_THREADS: usize = 2;
 
@@ -354,6 +356,10 @@ thread_local! {
     /// Whether `requestIdleCallback` exists (it is absent on Safari), probed
     /// on first use.
     static IDLE_CALLBACK_SUPPORTED: Cell<Option<bool>> = const { Cell::new(None) };
+    /// Diddy patch: what [`schedule_runnable`] queued on this thread.
+    static TASKS: RefCell<TaskQueue<RunnableVariant>> = const { RefCell::new(TaskQueue::new()) };
+    /// Diddy patch: how the queued tasks get their turn.
+    static TURNS: TurnChannel = TurnChannel::new();
 }
 
 /// Registers one `requestIdleCallback` per runnable, mirroring how
@@ -405,21 +411,66 @@ fn idle_callback_supported(window: &web_sys::Window) -> bool {
     })
 }
 
-fn schedule_runnable(window: &web_sys::Window, runnable: RunnableVariant, priority: Priority) {
-    let callback = Closure::once_into_js(move || {
-        runnable.run();
-    });
-    let callback: &js_sys::Function = callback.unchecked_ref();
+/// Diddy patch: asks the browser for a turn with a message to ourselves. It
+/// arrives as soon as the browser is free, while a timer set from a timer waits
+/// at least 4 ms, and up to a second in a hidden tab.
+struct TurnChannel {
+    sender: web_sys::MessagePort,
+    _on_message: Closure<dyn Fn()>,
+}
 
-    match priority {
-        Priority::RealtimeAudio => {
-            window.queue_microtask(callback);
-        }
-        _ => {
-            // TODO-Wasm: this ought to enqueue so we can dequeue with proper priority
-            window
-                .set_timeout_with_callback_and_timeout_and_arguments_0(callback, 0)
-                .ok();
+impl TurnChannel {
+    fn new() -> Self {
+        let channel =
+            web_sys::MessageChannel::new().expect("browsers with WebAssembly have MessageChannel");
+        let on_message = Closure::<dyn Fn()>::new(run_tasks);
+        // Also starts the port, which `addEventListener` would not.
+        channel
+            .port1()
+            .set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        Self {
+            sender: channel.port2(),
+            _on_message: on_message,
         }
     }
+
+    fn post(&self) {
+        if let Err(error) = self.sender.post_message(&JsValue::NULL) {
+            log::error!("cannot post a turn for the queued tasks: {error:?}");
+        }
+    }
+}
+
+/// Runs queued tasks until the turn is over, then gives way to the browser.
+fn run_tasks() {
+    TASKS.with_borrow_mut(|tasks| tasks.begin_turn());
+    let started = Instant::now();
+    // The queue is not borrowed while a task runs, as it may queue others.
+    while let Some(runnable) = TASKS.with_borrow_mut(|tasks| tasks.next_task(started.elapsed())) {
+        runnable.run();
+    }
+    post_turn_if_needed();
+}
+
+fn post_turn_if_needed() {
+    if TASKS.with_borrow_mut(|tasks| tasks.claim_turn()) {
+        TURNS.with(|turns| turns.post());
+    }
+}
+
+fn schedule_runnable(window: &web_sys::Window, runnable: RunnableVariant, priority: Priority) {
+    let lane = match priority {
+        Priority::RealtimeAudio => {
+            let callback = Closure::once_into_js(move || {
+                runnable.run();
+            });
+            window.queue_microtask(callback.unchecked_ref());
+            return;
+        }
+        Priority::High => Lane::High,
+        Priority::Medium => Lane::Medium,
+        Priority::Low => Lane::Low,
+    };
+    TASKS.with_borrow_mut(|tasks| tasks.push(lane, runnable));
+    post_turn_if_needed();
 }
