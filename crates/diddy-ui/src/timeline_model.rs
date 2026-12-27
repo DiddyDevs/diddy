@@ -51,6 +51,11 @@ pub fn adds_at_end(change: &RowChange, len: usize) -> bool {
         if *count > range.len() && range.start + count == len)
 }
 
+/// Whether `change` took rows away, as when a room starts again after a gap in its messages.
+pub fn replaces_rows(change: &RowChange) -> bool {
+    matches!(change, RowChange::Splice { range, .. } if !range.is_empty())
+}
+
 /// Applies `diff` to `items` and says which rows of the list changed. Indices
 /// outside the vector are clamped instead of panicking, since a bad diff must
 /// not take the UI down.
@@ -2494,5 +2499,16 @@ mod tests {
         assert!(!adds_at_end(&splice(9..10, 1), 10));
         assert!(!adds_at_end(&splice(9..10, 0), 9));
         assert!(!adds_at_end(&RowChange::Update(9), 10));
+    }
+
+    #[test]
+    fn rows_that_only_come_or_change_replace_none() {
+        let splice = |range, count| RowChange::Splice { range, count };
+        // A room that starts again, and one message that goes.
+        assert!(replaces_rows(&splice(0..9, 0)));
+        assert!(replaces_rows(&splice(3..4, 0)));
+        assert!(!replaces_rows(&splice(0..0, 5)));
+        assert!(!replaces_rows(&splice(9..9, 1)));
+        assert!(!replaces_rows(&RowChange::Update(3)));
     }
 }

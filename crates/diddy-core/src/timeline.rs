@@ -310,8 +310,12 @@ pub enum TimelineDiff {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimelineUpdate {
-    /// All items; sent right after a room is opened.
-    Snapshot(Vec<TimelineItem>),
+    /// All items; sent right after a room is opened. `around`: they are not the
+    /// newest ones but those around an event, see [`crate::Core::open_room_at`].
+    Snapshot {
+        items: Vec<TimelineItem>,
+        around: bool,
+    },
     /// Changes in the order they must be applied.
     Diffs(Vec<TimelineDiff>),
     /// How old a message may get before it is hidden, in milliseconds;

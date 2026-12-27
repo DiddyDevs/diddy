@@ -229,8 +229,11 @@ impl TimelineView {
             self.load_around(target.clone(), cx);
             return;
         }
-        self.load.snapshot();
+        self.load.snapshot(false);
         if self.items == items {
+            if let Some(target) = target {
+                self.start_at_event(&target, cx);
+            }
             return;
         }
         let top = self.list.logical_scroll_top();
@@ -244,8 +247,7 @@ impl TimelineView {
         self.invalidate_readers();
         self.list.reset(self.items.len());
         if let Some(target) = target {
-            self.at_bottom = false;
-            self.scroll_to_event(&target, cx);
+            self.start_at_event(&target, cx);
         } else if let Some(item_ix) = anchor {
             self.list.scroll_to(ListOffset {
                 item_ix,

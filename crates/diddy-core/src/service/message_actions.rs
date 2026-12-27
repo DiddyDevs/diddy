@@ -556,7 +556,10 @@ impl Core {
         let hide_after = *retention.borrow_and_update();
         for update in [
             TimelineUpdate::Retention(hide_after),
-            TimelineUpdate::Snapshot(snapshot),
+            TimelineUpdate::Snapshot {
+                items: snapshot,
+                around: false,
+            },
         ] {
             self.emit(CoreEvent::Thread {
                 room_id: room.clone(),

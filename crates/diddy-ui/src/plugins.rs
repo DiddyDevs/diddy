@@ -340,7 +340,7 @@ impl MessageFeed {
     ) -> Vec<MessageEvent> {
         let mut messages = Vec::new();
         match update {
-            TimelineUpdate::Snapshot(items) => self.remember_all(items),
+            TimelineUpdate::Snapshot { items, .. } => self.remember_all(items),
             TimelineUpdate::Retention(_) => {}
             TimelineUpdate::Diffs(diffs) => {
                 for diff in diffs {
@@ -505,7 +505,10 @@ mod tests {
     #[test]
     fn opening_a_room_and_loading_history_deliver_nothing() {
         let mut feed = MessageFeed::new(START);
-        let snapshot = TimelineUpdate::Snapshot(vec![item(Some("$a"), START)]);
+        let snapshot = TimelineUpdate::Snapshot {
+            items: vec![item(Some("$a"), START)],
+            around: false,
+        };
         assert!(feed.new_messages("!r:x", &snapshot, START).is_empty());
         let diffs = vec![
             TimelineDiff::PushFront(item(Some("$b"), START)),
