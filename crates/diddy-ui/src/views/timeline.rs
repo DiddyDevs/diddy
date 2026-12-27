@@ -49,7 +49,9 @@ use crate::phone_model::swipe::Swipe;
 
 use crate::unseen_model::{Unseen, latest_label};
 
-use super::message_body::{Bodies, CachedBody, mention_context, message_body};
+use super::message_body::{
+    Bodies, CachedBody, JUMBO_EMOJI_SIZE, TextLook, mention_context, message_body,
+};
 use crate::components::bounce::{Scrolls, bounce, list_room};
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, Spinner, Tooltip, h_flex, icon, v_flex,
@@ -1689,14 +1691,14 @@ impl TimelineView {
         let edited = (self.editing.as_ref())
             .is_some_and(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()));
         let place = messenger_model::is_on(layout).then(|| {
-            let alone = body.as_ref().is_some_and(|body| body.rich.emoji_only());
+            let emoji = body.as_ref().map_or(0, |body| body.rich.lone_emoji());
             let room = messenger::Room {
                 direct: self.direct,
                 width: self.width,
                 columns: self.columns,
                 narrow: phone,
             };
-            messenger::Place::new(&event, group_start, alone, edited, room)
+            messenger::Place::new(&event, group_start, emoji, edited, room)
         });
         let mut shape = model::row_layout(layout, group_start);
         shape.bubble &= model::in_bubble(&event);
@@ -1990,7 +1992,16 @@ impl TimelineView {
             .render(&theme, handler.clone()),
             (None, _, _) => {
                 let theme = inside.as_ref().map_or(&theme, |(inside, _)| inside);
-                render_content(&event, rich.zip(mentions), widest, caption, theme, cx)
+                let jumbo = place.map_or(JUMBO_EMOJI_SIZE, |place| place.jumbo);
+                render_content(
+                    &event,
+                    rich.zip(mentions),
+                    widest,
+                    caption,
+                    jumbo,
+                    theme,
+                    cx,
+                )
             }
         };
         // In Messenger a line around the bubble marks what is for us, and the
@@ -2188,13 +2199,20 @@ fn render_content(
     text: Option<(Rc<RichText>, MentionContext)>,
     widest: f32,
     caption: CaptionPlace,
+    jumbo: f32,
     theme: &crate::theme::Theme,
     cx: &mut Context<TimelineView>,
 ) -> AnyElement {
     let muted = theme.muted_foreground;
     match &event.content {
         EventContent::Message { body, .. } => match text {
-            Some((rich, mentions)) => message_body(event, &rich, mentions, caption.end, theme, cx),
+            Some((rich, mentions)) => {
+                let look = TextLook {
+                    end: caption.end,
+                    jumbo,
+                };
+                message_body(event, &rich, mentions, look, theme, cx)
+            }
             None => body.clone().into_any_element(),
         },
         EventContent::Media(media) => render_media(event, media, widest, caption, theme, cx),

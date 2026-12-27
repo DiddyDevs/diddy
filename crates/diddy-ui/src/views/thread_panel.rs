@@ -24,7 +24,7 @@ use super::media_message::{covers_the_edge, render_media};
 use super::message_actions::{
     self as actions, ActionHandler, FloatingBoard, MessageAction, MessageIntent, ReactionPicker,
 };
-use super::message_body::{Bodies, mention_context, message_body};
+use super::message_body::{Bodies, JUMBO_EMOJI_SIZE, TextLook, mention_context, message_body};
 use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu};
@@ -1555,14 +1555,14 @@ impl ThreadPanel {
         let scale = f32::from(crate::theme::text_scale(cx)) / 100.;
         let columns = crate::timeline_model::columns(scale, phone);
         let place = messenger_model::is_on(self.layout).then(|| {
-            let alone = rich.as_ref().is_some_and(|rich| rich.emoji_only());
+            let emoji = rich.as_ref().map_or(0, |rich| rich.lone_emoji());
             let room = messenger::Room {
                 direct: self.direct,
                 width: self.width,
                 columns,
                 narrow: true,
             };
-            messenger::Place::new(&event, group_start, alone, false, room)
+            messenger::Place::new(&event, group_start, emoji, false, room)
         });
         let inside = place.map(|place| {
             let own = place.shape.own;
@@ -1621,7 +1621,11 @@ impl ThreadPanel {
                             cx,
                         );
                         let theme = inside.as_ref().map_or(&theme, |(inside, _)| inside);
-                        message_body(&event, rich, mentions, caption.end, theme, cx)
+                        let look = TextLook {
+                            end: caption.end,
+                            jumbo: place.map_or(JUMBO_EMOJI_SIZE, |place| place.jumbo),
+                        };
+                        message_body(&event, rich, mentions, look, theme, cx)
                     }
                     None => body.clone().into_any_element(),
                 },

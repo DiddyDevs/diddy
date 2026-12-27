@@ -77,7 +77,8 @@ pub enum Block {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Document {
     pub blocks: Vec<Block>,
-    pub emoji_only: bool,
+    /// How many emoji the text consists of, if it is nothing but a few of them.
+    pub lone_emoji: usize,
 }
 
 /// Raised or lowered text, written with the letters Unicode has for it: a run of
@@ -163,20 +164,20 @@ pub fn from_html(html: &str) -> Document {
     let mut blocks = Vec::new();
     parse_block_children(html.children(), &mut blocks);
     trim_block_edges(&mut blocks);
-    let emoji_only = emoji_only(&blocks_text(&blocks));
-    Document { blocks, emoji_only }
+    let lone_emoji = lone_emoji(&blocks_text(&blocks));
+    Document { blocks, lone_emoji }
 }
 
 pub fn from_plain(text: &str) -> Document {
     let runs = linkify(&compact_plain_lines(text), Inherited::default());
-    let emoji_only = emoji_only(text);
+    let lone_emoji = lone_emoji(text);
     Document {
         blocks: if text.is_empty() {
             Vec::new()
         } else {
             vec![Block::Paragraph(runs)]
         },
-        emoji_only,
+        lone_emoji,
     }
 }
 
@@ -782,10 +783,14 @@ fn blocks_text(blocks: &[Block]) -> String {
         .join(" ")
 }
 
-fn emoji_only(text: &str) -> bool {
+/// More of them are a text like any other.
+const MOST_LONE_EMOJI: usize = 3;
+
+/// How many emoji `text` is, at most [`MOST_LONE_EMOJI`]; 0 for any other text.
+fn lone_emoji(text: &str) -> usize {
     let s = text.trim();
     if s.is_empty() {
-        return false;
+        return 0;
     }
     let chars: Vec<char> = s.chars().collect();
     let has_keycap = chars.contains(&'\u{20e3}');
@@ -798,8 +803,10 @@ fn emoji_only(text: &str) -> bool {
         .graphemes(true)
         .filter(|g| !g.chars().all(char::is_whitespace))
         .count();
-    meaningful > 0 && emoji_graphemes <= 3
-        && chars.iter().all(|&c| is_emoji(c) || matches!(c as u32, 0xFE0E..=0xFE0F | 0x200D | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F) || c.is_whitespace())
+    let alone = meaningful > 0
+        && emoji_graphemes <= MOST_LONE_EMOJI
+        && chars.iter().all(|&c| is_emoji(c) || matches!(c as u32, 0xFE0E..=0xFE0F | 0x200D | 0x20E3 | 0x1F3FB..=0x1F3FF | 0xE0020..=0xE007F) || c.is_whitespace());
+    if alone { emoji_graphemes } else { 0 }
 }
 
 #[cfg(test)]
@@ -1188,11 +1195,20 @@ mod tests {
 
     #[test]
     fn emoji_only_detection_is_bounded() {
-        assert!(from_plain("😀 😎").emoji_only);
-        assert!(from_plain("👨‍👩‍👧‍👦").emoji_only);
-        assert!(!from_plain("😀 hello").emoji_only);
-        assert!(!from_plain("😀 😎 😁 😍").emoji_only);
-        assert!(!from_plain("😀😎😁😍").emoji_only);
+        for (text, count) in [
+            ("😂", 1),
+            ("👨‍👩‍👧‍👦", 1),
+            ("👍🏽", 1),
+            ("😀 😎", 2),
+            ("😀😎😁", 3),
+            ("😀 hello", 0),
+            ("😀 😎 😁 😍", 0),
+            ("😀😎😁😍", 0),
+            ("", 0),
+        ] {
+            assert_eq!(from_plain(text).lone_emoji, count, "{text}");
+        }
+        assert_eq!(from_html("<p>😂</p>").lone_emoji, 1);
     }
 
     #[test]
