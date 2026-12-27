@@ -62,6 +62,7 @@ fn main() -> Result<()> {
     let window_state_file = root.window_state_file();
     let audio = diddy_ui::audio::Audio::new(root.data_dir());
     let (core, events) = Core::new(paths)?;
+    core.preload();
 
     let instance_dir = root.root_dir().to_path_buf();
     let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
