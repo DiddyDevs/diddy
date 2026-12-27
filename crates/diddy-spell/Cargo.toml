@@ -7,7 +7,8 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 publish.workspace = true
-# The dictionaries are data under their own licenses (dictionaries/LICENSE-*).
+# The English dictionary is data under its own license (dictionaries/LICENSE-en_US); the
+# German one is fetched from GitHub at runtime and is not part of this package.
 include = ["src", "dictionaries", "Cargo.toml"]
 
 [lints]
@@ -18,3 +19,10 @@ workspace = true
 spellbook = "0.4.2"
 sys-locale = "0.3"
 unicode-segmentation.workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# The German dictionary is downloaded at runtime and checked against its SHA-256; the browser
+# build has no such files.
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+sha2 = "0.11"
+hex = "0.4"
