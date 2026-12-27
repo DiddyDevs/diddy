@@ -109,6 +109,13 @@ pub fn animated_thumbnail(
     (failed || known).then(|| load(mxc_uri, still, view, cx))?
 }
 
+/// Whether [`animated_thumbnail`] has a picture that moves, without loading one.
+pub fn is_film(mxc_uri: &str, size: u32, cx: &mut App) -> bool {
+    let (uri, pixels) = (mxc_uri.to_owned(), fetch_pixels(size));
+    animations::is_film(&Reel::Avatar(uri.clone(), pixels), cx)
+        || animations::is_film(&Reel::Original(uri, pixels), cx)
+}
+
 /// The picture of a custom emoji or sticker at `size` logical pixels: all of it,
 /// as wide ones are not cropped, and moving if the file does.
 pub fn emoticon(

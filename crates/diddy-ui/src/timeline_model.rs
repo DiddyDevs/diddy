@@ -837,6 +837,32 @@ pub fn unread_chips_visible(
     unread && marker().is_none_or(|marker| marker < first_visible)
 }
 
+/// What floats over the messages.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Floats {
+    #[default]
+    Nothing,
+    /// What one jumps by: in the middle at the top and in the corner at the bottom.
+    Chips,
+    /// Something that may be as wide as the timeline.
+    Wide,
+}
+
+/// Whether nothing floats over the pictures of the senders in a timeline this wide.
+pub fn pictures_lie_free(floats: Floats, timeline: f32, columns: Columns) -> bool {
+    match floats {
+        Floats::Nothing => true,
+        Floats::Chips => {
+            // Two of them side by side, in a language with long words. The gutter grows with the
+            // text as they do.
+            let chips = 8. * columns.gutter;
+            let beside = ROW_MARGIN + row_sides(false).0 + columns.gutter;
+            timeline >= chips + 2. * beside
+        }
+        Floats::Wide => false,
+    }
+}
+
 /// Whether the typing pill shows: somebody types and the pill was not
 /// dismissed for exactly these people. Dismissing hides it until the set of
 /// typing users changes.
@@ -2202,6 +2228,17 @@ mod tests {
         assert!(unread_chips_visible(true, || Some(2), 5));
         assert!(!unread_chips_visible(true, || Some(5), 5));
         assert!(!unread_chips_visible(true, || Some(9), 5));
+    }
+
+    #[test]
+    fn pictures_with_something_over_them_stay_below_it() {
+        let normal = columns(1., false);
+        assert!(pictures_lie_free(Floats::Nothing, 300., normal));
+        assert!(pictures_lie_free(Floats::Chips, 628., normal));
+        assert!(!pictures_lie_free(Floats::Chips, 400., normal));
+        // Large text makes the chips wider too.
+        assert!(!pictures_lie_free(Floats::Chips, 628., columns(1.5, false)));
+        assert!(!pictures_lie_free(Floats::Wide, 5000., normal));
     }
 
     #[test]

@@ -16,6 +16,7 @@ use super::phone;
 use super::user_menu::{message_user, user_menu};
 use super::workspace::header::count_label as people_label;
 use crate::components::bounce::bounce;
+use crate::components::film_layer::{FilmLayer, with_films};
 use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
     Tooltip, focus, h_flex, icon, skeleton, skeleton_circle, v_flex,
@@ -62,11 +63,13 @@ enum Menu {
 
 /// The panel as a cached view: typing in the composer redraws the workspace
 /// but reuses the members until the panel notifies (#559). It notifies on
-/// every app state change, which holds presence and profiles.
-pub fn cached(panel: &Entity<MemberPanel>, width: Pixels) -> impl IntoElement {
-    panel
+/// every app state change, which holds presence and profiles. The pictures that
+/// move are drawn over it.
+pub fn cached(panel: &Entity<MemberPanel>, width: Pixels, cx: &App) -> impl IntoElement + use<> {
+    let view = panel
         .clone()
-        .cached(StyleRefinement::default().w(width).h_full().flex_none())
+        .cached(StyleRefinement::default().w(width).h_full().flex_none());
+    with_films(panel.read(cx).films.clone(), view)
 }
 
 pub struct MemberPanel {
@@ -107,6 +110,7 @@ pub struct MemberPanel {
     menu: Option<Menu>,
     error: Option<SharedString>,
     scroll: UniformListScrollHandle,
+    films: FilmLayer,
 }
 
 impl EventEmitter<MemberPanelEvent> for MemberPanel {}
@@ -198,6 +202,7 @@ impl MemberPanel {
             menu: None,
             error: None,
             scroll: UniformListScrollHandle::new(),
+            films: FilmLayer::default(),
         }
     }
 
@@ -462,6 +467,7 @@ impl MemberPanel {
         let typing = self.typing.clone();
         let selected = self.selected.clone();
         let panel = cx.weak_entity();
+        let films = self.films.clone();
         let rows = uniform_list("member-list", list.rows.len(), move |range, _, cx| {
             panel
                 .update(cx, |panel, cx| panel.watch_rows(range.clone(), cx))
@@ -501,7 +507,7 @@ impl MemberPanel {
                         let note = theme
                             .cell
                             .and_then(|_| role_note(member.power_level, &members.power_tags));
-                        render_member(member, row, tag, note, &state, &panel, &theme, cx)
+                        render_member(member, row, tag, note, &state, &panel, &films, &theme, cx)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -725,6 +731,7 @@ fn render_member(
     note: Option<String>,
     state: &Entity<AppState>,
     panel: &WeakEntity<MemberPanel>,
+    films: &FilmLayer,
     theme: &Theme,
     cx: &mut App,
 ) -> AnyElement {
@@ -777,6 +784,8 @@ fn render_member(
     let (hover, active) = (theme.list_hover, theme.list_active);
     // Offline members step back, but stay readable.
     let dimmed = row.offline && !row.selected;
+    // What marks a pressed row on a phone lies over the picture.
+    let avatar = avatar.in_layer((!dimmed && !phone).then_some(films));
     let name_color = if dimmed { color.opacity(0.72) } else { color };
     // A phone says it in a word: nobody can point at a sign there to ask what it means.
     let role = match member.role() {
@@ -964,6 +973,7 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
 impl Render for MemberPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        self.films.begin();
         if self.one_list != self.state.read(cx).phone {
             self.rebuild_rows(cx);
         }

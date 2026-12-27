@@ -15,6 +15,7 @@ use super::message_actions::{
 };
 use super::timeline::{full_time_tooltip, sender};
 use super::trust_mark;
+use crate::components::film_layer::FilmLayer;
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::messenger_model::{self as model, BarPlace, Delivery, Frame, Shape, StampPlace};
@@ -127,11 +128,12 @@ pub(super) fn caption(stamp: Option<&(StampPlace, Stamp)>) -> CaptionPlace {
     }
 }
 
-/// The picture of who wrote a group of messages.
+/// The picture of who wrote a group of messages. `films` as for [`Avatar::in_layer`].
 pub(super) fn picture<V: EventEmitter<MessageIntent>>(
     id: ElementId,
     sender: &UserRef,
     columns: Columns,
+    films: Option<&FilmLayer>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let size = px(model::avatar(columns));
@@ -142,7 +144,8 @@ pub(super) fn picture<V: EventEmitter<MessageIntent>>(
                 .seed(sender.id.clone())
                 .place(crate::avatar_motion_model::AvatarPlace::Chat)
                 .image(sender.avatar_url.clone())
-                .size(size),
+                .size(size)
+                .in_layer(films),
         )
         .into_any_element()
 }

@@ -191,7 +191,7 @@ impl Workspace {
             Screen::Threads => self
                 .thread_list()
                 .map(|list| crate::views::thread_list::cached(&list, width).into_any_element()),
-            Screen::Members => self.member_panel(width),
+            Screen::Members => self.member_panel(width, cx),
         };
         div()
             .size_full()

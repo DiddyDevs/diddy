@@ -3,7 +3,7 @@
 
 use diddy_core::{MatrixLink, RoomLink, RoomSummary};
 use gpui::prelude::*;
-use gpui::{AnyElement, Entity, FontWeight, Pixels, Point, Window, div, px};
+use gpui::{AnyElement, App, Entity, FontWeight, Pixels, Point, Window, div, px};
 
 use super::Workspace;
 use super::header::{count_label, dm_avatar_seed};
@@ -268,11 +268,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    pub(super) fn member_panel(&self, width: Pixels) -> Option<AnyElement> {
+    pub(super) fn member_panel(&self, width: Pixels, cx: &App) -> Option<AnyElement> {
         self.membership
             .panel
             .as_ref()
-            .map(|panel| crate::views::member_panel::cached(panel, width).into_any_element())
+            .map(|panel| crate::views::member_panel::cached(panel, width, cx).into_any_element())
     }
 
     /// Opens what a link of another program leads to, as a click on it in a

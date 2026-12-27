@@ -6,6 +6,7 @@ use gpui::{
     SharedString, Styled, Window, div, px, rgb, svg,
 };
 
+use super::film_layer::FilmLayer;
 use crate::assets;
 use crate::avatar_motion_model::{AvatarPlace, animates, is_speaking, waits_for_voice};
 use crate::state::{AppState, on_phone};
@@ -54,7 +55,7 @@ fn badge_metrics(avatar: f32) -> (f32, f32, f32) {
 
 /// The avatar image if there is one and it has loaded, otherwise initials on
 /// a colour derived from the name.
-#[derive(IntoElement)]
+#[derive(Clone, IntoElement)]
 pub struct Avatar {
     name: SharedString,
     size: Pixels,
@@ -67,6 +68,7 @@ pub struct Avatar {
     presence_ring: Option<Hsla>,
     place: Option<AvatarPlace>,
     phone_place: Option<AvatarPlace>,
+    layer: Option<FilmLayer>,
 }
 
 impl Avatar {
@@ -83,6 +85,7 @@ impl Avatar {
             presence_ring: None,
             place: None,
             phone_place: None,
+            layer: None,
         }
     }
 
@@ -134,6 +137,13 @@ impl Avatar {
         self
     }
 
+    /// Once it moves, `layer` draws it, so that the view with this avatar is not drawn for every
+    /// frame. Only where nothing of that view lies over the avatar or fades it.
+    pub fn in_layer(mut self, layer: Option<&FilmLayer>) -> Self {
+        self.layer = layer.cloned();
+        self
+    }
+
     pub fn presence(mut self, presence: Presence) -> Self {
         self.presence = Some(presence);
         self
@@ -148,7 +158,7 @@ impl Avatar {
 }
 
 impl RenderOnce for Avatar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let view = Some(window.current_view());
         let place = self.place.or(self.phone_place.filter(|_| on_phone(cx)));
         let animate = place.is_some_and(|place| {
@@ -162,6 +172,15 @@ impl RenderOnce for Avatar {
                 );
             animates(place, &settings.animated_avatars, waits, speaking)
         });
+        let size = self.size;
+        if let Some(layer) = self.layer.take()
+            && animate
+            && layer.is_open()
+            && (self.image.as_ref())
+                .is_some_and(|uri| crate::images::is_film(uri, u32::from(size), cx))
+        {
+            return layer.place(self, size).into_any_element();
+        }
         let image = self.image.as_ref().and_then(|uri| {
             let size = u32::from(self.size);
             if animate {
@@ -171,7 +190,6 @@ impl RenderOnce for Avatar {
             }
         });
         let radius = self.radius;
-        let size = self.size;
         let rounding = picture_rounding(radius);
         // Until it is there the initials stay, instead of an empty circle.
         let image_missing = image.is_none();
@@ -247,6 +265,7 @@ impl RenderOnce for Avatar {
                     .bg(ring)
                     .child(status_icon(presence, px(shape)))
             }))
+            .into_any_element()
     }
 }
 

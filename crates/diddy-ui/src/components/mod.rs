@@ -7,6 +7,7 @@ mod button;
 mod context_menu;
 mod empty_state;
 mod field_frame;
+pub(crate) mod film_layer;
 pub mod finger;
 pub mod focus;
 mod icon;

@@ -1771,7 +1771,7 @@ impl ThreadPanel {
             let parts = messenger::Parts {
                 place,
                 picture: introduces.then(|| {
-                    messenger::picture(id("thread-sender-avatar"), &event.sender, columns, cx)
+                    messenger::picture(id("thread-sender-avatar"), &event.sender, columns, None, cx)
                 }),
                 name: introduces.then(|| {
                     sender::sender_name(id("thread-sender"), &event.sender, &self.senders, cx)

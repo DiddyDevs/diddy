@@ -25,6 +25,7 @@ use super::voice_recorder::{VoiceEvent, VoiceRecorderButton, notice_after_input}
 use super::{
     CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SidebarEvent, SpaceRail,
 };
+use crate::components::film_layer::with_films;
 use crate::components::{
     ContextMenu, IconButton, InputEvent, TextInput, focus, h_flex, sheet, v_flex,
 };
@@ -849,18 +850,20 @@ impl Workspace {
             .min_h_0()
             // Cached: the composer's blinking cursor and typing redraw
             // the workspace, but not the messages unless the timeline
-            // itself changed (#533).
+            // itself changed (#533). The senders' pictures that move are
+            // drawn over them.
             .child(
                 v_flex()
                     .relative()
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .child(
+                    .child(with_films(
+                        self.timeline.read(cx).films(),
                         self.timeline
                             .clone()
                             .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
-                    )
+                    ))
                     .child(self.timeline.read(cx).typing_pill()),
             )
             .child(composer)
@@ -1163,7 +1166,7 @@ impl Workspace {
         } else {
             members_fit
         }
-        .then(|| self.member_panel(super::member_panel::PANEL_WIDTH))
+        .then(|| self.member_panel(super::member_panel::PANEL_WIDTH, cx))
         .flatten();
         // The card's children are clipped to a rectangle, so the one at its
         // right edge rounds its own corners (see `header::right_edge`).

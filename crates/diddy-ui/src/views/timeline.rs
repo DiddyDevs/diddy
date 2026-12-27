@@ -53,6 +53,7 @@ use super::message_body::{
     Bodies, CachedBody, JUMBO_EMOJI_SIZE, TextLook, mention_context, message_body,
 };
 use crate::components::bounce::{Scrolls, bounce, list_room};
+use crate::components::film_layer::FilmLayer;
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, Spinner, Tooltip, h_flex, icon, v_flex,
 };
@@ -216,6 +217,10 @@ pub struct TimelineView {
     direct: bool,
     /// The newest item somebody else has read up to, for the ticks of Messenger.
     read_up_to: Option<usize>,
+    /// The pictures of senders that move, which the workspace draws over the messages.
+    films: FilmLayer,
+    /// What else floats there.
+    floats: model::Floats,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -366,7 +371,14 @@ impl TimelineView {
             layout: crate::settings::get(cx).message_layout,
             direct: false,
             read_up_to: None,
+            films: FilmLayer::default(),
+            floats: model::Floats::default(),
         }
+    }
+
+    /// The pictures of senders that move, to draw over the messages.
+    pub fn films(&self) -> FilmLayer {
+        self.films.clone()
     }
 
     /// The power tags and bots of the open room, for names outside the
@@ -1730,6 +1742,10 @@ impl TimelineView {
         let line_height = fs(model::line_height(phone));
         let columns = self.columns;
         let hovered = self.hover.row() == Some(ix);
+        let faded = sending && place.is_none();
+        // What marks a pressed row on a phone lies over the picture.
+        let free = model::pictures_lie_free(self.floats, self.width, columns);
+        let films = (free && !phone && !faded).then(|| self.films());
         let header_time = || {
             let timestamp_ms = event.timestamp_ms;
             div()
@@ -1789,7 +1805,8 @@ impl TimelineView {
                         .seed(event.sender.id.clone())
                         .place(crate::avatar_motion_model::AvatarPlace::Chat)
                         .image(event.sender.avatar_url.clone())
-                        .size(px(columns.avatar)),
+                        .size(px(columns.avatar))
+                        .in_layer(films.as_ref()),
                 ),
             )
         } else {
@@ -2016,7 +2033,8 @@ impl TimelineView {
                 let parts = messenger::Parts {
                     place,
                     picture: introduces.then(|| {
-                        messenger::picture(id("sender-avatar"), &event.sender, columns, cx)
+                        let id = id("sender-avatar");
+                        messenger::picture(id, &event.sender, columns, films.as_ref(), cx)
                     }),
                     name: introduces.then(|| {
                         sender::sender_name(id("sender"), &event.sender, &self.senders, cx)
@@ -2091,7 +2109,7 @@ impl TimelineView {
                     )
             })
             .when(highlighted, |row| row.bg(theme.primary_container))
-            .when(sending && place.is_none(), |row| row.opacity(0.6))
+            .when(faded, |row| row.opacity(0.6))
             .when(available.any(), |row| {
                 let context_event = event.clone();
                 row.on_mouse_down(
@@ -2394,6 +2412,7 @@ impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         super::image_viewer::thumbnails::begin(cx.entity_id());
+        self.films.begin();
         self.rich.begin_frame();
         #[cfg(target_family = "wasm")]
         if let Some(room) = &self.room_id {
@@ -2487,6 +2506,13 @@ impl Render for TimelineView {
                 self.first_visible,
             );
         let latest_chip = visible && !self.at_bottom && (!phone || self.is_far_from_latest());
+        self.floats = if opening.is_some() || not_opened.is_some() || busy || failure.is_some() {
+            model::Floats::Wide
+        } else if unread_chips || latest_chip {
+            model::Floats::Chips
+        } else {
+            model::Floats::Nothing
+        };
         let new_below = if self.load.is_around() {
             0
         } else {
