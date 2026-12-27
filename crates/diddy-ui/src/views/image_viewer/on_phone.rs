@@ -35,6 +35,7 @@ use crate::phone_model::flick::{
 use crate::theme::{ActiveTheme as _, img};
 use crate::video_model::Remedy;
 use crate::video_player;
+use crate::viewer_gallery_model::AHEAD;
 use crate::views::phone;
 use crate::views::video_message::{self, Shown, paint_hook, position_bar};
 
@@ -46,9 +47,6 @@ const SLOW: Duration = Duration::from_millis(400);
 
 /// In place of a picture of which nothing is there yet.
 const EMPTY: Hsla = hsla(0., 0., 0.11, 1.);
-
-/// The pictures whose thumbnails are loaded before they are needed.
-const AHEAD: [isize; 4] = [1, -1, 2, -2];
 
 /// Between the buttons and the edges of the screen.
 const MARGIN: f32 = 16.;

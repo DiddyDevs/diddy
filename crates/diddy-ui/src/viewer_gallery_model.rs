@@ -2,7 +2,7 @@
 //! opened from goes on: pictures arrive, load from history, are deleted or
 //! pass the room's retention time.
 
-use diddy_core::{EventItem, MediaContent, MediaKind};
+use diddy_core::{EventItem, MediaContent, MediaKind, MediaPreview};
 
 #[cfg(test)]
 mod spec;
@@ -66,6 +66,9 @@ pub fn credit_of(entries: &[ViewerEntry], open: &MediaContent) -> Option<Credit>
 fn steppable(entry: &ViewerEntry) -> bool {
     entry.media.kind == MediaKind::Image && entry.media.spoiler.is_none()
 }
+
+/// The pictures that are loaded before one steps to them, the nearest first.
+pub const AHEAD: [isize; 4] = [1, -1, 2, -2];
 
 #[derive(Clone, Debug, Default)]
 pub struct Gallery {
@@ -136,6 +139,14 @@ impl Gallery {
         self.pictures.get(self.at.checked_add_signed(by)?)
     }
 
+    /// The previews to load [`AHEAD`] on a computer. None while there is nothing
+    /// to see of the shown picture (`shows` is false), which comes first, and none
+    /// if the user keeps media from loading by itself (`auto_load` off).
+    pub fn ahead(&self, shows: bool, auto_load: bool) -> impl Iterator<Item = &MediaPreview> {
+        let ahead = AHEAD.into_iter().filter(move |_| shows && auto_load);
+        ahead.filter_map(move |by| self.beside(by)?.media.preview.as_ref())
+    }
+
     /// Moves one picture on and returns it.
     pub fn step(&mut self, forward: bool) -> Option<ViewerEntry> {
         if !self.can_step(forward) {
@@ -195,6 +206,33 @@ mod tests {
             [-2, -1, 1, 2, 3].map(beside),
             [None, Some("a"), Some("c"), Some("d"), None]
         );
+    }
+
+    #[test]
+    fn two_pictures_on_both_sides_are_loaded_ahead_once_one_is_seen() {
+        let entries: Vec<_> = (0..6)
+            .map(|at| {
+                let mut entry = entry(&at.to_string(), at, MediaKind::Image, false);
+                // One without a preview is left out.
+                entry.media.preview = (at != 4).then(|| MediaPreview {
+                    source: entry.media.source.clone(),
+                    format: diddy_core::FetchFormat::File,
+                    heic_fallback: false,
+                });
+                entry
+            })
+            .collect();
+        for (open, shows, auto_load, expected) in [
+            (2, true, true, vec!["mxc://x/3", "mxc://x/1", "mxc://x/0"]),
+            (0, true, true, vec!["mxc://x/1", "mxc://x/2"]),
+            (2, false, true, vec![]),
+            (2, true, false, vec![]),
+        ] {
+            let gallery = Gallery::open(entries.clone(), &entries[open].media);
+            let ahead = gallery.ahead(shows, auto_load);
+            let ahead: Vec<_> = ahead.map(|preview| preview.source.uri()).collect();
+            assert_eq!(ahead, expected, "{open} {shows} {auto_load}");
+        }
     }
 
     #[test]

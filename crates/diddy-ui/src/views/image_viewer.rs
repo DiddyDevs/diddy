@@ -601,6 +601,12 @@ impl Render for ImageViewer {
             })
             .flatten();
         let failed = matches!(self.original, Some(Err(()))) || matches!(film, Some(Moving::Failed));
+        // Those next to it are there before an arrow asks for them.
+        let shows = full.is_some() || preview.is_some() || failed;
+        let auto_load = crate::settings::get(cx).media_auto_load;
+        for beside in self.gallery.ahead(shows, auto_load) {
+            media_cache::preview(beside, view, cx);
+        }
         let loading = video
             .as_ref()
             .map_or(full.is_none() && !failed, |v| v.loading);
