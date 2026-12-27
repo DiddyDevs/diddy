@@ -1,6 +1,7 @@
 //! Opening, leaving, preparing and dropping rooms in every order: a room the UI shows gets its
 //! messages, whatever happens between the steps of opening it. And which rooms the sync stays
-//! subscribed to meanwhile, see [`KEPT_ROOMS`].
+//! subscribed to meanwhile, see [`KEPT_ROOMS`], and when the server hears what was read, see
+//! [`Reads`].
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -479,4 +480,216 @@ impl Model for Subscriptions {
 #[test]
 fn going_back_to_a_room_opened_lately_needs_no_new_subscription() {
     check(&Subscriptions);
+}
+
+/// How many messages the user sees, and how often they mark the room as read by hand.
+const SEEN: u8 = 3;
+const BY_HAND: u8 = 1;
+/// [`READ_RECEIPT_WINDOW`], in the steps in which the model's time passes.
+const WINDOW: u32 = 2;
+/// How long time goes on when nothing waits for it.
+const TIME: u32 = 4;
+
+/// Telling the server what the user has read in one room. Time is counted from here.
+struct ReadRoom(Instant);
+
+#[derive(Clone, Copy, Debug)]
+enum Reading {
+    See,
+    MarkRead,
+    /// "Mark as Read" gets its turn at the network.
+    ByHand,
+    /// So does a batch that is not waiting.
+    Batch(usize),
+    /// The server has answered the request on the wire.
+    Answered,
+    Tick,
+}
+
+/// A request that went out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sent {
+    at: u32,
+    /// The newest message it covers.
+    up_to: u8,
+    by_hand: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Heard {
+    reads: Reads,
+    now: u32,
+    /// The newest message the user has seen.
+    seen: u8,
+    /// Until when each of the batches under way waits.
+    batches: Vec<u32>,
+    marked: u8,
+    /// Reads by hand that wait for their turn.
+    by_hand: u8,
+    /// A request is on the wire.
+    sending: bool,
+    sent: Vec<Sent>,
+}
+
+impl Heard {
+    fn send(&mut self, up_to: u8, by_hand: bool) {
+        self.sending = true;
+        self.sent.push(Sent {
+            at: self.now,
+            up_to,
+            by_hand,
+        });
+    }
+
+    /// When the window of the last request ends.
+    fn window_ends(&self) -> u32 {
+        self.sent.last().map_or(0, |sent| sent.at + WINDOW)
+    }
+}
+
+impl ReadRoom {
+    /// The time after so many steps.
+    fn at(&self, steps: u32) -> Instant {
+        self.0 + READ_RECEIPT_WINDOW * steps / WINDOW
+    }
+}
+
+fn message(number: u8) -> OwnedEventId {
+    EventId::parse(format!("${number}")).unwrap()
+}
+
+impl Model for ReadRoom {
+    type State = Heard;
+    type Action = Reading;
+
+    fn start(&self) -> Heard {
+        Heard::default()
+    }
+
+    fn actions(&self, state: &Heard) -> Vec<Reading> {
+        let mut actions = Vec::new();
+        if state.seen < SEEN {
+            actions.push(Reading::See);
+        }
+        if state.marked < BY_HAND {
+            actions.push(Reading::MarkRead);
+        }
+        if state.sending {
+            actions.push(Reading::Answered);
+        } else {
+            if state.by_hand > 0 {
+                actions.push(Reading::ByHand);
+            }
+            let ready = (0..state.batches.len()).filter(|&i| state.batches[i] <= state.now);
+            actions.extend(ready.map(Reading::Batch));
+        }
+        if state.now < TIME || state.batches.iter().any(|&until| until > state.now) {
+            actions.push(Reading::Tick);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &Reading) -> bool {
+        !matches!(action, Reading::See | Reading::MarkRead)
+    }
+
+    fn apply(&self, state: &mut Heard, action: &Reading) {
+        match *action {
+            Reading::See => {
+                state.seen += 1;
+                if state.reads.enqueue(message(state.seen)) {
+                    state.batches.push(state.now);
+                }
+            }
+            Reading::MarkRead => {
+                state.marked += 1;
+                state.by_hand += 1;
+            }
+            Reading::ByHand => {
+                state.by_hand -= 1;
+                state.reads.take(self.at(state.now));
+                state.send(state.seen, true);
+            }
+            Reading::Batch(index) => {
+                state.batches.remove(index);
+                match state.reads.batch(self.at(state.now)) {
+                    Batch::Send(target) => {
+                        let up_to = (1..=SEEN).find(|&number| message(number) == target);
+                        state.send(up_to.unwrap(), false);
+                    }
+                    Batch::Wait(rest) => {
+                        let step = READ_RECEIPT_WINDOW / WINDOW;
+                        let steps = rest.as_millis().div_ceil(step.as_millis());
+                        state.batches.push(state.now + steps as u32);
+                    }
+                    Batch::Done => {}
+                }
+            }
+            Reading::Answered => state.sending = false,
+            Reading::Tick => state.now += 1,
+        }
+        // Which of them came first makes no difference.
+        state.batches.sort_unstable();
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::settled(
+                "the server hears of the newest message that was read",
+                "◇□ last(sent).up_to = seen",
+                |_, s: &Heard| s.sent.last().map_or(0, |sent| sent.up_to) == s.seen,
+            ),
+            Rule::step(
+                "what is read goes out at once if nothing has just gone out",
+                "□ (batch ∧ pending ≠ ∅ ∧ now ≥ last(sent).at + window ⇒ last(sent′) = (now, seen))",
+                |_, before: &Heard, action: &Reading, after: &Heard| {
+                    !matches!(action, Reading::Batch(_))
+                        || before.reads.pending.is_none()
+                        || before.now < before.window_ends()
+                        || after.sent.last()
+                            == Some(&Sent {
+                                at: before.now,
+                                up_to: before.seen,
+                                by_hand: false,
+                            })
+                },
+            ),
+            Rule::always(
+                "no request follows another within the window, unless by hand",
+                "□ ∀ i > 0: by_hand(sent[i]) ∨ sent[i].at ≥ sent[i-1].at + window",
+                |_, s: &Heard| {
+                    s.sent
+                        .windows(2)
+                        .all(|two| two[1].by_hand || two[1].at >= two[0].at + WINDOW)
+                },
+            ),
+            Rule::always(
+                "a batch waits only for the rest of the window",
+                "□ ∀ b ∈ batches: until(b) ≤ max(now, last(sent).at + window)",
+                |_, s: &Heard| {
+                    let latest = s.now.max(s.window_ends());
+                    s.batches.iter().all(|&until| until <= latest)
+                },
+            ),
+            Rule::always(
+                "the receipt never goes back",
+                "□ ∀ i > 0: sent[i-1].up_to ≤ sent[i].up_to",
+                |_, s: &Heard| s.sent.windows(2).all(|two| two[0].up_to <= two[1].up_to),
+            ),
+            Rule::possible(
+                "messages read soon after one another share a request",
+                "∃◇ ∃ i: ¬by_hand(sent[i]) ∧ sent[i].up_to > sent[i-1].up_to + 1",
+                |_, s: &Heard| {
+                    s.sent
+                        .windows(2)
+                        .any(|two| !two[1].by_hand && two[1].up_to > two[0].up_to + 1)
+                },
+            ),
+        ]
+    }
+}
+
+#[test]
+fn the_server_hears_at_once_what_was_read_and_not_too_often() {
+    check(&ReadRoom(Instant::now()));
 }

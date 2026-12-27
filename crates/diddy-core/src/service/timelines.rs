@@ -82,8 +82,9 @@ pub struct RoomMessages {
     pub hide_after: Option<u64>,
 }
 
-/// Receipts are coalesced over this window; the latest event at the end wins.
-const READ_RECEIPT_DEBOUNCE: Duration = Duration::from_millis(800);
+/// The receipts of a room are at least this far apart. What is read in between
+/// shares one at the end; the latest event wins.
+const READ_RECEIPT_WINDOW: Duration = Duration::from_millis(800);
 
 /// Events requested per back-pagination.
 pub const PAGINATION_BATCH: u16 = 30;
@@ -212,30 +213,67 @@ struct Entry<T> {
     pins: Arc<RoomPins>,
 }
 
-/// One batch per room. Take the target *before* starting the request so a
-/// message seen while the network is busy starts the next batch. Only one
-/// request may be on the wire at a time, even on a slow connection.
+/// The reads of a room on their way to the server. Only one request may be on
+/// the wire at a time, even on a slow connection.
 #[derive(Default)]
 struct ReadQueue {
-    pending: Mutex<Option<OwnedEventId>>,
+    reads: Mutex<Reads>,
     sending: tokio::sync::Mutex<()>,
 }
 
 impl ReadQueue {
-    /// Returns true for the caller that should schedule the batch.
-    fn enqueue(&self, event: OwnedEventId) -> bool {
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(event)
-            .is_none()
+    fn lock(&self) -> MutexGuard<'_, Reads> {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What the user has read and the server was not told yet, and when the next
+/// request may go. The first goes at once: the room stays unread in the list
+/// until the server has it. Those soon after it wait for the rest of
+/// [`READ_RECEIPT_WINDOW`] and go together.
+#[derive(Clone, Debug, Default)]
+struct Reads {
+    pending: Option<OwnedEventId>,
+    /// When the last request went out.
+    sent: Option<Instant>,
+}
+
+/// What a batch has to do now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Batch {
+    Send(OwnedEventId),
+    Wait(Duration),
+    /// Another request has taken what there was to send.
+    Done,
+}
+
+impl Reads {
+    /// Returns true for the caller that should run the batch.
+    fn enqueue(&mut self, event: OwnedEventId) -> bool {
+        self.pending.replace(event).is_none()
     }
 
-    fn take(&self) -> Option<OwnedEventId> {
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+    /// To be asked again after a wait: an explicit read may have gone out
+    /// meanwhile.
+    fn batch(&mut self, now: Instant) -> Batch {
+        if self.pending.is_none() {
+            return Batch::Done;
+        }
+        let rest = self.sent.map_or(Duration::ZERO, |sent| {
+            READ_RECEIPT_WINDOW.saturating_sub(now.saturating_duration_since(sent))
+        });
+        if !rest.is_zero() {
+            return Batch::Wait(rest);
+        }
+        self.take(now).map_or(Batch::Done, Batch::Send)
+    }
+
+    /// Empties the queue for a request that goes out now. To be called *before*
+    /// it starts, so that a message seen while the network is busy starts the
+    /// next batch.
+    fn take(&mut self, now: Instant) -> Option<OwnedEventId> {
+        self.sent = Some(now);
+        self.pending.take()
     }
 }
 
@@ -697,21 +735,30 @@ impl Core {
             Ok(event) => event,
             Err(err) => return Box::pin(async move { Err(err.into()) }),
         };
-        if !reads.enqueue(event) {
+        if !reads.lock().enqueue(event) {
             return Box::pin(async { Ok(()) });
         }
         let core = self.clone();
         self.run(async move {
-            crate::tasks::time::sleep(READ_RECEIPT_DEBOUNCE).await;
-            let _guard = reads.sending.lock().await;
-            if let Some(target) = reads.take() {
-                let public = core.inner.public_receipts.load(Ordering::Relaxed);
-                timeline
-                    .send_multiple_receipts(read_receipts(target, public))
-                    .await
-                    .map_err(crate::tasks::error)?;
+            loop {
+                // Not held during the wait: an explicit read goes at once.
+                let sending = reads.sending.lock().await;
+                let batch = reads.lock().batch(Instant::now());
+                match batch {
+                    Batch::Send(target) => {
+                        let public = core.inner.public_receipts.load(Ordering::Relaxed);
+                        return timeline
+                            .send_multiple_receipts(read_receipts(target, public))
+                            .await
+                            .map_err(crate::tasks::error);
+                    }
+                    Batch::Wait(rest) => {
+                        drop(sending);
+                        crate::tasks::time::sleep(rest).await;
+                    }
+                    Batch::Done => return Ok(()),
+                }
             }
-            Ok(())
         })
     }
 
@@ -745,7 +792,7 @@ impl Core {
         };
         let _guard = reads.sending.lock().await;
         // An explicit read supersedes any queued automatic read.
-        reads.take();
+        reads.lock().take(Instant::now());
         let public = self.inner.public_receipts.load(Ordering::Relaxed);
         send_read_receipts(&timeline, public).await
     }
@@ -1416,16 +1463,41 @@ mod tests {
 
     #[test]
     fn a_read_during_a_send_starts_another_batch() {
-        let queue = ReadQueue::default();
+        let mut reads = Reads::default();
         let event = |id: &str| EventId::parse(id).unwrap();
-        assert!(queue.enqueue(event("$one")));
-        assert!(!queue.enqueue(event("$two")));
-        assert_eq!(queue.take(), Some(event("$two")));
+        let start = Instant::now();
+        assert!(reads.enqueue(event("$one")));
+        assert!(!reads.enqueue(event("$two")));
+        assert_eq!(reads.batch(start), Batch::Send(event("$two")));
         // The previous request is still in flight.
-        assert!(queue.enqueue(event("$three")));
-        assert!(!queue.enqueue(event("$four")));
-        assert_eq!(queue.take(), Some(event("$four")));
-        assert_eq!(queue.take(), None);
+        assert!(reads.enqueue(event("$three")));
+        assert!(!reads.enqueue(event("$four")));
+        let later = start + READ_RECEIPT_WINDOW;
+        assert_eq!(reads.batch(later), Batch::Send(event("$four")));
+        assert_eq!(reads.batch(later), Batch::Done);
+    }
+
+    #[test]
+    fn a_receipt_goes_at_once_unless_another_has_just_gone() {
+        let mut reads = Reads::default();
+        let event = |id: &str| EventId::parse(id).unwrap();
+        let start = Instant::now();
+        let after = |ms| start + Duration::from_millis(ms);
+        reads.enqueue(event("$one"));
+        assert_eq!(reads.batch(start), Batch::Send(event("$one")));
+        reads.enqueue(event("$two"));
+        let rest = Batch::Wait(Duration::from_millis(500));
+        assert_eq!(reads.batch(after(300)), rest);
+        assert_eq!(reads.batch(after(800)), Batch::Send(event("$two")));
+        // An explicit read counts as a request, and takes what was waiting.
+        reads.enqueue(event("$three"));
+        assert_eq!(reads.take(after(1000)), Some(event("$three")));
+        assert_eq!(reads.batch(after(1600)), Batch::Done);
+        reads.enqueue(event("$four"));
+        let rest = Batch::Wait(Duration::from_millis(100));
+        assert_eq!(reads.batch(after(1700)), rest);
+        // Long after the last one.
+        assert_eq!(reads.batch(after(9000)), Batch::Send(event("$four")));
     }
 
     #[test]

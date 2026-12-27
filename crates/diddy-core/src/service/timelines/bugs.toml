@@ -52,3 +52,40 @@ file = "service/timelines.rs"
 find = "cache.subscribed.clear()"
 plant = "()"
 rule = "only rooms opened in this session are subscribed"
+
+# How it was: every receipt waited for the whole window, also the first one after a long time, and
+# a room that was opened stayed unread for that long.
+[[bug]]
+name = "timelines-the-first-receipt-waits"
+file = "service/timelines.rs"
+find = "!rest.is_zero()"
+plant = "true"
+rule = "what is read goes out at once if nothing has just gone out"
+
+[[bug]]
+name = "timelines-receipts-follow-at-once"
+file = "service/timelines.rs"
+find = "!rest.is_zero()"
+plant = "false"
+rule = "no request follows another within the window, unless by hand"
+
+[[bug]]
+name = "timelines-receipts-wait-for-a-whole-window"
+file = "service/timelines.rs"
+find = "now.saturating_duration_since(sent)"
+plant = "Duration::ZERO"
+rule = "a batch waits only for the rest of the window"
+
+[[bug]]
+name = "timelines-a-read-by-hand-is-forgotten"
+file = "service/timelines.rs"
+find = "self.sent = Some(now)"
+plant = "()"
+rule = "no request follows another within the window, unless by hand"
+
+[[bug]]
+name = "timelines-the-first-read-wins"
+file = "service/timelines.rs"
+find = "self.pending.replace(event).is_none()"
+plant = "self.pending.is_none() && self.pending.replace(event).is_none()"
+rule = "the server hears of the newest message that was read"
