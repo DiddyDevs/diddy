@@ -23,8 +23,15 @@ pub fn config(room: &matrix_sdk::Room, options: &JoinOptions) -> Result<Config> 
     let device = client.device_id().context("not logged in")?;
     let targets = room.direct_targets();
     let mut others = targets.iter().map(ToString::to_string);
+    #[cfg_attr(not(feature = "test-control"), allow(unused_mut))]
+    let mut legacy = options.legacy_format;
+    // Diddy itself never starts a call in the current format, see crates/diddy/TEST_CONTROL.md.
+    #[cfg(feature = "test-control")]
+    if std::env::var_os("DIDDY_TEST_CURRENT_FORMAT").is_some() {
+        legacy = false;
+    }
     Ok(Config {
-        format: if options.legacy_format {
+        format: if legacy {
             Format::State
         } else {
             Format::Sticky
