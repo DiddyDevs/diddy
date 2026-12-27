@@ -6,9 +6,10 @@
 
 use diddy_i18n::t;
 use std::collections::VecDeque;
-use std::io::Cursor;
+use std::io::{Cursor, Read as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt as _;
@@ -24,6 +25,7 @@ use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
 use matrix_sdk::ruma::{EventId, TransactionId, UInt};
 use matrix_sdk_ui::Timeline;
 
+use crate::ahead::{Ahead, ahead, in_turn};
 use crate::image_limits::PictureFormat;
 use crate::outgoing::caption_content;
 use crate::service::message_actions::file_reply;
@@ -49,6 +51,10 @@ const PREVIEW_PIXELS: u32 = 640;
 const PREPARED_AT_ONCE: usize = 3;
 /// How much of them is held in memory for that. A bigger file is prepared on its own.
 const PREPARED_MIB: u32 = 64;
+/// Where [`Core::look_early`] gets its turns: two files at a time.
+static LOOKING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// How much of a file tells its type ([`guess_mime`]).
+const HEAD: u64 = 64;
 /// The biggest file downloaded after the server could not scale it, in case
 /// it is a HEIC under another name.
 const HEIC_FALLBACK_MAX: u64 = 20 * 1024 * 1024;
@@ -837,9 +843,11 @@ impl AttachmentSource {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AttachmentRequest {
     pub source: AttachmentSource,
+    /// What [`Core::look_early`] gave for the file.
+    pub early: Option<EarlyLook>,
     /// Markdown shown under the file.
     pub caption: Option<String>,
     /// The caption is sent as typed, without Markdown, see
@@ -899,13 +907,92 @@ async fn prepare_ahead<T, P, Preparing, Sending>(
     }
 }
 
+/// What a message says about its file besides the name and the type. For a picture or a video it
+/// takes a look at the pixels, which is what takes long about sending one.
+#[derive(Debug)]
+struct Details {
+    info: AttachmentInfo,
+    thumbnail: Option<Thumbnail>,
+}
+
+/// Tells whether a file is still the one that was looked at. Bytes in memory have no time and
+/// never change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Version {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Version {
+    fn on_disk(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+
+    fn in_memory(bytes: &[u8]) -> Self {
+        Self {
+            len: bytes.len() as u64,
+            modified: None,
+        }
+    }
+}
+
+/// The details of a file as it was at some time.
+#[derive(Debug)]
+struct Looked {
+    version: Version,
+    details: Details,
+}
+
+/// A look at a file that waits to be sent, see [`Core::look_early`].
+#[derive(Debug)]
+pub struct EarlyLook(Ahead<Looked>);
+
+/// Looks at a picture or a video before it is sent. `None` for any other file, which has nothing
+/// to look at, and for one that cannot be read or told from a later version of itself.
+fn look(source: AttachmentSource) -> Option<Looked> {
+    let (version, details) = match source {
+        AttachmentSource::Bytes { filename, bytes } => {
+            let version = Version::in_memory(&bytes);
+            let kind = kind_for_mime(&guess_mime(&filename, &bytes));
+            if !matches!(kind, MediaKind::Image | MediaKind::Video) {
+                return None;
+            }
+            (version, details_of(kind, bytes).1)
+        }
+        AttachmentSource::Path(path) => {
+            // Before anything is read: what changes from here on is a later version.
+            let version = Version::on_disk(&std::fs::metadata(&path).ok()?);
+            version.modified?;
+            let mut head = Vec::new();
+            std::fs::File::open(&path)
+                .ok()?
+                .take(HEAD)
+                .read_to_end(&mut head)
+                .ok()?;
+            let mime = guess_mime(path.file_name()?.to_str()?, &head);
+            let details = match kind_for_mime(&mime) {
+                MediaKind::Image => image_details(&std::fs::read(&path).ok()?),
+                MediaKind::Video => video_details(
+                    crate::video_still::plan_waiting(AttachmentSource::Path(path)),
+                    version.len,
+                ),
+                _ => return None,
+            };
+            (version, details)
+        }
+    };
+    Some(Looked { version, details })
+}
+
 /// Everything needed for the upload, computed off the async runtime.
 struct Prepared {
     filename: String,
     mime: mime::Mime,
     bytes: Vec<u8>,
-    info: AttachmentInfo,
-    thumbnail: Option<Thumbnail>,
+    details: Details,
 }
 
 /// What [`Core::send_prepared`] needs of a request besides the file.
@@ -924,13 +1011,18 @@ async fn prepare_request(
 ) -> Result<(Outgoing, Prepared)> {
     let AttachmentRequest {
         source,
+        early,
         caption,
         plain,
         in_reply_to,
         mentions,
         spoiler,
     } = request;
-    let prepared = crate::tasks::task::spawn_blocking(move || prepare(source, max_size))
+    let looked = match early {
+        Some(EarlyLook(looked)) => looked.result().await,
+        None => None,
+    };
+    let prepared = crate::tasks::task::spawn_blocking(move || prepare(source, max_size, looked))
         .await
         .map_err(crate::tasks::error)
         .context("preparing the file was interrupted")??;
@@ -944,9 +1036,17 @@ async fn prepare_request(
     Ok((outgoing, prepared))
 }
 
-fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> {
-    let (filename, bytes) = match source {
-        AttachmentSource::Bytes { filename, bytes } => (filename, bytes),
+/// `looked` is what is known of the file already. It counts if the file is still the same.
+fn prepare(
+    source: AttachmentSource,
+    max_size: Option<u64>,
+    looked: Option<Looked>,
+) -> Result<Prepared> {
+    let (filename, bytes, version) = match source {
+        AttachmentSource::Bytes { filename, bytes } => {
+            let version = Version::in_memory(&bytes);
+            (filename, bytes, version)
+        }
         AttachmentSource::Path(path) => {
             let filename = path
                 .file_name()
@@ -955,10 +1055,10 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
                 .to_owned();
             let unreadable = || format!("could not read {}", path.display());
             // Checked before reading, so a huge file is never loaded into memory.
-            let size = std::fs::metadata(&path).with_context(unreadable)?.len();
-            check_upload_size(size, max_size)?;
+            let version = Version::on_disk(&std::fs::metadata(&path).with_context(unreadable)?);
+            check_upload_size(version.len, max_size)?;
             let bytes = std::fs::read(&path).with_context(unreadable)?;
-            (filename, bytes)
+            (filename, bytes, version)
         }
     };
     if bytes.is_empty() {
@@ -967,78 +1067,100 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
     check_upload_size(bytes.len() as u64, max_size)?;
     let mime_text = guess_mime(&filename, &bytes);
     let mime: mime::Mime = mime_text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
+    let kind = kind_for_mime(&mime_text);
     // Header first, so the video starts while it downloads (#640).
-    let bytes = match kind_for_mime(&mime_text) {
+    let bytes = match kind {
         MediaKind::Video => crate::faststart::faststart(&bytes).unwrap_or(bytes),
         _ => bytes,
     };
-    let size = UInt::new(bytes.len() as u64);
-    let (bytes, video) = match kind_for_mime(&mime_text) {
-        MediaKind::Video => {
-            let bytes = Arc::new(bytes);
-            let plan = crate::video_still::plan(bytes.clone());
-            (Arc::unwrap_or_clone(bytes), plan)
-        }
-        _ => (bytes, None),
-    };
-    let (info, thumbnail) = match kind_for_mime(&mime_text) {
-        MediaKind::Image => match plan_image(&bytes) {
-            Some(plan) => (
-                AttachmentInfo::Image(BaseImageInfo {
-                    width: UInt::new(u64::from(plan.width)),
-                    height: UInt::new(u64::from(plan.height)),
-                    size,
-                    blurhash: plan.blurhash,
-                    is_animated: Some(plan.animated),
-                }),
-                plan.thumbnail,
-            ),
-            None => (
-                AttachmentInfo::Image(BaseImageInfo {
-                    size,
-                    ..Default::default()
-                }),
-                None,
-            ),
-        },
-        MediaKind::Video => match video {
-            Some(video) => {
-                let picture = video.picture.map(image::DynamicImage::ImageRgb8);
-                (
-                    AttachmentInfo::Video(BaseVideoInfo {
-                        duration: Some(video.duration).filter(|length| !length.is_zero()),
-                        width: UInt::new(u64::from(video.width)),
-                        height: UInt::new(u64::from(video.height)),
-                        size,
-                        blurhash: picture.as_ref().and_then(blurhash_of),
-                    }),
-                    picture.and_then(|picture| thumbnail_of(&picture, bytes.len())),
-                )
-            }
-            None => (
-                AttachmentInfo::Video(BaseVideoInfo {
-                    size,
-                    ..Default::default()
-                }),
-                None,
-            ),
-        },
-        MediaKind::Audio => (
-            AttachmentInfo::Audio(BaseAudioInfo {
-                size,
-                ..Default::default()
-            }),
-            None,
-        ),
-        MediaKind::File | MediaKind::Sticker => (AttachmentInfo::File(BaseFileInfo { size }), None),
+    let (bytes, details) = match looked.filter(|looked| looked.version == version) {
+        Some(looked) => (bytes, looked.details),
+        None => details_of(kind, bytes),
     };
     Ok(Prepared {
         filename,
         mime,
         bytes,
-        info,
-        thumbnail,
+        details,
     })
+}
+
+/// The details of a file, which is handed back.
+fn details_of(kind: MediaKind, bytes: Vec<u8>) -> (Vec<u8>, Details) {
+    let len = bytes.len() as u64;
+    let size = UInt::new(len);
+    let info = match kind {
+        MediaKind::Image => {
+            let details = image_details(&bytes);
+            return (bytes, details);
+        }
+        MediaKind::Video => {
+            let bytes = Arc::new(bytes);
+            let details = video_details(crate::video_still::plan(bytes.clone()), len);
+            return (Arc::unwrap_or_clone(bytes), details);
+        }
+        MediaKind::Audio => AttachmentInfo::Audio(BaseAudioInfo {
+            size,
+            ..Default::default()
+        }),
+        MediaKind::File | MediaKind::Sticker => AttachmentInfo::File(BaseFileInfo { size }),
+    };
+    let details = Details {
+        info,
+        thumbnail: None,
+    };
+    (bytes, details)
+}
+
+fn image_details(bytes: &[u8]) -> Details {
+    let size = UInt::new(bytes.len() as u64);
+    match plan_image(bytes) {
+        Some(plan) => Details {
+            info: AttachmentInfo::Image(BaseImageInfo {
+                width: UInt::new(u64::from(plan.width)),
+                height: UInt::new(u64::from(plan.height)),
+                size,
+                blurhash: plan.blurhash,
+                is_animated: Some(plan.animated),
+            }),
+            thumbnail: plan.thumbnail,
+        },
+        None => Details {
+            info: AttachmentInfo::Image(BaseImageInfo {
+                size,
+                ..Default::default()
+            }),
+            thumbnail: None,
+        },
+    }
+}
+
+/// `len` is the size of the file, whose `plan` is `None` if it cannot be read.
+fn video_details(plan: Option<crate::video_still::VideoPlan>, len: u64) -> Details {
+    let size = UInt::new(len);
+    match plan {
+        Some(video) => {
+            let picture = video.picture.map(image::DynamicImage::ImageRgb8);
+            let original_len = usize::try_from(len).unwrap_or(usize::MAX);
+            Details {
+                info: AttachmentInfo::Video(BaseVideoInfo {
+                    duration: Some(video.duration).filter(|length| !length.is_zero()),
+                    width: UInt::new(u64::from(video.width)),
+                    height: UInt::new(u64::from(video.height)),
+                    size,
+                    blurhash: picture.as_ref().and_then(blurhash_of),
+                }),
+                thumbnail: picture.and_then(|picture| thumbnail_of(&picture, original_len)),
+            }
+        }
+        None => Details {
+            info: AttachmentInfo::Video(BaseVideoInfo {
+                size,
+                ..Default::default()
+            }),
+            thumbnail: None,
+        },
+    }
 }
 
 /// The SDK format of a request, and the part of the cache key that names it.
@@ -1123,6 +1245,27 @@ impl Core {
         })
     }
 
+    /// Looks at a picture or a video while it waits to be sent, for [`AttachmentRequest::early`]:
+    /// its message then shows up as soon as it is sent. At most two files are looked at at the
+    /// same time. One that is dropped before its turn is left alone.
+    ///
+    /// Not in the browser. Its one thread would do this while the user types the caption.
+    pub fn look_early(&self, source: &AttachmentSource) -> Option<EarlyLook> {
+        if cfg!(target_family = "wasm") {
+            return None;
+        }
+        let (turn, looked) = ahead();
+        let source = source.clone();
+        self.spawn(async move {
+            let looking = || async move {
+                let looked = crate::tasks::task::spawn_blocking(move || look(source)).await;
+                looked.ok().flatten()
+            };
+            in_turn(&LOOKING, turn, looking).await;
+        });
+        Some(EarlyLook(looked))
+    }
+
     /// Uploads files as messages of the room (encrypted in encrypted rooms), in
     /// the order given. The messages show up as local echoes with upload
     /// progress right away. Yields the files that failed before that, by their
@@ -1205,8 +1348,8 @@ impl Core {
             }
             let config = AttachmentConfig {
                 txn_id: Some(txn_id),
-                info: Some(prepared.info),
-                thumbnail: prepared.thumbnail,
+                info: Some(prepared.details.info),
+                thumbnail: prepared.details.thumbnail,
                 caption,
                 mentions,
                 reply,
@@ -1339,13 +1482,13 @@ mod tests {
             filename: "clip.mp4".into(),
             bytes: bytes.to_vec(),
         };
-        let prepared = prepare(source(clip), None).unwrap();
-        let AttachmentInfo::Video(info) = &prepared.info else {
+        let prepared = prepare(source(clip), None, None).unwrap();
+        let AttachmentInfo::Video(info) = &prepared.details.info else {
             panic!("no video");
         };
         assert_eq!((info.width, info.height), (UInt::new(64), UInt::new(48)));
         assert!(info.duration.is_some() && info.blurhash.is_some());
-        let picture = prepared.thumbnail.expect("a picture");
+        let picture = prepared.details.thumbnail.expect("a picture");
         assert_eq!(picture.content_type, mime::IMAGE_JPEG);
         assert_eq!(
             (picture.width, picture.height),
@@ -1353,11 +1496,13 @@ mod tests {
         );
 
         // One nobody can read goes as it is.
-        let prepared = prepare(source(b"\0\0\0\x18ftypmp42 and nothing else"), None).unwrap();
-        let AttachmentInfo::Video(info) = &prepared.info else {
+        let prepared = prepare(source(b"\0\0\0\x18ftypmp42 and nothing else"), None, None).unwrap();
+        let AttachmentInfo::Video(info) = &prepared.details.info else {
             panic!("no video");
         };
-        assert!(info.width.is_none() && info.size.is_some() && prepared.thumbnail.is_none());
+        assert!(
+            info.width.is_none() && info.size.is_some() && prepared.details.thumbnail.is_none()
+        );
     }
 
     #[test]
@@ -1890,9 +2035,9 @@ mod tests {
             filename: "pasted.png".into(),
             bytes: png(100, 50),
         };
-        let prepared = prepare(pasted, None).expect("prepared");
+        let prepared = prepare(pasted, None, None).expect("prepared");
         assert_eq!(prepared.mime, mime::IMAGE_PNG);
-        let AttachmentInfo::Image(info) = prepared.info else {
+        let AttachmentInfo::Image(info) = prepared.details.info else {
             panic!("expected image info");
         };
         assert_eq!(info.width, UInt::new(100));
@@ -1902,7 +2047,84 @@ mod tests {
             filename: "empty".into(),
             bytes: Vec::new(),
         };
-        assert!(prepare(empty, None).is_err());
+        assert!(prepare(empty, None, None).is_err());
+    }
+
+    #[test]
+    fn an_early_look_finds_what_sending_finds() {
+        let clip = include_bytes!("../../diddy-video/src/fixtures/clip.mp4");
+        let heic = include_bytes!("fixtures/heif/rotated.heic");
+        let dir = tempfile::tempdir().expect("temp dir");
+        for (filename, bytes) in [
+            ("big.png", png(1000, 500)),
+            ("small.png", png(100, 50)),
+            // Told by its contents.
+            ("picture", png(100, 50)),
+            ("clip.mp4", clip.to_vec()),
+            ("photo.heic", heic.to_vec()),
+            ("broken.jpg", b"not a picture".to_vec()),
+        ] {
+            let path = dir.path().join(filename);
+            std::fs::write(&path, &bytes).expect("write");
+            let pasted = AttachmentSource::Bytes {
+                filename: filename.to_owned(),
+                bytes,
+            };
+            for source in [AttachmentSource::Path(path), pasted] {
+                let looked = look(source.clone()).expect("something to look at");
+                let prepared = prepare(source, None, None).expect("prepared");
+                assert_eq!(
+                    format!("{:?}", looked.details),
+                    format!("{:?}", prepared.details),
+                    "{filename}"
+                );
+            }
+        }
+        let path = dir.path().join("notes.txt");
+        std::fs::write(&path, "notes").expect("write");
+        assert!(look(AttachmentSource::Path(path.clone())).is_none());
+        std::fs::remove_file(&path).expect("remove");
+        assert!(look(AttachmentSource::Path(path)).is_none());
+    }
+
+    #[test]
+    fn an_early_look_counts_until_the_file_changes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("photo.png");
+        let written = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let write = |width: u32, seconds: u64| {
+            std::fs::write(&path, png(width, 50)).expect("write");
+            let file = std::fs::File::options().write(true).open(&path);
+            file.expect("open")
+                .set_modified(written + std::time::Duration::from_secs(seconds))
+                .expect("a time");
+        };
+        let on_disk = || AttachmentSource::Path(path.clone());
+        // Marked, to be told from what sending finds by itself.
+        let looked = || {
+            let mut looked = look(on_disk()).expect("a picture");
+            looked.details.info = AttachmentInfo::Image(BaseImageInfo {
+                width: UInt::new(1),
+                ..Default::default()
+            });
+            looked
+        };
+        let sent_width = |looked: Looked| {
+            let prepared = prepare(on_disk(), None, Some(looked)).expect("prepared");
+            let AttachmentInfo::Image(info) = prepared.details.info else {
+                panic!("expected image info");
+            };
+            info.width
+        };
+
+        write(100, 0);
+        assert_eq!(sent_width(looked()), UInt::new(1));
+        let before = looked();
+        write(100, 1);
+        assert_eq!(sent_width(before), UInt::new(100), "a later time");
+        let before = looked();
+        write(200, 1);
+        assert_eq!(sent_width(before), UInt::new(200), "another size");
     }
 
     #[test]
@@ -1910,15 +2132,15 @@ mod tests {
         let file = tempfile::NamedTempFile::new().expect("temp file");
         std::fs::write(file.path(), [0u8; 100]).expect("write");
         let on_disk = || AttachmentSource::Path(file.path().to_path_buf());
-        let error = prepare(on_disk(), Some(99)).err().expect("too large");
+        let error = prepare(on_disk(), Some(99), None).err().expect("too large");
         assert!(error.to_string().contains("exceeds the limit"));
-        assert!(prepare(on_disk(), Some(100)).is_ok());
+        assert!(prepare(on_disk(), Some(100), None).is_ok());
 
         let in_memory = AttachmentSource::Bytes {
             filename: "a.bin".into(),
             bytes: vec![0; 100],
         };
-        assert!(prepare(in_memory, Some(99)).is_err());
+        assert!(prepare(in_memory, Some(99), None).is_err());
     }
 
     #[test]

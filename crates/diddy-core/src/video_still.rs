@@ -53,13 +53,18 @@ fn plan_file(file: VideoFile) -> Option<VideoPlan> {
     })
 }
 
-/// The picture of a video that waits to be sent, as a JPEG. Blocking.
-pub fn video_poster(source: AttachmentSource) -> Option<Vec<u8>> {
+/// [`plan`] of a video that waits to be sent. One on the disk is not read as a whole.
+pub(crate) fn plan_waiting(source: AttachmentSource) -> Option<VideoPlan> {
     let file = match source {
         AttachmentSource::Path(path) => VideoFile::from_file(std::fs::File::open(path).ok()?),
         AttachmentSource::Bytes { bytes, .. } => VideoFile::open(Arc::new(bytes)),
     };
-    let picture = plan_file(file.ok()?)?.picture?;
+    plan_file(file.ok()?)
+}
+
+/// The picture of a video that waits to be sent, as a JPEG. Blocking.
+pub fn video_poster(source: AttachmentSource) -> Option<Vec<u8>> {
+    let picture = plan_waiting(source)?.picture?;
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
         .encode_image(&picture)

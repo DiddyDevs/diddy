@@ -9,6 +9,7 @@ pub mod account_data;
 mod account_lists;
 pub mod accounts;
 pub mod agent_voice;
+mod ahead;
 mod asked_state;
 mod bot_announcements;
 pub mod bot_card;
@@ -174,7 +175,7 @@ pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent,
 pub use matrix_id::leading_matrix_id;
 pub use matrix_link::{MatrixLink, RoomLink, is_matrix_link, parse_matrix_link};
 pub use media_message::{
-    AttachmentRequest, AttachmentSource, Caption, FetchFormat, MediaContent, MediaKind,
+    AttachmentRequest, AttachmentSource, Caption, EarlyLook, FetchFormat, MediaContent, MediaKind,
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
     format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };

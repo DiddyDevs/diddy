@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::theme::img;
 use diddy_core::chosen_files;
 use diddy_core::{
-    AttachmentRequest, AttachmentSource, SessionState, check_upload_size, format_size,
+    AttachmentRequest, AttachmentSource, EarlyLook, SessionState, check_upload_size, format_size,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -44,6 +44,8 @@ struct Staged {
     name: String,
     size: u64,
     source: AttachmentSource,
+    /// Begun when the file was put here, so that sending it does not have to.
+    early: Option<EarlyLook>,
     preview: Option<Preview>,
     /// Marked with the "Spoiler" chip: sent hidden, shown blurred here.
     spoiler: bool,
@@ -329,6 +331,7 @@ impl Attachments {
                 size,
                 source,
                 preview.is_some().then_some(Preview::Loading),
+                cx,
             );
             if let Some((id, source)) = id.zip(preview) {
                 self.load_preview(id, source, cx);
@@ -373,6 +376,7 @@ impl Attachments {
                         image.bytes.len() as u64,
                         source.clone(),
                         Some(Preview::Loading),
+                        cx,
                     );
                     if let Some(id) = id {
                         self.load_preview(id, source, cx);
@@ -391,6 +395,7 @@ impl Attachments {
         size: u64,
         source: AttachmentSource,
         preview: Option<Preview>,
+        cx: &Context<Self>,
     ) -> Option<u64> {
         if self.staged.len() >= MAX_STAGED {
             self.notice = Some(diddy_i18n::t!(
@@ -403,7 +408,7 @@ impl Attachments {
             self.notice = Some(problem);
             return None;
         }
-        Some(self.push_staged(name, size, source, preview))
+        Some(self.push_staged(name, size, source, preview, cx))
     }
 
     fn push_staged(
@@ -412,16 +417,19 @@ impl Attachments {
         size: u64,
         source: AttachmentSource,
         preview: Option<Preview>,
+        cx: &Context<Self>,
     ) -> u64 {
         // A collapsed board would hide what was just added.
         self.open = true;
         self.next_id += 1;
         let id = self.next_id;
+        let early = self.state.read(cx).core().look_early(&source);
         self.staged.push(Staged {
             id,
             name,
             size,
             source,
+            early,
             preview,
             spoiler: false,
             cover: None,
@@ -438,7 +446,7 @@ impl Attachments {
             let preview = (pasted || has_preview(&file.name)).then_some(Preview::Loading);
             let load = preview.is_some();
             let source = file.source.clone();
-            let id = self.push_staged(file.name, file.size, file.source, preview);
+            let id = self.push_staged(file.name, file.size, file.source, preview, cx);
             if load {
                 self.load_preview(id, source, cx);
             }
@@ -554,27 +562,30 @@ impl Attachments {
         }
         let core = self.state.read(cx).core().clone();
         let plain = !crate::settings::markdown(cx);
-        let files: Vec<_> = std::mem::take(&mut self.staged)
+        let (files, early): (Vec<_>, Vec<_>) = std::mem::take(&mut self.staged)
             .into_iter()
             .map(|staged| {
                 if let Some(Preview::Ready(image)) = staged.preview {
                     cx.drop_image(image, None);
                 }
-                UnsentFile {
+                let file = UnsentFile {
                     name: staged.name,
                     size: staged.size,
                     source: staged.source,
                     spoiler: staged.spoiler,
-                }
+                };
+                (file, staged.early)
             })
-            .collect();
+            .unzip();
         let mut with_first = Some((caption, written.mentions.clone(), written.mode.reply_id()));
         let requests = files
             .iter()
-            .map(|file| {
+            .zip(early)
+            .map(|(file, early)| {
                 let (caption, mentions, in_reply_to) = with_first.take().unwrap_or_default();
                 AttachmentRequest {
                     source: file.source.clone(),
+                    early,
                     caption,
                     plain,
                     mentions,
