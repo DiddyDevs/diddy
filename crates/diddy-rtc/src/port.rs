@@ -195,7 +195,9 @@ pub enum Request {
     /// The media servers of our own homeserver. Answered by [`Reply::Transports`].
     Transports,
     /// The raised hands that relate to this event. Answered by [`Reply::Events`].
-    Hands { event_id: String },
+    Hands {
+        event_id: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
