@@ -667,12 +667,15 @@ impl VideoDecoder {
 
     /// Goes back to the key frame before `to`; the next frame handed over is
     /// the one on screen at `to`. Flushes the existing OpenH264 decoder
-    /// instead of tearing down and recreating it on every loop or seek.
+    /// instead of tearing down and recreating it on every loop or seek, but
+    /// only for a video without B-frames: after the flush of one that holds
+    /// pictures back for their order, it decodes nothing any more.
     pub fn seek(&mut self, to: Duration) -> Result<()> {
         match &mut self.engine {
             Engine::H264(engine) => {
                 let rest = engine.flushed.take();
-                if engine.decoder.flush_remaining().is_err() {
+                let reorders = self.file.table.reorders();
+                if reorders || engine.decoder.flush_remaining().is_err() {
                     engine.decoder = new_decoder()?;
                 }
                 engine.needs_headers = true;
@@ -1007,6 +1010,31 @@ pub(crate) mod tests {
             times.push(frame.pts.as_millis());
         }
         assert_eq!(times, vec![0, 100, 200, 300, 400]);
+    }
+
+    #[test]
+    fn a_video_with_b_frames_goes_on_after_every_seek() {
+        // 64×48 at 25 fps, two seconds with the default settings of x264.
+        const CLIP: &[u8] = include_bytes!("fixtures/b-frames.mp4");
+        for before in [0, 1, 10, 40, 50] {
+            for start in [0, 20, 37, 49] {
+                let file = VideoFile::open(Arc::new(CLIP.to_vec())).expect("opens");
+                let mut decoder =
+                    VideoDecoder::new(file, Duration::ZERO, (64, 48)).expect("decoder");
+                for _ in 0..before {
+                    decoder.next_frame().expect("decodes").expect("a frame");
+                }
+                decoder
+                    .seek(Duration::from_millis(start * 40))
+                    .expect("seeks");
+                let mut shown = Vec::new();
+                while let Some(frame) = decoder.next_frame().expect("decodes") {
+                    shown.push(frame.pts.as_millis() as u64 / 40);
+                }
+                let all: Vec<u64> = (start..50).collect();
+                assert_eq!(shown, all, "to picture {start} after {before}");
+            }
+        }
     }
 
     #[test]
