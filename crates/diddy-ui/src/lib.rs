@@ -146,6 +146,7 @@ mod tapped_model;
 mod test_control;
 pub mod theme;
 mod theme_choice_model;
+mod theme_colors;
 mod theme_data;
 mod thread_composer_model;
 pub mod timeline_model;
