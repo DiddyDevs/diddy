@@ -174,6 +174,8 @@ fn gradient_row(stops: [Hsla; 3], flow: Option<f32>, rounding: Pixels) -> Div {
 const FLOW_WIDTH: f32 = 2.2;
 /// One way of the flowing gradient (`9s ease-in-out infinite alternate`).
 const FLOW_PERIOD: Duration = Duration::from_secs(9);
+/// Thirty a second, there and back. All rows take them together: each draws its whole list.
+const FLOW_STEPS: usize = 540;
 
 fn flow_offset(delta: f32) -> f32 {
     let delta = delta.clamp(0., 1.);
@@ -207,7 +209,9 @@ pub fn nameplate_backdrop(
                     .inset_0()
                     .with_animation(
                         id,
-                        Animation::new(FLOW_PERIOD * 2).repeat().with_max_fps(30.),
+                        Animation::new(FLOW_PERIOD * 2)
+                            .repeat_synced()
+                            .with_steps(FLOW_STEPS),
                         move |row, delta| row.child(gradient_row(colours, Some(delta), rounding)),
                     )
                     .into_any_element()

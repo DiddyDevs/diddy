@@ -24,6 +24,20 @@ pub fn plays(reduce_motion: bool, window_active: bool, covered: bool) -> bool {
     !reduce_motion && window_active && !covered
 }
 
+/// Thirty times a second.
+const TOGETHER_MS: u64 = 33;
+
+/// How long a view sleeps whose small pictures are due in `wait_ms`. Each of them has a pace of its
+/// own, and every one that turns alone draws the whole view, a list with all its rows: so they turn
+/// on a beat that all share. A picture that comes a little late keeps its pace, see [`Film::play`].
+pub fn sleep_together(now_ms: u64, wait_ms: u64) -> u64 {
+    // One that is faster than the beat would fall behind.
+    if wait_ms <= TOGETHER_MS {
+        return wait_ms;
+    }
+    (now_ms + wait_ms).next_multiple_of(TOGETHER_MS) - now_ms
+}
+
 #[derive(Clone, Debug)]
 pub struct Film<F> {
     /// The frame shown and how long it stays.
@@ -170,6 +184,40 @@ mod tests {
         assert_eq!([due(1010), due(1020), due(980)], [1050; 3]);
         // At most half a frame shorter or longer than the file says.
         assert_eq!((due(1024), due(1025)), (1050, 1100));
+    }
+
+    #[test]
+    fn small_pictures_of_any_pace_share_one_beat() {
+        // Three avatars and an emoji in one list, for ten seconds.
+        let mut films = [40, 50, 70, 110].map(|delay| (delay, Film::new(0, delay, 0)));
+        let (mut now, mut draws) = (0, 0);
+        while now < 10_000 {
+            let mut sleep = u64::MAX;
+            for (delay, film) in &mut films {
+                let turn = film.play(now);
+                if turn.ask {
+                    let next = film.shown() + 1;
+                    film.arrived(next, *delay, now);
+                }
+                let wait = turn.wake_ms.unwrap_or(1);
+                sleep = sleep.min(sleep_together(now, wait));
+            }
+            draws += 1;
+            now += sleep;
+        }
+        assert!(draws <= 304, "{draws} draws");
+        // None of them falls behind.
+        for (delay, film) in films {
+            let shown = film.shown().abs_diff(10_000 / delay);
+            assert!(shown <= 1, "{delay} ms: {} frames", film.shown());
+        }
+    }
+
+    #[test]
+    fn a_picture_faster_than_the_beat_keeps_its_own() {
+        assert_eq!(sleep_together(1000, 20), 20);
+        assert_eq!(sleep_together(1000, 40), 56);
+        assert_eq!(sleep_together(990, 66), 66);
     }
 
     #[test]

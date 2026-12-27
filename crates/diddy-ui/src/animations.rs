@@ -32,7 +32,7 @@ use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 
 use crate::avatar_film_model::{Ask, Cut, Dwell, Held, Pace, Turns, middle, pace};
 use crate::components::sheet;
-use crate::film_model::{Film, plays};
+use crate::film_model::{Film, plays, sleep_together};
 use crate::images::sniff_format;
 use crate::media_budget::{self, Key, Source};
 use crate::picture_retry;
@@ -183,7 +183,14 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
                 media_budget::turned(&Key::Film(reel.clone()), &shown, cx);
             }
             match (turn.wake_ms, view) {
-                (Some(wait), Some(view)) => wake_view(view, Duration::from_millis(wait), cx),
+                (Some(wait), Some(view)) => {
+                    let wait = if is_small(reel) {
+                        sleep_together(now, wait)
+                    } else {
+                        wait
+                    };
+                    wake_view(view, Duration::from_millis(wait), cx);
+                }
                 (None, Some(_)) => {
                     let films = cx.default_global::<Films>();
                     films.waiting.wait(reel.clone(), view);
@@ -225,12 +232,17 @@ fn may_play(reel: &Reel, view: Option<EntityId>, cx: &mut App) -> bool {
     if covered && let Some(view) = view {
         cx.default_global::<Films>().held.hold(view);
     }
-    let small = matches!(
-        reel,
-        Reel::Avatar(..) | Reel::Original(..) | Reel::Emoticon(..) | Reel::Banner(_)
-    );
+    let decorates = is_small(reel) || matches!(reel, Reel::Banner(_));
     plays(cx.reduce_motion(), cx.active_window().is_some(), covered)
-        && !(small && crate::settings::saves_power(cx))
+        && !(decorates && crate::settings::saves_power(cx))
+}
+
+/// The pictures beside and between the text, of which a list shows many.
+fn is_small(reel: &Reel) -> bool {
+    matches!(
+        reel,
+        Reel::Avatar(..) | Reel::Original(..) | Reel::Emoticon(..)
+    )
 }
 
 /// A sheet has closed: what lay under it goes on.
