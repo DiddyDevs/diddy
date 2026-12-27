@@ -48,7 +48,7 @@ use crate::room_permissions::{
     NewRole, Permission, RoomRoles, with_permissions, with_role, without_role,
 };
 use crate::senders::{POWER_LEVEL_TAGS_EVENT, creators};
-use crate::service::{Core, CoreFuture, may_change_retention};
+use crate::service::{Core, CoreFuture};
 use crate::space_access::{AllowedMembers, JoinRuleSupport, let_space_members_in};
 
 const POWER_LEVELS_EVENT: &str = "m.room.power_levels";
@@ -906,28 +906,21 @@ impl Core {
         let mut updates = client.subscribe_to_room_updates(room.room_id());
         let mut last = None;
         let mut roles = watch_role_tags(self.role_tags(), &room).await;
-        // Asked for anew when the sheet opens and when it may have changed.
-        let mut retention_age = Duration::ZERO;
+        let mut retention = self.watch_retention_setting(room.clone()).await;
         loop {
             let tags = roles.borrow_and_update().clone();
-            let retention = self
-                .retention_content(&room, retention_age)
-                .await
-                .map(|content| Retention::from_content(&content));
-            retention_age = Duration::MAX;
-            let settings = load(&room, &tags, retention).await;
+            let kept = *retention.borrow_and_update();
+            let settings = load(&room, &tags, kept).await;
             if last.as_ref() != Some(&settings) {
                 last = Some(settings.clone());
                 self.emit(CoreEvent::RoomSettings(settings));
             }
             tokio::select! {
                 result = roles.changed() => if result.is_err() { break; },
+                result = retention.changed() => if result.is_err() { break; },
                 result = updates.recv() => {
                     if matches!(result, Err(RecvError::Closed)) {
                         break;
-                    }
-                    if may_change_retention(&result) {
-                        retention_age = Duration::ZERO;
                     }
                 }
             }

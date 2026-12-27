@@ -35,6 +35,10 @@ struct State {
     gone: Vec<&'static str>,
     changes: u8,
     sends: u8,
+    /// The room a private quote was put into.
+    quoted: Option<usize>,
+    /// The quote went out, or with a message the user threw away.
+    quote_gone: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -48,6 +52,23 @@ enum Action {
     Answer(usize, bool),
     PutBack(u64),
     Discard(u64),
+    /// The direct chat of a "Reply Privately" is there.
+    Quote(usize),
+}
+
+fn quote() -> diddy_core::PrivateQuote {
+    diddy_core::PrivateQuote {
+        room_id: "!group:x".into(),
+        event_id: "$q".into(),
+        sender_id: "@al:x".into(),
+        sender: "Al".into(),
+        snippet: "hey".into(),
+        via: Vec::new(),
+    }
+}
+
+fn is_private(mode: &ComposerMode) -> bool {
+    matches!(mode, ComposerMode::ReplyPrivately(_))
 }
 
 fn place(room: usize) -> Place {
@@ -110,6 +131,19 @@ impl State {
         texts
     }
 
+    /// Whether the quote is with something of `room`.
+    fn holds_quote(&self, room: usize) -> bool {
+        let draft = if room == self.open {
+            Some(&self.composer)
+        } else {
+            self.drafts.get(ROOMS[room])
+        };
+        draft.is_some_and(|draft| is_private(&draft.mode()))
+            || (self.waiting.at(&place(room))).any(|(_, message)| is_private(&message.mode))
+            || (self.requests.iter())
+                .any(|request| request.room == room && is_private(&request.written.mode))
+    }
+
     fn holds(&self, room: usize, word: &str) -> bool {
         self.texts(room).iter().any(|text| text.contains(word))
     }
@@ -131,6 +165,8 @@ impl Model for Composer {
             gone: Vec::new(),
             changes: 0,
             sends: 0,
+            quoted: None,
+            quote_gone: false,
         }
     }
 
@@ -154,10 +190,16 @@ impl Model for Composer {
             if text && !s.staged {
                 actions.push(Action::Stage);
                 // The dialog is in the way of a second one.
-                if !s.requests.iter().any(|request| request.schedule) {
+                // A private reply cannot be scheduled.
+                if !s.requests.iter().any(|request| request.schedule)
+                    && !is_private(&s.composer.mode())
+                {
                     actions.push(Action::Schedule);
                 }
             }
+        }
+        if s.quoted.is_none() {
+            actions.extend([Action::Quote(0), Action::Quote(1)]);
         }
         for (id, _) in s.waiting.at(&place(s.open)) {
             actions.extend([Action::PutBack(id), Action::Discard(id)]);
@@ -192,8 +234,17 @@ impl Model for Composer {
                     source: diddy_core::AttachmentSource::Path("file".into()),
                     spoiler: false,
                 };
+                let typed = std::mem::take(&mut s.composer);
+                // As `Workspace::send_attachments`: files leave a private quote
+                // in the composer.
+                let mut mode = typed.mode();
+                if s.staged && is_private(&mode) {
+                    s.composer.reply = typed.reply;
+                    mode = ComposerMode::Send;
+                }
                 let written = Unsent {
-                    text: std::mem::take(&mut s.composer).text,
+                    text: typed.text,
+                    mode,
                     files: std::mem::take(&mut s.staged)
                         .then_some(file)
                         .into_iter()
@@ -227,6 +278,7 @@ impl Model for Composer {
                 s.sync();
                 if sent {
                     s.done(&written.text);
+                    s.quote_gone |= is_private(&written.mode);
                     // As `Workspace::forget_sent`.
                     if schedule && s.drafts.sent(ROOMS[room], &written.into()) && room == s.open {
                         s.restore();
@@ -251,6 +303,16 @@ impl Model for Composer {
             Action::Discard(id) => {
                 if let Some(message) = s.waiting.take(id) {
                     s.done(&message.text);
+                    s.quote_gone |= is_private(&message.mode);
+                }
+            }
+            // As `Workspace::quote_in_draft`.
+            Action::Quote(room) => {
+                s.quoted = Some(room);
+                s.sync();
+                s.drafts.reply_privately(ROOMS[room], quote());
+                if room == s.open {
+                    s.restore();
                 }
             }
         }
@@ -276,6 +338,23 @@ impl Model for Composer {
                         .iter()
                         .zip(WORDS)
                         .all(|(&room, word)| !s.holds(1 - room, word))
+                },
+            ),
+            Rule::always(
+                "a private quote stays with its room",
+                "□ (quoted(r) ⇒ gone(q) ∨ holds(r, q))",
+                |_, s: &State| {
+                    s.quoted
+                        .is_none_or(|room| s.quote_gone || s.holds_quote(room))
+                },
+            ),
+            Rule::step(
+                "a quote keeps what was typed",
+                "□ (quote(r) ⇒ composer′.text = composer.text)",
+                |_, s: &State, action, after: &State| {
+                    !matches!(action, Action::Quote(_))
+                        || (after.composer.text == s.composer.text
+                            && after.composer.mentions == s.composer.mentions)
                 },
             ),
             Rule::step(

@@ -105,7 +105,8 @@ impl Loading {
         visit
     }
 
-    /// The messages around an event are asked for instead.
+    /// The messages around an event are asked for instead. The core sends the live timeline all the
+    /// same if that has the event, see [`Self::snapshot`].
     pub fn open_around(&mut self) -> Visit {
         let before = match self.stage {
             Stage::Open => Some(self.around),
@@ -132,10 +133,12 @@ impl Loading {
         visit == self.visit
     }
 
-    /// The core sent all messages it has. Whether they replace kept ones.
-    pub fn snapshot(&mut self) -> bool {
+    /// The core sent all messages it has, of the live timeline or of those `around` an event.
+    /// Whether they replace kept ones.
+    pub fn snapshot(&mut self, around: bool) -> bool {
         let kept = self.is_kept();
         self.stage = Stage::Open;
+        self.around = around;
         // The core may have built the timeline again since, with only the newest messages.
         self.reached_start = false;
         kept
@@ -349,7 +352,7 @@ mod tests {
     fn opened() -> Loading {
         let mut loading = Loading::default();
         loading.open(false);
-        loading.snapshot();
+        loading.snapshot(false);
         loading
     }
 
@@ -360,7 +363,7 @@ mod tests {
         loading.open(false);
         assert_eq!(loading.body(false), Body::Placeholders);
         // The core has nothing yet: that is not an empty room.
-        assert!(!loading.snapshot());
+        assert!(!loading.snapshot(false));
         assert_eq!(loading.body(false), Body::Placeholders);
         let visit = loading.fill(0).unwrap();
         assert_eq!(loading.fill(0), None);
@@ -397,7 +400,7 @@ mod tests {
     fn newer_messages_that_did_not_come_can_be_asked_for_again() {
         let mut loading = Loading::default();
         loading.open_around();
-        loading.snapshot();
+        loading.snapshot(true);
         // Whether there are older ones says nothing about newer ones.
         loading.saw_start();
         let visit = loading.start_newer().unwrap();
@@ -420,6 +423,22 @@ mod tests {
         let mut loading = Loading::default();
         let visit = loading.open_around();
         assert_eq!(loading.around_failed(visit, missed("$a")), Again::Open);
+    }
+
+    #[test]
+    fn a_jump_to_a_message_the_room_has_shows_its_newest_ones() {
+        // From elsewhere, and from the messages around another event.
+        let mut reading = Loading::default();
+        reading.open_around();
+        reading.snapshot(true);
+        assert!(reading.is_around());
+        for mut loading in [Loading::default(), reading] {
+            loading.open_around();
+            assert!(!loading.snapshot(false));
+            assert!(loading.is_open() && !loading.is_around());
+            // Newer ones come by themselves.
+            assert_eq!(loading.start_newer(), None);
+        }
     }
 
     #[test]
@@ -450,7 +469,7 @@ mod tests {
         assert_eq!(loading.missed(), Some(&missed("$a")));
         // It does not stand in for the messages.
         assert_eq!(loading.body(false), Body::Placeholders);
-        loading.snapshot();
+        loading.snapshot(false);
         assert_eq!(loading.missed(), Some(&missed("$a")));
         loading.close();
         assert_eq!(loading.missed(), None);
@@ -463,7 +482,7 @@ mod tests {
         let old_open = loading.open(false);
         loading.close();
         loading.open(false);
-        loading.snapshot();
+        loading.snapshot(false);
         let new = loading.start_older().unwrap();
         assert!(!loading.older_done(old, Ok(true)));
         assert!(!loading.open_failed(old_open, String::new()));

@@ -65,6 +65,7 @@ impl HomePage {
             StateChange::Presence(user_id) | StateChange::Profile(user_id) => {
                 this.state.read(cx).is_dm_partner(user_id)
             }
+            StateChange::RoomActivity => true,
             StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
         Self {

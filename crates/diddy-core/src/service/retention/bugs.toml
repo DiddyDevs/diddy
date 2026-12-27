@@ -1,0 +1,30 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "retention-late-answer-wins"
+file = "service/retention.rs"
+find = "known.ticket > ticket"
+plant = "false"
+rule = "the answer to an earlier request takes nothing back"
+
+# A change that sync brings would be looked up in an answer from before it.
+[[bug]]
+name = "retention-news-waits-for-an-older-request"
+file = "service/retention.rs"
+find = "now.saturating_duration_since(open.at) < max_age"
+plant = "true"
+rule = "an open room knows in the end what the server says"
+
+[[bug]]
+name = "retention-every-list-asks"
+file = "service/retention.rs"
+find = "now.saturating_duration_since(open.at) < max_age"
+plant = "false"
+rule = "who asks while the newest request is on its way joins it"
+
+[[bug]]
+name = "retention-an-older-request-ends-the-newest"
+file = "service/retention.rs"
+find = "open.ticket == ticket"
+plant = "true"
+rule = "who asks while the newest request is on its way joins it"

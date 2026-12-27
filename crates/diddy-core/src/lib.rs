@@ -81,6 +81,7 @@ pub mod plugin_host;
 pub mod polls;
 pub mod presence;
 pub mod private_file;
+pub mod private_reply;
 pub mod profile;
 pub mod profile_decor;
 pub mod profile_layout;
@@ -197,6 +198,7 @@ pub use paths::AppPaths;
 pub use planned::{DeviceInfo, not_implemented};
 pub use polls::{PollAnswer, PollContent, PollDraft, PollTally};
 pub use presence::{Presence, PresenceSettings};
+pub use private_reply::{PrivateQuote, shown_quote, take_quote, with_quote};
 pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
     SaveOutcome, UserProfile,

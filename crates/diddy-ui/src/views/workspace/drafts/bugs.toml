@@ -20,3 +20,13 @@ file = "unsent_model.rs"
 find = "at == place"
 plant = "at.account == place.account"
 rule = "nothing lands in another room"
+
+[[bug]]
+name = "drafts-private-quote-replaces-what-was-typed"
+file = "views/workspace/drafts.rs"
+find = "draft.reply = Some(quote.into())"
+plant = """draft = Draft {
+    reply: Some(quote.into()),
+    ..Draft::default()
+}"""
+rule = "nothing typed is lost"
