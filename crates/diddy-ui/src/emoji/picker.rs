@@ -1,6 +1,7 @@
 //! The emoji picker: search, a button for each section, one virtualized list
 //! of all sections and a footer that names the emoji under the pointer.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -14,7 +15,7 @@ use gpui::{
 
 use super::grid::{self, Direction, Row};
 use super::{EmojiCategory, cached_recents, group_for_tab, prepare_recents, record_recent};
-use super::{drawn, search_with_skin_tone, ui};
+use super::{drawn, search_with_skin_tone, ui, warm_up};
 use crate::components::{
     Button, EmptyState, IconButton, IconButtonSize, InputDown, InputEvent, InputLeft, InputRight,
     InputUp, TextInput, Tooltip, h_flex, motion, v_flex,
@@ -25,11 +26,17 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 const COLUMNS: usize = 9;
 const CELL: f32 = 36.;
+/// The text size of an emoji in the grid.
+pub(super) const GLYPH: f32 = 22.;
 const TITLE: f32 = 28.;
 const LIST: f32 = 300.;
 /// How high the preview under the grid is.
 const PREVIEW: f32 = 48.;
 const SEARCH_LIMIT: usize = 180;
+/// How many rows the list shows at most, on a desktop.
+const SCREEN: usize = 9;
+/// How many emoji are drawn before a picker opens: two screens. Their pictures stay in memory.
+const FIRST: usize = 2 * SCREEN * COLUMNS;
 
 const GROUPS: [(EmojiCategory, &str, Icon); 9] = [
     (
@@ -196,6 +203,32 @@ fn search_custom(packs: &[CustomPack], query: &str) -> Vec<Cell> {
     hits.into_iter().map(|(_, cell)| cell).collect()
 }
 
+fn recent_emoji(recents: &[String]) -> impl Iterator<Item = &'static Emoji> {
+    recents.iter().filter_map(|emoji| emojis::get(emoji))
+}
+
+/// The emoji of a section in `tone`, without those that no font here has.
+fn group_emoji(category: EmojiCategory, tone: SkinTone) -> impl Iterator<Item = &'static Emoji> {
+    group_for_tab(category)
+        .into_iter()
+        .flat_map(|group| group.emojis())
+        .filter(|emoji| drawn::is_offered(emoji))
+        .map(move |emoji| {
+            (tone != SkinTone::Default)
+                .then(|| emoji.with_skin_tone(tone))
+                .flatten()
+                .unwrap_or(emoji)
+        })
+}
+
+/// What a picker shows when it opens. Not the custom emoji: those are pictures, not text.
+pub(super) fn first_emoji(recents: &[String], tone: SkinTone) -> VecDeque<&'static Emoji> {
+    let groups = GROUPS
+        .into_iter()
+        .flat_map(move |(category, ..)| group_emoji(category, tone));
+    recent_emoji(recents).chain(groups).take(FIRST).collect()
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Recent,
@@ -232,6 +265,24 @@ impl Grid {
             .position(|(other, _)| *other == kind)
             .filter(|section| grid::title_row(&self.rows, *section).is_some())
     }
+
+    /// The emoji on screen while `top` is the first row, and those of the two screens below.
+    fn emoji_from(&self, top: usize) -> VecDeque<&'static Emoji> {
+        self.rows
+            .iter()
+            .skip(top)
+            .take(3 * SCREEN)
+            .filter_map(|row| match row {
+                Row::Cells(cells) => self.cells.get(cells.clone()),
+                Row::Title(_) => None,
+            })
+            .flatten()
+            .filter_map(|cell| match cell {
+                Cell::Emoji(emoji) => Some(*emoji),
+                Cell::Custom { .. } => None,
+            })
+            .collect()
+    }
 }
 
 pub struct EmojiPicker {
@@ -249,6 +300,8 @@ pub struct EmojiPicker {
     hovered: Option<usize>,
     /// The section whose button was pressed last.
     jumped: Option<usize>,
+    /// The first row when the emoji below were last given to [`warm_up`].
+    drawn_from: Option<usize>,
     tones_open: bool,
     /// Draws its own border and background; off inside the emoji board.
     framed: bool,
@@ -291,6 +344,7 @@ impl EmojiPicker {
             selected: None,
             hovered: None,
             jumped: None,
+            drawn_from: None,
             tones_open: false,
             framed: true,
         }
@@ -314,7 +368,7 @@ impl EmojiPicker {
         self.rebuild(cx);
     }
 
-    fn tone(cx: &App) -> SkinTone {
+    pub(super) fn tone(cx: &App) -> SkinTone {
         cx.try_global::<ChosenTone>()
             .map_or(SkinTone::Default, |tone| tone.0)
     }
@@ -338,20 +392,9 @@ impl EmojiPicker {
             return grid.clone();
         }
         let tone = Self::tone(cx);
-        let toned = |emoji: &'static Emoji| {
-            let toned = (tone != SkinTone::Default)
-                .then(|| emoji.with_skin_tone(tone))
-                .flatten();
-            Cell::Emoji(toned.unwrap_or(emoji))
-        };
         let mut sections = Vec::new();
         if self.query.trim().is_empty() {
-            let recent = self
-                .recents
-                .iter()
-                .filter_map(|emoji| emojis::get(emoji))
-                .map(Cell::Emoji)
-                .collect();
+            let recent = recent_emoji(&self.recents).map(Cell::Emoji).collect();
             sections.push((Kind::Recent, diddy_i18n::t!("Recent").into(), recent));
             for (pack, custom) in self.packs.iter().enumerate() {
                 let cells = (0..custom.emoji.len())
@@ -360,12 +403,7 @@ impl EmojiPicker {
                 sections.push((Kind::Pack(pack), custom.name.clone().into(), cells));
             }
             for (category, label, _) in GROUPS {
-                let cells = group_for_tab(category)
-                    .into_iter()
-                    .flat_map(|group| group.emojis())
-                    .filter(|emoji| drawn::is_offered(emoji))
-                    .map(toned)
-                    .collect();
+                let cells = group_emoji(category, tone).map(Cell::Emoji).collect();
                 let title = diddy_i18n::text(label).into();
                 sections.push((Kind::Group(category), title, cells));
             }
@@ -382,6 +420,7 @@ impl EmojiPicker {
         }
         let grid = Rc::new(Grid::build(sections));
         self.list.reset(grid.rows.len());
+        self.drawn_from = None;
         self.grid = Some(grid.clone());
         grid
     }
@@ -760,7 +799,7 @@ fn cell(
     let hover_picker = picker.clone();
     let content = match cell {
         Cell::Emoji(emoji) => div()
-            .text_size(fs(22.))
+            .text_size(fs(GLYPH))
             .line_height(fs(28.))
             .child(emoji.as_str())
             .into_any_element(),
@@ -813,6 +852,10 @@ impl Render for EmojiPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         let grid = self.grid(cx);
+        let top = self.list.logical_scroll_top().item_ix;
+        if self.drawn_from.replace(top) != Some(top) {
+            warm_up::draw_next(grid.emoji_from(top), window, cx);
+        }
         let theme = cx.theme().clone();
         let rem = f32::from(window.rem_size());
         // Without a preview at its foot, a phone's grid has that room too.
@@ -1023,5 +1066,41 @@ mod tests {
         // Search results have no titles.
         let results = Grid::build(vec![(Kind::Results, "".into(), grid.cells.clone())]);
         assert_eq!(results.rows, [Row::Cells(0..1)]);
+    }
+
+    #[test]
+    fn the_recent_emoji_are_the_first_to_be_drawn() {
+        let recents = ["\u{1f680}".to_owned(), "no emoji".to_owned()];
+        let first = first_emoji(&recents, SkinTone::Default);
+        assert_eq!(first.len(), FIRST);
+        assert_eq!(first[0].as_str(), "\u{1f680}");
+        let smileys = group_emoji(EmojiCategory::Smileys, SkinTone::Default).take(COLUMNS);
+        assert!(first.iter().copied().skip(1).take(COLUMNS).eq(smileys));
+    }
+
+    #[test]
+    fn the_next_screens_are_drawn_from_the_first_row_on() {
+        let smileys: Vec<_> = group_emoji(EmojiCategory::Smileys, SkinTone::Default)
+            .take(4 * COLUMNS)
+            .collect();
+        let cells = |emoji: &[&'static Emoji]| emoji.iter().copied().map(Cell::Emoji).collect();
+        let custom = (0..COLUMNS)
+            .map(|index| Cell::Custom { pack: 0, index })
+            .collect();
+        let grid = Grid::build(vec![
+            (Kind::Recent, "Recent".into(), cells(&smileys[..2])),
+            (Kind::Pack(0), "Room".into(), custom),
+            (Kind::Results, "Smileys".into(), cells(&smileys)),
+        ]);
+        // The title and row of the recent ones, those of the pack, and the title of the smileys.
+        let from = |top| Vec::from(grid.emoji_from(top));
+        assert_eq!(from(0), [&smileys[..2], &smileys[..]].concat());
+        assert_eq!(from(2), smileys);
+        assert_eq!(from(6), smileys[COLUMNS..]);
+        assert!(from(20).is_empty());
+
+        let all = emojis::iter().map(Cell::Emoji).collect();
+        let grid = Grid::build(vec![(Kind::Results, "".into(), all)]);
+        assert_eq!(grid.emoji_from(0).len(), 3 * SCREEN * COLUMNS);
     }
 }

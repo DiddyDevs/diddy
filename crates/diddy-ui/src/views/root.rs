@@ -24,6 +24,7 @@ use super::titlebar;
 use super::{LoginView, ToastHost, Workspace, auth, incoming_call};
 use crate::components::press;
 use crate::components::sheet::behind_screen;
+use crate::emoji::EmojiWarmUp;
 use crate::idle;
 use crate::phone_model::is_phone;
 use crate::phone_model::nav::Nav;
@@ -67,6 +68,7 @@ pub struct DiddyRoot {
     backdrop: Entity<BackdropView>,
     /// The in-app notification toasts.
     toasts: Entity<ToastHost>,
+    emoji_warm_up: Entity<EmojiWarmUp>,
     /// The window title last set, so it is only set again when it changes.
     window_title: String,
     /// Whether the connection card is due, see [`Recovery`].
@@ -202,6 +204,7 @@ impl DiddyRoot {
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let intro = (!prefs::get(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
         cx.set_global(IntroOpen(intro.is_some()));
+        let emoji_warm_up = cx.new(|cx| EmojiWarmUp::new(state.clone(), cx));
         Self {
             state,
             focus: cx.focus_handle(),
@@ -221,6 +224,7 @@ impl DiddyRoot {
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
             toasts: cx.new(|cx| ToastHost::new(window, cx)),
+            emoji_warm_up,
             window_title: crate::desktop::current_window_title(cx),
             recovery: Recovery::new(Instant::now()),
             was_logged_in: false,
@@ -782,6 +786,7 @@ impl Render for DiddyRoot {
             .child(press::follow_touches())
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
+            .when(workspace_shown, |app| app.child(self.emoji_warm_up.clone()))
             // Before everything that scrolls.
             .when(narrow, |app| app.child(phone::follow_pans()))
             .child(self.backdrop.clone())

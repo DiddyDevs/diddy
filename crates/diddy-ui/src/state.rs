@@ -1649,6 +1649,11 @@ impl AppState {
         self.report_idle(now, cx);
     }
 
+    /// How long nobody has used the app.
+    pub(crate) fn quiet_for(&self) -> Duration {
+        self.idle.quiet_for(Instant::now())
+    }
+
     /// Notices that the user went away; runs on a timer. `system_idle` is what
     /// the operating system says about input anywhere on the computer, if it
     /// can say.

@@ -19,6 +19,7 @@ mod grid;
 mod picker;
 mod sticker_picker;
 mod ui;
+mod warm_up;
 mod words;
 use words::{Further, Local, LocalMatch};
 
@@ -26,6 +27,7 @@ pub use board::{BoardTab, EmojiBoard, EmojiBoardEvent};
 pub use drawn::look_at_fonts;
 pub use picker::{CustomEmojiPicked, EmojiPicker, EmojiPickerEvent, PickedEmoji};
 pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs};
+pub use warm_up::EmojiWarmUp;
 
 /// A search hit. The emoji reference is static data bundled in the `emojis` crate.
 #[derive(Clone, Copy, Debug)]

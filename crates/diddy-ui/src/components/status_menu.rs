@@ -479,6 +479,11 @@ impl IdleTracker {
         self.input_since_system = true;
     }
 
+    /// How long Diddy has been without input.
+    pub fn quiet_for(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.last_input)
+    }
+
     /// Whether the user is away, as last reported.
     pub fn away(&self) -> bool {
         self.reported
@@ -494,7 +499,7 @@ impl IdleTracker {
         }
         let idle = match self.system_idle {
             Some(system_idle) => system_idle && !self.input_since_system,
-            None => now.saturating_duration_since(self.last_input) >= self.timeout,
+            None => self.quiet_for(now) >= self.timeout,
         };
         (idle != self.reported).then(|| {
             self.reported = idle;
