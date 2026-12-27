@@ -51,6 +51,17 @@ mod tests {
     }
 
     #[test]
+    fn a_row_is_revealed_again_after_all_rows_were_replaced() {
+        let list = at_the_end(10);
+        reveal_row(&list, 3);
+        // Older rows came along, and newer ones.
+        list.reset(30);
+        reveal_row(&list, 13);
+        assert!(!list.is_following_tail());
+        assert_eq!(list.logical_scroll_top().item_ix, 13);
+    }
+
+    #[test]
     fn going_to_the_latest_follows_again() {
         let list = at_the_end(10);
         reveal_row(&list, 3);

@@ -140,7 +140,8 @@ pub struct TimelineView {
     online: bool,
     /// How long the room took to show, for the log.
     opening: Opening,
-    /// The event to scroll to once the focused timeline's snapshot arrives.
+    /// The event to scroll to once the focused timeline's snapshot arrives, or
+    /// to stay at once the core's messages replace the kept ones.
     jump_target: Option<String>,
     /// The message that was jumped to, highlighted for [`HIGHLIGHT_FOR`].
     highlight: Option<String>,
@@ -543,6 +544,12 @@ impl TimelineView {
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
         if let Some(ix) = self.index.event_at(event_id) {
             self.load.dismiss_missed();
+            if self.load.is_kept() {
+                // Whether the end shows is known once the rows are laid out, and
+                // the core's messages may come before that.
+                self.at_bottom = false;
+                self.jump_target = Some(event_id.to_owned());
+            }
             self.open_run_at(ix);
             self.reveal(ix);
             self.highlight(event_id.to_owned(), cx);
@@ -1117,6 +1124,7 @@ impl TimelineView {
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
         self.load.dismiss_missed();
+        self.jump_target = None;
         if self.load.is_around() {
             self.back_to_live(cx);
         }
@@ -1149,6 +1157,9 @@ impl TimelineView {
     /// is there.
     fn jump_to_unread(&mut self, cx: &mut Context<Self>) {
         self.jumping_to_unread = true;
+        if self.load.is_kept() {
+            self.jump_target = None;
+        }
         self.continue_jump_to_unread(cx);
     }
 
@@ -1260,7 +1271,14 @@ impl TimelineView {
             match target {
                 Some(target) => {
                     self.handled_target = target.seq;
-                    self.load_around(target.event_id, cx);
+                    if self.left_room_has(&new, &target.event_id) {
+                        let kept = self.show_left_room(&new);
+                        self.open_live(new.clone(), kept, cx);
+                        self.expire(cx);
+                        self.scroll_to_event(&target.event_id, cx);
+                    } else {
+                        self.load_around(target.event_id, cx);
+                    }
                 }
                 None => {
                     let kept = self.show_left_room(&new);
@@ -1450,6 +1468,10 @@ impl TimelineView {
         self.look_below();
         self.first_visible = event.visible_range.start;
         self.load.scrolled();
+        if self.load.is_kept() {
+            // The user goes on from the message the room was opened for.
+            self.jump_target = None;
+        }
         let older = event.visible_range.start <= PAGINATE_WITHIN_ROWS;
         let newer = self.load.is_around()
             && wants_newer_page(
