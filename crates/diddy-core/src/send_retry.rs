@@ -52,8 +52,9 @@ impl Failures {
     }
 }
 
-/// Runs until the client is dropped.
-pub(crate) async fn watch(client: Client) {
+/// Runs until the client is dropped. `connected` changes whenever the sync gets through again:
+/// what waits then goes out at once instead of at the next try.
+pub(crate) async fn watch(client: Client, mut connected: tokio::sync::watch::Receiver<()>) {
     let queue = client.send_queue();
     // Subscribe to both before the first message can fail.
     let mut errors = queue.subscribe_errors();
@@ -84,6 +85,7 @@ pub(crate) async fn watch(client: Client) {
                 }
                 Err(RecvError::Closed) => break,
             },
+            Ok(()) = connected.changed() => queue.set_enabled(true).await,
             update = updates.recv() => match update {
                 Ok(SendQueueUpdate { room_id, update: RoomSendQueueUpdate::SentEvent { .. } }) => {
                     failures.sent(&room_id);
@@ -141,7 +143,8 @@ mod tests {
             .await;
         let client = start().build().await;
         let mut updates = client.send_queue().subscribe();
-        let watching = tokio::spawn(watch(client.clone()));
+        let (_connected, connection) = tokio::sync::watch::channel(());
+        let watching = tokio::spawn(watch(client.clone(), connection));
         let sent = async {
             loop {
                 if let RoomSendQueueUpdate::SentEvent { .. } = updates.recv().await.unwrap().update
@@ -153,6 +156,43 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(30), sent)
             .await
             .expect("the message was never sent");
+        watching.abort();
+    }
+
+    /// A message that failed goes out as soon as the connection is back, not only when its wait
+    /// for the next try is over.
+    #[tokio::test]
+    async fn the_connection_coming_back_sends_at_once() {
+        let server = MatrixMockServer::new().await;
+        server.mock_room_state_encryption().plain().mount().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, room_id!("!r:example.org"))
+            .await;
+        let (connected, connection) = tokio::sync::watch::channel(());
+        let mut errors = client.send_queue().subscribe_errors();
+        let mut updates = client.send_queue().subscribe();
+        let watching = tokio::spawn(watch(client.clone(), connection));
+        let refusing = server.mock_room_send().error500().mount_as_scoped().await;
+        room.send_queue()
+            .send(RoomMessageEventContent::text_plain("on the train").into())
+            .await
+            .unwrap();
+        assert!(errors.recv().await.unwrap().is_recoverable);
+        drop(refusing);
+        server.mock_room_send().ok(event_id!("$sent")).mount().await;
+        let back = std::time::Instant::now();
+        connected.send_replace(());
+        let sent = async {
+            while !matches!(
+                updates.recv().await.unwrap().update,
+                RoomSendQueueUpdate::SentEvent { .. }
+            ) {}
+        };
+        tokio::time::timeout(Duration::from_secs(30), sent)
+            .await
+            .expect("the message was never sent");
+        assert!(back.elapsed() < FIRST_RETRY, "{:?}", back.elapsed());
         watching.abort();
     }
 
