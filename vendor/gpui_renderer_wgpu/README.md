@@ -10,6 +10,13 @@ The changes, each marked "Diddy patch":
   faces, so Noto Color Emoji never joined Diddy's emoji fallback list and
   cosmic-text drew emoji with DejaVu Sans' monochrome glyphs instead (#644).
   Primary fonts keep the check.
+- `src/cosmic_text_system.rs`, `layout_line`: the lines laid out last are kept
+  (`src/recent.rs`), up to 2 MB and with texts up to 2048 bytes. GPUI's own cache
+  only has the last frame, so another room, a message scrolled back to and every
+  menu were shaped again. They are found by all that the layout depends on (text,
+  font size, font runs) and dropped when fonts are added. Nothing is kept while a
+  sink wants to hear of missing glyphs. The tests are in
+  `crates/diddy/tests/recent.rs` and `kept_lines.rs`.
 - `src/cosmic_text_system.rs`: without system fonts (the browser), the system
   font that was asked for falls back to the bundled Inter when it was not added.
   GPUI's web platform asks for IBM Plex Sans, so text outside the window's root

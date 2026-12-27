@@ -10,11 +10,12 @@ use gpui::{
     ShapedRun, SharedString, Size, TextRenderingMode, point, size,
 };
 
-use gpui_util::collections::FxHashMap;
+use crate::recent::Recent;
+use gpui_util::collections::{FxBuildHasher, FxHashMap};
 use itertools::Itertools;
 use parking_lot::RwLock;
 use smallvec::SmallVec;
-use std::{borrow::Cow, ops::Range, sync::Arc};
+use std::{borrow::Cow, hash::BuildHasher as _, ops::Range, sync::Arc};
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
     zeno::{Format, Vector},
@@ -58,6 +59,40 @@ struct LoadedFontKey {
     font: FontKey,
 }
 
+/// Diddy patch: how many bytes the lines may take that are kept after they were laid out.
+const KEPT_LINES: usize = 2 << 20;
+/// Diddy patch: a longer text is not kept. Few of them would push out all the others.
+const LONGEST_KEPT_LINE: usize = 2048;
+
+/// Diddy patch: what the layout of a line depends on, besides the loaded fonts.
+struct LineKey {
+    text: Box<str>,
+    /// The bits, as nothing else is the same for sure.
+    font_size: u32,
+    font_runs: SmallVec<[FontRun; 1]>,
+}
+
+/// Diddy patch: the bytes that `layout` and its key take when they are kept.
+fn kept_size(key: &LineKey, layout: &LineLayout) -> usize {
+    let glyphs: usize = layout.runs.iter().map(|run| run.glyphs.len()).sum();
+    size_of::<(u64, LineKey, LineLayout, usize)>()
+        + key.text.len()
+        + size_of_val(&*key.font_runs)
+        + layout.runs.len() * size_of::<ShapedRun>()
+        + glyphs * size_of::<ShapedGlyph>()
+}
+
+fn copy_layout(layout: &LineLayout) -> LineLayout {
+    LineLayout {
+        font_size: layout.font_size,
+        width: layout.width,
+        ascent: layout.ascent,
+        descent: layout.descent,
+        runs: layout.runs.clone(),
+        len: layout.len,
+    }
+}
+
 struct CosmicTextSystemState {
     font_system: FontSystem,
     scratch: ShapeBuffer,
@@ -73,6 +108,8 @@ struct CosmicTextSystemState {
     /// Diddy patch: there are no fonts but the ones added, as in the browser.
     bundled_only: bool,
     missing_glyph_sink: Option<Arc<dyn MissingGlyphSink>>,
+    /// Diddy patch: the lines laid out last, see `layout_line`.
+    kept_lines: Recent<LineKey, LineLayout>,
 }
 
 struct LoadedFont {
@@ -156,6 +193,7 @@ impl CosmicTextSystem {
             system_font_fallback: system_font_fallback.to_string(),
             bundled_only: false,
             missing_glyph_sink: None,
+            kept_lines: Recent::new(KEPT_LINES / 2),
         }))
     }
 
@@ -176,6 +214,7 @@ impl CosmicTextSystem {
             system_font_fallback: system_font_fallback.to_string(),
             bundled_only: true,
             missing_glyph_sink: None,
+            kept_lines: Recent::new(KEPT_LINES / 2),
         }))
     }
 }
@@ -348,6 +387,7 @@ impl CosmicTextSystemState {
     #[profiling::function]
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
+        self.kept_lines.clear();
         let db = self.font_system.db_mut();
         for bytes in fonts {
             db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
@@ -435,7 +475,11 @@ impl CosmicTextSystemState {
                 font: loaded_font_key.clone(),
             };
             if let Some(&font_id) = self.loaded_font_ids_by_key.get(&key) {
-                self.loaded_fonts[font_id.0].user_fallback_chain = Arc::clone(&user_fallback_chain);
+                let chain = &mut self.loaded_fonts[font_id.0].user_fallback_chain;
+                if *chain != user_fallback_chain {
+                    *chain = Arc::clone(&user_fallback_chain);
+                    self.kept_lines.clear();
+                }
                 loaded_font_ids.push(font_id);
                 continue;
             }
@@ -629,8 +673,35 @@ impl CosmicTextSystemState {
         }
     }
 
+    /// Diddy patch: GPUI keeps the lines of the last frame only. A room that was left, a message
+    /// that is scrolled back to and the entries of a menu were shaped again each time.
     #[profiling::function]
     fn layout_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
+        // The sink hears of the glyphs that a line misses each time it is laid out.
+        if text.len() > LONGEST_KEPT_LINE || self.missing_glyph_sink.is_some() {
+            return self.shape_line(text, font_size, font_runs);
+        }
+        let size_bits = f32::from(font_size).to_bits();
+        let hash = FxBuildHasher.hash_one((text, size_bits, font_runs));
+        let kept = self.kept_lines.get(hash, |key| {
+            key.font_size == size_bits && *key.text == *text && key.font_runs[..] == *font_runs
+        });
+        if let Some(layout) = kept {
+            return copy_layout(layout);
+        }
+        let layout = self.shape_line(text, font_size, font_runs);
+        let key = LineKey {
+            text: text.into(),
+            font_size: size_bits,
+            font_runs: SmallVec::from_slice(font_runs),
+        };
+        let size = kept_size(&key, &layout);
+        self.kept_lines
+            .insert(hash, key, copy_layout(&layout), size);
+        layout
+    }
+
+    fn shape_line(&mut self, text: &str, font_size: Pixels, font_runs: &[FontRun]) -> LineLayout {
         if contains_paragraph_separator(text) {
             self.layout_line_with_separators(text, font_size, font_runs)
         } else {
