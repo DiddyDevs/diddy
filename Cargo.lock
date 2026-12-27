@@ -2282,6 +2282,7 @@ dependencies = [
  "async-channel",
  "async-trait",
  "camera-rs",
+ "diddy-rtc",
  "diddy-spec",
  "futures-util",
  "image",

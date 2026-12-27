@@ -112,6 +112,18 @@ pub struct Outgoing {
     pub content: Value,
 }
 
+/// A media server, as a homeserver or a membership names it. At least one of the two addresses is
+/// there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Transport {
+    /// Of the media server itself; tokens come from the homeserver.
+    pub url: Option<String>,
+    /// Of the service that gives out its tokens.
+    pub service_url: Option<String>,
+    /// Whose homeserver it belongs to, if not to that of whoever publishes there.
+    pub server_name: Option<String>,
+}
+
 /// One way to get a token for a media server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TokenWay {
@@ -180,6 +192,10 @@ pub enum Request {
     },
     /// Answered by [`Reply::Token`].
     Token(TokenRequest),
+    /// The media servers of our own homeserver. Answered by [`Reply::Transports`].
+    Transports,
+    /// The raised hands that relate to this event. Answered by [`Reply::Events`].
+    Hands { event_id: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -196,6 +212,9 @@ pub enum Reply {
         failed: Vec<DeviceAddress>,
     },
     Token(Token),
+    /// In the homeserver's order of preference; empty if it has none.
+    Transports(Vec<Transport>),
+    Events(Vec<RoomEvent>),
 }
 
 /// Why a request came to nothing.

@@ -60,6 +60,9 @@ mod microphone;
 pub mod observe;
 #[cfg(feature = "livekit")]
 mod ping;
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
+#[allow(dead_code)] // Until the sessions use it.
+mod rtc;
 #[cfg(feature = "livekit")]
 pub mod screen;
 #[cfg(target_family = "wasm")]
