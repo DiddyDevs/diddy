@@ -22,6 +22,14 @@ fn client(core: &Core) -> Client {
     wait(core.run(async move { handle.client().await })).unwrap()
 }
 
+/// `held` is what a request still under way has of the session that ended.
+fn assert_closed(core: &Core, held: Client) {
+    let closed = wait(
+        core.run(async move { Ok(held.state_store().get_custom_value(b"probe").await.is_err()) }),
+    );
+    assert!(closed.unwrap(), "the stores are still open");
+}
+
 /// Neither the client nor the encryption sync it has started holds the lock.
 fn assert_unlocked(core: &Core) {
     let client = client(core);
@@ -83,13 +91,23 @@ fn an_account_that_stops_on_leaving_cannot_write_to_its_stores_any_more() {
     let paths = AppPaths::in_dir(dir.path());
     let (core, _events) = sign_in(&server, &paths);
     let added = wait(core.add_account("example.org".into())).unwrap();
-    // What a request still under way holds.
     let held = client(&core);
 
     wait(core.switch_account(added.id, None, false)).unwrap();
 
-    let closed = wait(
-        core.run(async move { Ok(held.state_store().get_custom_value(b"probe").await.is_err()) }),
-    );
-    assert!(closed.unwrap(), "the stores are still open");
+    assert_closed(&core, held);
+}
+
+/// Windows deletes no open files.
+#[test]
+fn signing_out_closes_the_stores_it_deletes() {
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+    let (core, _events) = sign_in(&server, &paths);
+    let held = client(&core);
+
+    wait(core.logout_locally()).unwrap();
+
+    assert_closed(&core, held);
 }

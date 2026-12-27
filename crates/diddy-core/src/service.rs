@@ -1771,13 +1771,20 @@ impl Core {
         let Some(active) = self.stop_session().await else {
             return Ok(());
         };
-        drop(active.client);
+        // A request or a download may still hold the client, and Windows
+        // refuses to delete open files.
+        #[cfg(not(target_family = "wasm"))]
+        if let Err(err) = active.client.pause().await {
+            warn!("closing the stores failed: {err}");
+        }
+        let store_dir = active.stored.store_dir.clone();
+        drop(active);
         let session_path = self.inner.paths.session_file();
         crate::tasks::task::spawn_blocking(move || session::remove(&session_path))
             .await
             .map_err(crate::tasks::error)
             .context("removing the session was interrupted")??;
-        if let Err(err) = crate::tasks::fs::remove_dir_all(&active.stored.store_dir).await {
+        if let Err(err) = crate::tasks::fs::remove_dir_all(&store_dir).await {
             warn!("failed to delete the store: {err}");
         }
         for path in self.inner.paths.personal_files() {
