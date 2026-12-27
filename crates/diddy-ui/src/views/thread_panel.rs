@@ -13,10 +13,10 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    Focusable, FollowMode, FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton,
-    MouseDownEvent, Pixels, Point, SharedString, StyleRefinement, Task, Window, div, list, point,
-    px,
+    AnyElement, App, ClickEvent, ElementId, Entity, EntityId, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, FollowMode, FontWeight, ListAlignment, ListScrollEvent, ListState,
+    MouseButton, MouseDownEvent, Pixels, Point, SharedString, StyleRefinement, Task, WeakEntity,
+    Window, div, list, point, px,
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
@@ -81,7 +81,10 @@ pub enum ThreadPanelEvent {
     Close,
 }
 
+/// The state of the panel, and as a view its messages. Everything around them
+/// is drawn by [`ThreadDrawer`].
 pub struct ThreadPanel {
+    drawer: Entity<ThreadDrawer>,
     core: Core,
     room_id: String,
     root_event_id: String,
@@ -214,17 +217,24 @@ impl Completes for ThreadPanel {
     fn runs_command(&self, name: &str) -> bool {
         writes_a_message(name)
     }
+
+    fn menu_view(&self, _: &Context<Self>) -> EntityId {
+        self.drawer.entity_id()
+    }
 }
 
 impl ThreadPanel {
     /// Whether the panel is the card's right edge, so its header rounds the
-    /// card's top right corner. Set by the workspace on each render. A change
-    /// notifies, so the cached view redraws with it.
-    pub fn set_at_edge(&mut self, at_edge: bool, cx: &mut Context<Self>) {
-        if self.at_edge != at_edge {
-            self.at_edge = at_edge;
-            cx.notify();
-        }
+    /// card's top right corner. Set by the workspace on each render, which
+    /// draws the header right after.
+    pub fn set_at_edge(&mut self, at_edge: bool) {
+        self.at_edge = at_edge;
+    }
+
+    /// Redraws what is around the messages, for a change that they do not
+    /// show. A notified panel redraws them as well.
+    fn redraw_drawer(&self, cx: &mut Context<Self>) {
+        App::notify(cx, self.drawer.entity_id());
     }
 
     pub fn new(
@@ -273,17 +283,19 @@ impl ThreadPanel {
             }
         })
         .detach();
-        // The workspace draws the panel as a cached view (#559), so it
-        // redraws only when notified: the rows read profiles from the app
-        // state and the message menu whether a message is saved.
+        // The messages are a cached view (#559), so they redraw only when
+        // the panel is notified: the rows read profiles from the app state.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         redraw_on(&state, cx, |_, change, _| {
             matches!(change, StateChange::Profile(_))
         });
+        // The message menu reads whether a message is saved.
         let saved = crate::saved_store::store(cx);
-        cx.observe(&saved, |_, _, cx| cx.notify()).detach();
+        cx.observe(&saved, |this, _, cx| this.redraw_drawer(cx))
+            .detach();
         let unsent = unsent_model::store(cx);
-        cx.observe(&unsent, |_, _, cx| cx.notify()).detach();
+        cx.observe(&unsent, |this, _, cx| this.redraw_drawer(cx))
+            .detach();
 
         let composer = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -337,11 +349,9 @@ impl ThreadPanel {
                             .update(cx, |input, cx| input.insert(&text, window, cx));
                     }
                 }
-                InputEvent::Change => {
-                    this.update_autocomplete(window, cx);
-                    // The send button follows what is typed.
-                    cx.notify();
-                }
+                // The send button follows what is typed without being told:
+                // the field redraws with everything around it.
+                InputEvent::Change => this.update_autocomplete(window, cx),
                 _ => {}
             },
         )
@@ -383,7 +393,7 @@ impl ThreadPanel {
                         }
                     }
                 }
-                cx.notify();
+                this.redraw_drawer(cx);
             },
         )
         .detach();
@@ -392,7 +402,8 @@ impl ThreadPanel {
             this.on_voice_event(event, window, cx)
         })
         .detach();
-        cx.observe(&voice, |_, _, cx| cx.notify()).detach();
+        cx.observe(&voice, |this, _, cx| this.redraw_drawer(cx))
+            .detach();
 
         let list = ListState::new(0, ListAlignment::Bottom, OVERDRAW);
         list.set_follow_mode(FollowMode::Tail);
@@ -403,7 +414,9 @@ impl ThreadPanel {
                 .ok();
         });
 
+        let panel = cx.weak_entity();
         let mut panel = Self {
+            drawer: cx.new(|_| ThreadDrawer { panel }),
             core,
             room_id,
             root_event_id,
@@ -1903,14 +1916,34 @@ impl phone::Swipes for ThreadPanel {
     }
 }
 
-/// The panel as a cached view: typing in the room's composer redraws the
-/// workspace but reuses the thread until the panel notifies (#559).
-pub fn cached(panel: &Entity<ThreadPanel>, width: Pixels) -> impl IntoElement {
-    panel
-        .clone()
-        .cached(StyleRefinement::default().w(width).h_full().flex_none())
+/// The panel as it is drawn: the header, the composer and what floats over
+/// them, around the messages.
+///
+/// Not a cached view, unlike the messages in it: a cached view that redraws
+/// takes the cached ones inside along, and typing in the thread or its blinking
+/// cursor would redraw every message on screen again.
+pub struct ThreadDrawer {
+    /// Holds this view.
+    panel: WeakEntity<ThreadPanel>,
 }
 
+/// The view that draws `panel` with its messages.
+pub fn drawer(panel: &Entity<ThreadPanel>, cx: &App) -> Entity<ThreadDrawer> {
+    panel.read(cx).drawer.clone()
+}
+
+impl Render for ThreadDrawer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::media_budget::begin(cx);
+        self.panel
+            .update(cx, |panel, cx| {
+                panel.render_drawer(window, cx).into_any_element()
+            })
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
+/// The messages, see [`ThreadDrawer`] for the rest.
 impl Render for ThreadPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
@@ -1941,12 +1974,32 @@ impl Render for ThreadPanel {
                 messenger_model::read_up_to(&self.items, own)
             })
             .flatten();
-        let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),
             cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),
         )
         .size_full();
+        // Fills the cached view's bounds (see `ThreadPanel::render_drawer`).
+        v_flex()
+            .relative()
+            .size_full()
+            .child(bounce(
+                "thread-ends",
+                Scrolls::list(self.list.clone(), px(0.)),
+                rows,
+            ))
+            // After the rows, to know which one the finger is on.
+            .child(phone::hear_swipes(cx.weak_entity()))
+    }
+}
+
+impl ThreadPanel {
+    fn render_drawer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
         let failure = if !self.loaded && self.load_error.is_some() {
             Some(LoadFailure::Open)
         } else if self.pagination_failed && !self.reached_start && !self.paginating {
@@ -1991,6 +2044,7 @@ impl Render for ThreadPanel {
                 .ok();
             };
             if crate::state::on_phone(cx) {
+                self.time_labels.sync(TimeContext::now());
                 let time = self.time_labels.clock_label(event.timestamp_ms).to_string();
                 return phone_message_menu(
                     Lifted {
@@ -2161,13 +2215,12 @@ impl Render for ThreadPanel {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(bounce(
-                        "thread-ends",
-                        Scrolls::list(self.list.clone(), px(0.)),
-                        rows,
-                    ))
-                    // After the rows, to know which one the finger is on.
-                    .child(phone::hear_swipes(cx.weak_entity()))
+                    // Cached: typing and the blinking cursor redraw the panel,
+                    // but not the messages.
+                    .child(
+                        cx.entity()
+                            .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
+                    )
                     .when(busy, |el| {
                         el.child(
                             h_flex()

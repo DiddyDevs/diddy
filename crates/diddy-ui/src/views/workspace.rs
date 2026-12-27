@@ -1131,10 +1131,7 @@ impl Workspace {
         let members_fit = header::members_fit(width);
         let thread = self
             .thread_panel()
-            .map(|panel| {
-                super::thread_panel::cached(&panel, super::thread_list::PANEL_WIDTH)
-                    .into_any_element()
-            })
+            .map(|panel| super::thread_panel::drawer(&panel, cx).into_any_element())
             .or_else(|| {
                 self.thread_list().map(|list| {
                     super::thread_list::cached(&list, super::thread_list::PANEL_WIDTH)
@@ -1176,7 +1173,7 @@ impl Workspace {
         let thread_at_edge = edge == header::RightEdge::Thread;
         let room_at_edge = edge == header::RightEdge::Content && page.is_none();
         if let Some(panel) = self.thread_panel() {
-            panel.update(cx, |panel, cx| panel.set_at_edge(thread_at_edge, cx));
+            panel.update(cx, |panel, _| panel.set_at_edge(thread_at_edge));
         }
         if let Some(list) = self.thread_list() {
             list.update(cx, |list, cx| list.set_at_edge(thread_at_edge, cx));

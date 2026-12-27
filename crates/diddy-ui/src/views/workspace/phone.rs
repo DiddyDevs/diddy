@@ -187,7 +187,7 @@ impl Workspace {
             Screen::Call => Some(self.call_view.clone().into_any_element()),
             Screen::Thread => self
                 .thread_panel()
-                .map(|panel| crate::views::thread_panel::cached(&panel, width).into_any_element()),
+                .map(|panel| crate::views::thread_panel::drawer(&panel, cx).into_any_element()),
             Screen::Threads => self
                 .thread_list()
                 .map(|list| crate::views::thread_list::cached(&list, width).into_any_element()),
