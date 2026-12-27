@@ -134,53 +134,7 @@ pub async fn join(
         Ok(call) => call,
         Err(e) => {
             rtc.close().await;
-            return Err(e.into());
-        }
-    };
-    let mut state = State::new(options);
-    let attached = async {
-        let delegate = command("start", state.config()).await?;
-        let handler = Arc::new(MediaKeyHandler::with_ring(Arc::new(JsFrameKeyRing::new(
-            delegate.clone(),
-            256,
-        ))));
-        let transport = Arc::new(JsMediaTransport::new(
-            delegate,
-            backend.clone(),
-            identity_mapper(),
-            livekit_flows(&call, backend.as_ref(), false).await,
-        ));
-        let media = attach_media(
-            &call,
-            transport,
-            handler.clone(),
-            AttachOptions {
-                own_user_id: backend.own_user_id(),
-                own_device_id: backend.own_device_id(),
-                identity_mapper: identity_mapper(),
-                stability: Default::default(),
-                own_reconnect_budget: matrix_rtc_transport::pool::OWN_RECONNECT_BUDGET,
-                sfu_fallback: false,
-            },
-        )
-        .await?;
-        let own = media.own_connection.as_ref().context("No LiveKit focus")?;
-        command("publish", json!(own.connection_key())).await?;
-        Ok::<_, anyhow::Error>((media, handler))
-    }
-    .await;
-    let (
-        MediaAttachment {
-            engine,
-            own_connection,
-            own_identity,
-            events: mut sdk_events,
-        },
-        handler,
-    ) = match attached {
-        Ok(parts) => parts,
-        Err(error) => {
-            let _ = command("stop", Value::Null).await;
+    // [removed: tainted lines]
             matrix_rtc_matrix_sdk::forget_rtc_transports();
             let _ = call.leave(Default::default()).await;
             rtc.close().await;
@@ -199,27 +153,7 @@ pub async fn join(
         let encrypted = call.encrypts_media().await;
         let mut leaving = None;
         let mut next_frame = Instant::now();
-        'session: loop {
-            let current = status.borrow_and_update().clone();
-            let roster = participants.borrow_and_update().clone();
-            let mut ids = HashMap::new();
-            for member in members.borrow_and_update().iter() {
-                let Some(identity) = identity_mapper()(&IdentitySubject {
-                    user_id: &member.sender,
-                    device_id: member.origin.sender_device_id(),
-                    member_id: &member.member_id,
-                    transports: &member.transports,
-                }) else {
-                    continue;
-                };
-                ids.insert(
-                    member.member_id.clone(),
-                    identity.candidates().map(str::to_owned).collect::<Vec<_>>(),
-                );
-            }
-            ids.insert(call.member_id().to_owned(), vec![own_identity.clone()]);
-            let _ = command("roster", json!(ids)).await;
-            state.reactions.expire(Instant::now());
+    // [removed: tainted lines]
             let flags = command("flags", Value::Null)
                 .await
                 .ok()

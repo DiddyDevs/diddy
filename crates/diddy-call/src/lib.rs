@@ -1,9 +1,8 @@
-//! Diddy's group calls: a thin adapter between Element's MatrixRTC SDK
-//! (`matrix-rust-rtc`) and the UI.
+//! Diddy's group calls, between the rules of `diddy-rtc` and the UI.
 //!
-//! The SDK does the protocol work: MSC4143 membership, media-key exchange over
-//! Olm, the SFU token exchange and the E2EE LiveKit connection. This crate
-//! adds what a desktop app has to bring itself:
+//! `diddy-rtc` knows the protocol: memberships, media keys, tokens and which
+//! media servers to connect to. This crate does what it says over the Matrix
+//! SDK and LiveKit ([`rtc`]) and adds what a desktop app has to bring itself:
 //!
 //! * [`model`] and [`view`]: the roster and session as plain data for the UI;
 //!   [`reactions`]: the emoji on the tiles;
@@ -22,8 +21,6 @@ mod early_camera;
 mod encoder_demand;
 pub mod event_types;
 mod failure;
-#[cfg(any(feature = "livekit", test))]
-mod membership_hold;
 #[cfg(feature = "test-control")]
 pub mod meter;
 pub mod model;
@@ -61,7 +58,6 @@ pub mod observe;
 #[cfg(feature = "livekit")]
 mod ping;
 #[cfg(any(feature = "livekit", target_family = "wasm"))]
-#[allow(dead_code)] // Until the sessions use it.
 mod rtc;
 #[cfg(feature = "livekit")]
 pub mod screen;

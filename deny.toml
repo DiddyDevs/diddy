@@ -68,11 +68,6 @@ allow = [
     "Unlicense",               # ksni
     "Unicode-3.0",
     "Zlib",
-    # Element's MatrixRTC SDK (matrix-rust-rtc) is dual-licensed
-    # "AGPL-3.0-only OR LicenseRef-Element-Commercial"; we ship it under the
-    # AGPL side, so the LicenseRef alternative never applies. Allow it anyway so
-    # the expression resolves instead of failing the whole check.
-    "LicenseRef-Element-Commercial",
     # GPL-2.0-only appears only as one OR-alternative (self_cell); AGPL-3.0-only
     # is one way to satisfy it.
     "GPL-2.0-only",
@@ -98,8 +93,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    # Element's MatrixRTC and the shared Matrix SDK (see Cargo.toml).
-    "https://github.com/element-hq/matrix-rust-rtc",
+    # The Matrix SDK (see Cargo.toml).
     "https://github.com/matrix-org/matrix-rust-sdk",
     # Zed's forks of crates.io crates (see [patch.crates-io] in Cargo.toml).
     "https://github.com/zed-industries/calloop",

@@ -18,7 +18,7 @@ use tracing::{debug, warn};
 
 use crate::ping;
 
-mod frames;
+pub(crate) mod frames;
 mod link;
 mod receiving;
 mod roster;
