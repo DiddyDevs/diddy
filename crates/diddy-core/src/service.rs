@@ -1413,7 +1413,10 @@ impl Core {
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
-            self.spawn(crate::send_retry::watch(client.clone())),
+            self.spawn(crate::send_retry::watch(
+                client.clone(),
+                self.inner.connected.subscribe(),
+            )),
             self.spawn({
                 let core = self.clone();
                 crate::send_refused::watch(client.clone(), move |what, reason| {

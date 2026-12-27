@@ -525,6 +525,13 @@ pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// Whether the card of a message that was not sent has its buttons below the reason, because
+/// `room` px are too few for both side by side.
+pub fn not_sent_stacks(room: f32) -> bool {
+    // The longest words for them, in German, and a few of the reason.
+    room < 460.
+}
+
 /// What the parsed text of a message was made from, to tell when it has to be
 /// parsed again.
 #[derive(Debug, PartialEq, Eq)]
@@ -636,6 +643,31 @@ pub(crate) mod tests {
     use diddy_core::{
         MessageRelations, SendState, ThreadSummary, TrustReason, TrustSeverity, UserRef,
     };
+
+    #[test]
+    fn a_phone_and_a_thread_have_the_buttons_below_the_reason() {
+        use crate::messenger_model::{shape, widest_bubble};
+        use crate::timeline_model::columns;
+        let own = shape(true, true, true);
+        // An iPhone, and the panel of a thread.
+        for width in [375., 393., 430., 400.] {
+            assert!(not_sent_stacks(widest_bubble(
+                width,
+                own,
+                columns(1., true),
+                true
+            )));
+        }
+        assert!(not_sent_stacks(crate::timeline_model::phone_message_width(
+            430., 1.
+        )));
+        assert!(!not_sent_stacks(widest_bubble(
+            900.,
+            own,
+            columns(1., false),
+            false
+        )));
+    }
 
     #[test]
     fn an_edit_keeps_mentions_and_the_markdown_setting() {

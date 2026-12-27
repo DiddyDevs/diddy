@@ -193,7 +193,7 @@ pub fn delivery(event: &EventItem, ix: usize, read_up_to: Option<usize>) -> Opti
         return None;
     }
     match event.send_state {
-        SendState::Sending => Some(Delivery::Sending),
+        SendState::Sending | SendState::Waiting => Some(Delivery::Sending),
         SendState::Failed { .. } => None,
         SendState::Sent if read_up_to.is_some_and(|read| read >= ix) => Some(Delivery::Read),
         SendState::Sent => Some(Delivery::Sent),
@@ -473,8 +473,10 @@ mod tests {
         assert_eq!(delivery(&own, 1, read), Some(Delivery::Read));
         assert_eq!(delivery(&own, 2, read), Some(Delivery::Sent));
         assert_eq!(delivery(&own, 0, None), Some(Delivery::Sent));
-        own.send_state = SendState::Sending;
-        assert_eq!(delivery(&own, 0, read), Some(Delivery::Sending));
+        for state in [SendState::Sending, SendState::Waiting] {
+            own.send_state = state;
+            assert_eq!(delivery(&own, 0, read), Some(Delivery::Sending));
+        }
         own.send_state = SendState::Failed {
             error: "offline".into(),
             verify: false,

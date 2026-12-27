@@ -7,8 +7,12 @@ use std::time::{Duration, Instant};
 
 use diddy_core::profile_lock::{self, Claim};
 
-/// How long a second start waits for the running Diddy.
+/// How long a second start waits for the running Diddy's answer.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// How long it waits for the connection. The system makes that one at once,
+/// also for a Diddy that is busy. Where nobody listens, as after a crash that
+/// left the instance file behind, Windows keeps trying for about two seconds.
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 /// How long a start waits for a Diddy that has the profile and does not
 /// answer: one that is just starting, or just closing.
 const BUSY_WAIT: Duration = Duration::from_secs(10);
@@ -128,7 +132,7 @@ pub fn release(dir: &Path, token: &str) {
 
 fn hand_over(endpoint: &Endpoint, args: &[String]) -> std::io::Result<()> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
-    let mut stream = TcpStream::connect_timeout(&address, TIMEOUT)?;
+    let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.write_all(request(&endpoint.token, args).as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
@@ -305,9 +309,12 @@ mod tests {
             token: "old".into(),
         };
         std::fs::write(dir.path().join("instance"), stale.format()).unwrap();
+        let began = Instant::now();
         let Start::First(_, token) = claim(dir.path(), &[]).unwrap() else {
             panic!("a stale file must not stop the start");
         };
+        // Windows would try to reach it for two seconds.
+        assert!(began.elapsed() < Duration::from_secs(1), "a slow start");
         let written =
             Endpoint::parse(&std::fs::read_to_string(dir.path().join("instance")).unwrap())
                 .unwrap();
