@@ -12,6 +12,7 @@ use futures_util::StreamExt as _;
 #[cfg(not(target_family = "wasm"))]
 use matrix_sdk::config::StoreConfig;
 use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
+use matrix_sdk::media::MediaRetentionPolicy;
 use matrix_sdk::ruma::{
     OwnedUserId, UserId,
     events::{
@@ -70,6 +71,8 @@ mod held_media_tests;
 #[cfg(test)]
 #[cfg(any(feature = "livekit", target_family = "wasm"))]
 mod running_call_tests;
+#[cfg(test)]
+mod start_tests;
 #[cfg(test)]
 mod store_lock_tests;
 #[cfg(test)]
@@ -1299,14 +1302,7 @@ impl Core {
         }
         self.emit(CoreEvent::OwnPresence(settings.clone()));
 
-        // Keep the SDK's on-disk SQLite media cache bounded so it does not
-        // grow without limit across sessions.
-        let retention = matrix_sdk::media::MediaRetentionPolicy::empty()
-            .with_max_cache_size(Some(256 * 1024 * 1024))
-            .with_max_file_size(Some(crate::media::MAX_STORED_MEDIA_BYTES as u64))
-            .with_last_access_expiry(Some(Duration::from_secs(30 * 24 * 3600)))
-            .with_cleanup_frequency(Some(Duration::from_secs(24 * 3600)));
-        if let Err(err) = client.media().set_media_retention_policy(retention).await {
+        if let Err(err) = bound_media_cache(&client).await {
             warn!("setting media retention policy failed: {err:#}");
         }
 
@@ -1841,6 +1837,26 @@ impl Core {
             .map_err(crate::tasks::error)??;
         Ok(())
     }
+}
+
+/// How much media the SDK keeps on disk, so that its cache does not grow without
+/// limit across sessions.
+fn media_cache_policy() -> MediaRetentionPolicy {
+    MediaRetentionPolicy::empty()
+        .with_max_cache_size(Some(256 * 1024 * 1024))
+        .with_max_file_size(Some(crate::media::MAX_STORED_MEDIA_BYTES as u64))
+        .with_last_access_expiry(Some(Duration::from_secs(30 * 24 * 3600)))
+        .with_cleanup_frequency(Some(Duration::from_secs(24 * 3600)))
+}
+
+/// Sets [`media_cache_policy`]. The store remembers it, and a write waits for the
+/// disk while the user waits for the rooms: only another policy is written.
+async fn bound_media_cache(client: &Client) -> matrix_sdk::Result<()> {
+    let (media, policy) = (client.media(), media_cache_policy());
+    if media.media_retention_policy().await? != policy {
+        media.set_media_retention_policy(policy).await?;
+    }
+    Ok(())
 }
 
 async fn apply_presence(
