@@ -29,7 +29,7 @@ use crate::phone_model::is_phone;
 use crate::phone_model::nav::Nav;
 use crate::settings as prefs;
 use crate::startup_stats;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange};
 use crate::theme::{self, ActiveTheme as _};
 
 /// How long the closed settings stay for when they are opened again.
@@ -146,6 +146,16 @@ impl DiddyRoot {
             this.update_title(window, cx);
             cx.notify();
         })
+        .detach();
+        cx.subscribe_in(
+            &state,
+            window,
+            |this, _, change: &StateChange, window, cx| {
+                if *change == StateChange::RoomActivity {
+                    this.update_title(window, cx);
+                }
+            },
+        )
         .detach();
         crate::hidden_window::follow(window, cx);
         cx.observe_window_activation(window, |this, window, cx| {

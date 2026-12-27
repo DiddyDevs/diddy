@@ -138,6 +138,8 @@ pub struct TimelineView {
     /// What [`Self::follow_core`] has seen last.
     rooms_revision: Option<u64>,
     online: bool,
+    /// Whether the room had unread messages when it was drawn last, for [`unread_chips_visible`].
+    drawn_unread: bool,
     /// How long the room took to show, for the log.
     opening: Opening,
     /// The event to scroll to once the focused timeline's snapshot arrives.
@@ -261,10 +263,18 @@ impl TimelineView {
             cx.notify();
         })
         .detach();
-        redraw_on(&state, cx, |this: &Self, change, _| {
-            matches!(change, StateChange::Profile(id)
-                if this.index.shows_sender(id) || this.rich.mention(id))
+        redraw_on(&state, cx, |this: &Self, change, cx| match change {
+            StateChange::Profile(id) => this.index.shows_sender(id) || this.rich.mention(id),
+            // Messages in other rooms change nothing here.
+            StateChange::RoomActivity => this.has_unread(cx) != this.drawn_unread,
+            _ => false,
         });
+        cx.subscribe(&state, |this, _, change: &StateChange, cx| {
+            if *change == StateChange::RoomActivity {
+                this.warm_soon(cx);
+            }
+        })
+        .detach();
         // The message menu reads whether a message is saved.
         let saved = crate::saved_store::store(cx);
         cx.observe(&saved, |_, _, cx| cx.notify()).detach();
@@ -325,6 +335,7 @@ impl TimelineView {
             warm_timer: None,
             rooms_revision: None,
             online: false,
+            drawn_unread: false,
             opening: Opening::default(),
             jump_target: None,
             highlight: None,
@@ -2490,9 +2501,10 @@ impl Render for TimelineView {
                 )
             })
             .or(missed);
+        self.drawn_unread = self.has_unread(cx);
         let unread_chips = visible
             && unread_chips_visible(
-                self.has_unread(cx),
+                self.drawn_unread,
                 || self.marker_index(),
                 self.first_visible,
             );
