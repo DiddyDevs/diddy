@@ -552,9 +552,7 @@ mod tests {
     use crate::events::CoreEvent;
     use matrix_sdk::ruma::room_id;
     use matrix_sdk::test_utils::wiremock::matchers::{method, path_regex};
-    use matrix_sdk::test_utils::wiremock::{
-        Mock, MockGuard, MockServer, Request, ResponseTemplate,
-    };
+    use matrix_sdk::test_utils::wiremock::{Mock, MockServer, Request, ResponseTemplate};
     use serde_json::json;
 
     #[test]
@@ -641,16 +639,23 @@ mod tests {
     const ROOM: &str = "!room:x.org";
     const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-    /// What the server says about the room's event while the guard lives. It
-    /// takes a moment, so that requests can overlap.
-    async fn says(server: &MockServer, content: Value) -> MockGuard {
-        let answer = ResponseTemplate::new(200).set_body_json(content);
+    /// Has the server say `content` about the room's event, until something else is put in there.
+    /// It takes a moment, so that requests can overlap.
+    async fn says(server: &MockServer, content: Value) -> Arc<StdMutex<Value>> {
+        let said = Arc::new(StdMutex::new(content));
+        let now = said.clone();
+        let answer = move |_: &Request| {
+            ResponseTemplate::new(200)
+                .set_body_json(&*now.lock().unwrap())
+                .set_delay(Duration::from_millis(500))
+        };
         Mock::given(method("GET"))
             .and(path_regex(r"/state/m\.room\.retention/$"))
-            .respond_with(answer.set_delay(Duration::from_millis(500)))
+            .respond_with(answer)
             .with_priority(1)
-            .mount_as_scoped(server)
-            .await
+            .mount(server)
+            .await;
+        said
     }
 
     async fn requests(server: &MockServer) -> usize {
@@ -662,7 +667,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn lists_ask_once_and_then_answer_from_the_store() {
         let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;
-        let limited = says(&server, json!({"max_lifetime": DAY_MS})).await;
+        let said = says(&server, json!({"max_lifetime": DAY_MS})).await;
         let client = sign_in(&homeserver, &core, &server, &events).await;
         let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
 
@@ -674,8 +679,7 @@ mod tests {
 
         // As after a restart, and the limit was lifted meanwhile.
         core.retention_cache().clear();
-        drop(limited);
-        let _unlimited = says(&server, json!({})).await;
+        *said.lock().unwrap() = json!({});
         assert!(core.retention_cutoff(&room).await.is_some());
         until("the new answer counts", async || {
             core.retention_cutoff(&room).await.is_none()
@@ -687,13 +691,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn room_settings_show_what_is_known_and_then_what_the_server_says() {
         let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;
-        let limited = says(&server, json!({"max_lifetime": DAY_MS})).await;
+        let said = says(&server, json!({"max_lifetime": DAY_MS})).await;
         let client = sign_in(&homeserver, &core, &server, &events).await;
         let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
         assert!(core.retention_cutoff(&room).await.is_some());
         core.retention_cache().clear();
-        drop(limited);
-        let _unlimited = says(&server, json!({})).await;
+        *said.lock().unwrap() = json!({});
 
         let _watch = core.watch_room_settings(ROOM.to_owned());
         let shown = |event: CoreEvent| match event {

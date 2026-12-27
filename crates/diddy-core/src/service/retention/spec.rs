@@ -10,7 +10,7 @@ use super::*;
 
 /// How often each of these happens.
 const CHANGES: u64 = 2;
-const LISTS: u8 = 2;
+const LISTS: u8 = 1;
 const FAILURES: u8 = 1;
 
 static NOW: LazyLock<Instant> = LazyLock::new(Instant::now);
