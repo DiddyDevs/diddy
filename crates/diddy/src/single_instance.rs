@@ -112,9 +112,17 @@ fn claim_within(dir: &Path, args: &[String], wait: Duration) -> std::io::Result<
         port: listener.local_addr()?.port(),
         token: random_token(),
     };
-    // Only the user may read the token.
-    diddy_core::private_file::write(&file, endpoint.format())?;
+    write_endpoint(&file, &endpoint)?;
     Ok(Start::First(listener, endpoint.token))
+}
+
+/// Does not wait for the disk, as the user waits for the window. A crash of the
+/// system may leave the file broken, but then nobody listens there any more
+/// either, and the next start takes over from both. One that reads the file too
+/// early finds the profile taken and reads it again.
+fn write_endpoint(file: &Path, endpoint: &Endpoint) -> std::io::Result<()> {
+    // Only the user may read the token.
+    diddy_core::private_file::create(file)?.write_all(endpoint.format().as_bytes())
 }
 
 /// Removes the instance file when Diddy ends, so its token does not outlive
@@ -293,6 +301,55 @@ mod tests {
         drop(other);
         let start = claim_within(dir.path(), &[], Duration::ZERO).unwrap();
         assert!(matches!(start, Start::First(..)));
+    }
+
+    #[test]
+    fn a_broken_file_is_taken_over() {
+        // Cut off, never written to the disk, or something else.
+        let broken: [&[u8]; 5] = [b"", b"412", b"41234 ", &[0; 40], b"41234 \xff\xfe\n"];
+        for contents in broken {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("instance");
+            std::fs::write(&file, contents).unwrap();
+            let Start::First(_, token) = claim(dir.path(), &[]).unwrap() else {
+                panic!("{contents:?} must not stop the start");
+            };
+            let written = Endpoint::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+            assert_eq!(written.token, token);
+        }
+    }
+
+    #[test]
+    fn a_file_read_too_early_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // A Diddy that holds the profile and is about to write its file.
+        let other = std::fs::File::create(dir.path().join("profile.lock")).unwrap();
+        other.try_lock().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = Endpoint {
+            port: listener.local_addr().unwrap().port(),
+            token: "t0ken".into(),
+        };
+        let (sender, starts) = mpsc::channel();
+        serve(listener, endpoint.token.clone(), move |args| {
+            sender.send(args).unwrap();
+        });
+        let file = dir.path().join("instance");
+        // With a part of the token, the running Diddy refuses the start.
+        let whole = endpoint.format();
+        for early in ["", "412", &whole[..whole.len() - 3]] {
+            std::fs::write(&file, early).unwrap();
+            let args = vec![format!("--after={early}")];
+            let started = std::thread::scope(|scope| {
+                let start = scope.spawn(|| claim(dir.path(), &args).unwrap());
+                std::thread::sleep(Duration::from_millis(100));
+                assert!(!start.is_finished(), "it does not wait for the file");
+                write_endpoint(&file, &endpoint).unwrap();
+                start.join().unwrap()
+            });
+            assert!(matches!(started, Start::Handed));
+            assert_eq!(starts.recv_timeout(TIMEOUT).unwrap(), args);
+        }
     }
 
     #[test]
