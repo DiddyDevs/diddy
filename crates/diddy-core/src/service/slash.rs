@@ -5,6 +5,7 @@
 //!
 //! A child module of `service` like `membership`, to reach `Core`'s internals.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,6 +25,7 @@ use tracing::warn;
 use super::{Core, CoreFuture};
 use crate::account_lists;
 use crate::direct::{self, DIRECT_EVENT, DirectMap, MemberFacts};
+use crate::encryption_service::with_backed_up_keys;
 use crate::moderation::{
     MAX_REDACT_PAGES, ModerationAction, ModerationReport, PastEvent, REDACT_PAGE_SIZE,
     RedactFilter, redaction_summary, select_for_redaction,
@@ -287,6 +289,7 @@ impl Core {
                 incomplete: true,
             };
             let mut from: Option<String> = None;
+            let mut asked = HashSet::new();
             for _ in 0..MAX_REDACT_PAGES {
                 let mut options = MessagesOptions::backward();
                 options.from = from.clone();
@@ -296,16 +299,14 @@ impl Core {
                     .await
                     .map_err(crate::tasks::error)
                     .context(diddy_i18n::t!("Could not read the history of the room."))?;
-                let mut events: Vec<PastEvent> = Vec::with_capacity(page.chunk.len());
-                for event in page.chunk.iter().cloned() {
-                    // A locked message does not say what kind it is.
-                    let event = if filter.event_types.is_empty() {
-                        event
-                    } else {
-                        crate::encryption_service::with_backed_up_key(&room, event).await
-                    };
-                    events.extend(past_event(&event));
-                }
+                let is_last = page.chunk.is_empty() || page.end.is_none();
+                // A locked message does not say what kind it is.
+                let chunk = if filter.event_types.is_empty() {
+                    page.chunk
+                } else {
+                    with_backed_up_keys(&room, page.chunk, &mut asked).await
+                };
+                let events: Vec<PastEvent> = chunk.iter().filter_map(past_event).collect();
                 let selection = select_for_redaction(&events, &filter);
                 for id in &selection.event_ids {
                     let Ok(id) = EventId::parse(id) else {
@@ -319,7 +320,7 @@ impl Core {
                         }
                     }
                 }
-                if selection.reached_start || page.chunk.is_empty() || page.end.is_none() {
+                if selection.reached_start || is_last {
                     report.incomplete = false;
                     break;
                 }
