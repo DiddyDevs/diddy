@@ -6,7 +6,8 @@
 //!
 //! - What is on screen stays, whatever it takes: evicting visible pictures
 //!   makes them reload each other for ever.
-//! - Past [`MAX_BYTES`] the pictures drawn longest ago make way.
+//! - Past the room there is on this screen ([`room_for`]) the pictures drawn
+//!   longest ago make way.
 //! - Pictures up to [`SMALL_BYTES`] (avatars, emoji) have a shelf of their own,
 //!   [`MAX_SMALL_BYTES`]: they sit in lists that do not draw again for hours,
 //!   so a long scroll past photos must not push them out.
@@ -29,6 +30,10 @@ use crate::animations::Reel;
 /// Room for some 50 photos on a 1× screen: those of the last few rooms, so that going back to one
 /// shows them at once instead of reading and decoding them again.
 const MAX_BYTES: usize = 24 * 1024 * 1024;
+/// The most on a sharper screen, where the same photos have more pixels: as many of them at 2×.
+const MOST_BYTES: usize = 4 * MAX_BYTES;
+/// The system ends an app of a phone that takes too much.
+const MOST_BYTES_ON_PHONE: usize = 2 * MAX_BYTES;
 const MAX_SMALL_BYTES: usize = 8 * 1024 * 1024;
 /// An avatar of 128 × 128 pixels.
 const SMALL_BYTES: usize = 64 * 1024;
@@ -37,6 +42,21 @@ const SMALL_BYTES: usize = 64 * 1024;
 const DRAWN_NOW: Duration = Duration::from_secs(2);
 const KEEP_TEXTURE: Duration = Duration::from_secs(10);
 const KEEP_PIXELS: Duration = Duration::from_secs(5 * 60);
+
+/// The room for pictures that are decoded to at most `side` pixels a side
+/// ([`crate::preview_shrink::side`]).
+fn room_for(side: u32, phone: bool) -> usize {
+    let at_1x = u64::from(crate::preview_shrink::side_at(1.));
+    let room = MAX_BYTES as u64 * u64::from(side).pow(2) / at_1x.pow(2);
+    let most = if phone {
+        MOST_BYTES_ON_PHONE
+    } else {
+        MOST_BYTES
+    };
+    usize::try_from(room)
+        .unwrap_or(usize::MAX)
+        .clamp(MAX_BYTES, most)
+}
 
 pub type Source = (MediaSourceRef, FetchFormat);
 
@@ -85,6 +105,8 @@ pub(crate) enum Freed<K> {
 struct Ledger<K, V> {
     entries: HashMap<K, Entry>,
     bytes: usize,
+    /// How many `bytes` there may be, see [`room_for`].
+    max_bytes: usize,
     small_bytes: usize,
     seq: u64,
     /// What each view that tells ([`begin`]) shows, requested pictures too.
@@ -97,6 +119,7 @@ impl<K, V> Default for Ledger<K, V> {
         Self {
             entries: HashMap::new(),
             bytes: 0,
+            max_bytes: MAX_BYTES,
             small_bytes: 0,
             seq: 0,
             visible: HashMap::new(),
@@ -177,7 +200,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
     }
 
     fn over_budget(&self) -> bool {
-        self.bytes > MAX_BYTES || self.small_bytes > MAX_SMALL_BYTES
+        self.bytes > self.max_bytes || self.small_bytes > MAX_SMALL_BYTES
     }
 
     fn by_kind(&self, kind: impl Fn(&K) -> &'static str) -> Vec<Usage> {
@@ -208,7 +231,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
     /// Takes out what has to go for the budget, the longest unseen first.
     fn trim(&mut self, now: Duration) -> Vec<K> {
         let mut freed = Vec::new();
-        for (small, limit) in [(false, MAX_BYTES), (true, MAX_SMALL_BYTES)] {
+        for (small, limit) in [(false, self.max_bytes), (true, MAX_SMALL_BYTES)] {
             if *self.shelf(small) <= limit {
                 continue;
             }
@@ -337,6 +360,14 @@ impl Key {
             Self::Video(_) => "videos",
         }
     }
+}
+
+/// Keeps as many pictures as there is room for on the screen that they are
+/// decoded for now.
+pub fn fit_screen(cx: &mut App) {
+    let phone = cfg!(target_os = "ios") || crate::state::on_phone(cx);
+    let room = room_for(crate::preview_shrink::side(), phone);
+    cx.default_global::<Media>().ledger.max_bytes = room;
 }
 
 /// Each list render replaces just that view's visible keys, including
@@ -574,6 +605,40 @@ mod tests {
         let now = later(500);
         ledger.trim(now);
         assert!(ledger.bytes <= MAX_BYTES && ledger.entries.len() < 20);
+    }
+
+    #[test]
+    fn a_sharper_screen_keeps_as_many_photos() {
+        const MB: usize = 1024 * 1024;
+        for (side, computer, phone) in [
+            (400, 24 * MB, 24 * MB),
+            (500, 75 * MB / 2, 75 * MB / 2),
+            (600, 54 * MB, 48 * MB),
+            (800, 96 * MB, 48 * MB),
+            // Never less than on a 1× screen, never more than the most.
+            (100, 24 * MB, 24 * MB),
+            (4000, 96 * MB, 48 * MB),
+        ] {
+            assert_eq!(room_for(side, false), computer, "{side}");
+            assert_eq!(room_for(side, true), phone, "{side} on a phone");
+        }
+    }
+
+    #[test]
+    fn photos_two_screens_up_are_still_there_on_a_sharp_screen() {
+        let kept = |side: usize| {
+            let mut ledger = Ledger::<usize, usize> {
+                max_bytes: room_for(side as u32, false),
+                ..Default::default()
+            };
+            let photo = side * side * 3 / 4 * 4;
+            for row in 0..200 {
+                ledger.insert(row, photo, later(row as u64));
+            }
+            ledger.trim(later(300));
+            ledger.entries.len()
+        };
+        assert_eq!((kept(400), kept(800)), (52, 52));
     }
 
     #[test]

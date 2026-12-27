@@ -23,7 +23,7 @@ pub fn side() -> u32 {
 }
 
 /// The biggest inline box (400 logical pixels) in physical pixels.
-fn side_at(scale_factor: f32) -> u32 {
+pub(crate) fn side_at(scale_factor: f32) -> u32 {
     (crate::media_model::IMAGE_MAX.0 * scale_factor.clamp(1., 2.)).ceil() as u32
 }
 

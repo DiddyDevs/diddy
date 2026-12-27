@@ -627,6 +627,7 @@ impl Render for DiddyRoot {
         if crate::preview_shrink::drawn_at(window.scale_factor()) {
             cx.defer(crate::media_budget::decode_again);
         }
+        crate::media_budget::fit_screen(cx);
         window.set_rem_size(theme::rem_size(theme::text_scale(cx)));
         // Without the workspace's own row, a strip on top still drags the window.
         let mut workspace_shown = false;
