@@ -16,7 +16,7 @@ use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 use crate::media;
 use crate::service::{Core, CoreFuture};
@@ -1006,13 +1006,81 @@ fn kept() -> &'static Mutex<Kept> {
     KEPT.get_or_init(Mutex::default)
 }
 
+/// The answer kept for a link: `Some(None)` if there was nothing worth a card.
+fn kept_card(key: &str) -> Option<Option<Arc<LinkCard>>> {
+    kept()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(key)
+}
+
+/// Previews the homeserver is asked for at once. It does the reading, so one
+/// that takes long costs the app only the wait.
+const MAX_SERVER_PREVIEWS: usize = 12;
 /// Cap concurrent external web preview fetches so scrolling a link-heavy room
 /// does not open dozens of simultaneous TLS connections and HTML buffers.
 const MAX_CONCURRENT_LINK_FETCHES: usize = 6;
 
-fn fetch_semaphore() -> &'static tokio::sync::Semaphore {
-    static SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
-    SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_LINK_FETCHES))
+/// How many requests for cards may be on their way at once, for each of the two
+/// who are asked: links that keep one waiting must not hold up the other.
+struct Turns {
+    server: Semaphore,
+    web: Semaphore,
+}
+
+impl Turns {
+    const fn new(server: usize, web: usize) -> Self {
+        Self {
+            server: Semaphore::const_new(server),
+            web: Semaphore::const_new(web),
+        }
+    }
+}
+
+static TURNS: Turns = Turns::new(MAX_SERVER_PREVIEWS, MAX_CONCURRENT_LINK_FETCHES);
+
+/// Asks one source after the other until one has a card: X for a post, the
+/// homeserver, the page itself. `None` is a source that must not be asked for
+/// this link. A turn ends with its request, before the next one is waited for.
+/// `known` is what another request for the link found in the meantime.
+async fn make_card(
+    turns: &Turns,
+    known: impl Fn() -> Option<Option<Arc<LinkCard>>>,
+    post: Option<impl Future<Output = Result<Option<XPost>>>>,
+    server: Option<impl Future<Output = Result<Option<LinkPreview>>>>,
+    page: Option<impl Future<Output = Result<Option<LinkCard>>>>,
+) -> Result<Option<Arc<LinkCard>>> {
+    if let Some(post) = post {
+        let _turn = turns.web.acquire().await?;
+        if let Some(card) = known() {
+            return Ok(card);
+        }
+        match post.await {
+            Ok(Some(post)) => return Ok(Some(Arc::new(LinkCard::XPost(Box::new(post))))),
+            Ok(None) => {}
+            Err(err) => tracing::debug!("reading a post on X failed: {err:#}"),
+        }
+    }
+    if let Some(server) = server {
+        let _turn = turns.server.acquire().await?;
+        if let Some(card) = known() {
+            return Ok(card);
+        }
+        match server.await {
+            Ok(Some(preview)) => return Ok(Some(Arc::new(card_from_server(preview)))),
+            Ok(None) => {}
+            // Servers without previews answer with an error.
+            Err(err) => tracing::debug!("the server has no preview: {err:#}"),
+        }
+    }
+    let Some(page) = page else {
+        return Ok(None);
+    };
+    let _turn = turns.web.acquire().await?;
+    if let Some(card) = known() {
+        return Ok(card);
+    }
+    Ok(page.await?.map(Arc::new))
 }
 
 fn cache_key(url: &str, encrypted: bool) -> String {
@@ -1190,6 +1258,14 @@ pub async fn fetch_web_image(url: &str) -> Result<Vec<u8>> {
     read_limited(response, MAX_IMAGE_BYTES, |_, _| false).await
 }
 
+/// The card of a page that the app reads itself.
+async fn read_page(url: &str) -> Result<Option<LinkCard>> {
+    Ok(match fetch_linked(url).await? {
+        Linked::Page(html) => parse_open_graph(&html, url).map(LinkCard::Page),
+        Linked::Picture => Some(LinkCard::Picture(PreviewImage::Http(url.to_owned()))),
+    })
+}
+
 /// Largest song preview loaded (they are about 30 seconds).
 const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
 
@@ -1230,58 +1306,20 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let key = cache_key(&url, encrypted);
-            if let Some(known) = kept()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&key)
-            {
+            if let Some(known) = kept_card(&key) {
                 return Ok(known);
             }
-            let _permit = fetch_semaphore().acquire().await?;
-            // Re-check after waiting on the semaphore in case another request
-            // already populated this URL.
-            if let Some(known) = kept()
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&key)
-            {
-                return Ok(known);
-            }
-            let card = core.build_link_card(&url, timestamp_ms, encrypted).await?;
-            let card = card.map(Arc::new);
+            let card = make_card(
+                &TURNS,
+                || kept_card(&key),
+                x_post_id(&url).map(|id| async move { fetch_x_post(&id).await }),
+                (!encrypted).then(|| core.server_preview(&url, timestamp_ms)),
+                is_fetchable_link(&url).then(|| read_page(&url)),
+            )
+            .await?;
             let mut kept = kept().lock().unwrap_or_else(PoisonError::into_inner);
             kept.insert(key, card.clone());
             Ok(card)
-        })
-    }
-
-    async fn build_link_card(
-        &self,
-        url: &str,
-        timestamp_ms: u64,
-        encrypted: bool,
-    ) -> Result<Option<LinkCard>> {
-        if let Some(id) = x_post_id(url) {
-            match fetch_x_post(&id).await {
-                Ok(Some(post)) => return Ok(Some(LinkCard::XPost(Box::new(post)))),
-                Ok(None) => {}
-                Err(err) => tracing::debug!("reading a post on X failed: {err:#}"),
-            }
-        }
-        if !encrypted {
-            match self.server_preview(url, timestamp_ms).await {
-                Ok(Some(preview)) => return Ok(Some(card_from_server(preview))),
-                Ok(None) => {}
-                // Servers without previews answer with an error.
-                Err(err) => tracing::debug!("the server has no preview: {err:#}"),
-            }
-        }
-        if !is_fetchable_link(url) {
-            return Ok(None);
-        }
-        Ok(match fetch_linked(url).await? {
-            Linked::Page(html) => parse_open_graph(&html, url).map(LinkCard::Page),
-            Linked::Picture => Some(LinkCard::Picture(PreviewImage::Http(url.to_owned()))),
         })
     }
 
@@ -1368,6 +1406,100 @@ mod tests {
         servers.mark(server.clone(), now);
         assert!(servers.is_unsupported(&server, now + Duration::from_secs(60)));
         assert!(!servers.is_unsupported(&server, now + UNSUPPORTED_PREVIEW_TTL));
+    }
+
+    type Asked<T> = std::future::Ready<Result<Option<T>>>;
+
+    /// A source that is not asked for the link.
+    fn none<T>() -> Option<Asked<T>> {
+        None
+    }
+
+    /// A source that has nothing for it.
+    fn nothing<T>() -> Option<Asked<T>> {
+        Some(std::future::ready(Ok(None)))
+    }
+
+    /// A source that must not be asked any more: there is a card.
+    fn needless<T>() -> Option<Asked<T>> {
+        Some(std::future::ready(Err(anyhow::anyhow!("asked in vain"))))
+    }
+
+    fn titled(title: &str) -> LinkPreview {
+        LinkPreview {
+            title: Some(title.to_owned()),
+            ..LinkPreview::default()
+        }
+    }
+
+    fn unknown() -> Option<Option<Arc<LinkCard>>> {
+        None
+    }
+
+    #[tokio::test]
+    async fn links_that_keep_the_homeserver_waiting_do_not_hold_up_pages() {
+        let turns = Turns::new(1, 1);
+        let dead = make_card(
+            &turns,
+            unknown,
+            none(),
+            Some(std::future::pending()),
+            none(),
+        );
+        tokio::pin!(dead);
+        assert!(futures_util::poll!(&mut dead).is_pending());
+
+        let page = LinkCard::Page(titled("Page"));
+        let read = std::future::ready(Ok(Some(page.clone())));
+        let card = make_card(&turns, unknown, none(), none(), Some(read)).await;
+        assert_eq!(card.unwrap().as_deref(), Some(&page));
+    }
+
+    #[tokio::test]
+    async fn nobody_keeps_a_turn_while_waiting_for_another() {
+        let turns = Turns::new(1, 1);
+        let reading = make_card(
+            &turns,
+            unknown,
+            nothing(),
+            nothing(),
+            Some(std::future::pending()),
+        );
+        tokio::pin!(reading);
+        assert!(futures_util::poll!(&mut reading).is_pending());
+        // The post's turn is over, or the page would not have got one.
+        assert_eq!(turns.web.available_permits(), 0);
+        assert_eq!(turns.server.available_permits(), 1);
+
+        let waiting = make_card(&turns, unknown, none(), nothing(), nothing());
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        assert_eq!(turns.server.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_site_is_not_asked_once_the_homeserver_has_a_card() {
+        let turns = Turns::new(1, 1);
+        let answer = std::future::ready(Ok(Some(titled("Server"))));
+        let card = make_card(&turns, unknown, none(), Some(answer), needless()).await;
+        assert_eq!(
+            card.unwrap().as_deref(),
+            Some(&LinkCard::Page(titled("Server")))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_card_made_while_waiting_is_not_asked_for_again() {
+        let turns = Turns::new(1, 1);
+        let made = std::cell::RefCell::new(None::<Option<Arc<LinkCard>>>);
+        let turn = turns.web.try_acquire().unwrap();
+        let late = make_card(&turns, || made.borrow().clone(), none(), none(), needless());
+        tokio::pin!(late);
+        assert!(futures_util::poll!(&mut late).is_pending());
+        let card = Arc::new(LinkCard::Page(titled("Other request")));
+        *made.borrow_mut() = Some(Some(card.clone()));
+        drop(turn);
+        assert_eq!(late.await.unwrap(), Some(card));
     }
 
     #[test]

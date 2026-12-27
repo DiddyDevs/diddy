@@ -6,6 +6,8 @@
 //! minutes, unless it is told otherwise. Meanwhile a spinner turns, and
 //! whatever waits for its turn after this request waits as well.
 
+use std::time::Duration;
+
 use matrix_sdk::config::RequestConfig;
 use matrix_sdk::ruma::api::Metadata as _;
 use matrix_sdk::ruma::api::client::alias::get_alias;
@@ -17,6 +19,11 @@ use matrix_sdk::ruma::{
 };
 use matrix_sdk::{Client, HttpResult, Room, RoomState};
 use serde_json::value::RawValue;
+
+/// How long one try for the page behind a link may take, instead of the usual
+/// 30 seconds: other links wait for their turn meanwhile. In the browser the SDK
+/// knows no such limit.
+const LINK_PREVIEW_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Two tries. The second is for a homeserver that was only busy, or that asks
 /// to slow down and says for how long.
@@ -78,11 +85,12 @@ pub(crate) async fn link_preview(
     sent: Option<MilliSecondsSinceUnixEpoch>,
 ) -> matrix_sdk::Result<Option<Box<RawValue>>> {
     use authenticated_media::get_media_preview::v1;
+    let config = two_tries().timeout(LINK_PREVIEW_TIMEOUT);
     let versions = client.supported_versions().await?;
     if v1::Request::PATH_BUILDER.is_supported(&versions) {
         let mut request = v1::Request::new(url.to_owned());
         request.ts = sent;
-        let answer = client.send(request).with_request_config(two_tries());
+        let answer = client.send(request).with_request_config(config);
         return Ok(answer.await?.data);
     }
     #[allow(deprecated)]
@@ -91,13 +99,13 @@ pub(crate) async fn link_preview(
         request.ts = sent;
         request
     };
-    let answer = client.send(request).with_request_config(two_tries());
+    let answer = client.send(request).with_request_config(config);
     Ok(answer.await?.data)
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use matrix_sdk::ruma::{room_alias_id, room_id, user_id};
     use matrix_sdk::test_utils::mocks::MatrixMockServer;
