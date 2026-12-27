@@ -250,23 +250,30 @@ fn decode(jpeg: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 mod tests {
     use std::sync::Arc;
 
-    use matrix_rtc_transport::{LocalTrackHandle, MediaStreamKind, TransportError, VideoFrame};
+    use diddy_rtc::media::{AudioFrame, SendLayer, VideoFrame};
+    use futures_util::future::{BoxFuture, ready};
 
     use super::*;
+    use crate::rtc::livekit::{LocalTrack, TrackError};
 
     #[derive(Default)]
     struct Track(Mutex<Vec<(u32, u32)>>);
 
-    #[async_trait::async_trait]
-    impl LocalTrackHandle for Track {
-        fn kind(&self) -> MediaStreamKind {
-            MediaStreamKind::ScreenShare
+    impl LocalTrack for Track {
+        fn capture_audio(&self, _: AudioFrame) -> BoxFuture<'_, Result<(), TrackError>> {
+            Box::pin(ready(Err(TrackError::Gone)))
         }
 
-        fn capture_video(&self, frame: VideoFrame) -> Result<(), TransportError> {
+        fn capture_video(&self, frame: VideoFrame) -> Result<(), TrackError> {
             let size = (frame.buffer.width, frame.buffer.height);
             self.0.lock().unwrap().push(size);
             Ok(())
+        }
+
+        fn set_muted(&self, _: bool) {}
+
+        fn send_layers(&self) -> BoxFuture<'_, Option<Vec<SendLayer>>> {
+            Box::pin(ready(None))
         }
     }
 

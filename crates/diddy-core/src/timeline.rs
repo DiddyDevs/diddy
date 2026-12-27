@@ -8,7 +8,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use crate::incoming_call::is_notification_event;
 use crate::message_actions::{self, MessageRelations, ReplyState};
 use crate::quotes::{Original, Originals};
 use crate::state_text;
@@ -1344,7 +1343,7 @@ fn category_of(content: &TimelineItemContent) -> EventCategory {
         TimelineItemContent::ProfileChange(_) => EventCategory::Profile,
         TimelineItemContent::OtherState(state) => other_state_category(state.content()),
         TimelineItemContent::FailedToParseMessageLike { event_type, .. }
-            if is_notification_event(&event_type.to_string()) =>
+            if diddy_rtc::ring::is_notification(&event_type.to_string()) =>
         {
             EventCategory::Call
         }
@@ -1418,7 +1417,7 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
         }
         TimelineItemContent::FailedToParseMessageLike { event_type, .. } => {
             let event_type = event_type.to_string();
-            if is_notification_event(&event_type) {
+            if diddy_rtc::ring::is_notification(&event_type) {
                 // The SDK cannot parse the current invitation format (it lacks
                 // `notification_type`), so it arrives here as a failure.
                 EventContent::State(state_text::call_started(sender))

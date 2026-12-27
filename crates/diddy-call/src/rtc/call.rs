@@ -2,7 +2,7 @@
 //! for LiveKit's native client and the browser's, which only differ in their [`Media`].
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -66,6 +66,8 @@ pub struct Call<M> {
     commands: async_channel::Sender<Command>,
     view: watch::Receiver<Arc<View>>,
     events: broadcast::Sender<CallEvent>,
+    /// Has what happened while we joined, for whoever listens first.
+    first_events: Mutex<Option<broadcast::Receiver<CallEvent>>>,
 }
 
 impl<M: Media> Call<M> {
@@ -87,7 +89,7 @@ impl<M: Media> Call<M> {
         let clock = Clock(Instant::now());
         let (session, outputs) = Session::new(config, picture, clock.now());
         let (commands, commands_rx) = async_channel::unbounded();
-        let (events, _) = broadcast::channel(EVENTS_KEPT);
+        let (events, first_events) = broadcast::channel(EVENTS_KEPT);
         let mut driver = Driver {
             view: watch::Sender::new(Arc::new(look(&session, None, 0))),
             matrix,
@@ -109,6 +111,7 @@ impl<M: Media> Call<M> {
             commands,
             view: driver.view.subscribe(),
             events,
+            first_events: Mutex::new(Some(first_events)),
         };
         driver.perform(outputs);
         spawn(driver.run(listener, link_events, commands_rx));
@@ -146,7 +149,8 @@ impl<M: Media> Call<M> {
     }
 
     pub fn events(&self) -> broadcast::Receiver<CallEvent> {
-        self.events.subscribe()
+        let mut first = self.first_events.lock().unwrap_or_else(PoisonError::into_inner);
+        first.take().unwrap_or_else(|| self.events.subscribe())
     }
 
     pub async fn wish(&self, wish: Wish) -> Result<(), Denied> {

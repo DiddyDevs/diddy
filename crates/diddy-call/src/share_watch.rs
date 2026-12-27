@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
-use matrix_rtc_transport::{MediaConstraints, MediaStreamKind};
+use diddy_rtc::media::{Demand, StreamKind};
 
 /// A share missing this long has ended; a shorter gap is a reconnect.
 const GONE_AFTER: Duration = Duration::from_secs(5);
@@ -55,34 +55,28 @@ impl ShareWatch {
 
 /// Whether we receive a stream: a screen share, picture and sound, only while
 /// we watch it.
-pub fn receives(kind: MediaStreamKind, watched: bool) -> bool {
+pub fn receives(kind: StreamKind, watched: bool) -> bool {
     match kind {
-        MediaStreamKind::ScreenShare | MediaStreamKind::ScreenShareAudio => watched,
-        MediaStreamKind::Microphone | MediaStreamKind::Camera => true,
-        _ => false,
+        StreamKind::ScreenShare | StreamKind::ScreenShareAudio => watched,
+        StreamKind::Microphone | StreamKind::Camera => true,
     }
 }
 
 /// What we ask the server about a screen share, when we start or stop watching
-/// it. Released, it sends nothing. The picture of a share we watch starts when
+/// it. Off, it sends nothing. The picture of a share we watch starts when
 /// it is on the screen (see [`crate::video_demand`]); its sound plays anyway.
-pub fn share_constraints(watched: bool) -> Vec<(MediaStreamKind, MediaConstraints)> {
-    let constraints = MediaConstraints {
-        enabled: watched,
-        visible: watched,
-        ..MediaConstraints::default()
-    };
-    let mut asked = vec![(MediaStreamKind::ScreenShareAudio, constraints)];
-    if !watched {
-        asked.push((MediaStreamKind::ScreenShare, constraints));
+pub fn share_demands(watched: bool) -> Vec<(StreamKind, Demand)> {
+    if watched {
+        return vec![(StreamKind::ScreenShareAudio, Demand::Full)];
     }
-    asked
+    vec![
+        (StreamKind::ScreenShareAudio, Demand::Off),
+        (StreamKind::ScreenShare, Demand::Off),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
-    use matrix_rtc_transport::StreamDemand;
-
     use super::*;
 
     fn sharing(members: &[&str]) -> HashSet<String> {
@@ -91,30 +85,22 @@ mod tests {
 
     #[test]
     fn a_share_is_only_received_once_we_watch_it() {
-        let demand = |watched| {
-            let mut asked: Vec<_> = share_constraints(watched)
-                .into_iter()
-                .map(|(kind, constraints)| (kind, constraints.resolve(kind).demand))
-                .collect();
-            asked.sort_by_key(|(kind, _)| *kind == MediaStreamKind::ScreenShare);
-            asked
-        };
         let (sound, picture) = (
-            MediaStreamKind::ScreenShareAudio,
-            MediaStreamKind::ScreenShare,
+            StreamKind::ScreenShareAudio,
+            StreamKind::ScreenShare,
         );
         for kind in [sound, picture] {
             assert!(!receives(kind, false));
             assert!(receives(kind, true));
         }
         assert_eq!(
-            demand(false),
-            [(sound, StreamDemand::Off), (picture, StreamDemand::Off)]
+            share_demands(false),
+            [(sound, Demand::Off), (picture, Demand::Off)]
         );
-        assert_eq!(demand(true), [(sound, StreamDemand::Active)]);
+        assert_eq!(share_demands(true), [(sound, Demand::Full)]);
         // Voices and cameras need no opening.
-        assert!(receives(MediaStreamKind::Microphone, false));
-        assert!(receives(MediaStreamKind::Camera, false));
+        assert!(receives(StreamKind::Microphone, false));
+        assert!(receives(StreamKind::Camera, false));
     }
 
     #[test]

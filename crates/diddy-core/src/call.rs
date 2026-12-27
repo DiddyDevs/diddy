@@ -2,8 +2,7 @@
 //! indicator of which rooms have a call running. Calls others invite us to are
 //! in `incoming_call_service.rs`.
 //!
-//! The protocol and media work is in `diddy-call` on top of Element's
-//! MatrixRTC SDK; this module only connects it to the logged-in client and the
+//! The protocol is in `diddy-rtc` and the media work in `diddy-call`; this module only connects it to the logged-in client and the
 //! event channel.
 //!
 //! What a call needs outside this code, the usual answers to "nobody shows up"
@@ -20,8 +19,8 @@
 //!   this one is cross-signed itself (MSC4153). The call says whose key was
 //!   refused (tile and lock), and while this device is not verified it says
 //!   so: with the setting on nobody can hear us, without it only people who
-//!   accept verified devices alone cannot. The policy lives in the vendored
-//!   `matrix-rtc-matrix-sdk` (`MediaKeyTrust`);
+//!   accept verified devices alone cannot. The policy is `KeyTrust` in
+//!   `diddy-call`;
 //! - sliding sync delivers sticky events (`matrix-sdk-ui/unstable-msc4354`),
 //!   which carry the current-format memberships.
 
@@ -97,7 +96,7 @@ pub(crate) struct Calls {
     #[cfg(any(feature = "livekit", target_family = "wasm"))]
     current_is_legacy: AtomicBool,
     /// Who is in each room's call in the current format, which matrix-sdk
-    /// cannot read; the MatrixRTC SDK feeds it.
+    /// cannot read; the observer feeds it.
     current_members: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
     /// The last participants published per room, so only changes go out.
     published: StdMutex<HashMap<OwnedRoomId, Vec<String>>>,
@@ -580,7 +579,7 @@ impl Core {
     }
 
     /// Publishes who is in `room`'s call when that changes, from the format
-    /// matrix-sdk reads and the current one the MatrixRTC SDK feeds.
+    /// matrix-sdk reads and the current one the observer feeds.
     /// Returns `true` if the published participant set changed.
     fn refresh_room_call(&self, room: &Room) -> bool {
         let mut participants = room_call_participants(room);
@@ -794,7 +793,7 @@ impl Core {
             .observer
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert_with(|| diddy_call::observe::CallObserver::new(room.client()))
+            .get_or_insert_with(|| diddy_call::observe::CallObserver)
             .clone();
         let room_id = room.room_id().to_owned();
         let core = self.downgrade();
@@ -810,10 +809,8 @@ impl Core {
     /// core's state, republishing the room every time.
     ///
     /// The observation only runs while the room carries a current-format
-    /// membership (#594): observing idle rooms makes the MatrixRTC SDK fetch
-    /// the full room state and member list on every sync update. Once a call
-    /// ends and no live call memberships remain, the `RtcRoom` is closed and
-    /// this task goes back to waiting for the next membership.
+    /// membership (#594), as it reads the store on every sync update of the
+    /// room. Once a call ends and no live call memberships remain, this task goes back to waiting for the next membership.
     #[cfg(any(feature = "livekit", target_family = "wasm"))]
     async fn watch_room_call(
         core: crate::service::WeakCore,
@@ -975,6 +972,10 @@ fn starts_call(participants: &[String], own_user_id: &str) -> bool {
     participants.iter().all(|user| user == own_user_id)
 }
 
+/// How long a join right after the start waits for the memberships of a running call.
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
+const MEMBERSHIPS_WITHIN: web_time::Duration = web_time::Duration::from_secs(3);
+
 /// How a join goes: the membership format and whether it tells the room.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct JoinPlan {
@@ -984,25 +985,11 @@ pub(crate) struct JoinPlan {
     pub announce: bool,
 }
 
-/// Whether a join has to find out who is in a call of the current format, which takes a look
-/// through the MatrixRTC SDK: several requests, the whole room state among them. Not when the
-/// format is settled already, nor when the synced sticky events, which is where that look would
-/// find a membership, have none (`has_membership`). They are not stored, so right after a start
-/// their absence says nothing until the room list has synced (`synced`).
-#[cfg(any(test, any(feature = "livekit", target_family = "wasm")))]
-fn asks_for_current_call(
-    answering: bool,
-    in_legacy_call: bool,
-    has_membership: bool,
-    synced: bool,
-) -> bool {
-    !answering && !in_legacy_call && (has_membership || !synced)
-}
-
 /// Picks the format and the announcement for a join.
 ///
-/// * Answering an invitation, and joining a call that is running, use the
-///   format the others are in, or they would not see us, and announce nothing.
+/// * Joining a call that is running uses the format the others are in, or they
+///   would not see us, and announces nothing. Answering an invitation is the
+///   same; if nobody is seen in the call yet, the invitation has to do.
 /// * Starting a call uses the pre-2026 format. Element X and Element Web only
 ///   ring and show the call (membership in `org.matrix.msc3401.call.member`,
 ///   notification with `notification_type`) in that format, so a call started
@@ -1012,27 +999,16 @@ fn asks_for_current_call(
 ///   requires `notification_type`, Element Web reads no `m.rtc.invite` yet).
 ///   The research is in #21 and #24.
 ///
-/// `answering` is whether the invitation being answered is in the legacy format.
+/// `answering` is whether the invitation being answered looks like the legacy format.
 pub(crate) fn plan_join(
     answering: Option<bool>,
     in_legacy_call: bool,
     in_current_call: bool,
 ) -> JoinPlan {
-    if let Some(legacy_format) = answering {
-        return JoinPlan {
-            legacy_format,
-            announce: false,
-        };
-    }
-    if in_legacy_call || in_current_call {
-        return JoinPlan {
-            legacy_format: in_legacy_call,
-            announce: false,
-        };
-    }
+    let running = (in_legacy_call || in_current_call).then_some(in_legacy_call);
     JoinPlan {
-        legacy_format: true,
-        announce: true,
+        legacy_format: running.or(answering).unwrap_or(true),
+        announce: running.or(answering).is_none(),
     }
 }
 
@@ -1156,25 +1132,22 @@ impl Core {
         );
         let answering = self.begin_joining_call(room.room_id().as_str());
         let own_user = room.own_user_id().to_string();
-        // matrix-sdk only lists calls in the pre-2026 format; the current one
-        // takes a look through the MatrixRTC SDK, and only when it matters.
         let in_legacy_call = !starts_call(&room_call_participants(&room), &own_user);
         let synced = self
             .sync_service()
             .await
             .is_some_and(|sync| sync.room_list_service().state().get() == RoomList::Running);
-        let in_current_call = if asks_for_current_call(
-            answering.is_some(),
-            in_legacy_call,
-            has_call_membership(&room),
-            synced,
-        ) {
+        if !in_legacy_call && !synced {
+            // Sticky events are not stored, so right after a start their absence says nothing.
+            let (_keep, stop) = async_channel::bounded(1);
+            let come = Self::wait_for_call_membership(&room, &stop);
+            let _ = crate::tasks::time::timeout(MEMBERSHIPS_WITHIN, come).await;
+        }
+        let in_current_call = !in_legacy_call && {
             let members = diddy_call::observe::current_call_members(room.clone())
                 .await
                 .unwrap_or_default();
             members.iter().any(|member| member.user_id != own_user)
-        } else {
-            false
         };
         let plan = plan_join(
             answering.as_ref().map(|invite| invite.legacy_format),
@@ -1444,17 +1417,6 @@ mod tests {
     }
 
     #[test]
-    fn starting_a_call_does_not_look_for_one_nobody_announced() {
-        assert!(!asks_for_current_call(false, false, false, true));
-        assert!(asks_for_current_call(false, false, true, true));
-        // Nothing synced yet: a call may be running all the same.
-        assert!(asks_for_current_call(false, false, false, false));
-        // The format is settled.
-        assert!(!asks_for_current_call(true, false, true, false));
-        assert!(!asks_for_current_call(false, true, true, false));
-    }
-
-    #[test]
     fn only_a_direct_chat_of_two_is_one_to_one() {
         assert!(is_one_to_one(true, 2));
         assert!(!is_one_to_one(true, 3));
@@ -1491,14 +1453,16 @@ mod tests {
     }
 
     #[test]
-    fn answering_follows_the_invitation_whatever_else_is_seen() {
+    fn answering_follows_who_is_in_the_call_and_else_the_invitation() {
         let quiet = |legacy_format| JoinPlan {
             legacy_format,
             announce: false,
         };
         assert_eq!(plan_join(Some(true), false, false), quiet(true));
         assert_eq!(plan_join(Some(false), false, false), quiet(false));
-        assert_eq!(plan_join(Some(false), true, false), quiet(false));
+        // Clients write the same invitation for both formats.
+        assert_eq!(plan_join(Some(true), false, true), quiet(false));
+        assert_eq!(plan_join(Some(false), true, false), quiet(true));
     }
 
     #[test]

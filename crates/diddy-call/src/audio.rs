@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow, bail};
 use livekit::webrtc::native::apm::AudioProcessingModule;
-use matrix_rtc_transport::AudioFrame;
+use diddy_rtc::media::AudioFrame;
 use nnnoiseless::DenoiseState;
 use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, Sample as _, SizedSample};

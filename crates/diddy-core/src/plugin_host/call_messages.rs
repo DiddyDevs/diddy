@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn only_plugin_types_go_in_or_out_whatever_was_listed() {
         for kind in [
-            // The media keys of a call (`matrix-rtc-core`), room history keys, pushed secrets
+            // The media keys of a call (`diddy-rtc`), room history keys, pushed secrets
             // and Diddy's companion devices.
             "io.element.call.encryption_keys",
             "io.element.msc4268.room_key_bundle",

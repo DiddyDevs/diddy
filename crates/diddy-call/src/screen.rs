@@ -19,9 +19,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use livekit::webrtc::native::yuv_helper;
 use livekit::webrtc::video_frame::I420Buffer as NativeI420Buffer;
-use matrix_rtc_transport::{I420Buffer, LocalTrackHandle, VideoFrame, VideoRotation};
+use diddy_rtc::media::{I420Buffer, VideoFrame, VideoRotation};
 
 use crate::encoder_demand::{self, Watchers};
+use crate::rtc::livekit::LocalTrack;
 use crate::share_quality::share_frame_size;
 #[cfg(any(target_os = "ios", feature = "test-control"))]
 use crate::share_quality::share_interval;
@@ -157,7 +158,7 @@ impl ScreenCapture {
     /// or failed to start. `interval` is the time between two captures.
     #[cfg(not(target_os = "ios"))]
     pub async fn start(
-        track: Arc<dyn LocalTrackHandle>,
+        track: Arc<dyn LocalTrack>,
         source: Option<ShareSource>,
         interval: Duration,
     ) -> Result<Self> {
@@ -203,7 +204,7 @@ impl ScreenCapture {
     /// Shares the screen of this phone: waits for the extension that records it, which the user
     /// starts in a dialog of the system.
     #[cfg(any(target_os = "ios", feature = "test-control"))]
-    pub fn of_this_phone(track: Arc<dyn LocalTrackHandle>) -> Result<Self> {
+    pub fn of_this_phone(track: Arc<dyn LocalTrack>) -> Result<Self> {
         let listener = crate::broadcast::listen()?;
         let stop = Arc::new(AtomicBool::new(false));
         let (failed_tx, failed) = tokio::sync::oneshot::channel();
@@ -260,7 +261,7 @@ impl Drop for ScreenCapture {
 
 /// Gives captured frames to the published track.
 pub(crate) struct FrameSender {
-    track: Arc<dyn LocalTrackHandle>,
+    track: Arc<dyn LocalTrack>,
     started: Instant,
     /// The time between two frames.
     interval: Duration,
@@ -276,7 +277,7 @@ fn miniature_wait(elapsed_since_last: Duration, frame_interval: Duration) -> Dur
 }
 
 impl FrameSender {
-    pub(crate) fn new(track: Arc<dyn LocalTrackHandle>, interval: Duration) -> Self {
+    pub(crate) fn new(track: Arc<dyn LocalTrack>, interval: Duration) -> Self {
         Self {
             track,
             interval,

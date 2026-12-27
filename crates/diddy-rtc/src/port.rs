@@ -239,6 +239,19 @@ pub enum Failure {
     Refused(String),
 }
 
+/// In English, for the log and the details of an error.
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported => f.write_str("the server does not support this"),
+            Self::Gone => f.write_str("it is no longer there"),
+            Self::TooLong { .. } => f.write_str("the server does not allow such a delay"),
+            Self::Limited(_) => f.write_str("too many requests, try again later"),
+            Self::Forbidden(why) | Self::Unreachable(why) | Self::Refused(why) => f.write_str(why),
+        }
+    }
+}
+
 /// Names a request until it is answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RequestId(pub u64);

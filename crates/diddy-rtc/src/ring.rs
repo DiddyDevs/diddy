@@ -16,8 +16,9 @@ use crate::view::{CallKind, EndReason, Intent};
 pub const LIFETIME: Duration = Duration::from_secs(90);
 /// The longest anybody else may make us ring.
 pub const MAX_LIFETIME_MS: u64 = 120_000;
-/// A sender clock that is further ahead of the server's than this does not count.
-const MOST_AHEAD_MS: u64 = 20_000;
+/// A sender's clock that is further from the server's than this does not count. The proposal says so
+/// of one that is ahead; one that is behind would have nobody ever hear a call from them.
+const MOST_OFF_MS: u64 = 20_000;
 /// The notification stays a little longer than it is valid.
 const STICKS_FOR: Duration = Duration::from_secs(LIFETIME.as_secs() + 20);
 const DECLINE_STICKS_FOR: Duration = Duration::from_secs(120);
@@ -315,7 +316,7 @@ impl Notification {
 
     /// When it lapses, by the wall clock, or `None` if it already has (PROTOCOL 5.3).
     pub fn expires_at_ms(&self, origin_server_ts: u64, now_ms: u64) -> Option<u64> {
-        let start = if self.sender_ts > origin_server_ts.saturating_add(MOST_AHEAD_MS) {
+        let start = if self.sender_ts.abs_diff(origin_server_ts) > MOST_OFF_MS {
             origin_server_ts
         } else {
             self.sender_ts
@@ -344,7 +345,8 @@ pub fn is_signal(event_type: &str) -> bool {
     is_notification(event_type) || names::DECLINE.is(event_type)
 }
 
-fn is_notification(event_type: &str) -> bool {
+/// Whether events of this type can say that a call starts.
+pub fn is_notification(event_type: &str) -> bool {
     names::NOTIFICATION.is(event_type) || event_type == names::INVITE
 }
 
@@ -584,7 +586,8 @@ mod tests {
         assert_eq!(end(1_000_500, 90_000), Some(1_090_500));
         assert_eq!(end(1_020_000, 90_000), Some(1_110_000));
         assert_eq!(end(1_020_001, 90_000), Some(1_090_000));
-        assert_eq!(end(400_000, 90_000), None);
+        // A clock that is ten minutes slow: the server's time counts.
+        assert_eq!(end(400_000, 90_000), Some(1_090_000));
         assert_eq!(end(1_000_500, 600_000), Some(1_120_500));
         assert_eq!(end(u64::MAX, u64::MAX), Some(1_120_000));
     }

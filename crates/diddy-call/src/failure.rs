@@ -60,13 +60,12 @@ pub enum CallFailure {
     NoSoundServer,
     HandBeforeJoining,
     HandsDisabled,
-    /// With the SDK's reason.
+    /// With the reason.
     RaiseHand(String),
     LowerHand(String),
     ReactBeforeJoining,
     ReactionsDisabled,
-    ReactionNotSent,
-    /// With the SDK's reason.
+    /// With the reason.
     SendReaction(String),
 }
 
@@ -145,7 +144,6 @@ impl fmt::Display for CallFailure {
             Self::LowerHand(reason) => return write!(f, "Could not lower your hand: {reason}"),
             Self::ReactBeforeJoining => "You can react once you are in the call.",
             Self::ReactionsDisabled => "Reactions are turned off in this call.",
-            Self::ReactionNotSent => "Your reaction could not be sent.",
             Self::SendReaction(reason) => {
                 return write!(f, "Could not send your reaction: {reason}");
             }

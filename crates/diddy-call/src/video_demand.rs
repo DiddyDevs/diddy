@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use matrix_rtc_transport::{Dimensions, MediaConstraints, QualityLimit, VideoDetail};
+use diddy_rtc::media::Demand;
 
 use crate::video::{FRAME_INTERVAL_MS, picture_size, size_on_screen};
 use crate::view::{Request, VideoSource};
@@ -39,17 +39,11 @@ pub enum Wanted {
 }
 
 impl Wanted {
-    pub fn constraints(self) -> MediaConstraints {
-        MediaConstraints {
-            enabled: true,
-            visible: self != Self::Paused,
-            detail: match self {
-                Self::Paused => VideoDetail::Auto,
-                Self::Whole => VideoDetail::Quality(QualityLimit::High),
-                Self::AtLeast { width, height } => {
-                    VideoDetail::Dimensions(Dimensions { width, height })
-                }
-            },
+    pub fn demand(self) -> Demand {
+        match self {
+            Self::Paused => Demand::Paused,
+            Self::Whole => Demand::Full,
+            Self::AtLeast { width, height } => Demand::Size { width, height },
         }
     }
 }
@@ -195,7 +189,6 @@ impl VideoDemand {
 
 #[cfg(test)]
 mod tests {
-    use matrix_rtc_transport::{MediaStreamKind, StreamDemand};
 
     use super::*;
     use crate::view::Drawn;
@@ -230,14 +223,8 @@ mod tests {
 
     #[test]
     fn a_paused_video_stays_subscribed_and_a_share_is_asked_for_in_full() {
-        let kind = MediaStreamKind::ScreenShare;
-        let resolve = |wanted: Wanted| wanted.constraints().resolve(kind);
-        assert_eq!(resolve(Wanted::Paused).demand, StreamDemand::Paused);
-        assert_eq!(resolve(Wanted::Whole).demand, StreamDemand::Active);
-        assert_eq!(
-            resolve(Wanted::Whole).detail,
-            VideoDetail::Quality(QualityLimit::High)
-        );
+        assert_eq!(Wanted::Paused.demand(), Demand::Paused);
+        assert_eq!(Wanted::Whole.demand(), Demand::Full);
     }
 
     #[test]
