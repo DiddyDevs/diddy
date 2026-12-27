@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::tasks::time::{Instant, sleep, sleep_until};
-use futures_util::{Stream, StreamExt};
+use futures_util::{FutureExt, Stream, StreamExt};
 use matrix_sdk_ui::sync_service::{State, SyncService};
 use tokio::sync::{mpsc, oneshot};
 use tracing::warn;
@@ -27,12 +27,20 @@ const STABLE_RUN: Duration = Duration::from_secs(10);
 /// The longest pause between two attempts of a sync that keeps failing.
 const MAX_PAUSE: Duration = Duration::from_secs(30);
 
-/// How long a sync is left running before it is stopped. The SDK's `stop` only
+/// How long a sync has to have run before it is stopped. The SDK's `stop` only
 /// reaches a sync that has begun to listen, which its two tasks do when they
 /// first run. One that comes earlier is lost, and `stop` then waits for ever
 /// for a sync that nobody told to end. Nothing shows from outside whether the
 /// tasks have run, so they get time for it.
 const LISTENING: Duration = Duration::from_millis(100);
+
+/// How long to wait before stopping a running sync, if at all: what is left of
+/// [`LISTENING`] after it `ran`, and all of it when nobody saw it begin.
+fn wait_before_stop(ran: Option<Duration>) -> Option<Duration> {
+    LISTENING
+        .checked_sub(ran.unwrap_or_default())
+        .filter(|left| !left.is_zero())
+}
 
 /// The UI's view of a sync service state.
 pub(crate) fn sync_state(state: State) -> SyncState {
@@ -157,7 +165,11 @@ impl Pacer {
 /// The parts of the sync service that [`drive`] uses.
 pub(crate) trait Syncs {
     fn start(&self) -> impl Future<Output = ()> + crate::tasks::SendOutsideWasm;
-    fn stop(&self) -> impl Future<Output = ()> + crate::tasks::SendOutsideWasm;
+    /// `ran` is how long it has run, if somebody saw it begin, see [`LISTENING`].
+    fn stop(
+        &self,
+        ran: Option<Duration>,
+    ) -> impl Future<Output = ()> + crate::tasks::SendOutsideWasm;
     /// The state it is in now.
     fn current(&self) -> State;
 }
@@ -167,9 +179,11 @@ impl Syncs for Arc<SyncService> {
         SyncService::start(self).await;
     }
 
-    async fn stop(&self) {
-        if matches!(self.current(), State::Running) {
-            sleep(LISTENING).await;
+    async fn stop(&self, ran: Option<Duration>) {
+        if matches!(self.current(), State::Running)
+            && let Some(left) = wait_before_stop(ran)
+        {
+            sleep(left).await;
         }
         SyncService::stop(self).await;
     }
@@ -250,14 +264,15 @@ pub(crate) async fn drive(
     let mut steady = Steady::default();
     let mut held_until = Instant::now();
     let mut paused_until = Instant::now();
-    let mut running_since = None;
+    let mut running_since: Option<Instant> = None;
     let mut next = Some(service.current());
     loop {
         if let Some(state) = next.take() {
             let state = sync_state(state);
             let offline = state == SyncState::Offline;
             if state == SyncState::Running {
-                running_since.get_or_insert_with(Instant::now);
+                // Also if it was running before: it has begun again by itself.
+                running_since = Some(Instant::now());
             }
             let entered = steady.entered(state);
             if entered.start_hold {
@@ -269,10 +284,11 @@ pub(crate) async fn drive(
             if offline {
                 let ran = running_since
                     .take()
-                    .map_or(Duration::ZERO, |since: Instant| since.elapsed());
+                    .map_or(Duration::ZERO, |since| since.elapsed());
                 if let Some(pause) = pacer.offline(ran) {
                     warn!("the sync keeps failing, trying again in {pause:?}");
-                    service.stop().await;
+                    // It may be running again already.
+                    service.stop(None).await;
                     paused_until = Instant::now() + pause;
                 }
             }
@@ -281,6 +297,12 @@ pub(crate) async fn drive(
             // A state that has arrived counts before the end of a wait.
             biased;
             Some((command, done)) = requests.recv() => {
+                // What has arrived and nobody has looked at yet: it may have
+                // begun again by itself just now. Its state is read below.
+                if let Some(Some(State::Running)) = updates.next().now_or_never() {
+                    running_since = None;
+                }
+                let ran = running_since.map(|since| since.elapsed());
                 match command {
                     Command::Start => {
                         pacer.start();
@@ -288,11 +310,11 @@ pub(crate) async fn drive(
                     }
                     Command::Stop => {
                         pacer.stop();
-                        service.stop().await;
+                        service.stop(ran).await;
                     }
                     Command::Woke => {
                         if pacer.woke() {
-                            service.stop().await;
+                            service.stop(ran).await;
                             service.start().await;
                         }
                     }
@@ -332,7 +354,7 @@ mod tests {
     use std::pin::Pin;
     use std::sync::Mutex;
 
-    use futures_util::{FutureExt, stream};
+    use futures_util::stream;
 
     use super::*;
 
@@ -341,16 +363,20 @@ mod tests {
     struct Fake {
         current: State,
         calls: Calls,
+        /// How long it had run at each stop, as it was told.
+        ran: Ran,
         began: Instant,
     }
 
     type Calls = Arc<Mutex<Vec<(u128, &'static str)>>>;
+    type Ran = Arc<Mutex<Vec<Option<u128>>>>;
 
     impl Fake {
         fn new(current: State) -> Self {
             Self {
                 current,
                 calls: Calls::default(),
+                ran: Ran::default(),
                 began: Instant::now(),
             }
         }
@@ -366,8 +392,10 @@ mod tests {
             self.note("start");
         }
 
-        async fn stop(&self) {
+        async fn stop(&self, ran: Option<Duration>) {
             self.note("stop");
+            let ran = ran.map(|ran| ran.as_millis());
+            self.ran.lock().unwrap().push(ran);
         }
 
         fn current(&self) -> State {
@@ -597,6 +625,61 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_a_sync_that_has_just_begun_is_left_running_for_a_moment() {
+        let ms = Duration::from_millis;
+        assert_eq!(wait_before_stop(None), Some(LISTENING));
+        assert_eq!(wait_before_stop(Some(Duration::ZERO)), Some(LISTENING));
+        assert_eq!(wait_before_stop(Some(ms(30))), Some(ms(70)));
+        assert_eq!(wait_before_stop(Some(LISTENING)), None);
+        assert_eq!(wait_before_stop(Some(Duration::from_secs(60))), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_knows_when_the_sync_began() {
+        let service = Fake::new(State::Running);
+        let ran = service.ran.clone();
+        let (control, requests) = SyncControl::new();
+        // Its own start, at 5000.
+        let updates = timed(vec![(5000, State::Running), (10_000, State::Running)]);
+        let commands = async {
+            control.start().await;
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            // Starts it afresh.
+            control.woke().await;
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            control.woke().await;
+            tokio::time::sleep(Duration::from_millis(3990)).await;
+            control.stop().await;
+        };
+        tokio::join!(
+            drive(service, updates, requests, RUNNING_HOLD, |_| {}),
+            commands
+        );
+        assert_eq!(*ran.lock().unwrap(), [Some(30), Some(1000), Some(20)]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_sync_that_began_by_itself_unseen_gets_all_the_time() {
+        let service = Fake::new(State::Running);
+        let ran = service.ran.clone();
+        let (control, requests) = SyncControl::new();
+        let (states, mut changes) = mpsc::unbounded_channel();
+        let updates = stream::poll_fn(move |cx| changes.poll_recv(cx));
+        let commands = async move {
+            control.start().await;
+            tokio::time::sleep(Duration::from_secs(60)).await;
+            // Both are there when `drive` looks the next time.
+            states.send(State::Running).unwrap();
+            control.stop().await;
+        };
+        tokio::join!(
+            drive(service, updates, requests, RUNNING_HOLD, |_| {}),
+            commands
+        );
+        assert_eq!(*ran.lock().unwrap(), [None]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stop_during_a_pause_ends_it() {
         let service = Fake::new(State::Running);
@@ -645,7 +728,8 @@ mod tests {
         let service = Arc::new(SyncService::builder(client).build().await.unwrap());
 
         Syncs::start(&service).await;
-        let stopped = tokio::time::timeout(Duration::from_secs(10), Syncs::stop(&service)).await;
+        let stopped =
+            tokio::time::timeout(Duration::from_secs(10), Syncs::stop(&service, None)).await;
         assert!(stopped.is_ok(), "the stop is lost");
         assert_eq!(sync_state(service.current()), SyncState::Idle);
     }
