@@ -49,6 +49,13 @@ The changes, each marked "Diddy patch":
   draws. The graphics context goes with the last window (`impl Drop for
   WgpuRenderer`), so an app in the tray keeps no driver memory; the next
   window creates it again.
+- `src/wgpu_renderer.rs`: the pipelines are made for the first frame
+  (`ensure_pipelines`) and not with the renderer. A window on Wayland starts
+  transparent and learns that it is opaque before that frame, and upstream made
+  all of them twice. They are made side by side, a thread each
+  (`src/side_by_side.rs`), except with OpenGL, whose one context the threads
+  would only wait for, and in the browser. The test is in
+  `crates/diddy/tests/side_by_side.rs`.
 
 When GPUI is upgraded, check for each change whether upstream has it; re-apply
 the others to the new version. When none is left, delete this directory and the
