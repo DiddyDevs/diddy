@@ -1224,6 +1224,7 @@ mod tests {
                 send_state: diddy_core::SendState::Sent,
                 relations: diddy_core::MessageRelations {
                     in_reply_to: reply_sender.map(|who| diddy_core::ReplyPreview {
+                        elsewhere: None,
                         event_id: "$parent".into(),
                         state: ReplyState::Ready {
                             sender: "Parent".into(),
@@ -2320,6 +2321,7 @@ mod tests {
         assert!(!is_group_start(&items, 1, ALL));
         if let ItemKind::Event(event) = &mut items[1].kind {
             event.relations.in_reply_to = Some(diddy_core::ReplyPreview {
+                elsewhere: None,
                 event_id: "$a".into(),
                 state: diddy_core::ReplyState::Loading,
             });

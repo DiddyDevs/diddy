@@ -1342,11 +1342,17 @@ impl Workspace {
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return false;
         };
-        let written = self.written(cx);
+        let mut written = self.written(cx);
         let text = emoji::replace_shortcodes(written.text.trim(), &written.mentions);
         let caption = (!text.is_empty()).then_some(text);
+        // A file cannot carry the quote of a private reply: it stays for the
+        // next text.
+        if matches!(written.mode, ComposerMode::ReplyPrivately(_)) {
+            written.mode = ComposerMode::Send;
+        } else {
+            self.message_ui.mode = ComposerMode::Send;
+        }
         self.notice = None;
-        self.message_ui.mode = ComposerMode::Send;
         self.clear_mentions();
         self.attachments.update(cx, |attachments, cx| {
             attachments.send(room_id, caption, written, window, cx)
