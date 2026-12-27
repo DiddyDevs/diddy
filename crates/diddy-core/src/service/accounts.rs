@@ -14,6 +14,7 @@ use crate::browser_storage as fs;
 #[cfg(not(target_family = "wasm"))]
 use std::fs;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use anyhow::{Context, bail};
 use tracing::{info, warn};
@@ -22,6 +23,10 @@ use super::{Core, CoreFuture};
 use crate::accounts::{self, ConnectionProfile};
 use crate::events::CoreEvent;
 use crate::session;
+
+/// How long switching waits for the server to hear that the account left is
+/// offline. One that does not answer finds out by itself.
+const TELL_OFFLINE: Duration = Duration::from_millis(300);
 
 /// What [`Core::switch_account`] hands over: the other account's core and
 /// its list entry.
@@ -150,8 +155,13 @@ impl Core {
                 false
             } else {
                 // While there is still a session to tell it with.
-                if let Err(err) = core.apply_on_screen(false).await {
-                    warn!("setting the presence of the account left failed: {err:#}");
+                let told = core.apply_on_screen(false);
+                match crate::tasks::time::timeout(TELL_OFFLINE, told).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => {
+                        warn!("setting the presence of the account left failed: {err:#}");
+                    }
+                    Err(_) => info!("the server is slow to hear that the account was left"),
                 }
                 core.close_session().await
             };
@@ -390,6 +400,30 @@ mod tests {
             .into_iter()
             .map(|profile| profile.id)
             .collect()
+    }
+
+    #[test]
+    fn leaving_an_account_does_not_wait_for_a_silent_server() {
+        use crate::service::LoginRequest;
+        use crate::service::oauth::tests::{MockServer, wait};
+
+        let server = MockServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        wait(core.login(LoginRequest {
+            homeserver: server.url.clone(),
+            username: "alice".to_owned(),
+            password: "secret".to_owned(),
+        }))
+        .unwrap();
+        let other = wait(core.add_account("example.org".into())).unwrap();
+
+        server.leave_unanswered(|request| request.contains("/presence/"));
+        let started = web_time::Instant::now();
+        let switched = wait(core.switch_account(other.id.clone(), None, false)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(!switched.left_running);
+        assert_eq!(switched.core.account_id(), other.id);
     }
 
     /// Adding, switching, dropping an abandoned login and deleting, without a
