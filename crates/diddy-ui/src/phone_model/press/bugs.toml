@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "press-light-stays-where-it-was-drawn"
+file = "phone_model/press.rs"
+find = "std::mem::take(&mut self.shown)"
+plant = "Vec::new()"
+rule = "every light goes out"
+
+[[bug]]
+name = "press-every-view-with-a-mark-is-redrawn"
+file = "phone_model/press.rs"
+find = "self.on == Some(*place)"
+plant = "self.on.is_some()"
+rule = "a view without the finger on it is left alone"
+
+[[bug]]
+name = "press-a-mark-that-came-later-stays-dark"
+file = "phone_model/press.rs"
+find = "self.is_there(place, view)"
+plant = "()"
+rule = "a view that is not redrawn looks as if it were"
+
+[[bug]]
+name = "press-an-earlier-touch-ends-the-light"
+file = "phone_model/press.rs"
+find = "self.turn != turn"
+plant = "false"
+rule = "what an earlier touch left behind does not end a later light"

@@ -4,15 +4,16 @@
 //! `active` style never shows on a phone. The start of a touch comes at once though, as an offer
 //! to drag: that is what lights an element here.
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    App, DispatchPhase, Hsla, LongPressEvent, MouseUpEvent, Pixels, ScrollEvent, Size,
+    App, DispatchPhase, EntityId, Hsla, LongPressEvent, MouseUpEvent, Pixels, ScrollEvent,
     TouchDragEvent, TouchPhase, Window, canvas, fill, px,
 };
 
+use crate::phone_model::press::Press;
 use crate::theme::Theme;
 
 /// A finger that starts to scroll has moved by then, so that lists do not flicker under it.
@@ -25,28 +26,23 @@ const LINGER: Duration = Duration::from_millis(120);
 const FORGOTTEN: Duration = Duration::from_millis(1500);
 
 thread_local! {
-    static PRESS: Cell<Press> = const {
-        Cell::new(Press { turn: 0, lit: false, on: None })
-    };
+    static PRESS: RefCell<Press<EntityId>> = const { RefCell::new(Press::idle()) };
 }
 
-/// The touch the lights are about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Press {
-    /// Counts the touches, so that what an earlier one left behind does not end a later one.
-    turn: u64,
-    lit: bool,
-    /// What the finger is on, by its height on the screen and its size: a screen that slides
-    /// aside takes the light along, and what comes to lie under the finger gets none.
-    on: Option<(Pixels, Size<Pixels>)>,
+fn turn() -> u64 {
+    PRESS.with_borrow(Press::turn)
 }
 
 /// Lights what was touched last, or puts the light out, unless there was another touch since.
-fn light(turn: u64, lit: bool, window: &mut Window) {
-    let press = PRESS.get();
-    if press.turn == turn && press.lit != lit {
-        PRESS.set(Press { lit, ..press });
-        window.refresh();
+fn light(turn: u64, lit: bool, cx: &mut App) {
+    let views = PRESS.with_borrow_mut(|press| press.light(turn, lit));
+    redraw(views, cx);
+}
+
+/// Not the whole window: that would draw the cached views again as well, with every tap.
+fn redraw(views: Vec<EntityId>, cx: &mut App) {
+    for view in views {
+        cx.notify(view);
     }
 }
 
@@ -54,7 +50,7 @@ fn later(turn: u64, lit: bool, after: Duration, window: &Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             cx.background_executor().timer(after).await;
-            cx.update(|window, _| light(turn, lit, window)).ok();
+            cx.update(|_, cx| light(turn, lit, cx)).ok();
         })
         .detach();
 }
@@ -66,12 +62,7 @@ pub fn follow_touches() -> impl IntoElement {
         |_, _, window, _| {
             window.on_mouse_event(|event: &TouchDragEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && event.phase == TouchPhase::Started {
-                    let turn = PRESS.get().turn + 1;
-                    PRESS.set(Press {
-                        turn,
-                        lit: false,
-                        on: None,
-                    });
+                    let turn = PRESS.with_borrow_mut(Press::start);
                     later(turn, true, HOLD_BACK, window, cx);
                     later(turn, false, FORGOTTEN, window, cx);
                 }
@@ -79,33 +70,24 @@ pub fn follow_touches() -> impl IntoElement {
                 if phase == DispatchPhase::Capture
                     && matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled)
                 {
-                    light(PRESS.get().turn, false, window);
+                    light(turn(), false, cx);
                 }
             });
             window.on_mouse_event(|_: &MouseUpEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture && window.last_input_was_touch() {
-                    let turn = PRESS.get().turn;
-                    light(turn, true, window);
+                    let turn = turn();
+                    light(turn, true, cx);
                     later(turn, false, LINGER, window, cx);
                 }
             });
-            window.on_mouse_event(|_: &ScrollEvent, phase, window, _| {
+            window.on_mouse_event(|_: &ScrollEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture {
-                    let press = PRESS.get();
-                    // Also takes back a light that is still to come.
-                    if press.lit {
-                        window.refresh();
-                    }
-                    PRESS.set(Press {
-                        turn: press.turn + 1,
-                        lit: false,
-                        on: None,
-                    });
+                    redraw(PRESS.with_borrow_mut(Press::cancel), cx);
                 }
             });
-            window.on_mouse_event(|event: &LongPressEvent, phase, window, _| {
+            window.on_mouse_event(|event: &LongPressEvent, phase, _, cx| {
                 if phase == DispatchPhase::Capture && event.phase == TouchPhase::Started {
-                    light(PRESS.get().turn, false, window);
+                    light(turn(), false, cx);
                 }
             });
         },
@@ -130,21 +112,23 @@ pub fn rounded_press_mark(radius: Pixels, color: Hsla) -> impl IntoElement {
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
             let place = (bounds.top(), bounds.size);
-            let press = PRESS.get();
-            if press.lit && press.on == Some(place) {
+            let view = window.current_view();
+            if PRESS.with_borrow_mut(|press| press.draw(place, view)) {
                 window.paint_quad(fill(bounds, color).corner_radii(radius));
             }
             window.on_mouse_event(move |event: &TouchDragEvent, phase, window, _| {
-                let press = PRESS.get();
-                if phase == DispatchPhase::Bubble
-                    && event.phase == TouchPhase::Started
-                    && press.on.is_none()
-                    && hitbox.is_hovered(window)
-                {
-                    PRESS.set(Press {
-                        on: Some(place),
-                        ..press
-                    });
+                if event.phase != TouchPhase::Started {
+                    return;
+                }
+                match phase {
+                    DispatchPhase::Capture => {
+                        PRESS.with_borrow_mut(|press| press.is_there(place, view));
+                    }
+                    DispatchPhase::Bubble => {
+                        if hitbox.is_hovered(window) {
+                            PRESS.with_borrow_mut(|press| press.touched(place));
+                        }
+                    }
                 }
             });
         },

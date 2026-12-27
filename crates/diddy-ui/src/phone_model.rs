@@ -9,6 +9,7 @@ pub mod flick;
 pub mod glide;
 pub mod nav;
 pub mod pan;
+pub mod press;
 pub mod pull;
 pub mod swipe;
 pub mod tap;
