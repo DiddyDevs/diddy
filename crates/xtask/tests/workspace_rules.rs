@@ -119,7 +119,14 @@ fn audio_and_call_know_nothing_of_the_ui() {
     // view or app crate may reach it.
     assert_no_dependency(
         "diddy-call",
-        &["gpui*", "diddy-ui*", "diddy-web*", "diddy-browser*", "diddy-ios", "diddy"],
+        &[
+            "gpui*",
+            "diddy-ui*",
+            "diddy-web*",
+            "diddy-browser*",
+            "diddy-ios",
+            "diddy",
+        ],
         "UI-agnostic",
     );
 }
