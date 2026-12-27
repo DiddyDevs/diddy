@@ -106,7 +106,7 @@
     "Audio processing stopped: plain microphone, no noise filter": "Audioverarbeitung gestoppt: reines Mikrofon, kein Rauschfilter",
     "Sharing your system sound (without Diddy itself)": "Dein Systemton wird geteilt (ohne Diddy selbst)",
     "Sharing without sound: {{why}}": "Teilen ohne Ton: {{why}}",
-    "{{name}}’s Stream": "{{name}}s Stream",
+    "{{name}}’s Stream": "Stream von {{name}}",
     "{{name}} is sharing their screen": "{{name}} teilt den Bildschirm",
     "Reset zoom": "Zoom zurücksetzen",
     "Scroll or pinch to zoom": "Zum Zoomen scrollen oder ziehen",
