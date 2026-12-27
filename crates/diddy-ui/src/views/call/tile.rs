@@ -353,7 +353,7 @@ impl CallView {
     }
 
     /// The name plate in the lower left corner, readable on any picture.
-    fn name_plate(&self, tile: &Tile, small: bool, theme: &Theme) -> impl IntoElement + use<> {
+    fn name_plate(&self, tile: &Tile, small: bool) -> impl IntoElement + use<> {
         let problem = tile.key_problem;
         let icons = plate_icons(tile);
         let inset = px(if small { 6. } else { 10. });
@@ -389,7 +389,6 @@ impl CallView {
                         font_size::BODY
                     }))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(tile.own, |el| el.border_1().border_color(theme.primary))
                     .children(icons.into_iter().map(|(glyph, warning)| {
                         icon(glyph, px(14.)).color(if warning {
                             rgb(0xff8a8f).into()
@@ -684,7 +683,7 @@ impl CallView {
                 )
             })
             .when(!controls_hidden, |el| {
-                el.child(self.name_plate(&tile, small, &theme))
+                el.child(self.name_plate(&tile, small))
             })
             .children(offer.map(|offer| div().max_w_full().text_color(on_scrim()).child(offer)))
             // Drawn over the picture and inside the tile, so that nothing
