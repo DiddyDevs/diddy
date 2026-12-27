@@ -27,14 +27,14 @@ pub mod model;
 pub mod pcm;
 pub mod reactions;
 pub mod share_quality;
-#[cfg(any(feature = "livekit", test))]
+#[cfg(any(feature = "livekit", target_family = "wasm", test))]
 mod share_watch;
 #[cfg(any(feature = "livekit", test))]
 mod soundboard;
 #[cfg(feature = "test-control")]
 mod test_wav;
 pub mod video;
-#[cfg(any(feature = "livekit", test))]
+#[cfg(any(feature = "livekit", target_family = "wasm", test))]
 mod video_demand;
 pub mod view;
 
@@ -45,6 +45,8 @@ pub mod audio;
     any(target_os = "ios", feature = "test-control", test)
 ))]
 mod broadcast;
+#[cfg(any(target_family = "wasm", all(test, feature = "livekit")))]
+mod browser_rules;
 #[cfg(feature = "livekit")]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos", target_os = "windows")),

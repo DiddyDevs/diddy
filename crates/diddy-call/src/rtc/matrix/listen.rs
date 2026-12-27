@@ -66,6 +66,11 @@ pub async fn snapshot(room: &Room) -> Result<CallRoom> {
     read(room, &Shared::default()).await
 }
 
+/// In the browser the SDK's errors cannot go to another thread, which `anyhow` asks of them.
+fn in_words(error: matrix_sdk::Error) -> anyhow::Error {
+    anyhow::anyhow!("{error}")
+}
+
 async fn read(room: &Room, known: &Shared) -> Result<CallRoom> {
     // Where it is not known, nothing may go out in clear.
     let encrypted = !matches!(
@@ -77,7 +82,8 @@ async fn read(room: &Room, known: &Shared) -> Result<CallRoom> {
     for event_type in types {
         for state in room
             .get_state_events(StateEventType::from(event_type))
-            .await?
+            .await
+            .map_err(in_words)?
         {
             let json = serde_json::to_value(&state)?;
             events.extend(room_event(&json, Origin::Cleartext));
@@ -110,7 +116,7 @@ async fn read(room: &Room, known: &Shared) -> Result<CallRoom> {
     let mut membership = Vec::with_capacity(senders.len());
     for sender in senders {
         let member = match UserId::parse(sender) {
-            Ok(user) => room.get_member_no_sync(&user).await?,
+            Ok(user) => room.get_member_no_sync(&user).await.map_err(in_words)?,
             Err(_) => None,
         };
         membership.push((

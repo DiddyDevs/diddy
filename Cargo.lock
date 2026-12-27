@@ -2258,7 +2258,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "async-trait",
  "camera-rs",
  "diddy-rtc",
  "diddy-spec",
@@ -2268,7 +2267,6 @@ dependencies = [
  "js-sys",
  "libc",
  "livekit",
- "log",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-common",

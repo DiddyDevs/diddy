@@ -16,12 +16,12 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
+use super::roster;
 use crate::ping;
 
 pub(crate) mod frames;
 mod link;
 mod receiving;
-mod roster;
 mod rules;
 mod sending;
 mod sending_key;

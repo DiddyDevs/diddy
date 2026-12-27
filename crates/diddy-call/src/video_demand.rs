@@ -5,7 +5,7 @@
 //! bandwidth and its decoding, here and, once nobody watches, the encoding at the
 //! sender. The sound of a share goes on.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_rtc::media::Demand;
 

@@ -3,7 +3,7 @@
 //! client).
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use diddy_rtc::media::{Demand, StreamKind};
 

@@ -49,8 +49,21 @@ A page cannot register shortcuts that work in other apps. The Chromium extension
 `chrome://extensions/shortcuts`. It only reaches the tab it was clicked on. Firefox and Safari
 offer no such keys to extensions.
 
-A shared tab or screen has sound only if the browser offers it: Chromium does for tabs, and
-for the whole screen on Windows. Updates come with the image.
+Calls run on livekit-client in `web/links.js`, `web/sending.js` and `web/calls.js`; the protocol is
+the same Rust as on the other systems (`crates/diddy-rtc`). They differ in this:
+
+- A shared tab or screen has sound only if the browser offers it: Chromium does for tabs, and
+  for the whole screen on Windows. To add sound, or to change what is shared, share again.
+- An encrypted call needs a browser that lets a worker encrypt frames (insertable streams or
+  `RTCRtpScriptTransform`: current Chromium, Firefox and Safari). Others are told so and do not join.
+- Noise suppression, echo cancellation and gain are the browser's own, so "Strong" is the same
+  as "Standard".
+- iPhones ignore the volume of a person or of the whole call: there only silence works.
+- The names of devices are known once the browser may use one of them. Not every browser lets a
+  page choose the speakers.
+- Pictures are copied to the canvas at up to 1920 x 1200 pixels.
+
+Updates come with the image.
 
 The container serves static files and a homeserver preset. Matrix requests go directly from
 the browser to the homeserver. The SDK keeps state and keys in IndexedDB. Local storage holds
@@ -74,7 +87,9 @@ has committed.
 
 
 The image build runs the JavaScript tests against the bundled LiveKit SDK and both
-compiled plugins. To run just that stage from the repository root, use
+compiled plugins. Those of calls alone need only Node: run `npm ci --ignore-scripts` in this
+folder, copy `node_modules/livekit-client/dist/livekit-client.umd.js` to `web/livekit.js` (not to
+be committed) and run `node --test tests/calls.mjs`. To run just that stage from the repository root, use
 `docker build --target media -f crates/diddy-browser-server/Dockerfile .`.
 
 For a call check, use two test accounts on separate browser profiles in a private,
