@@ -160,18 +160,14 @@ impl StateContent {
                 two(t!("{{actor}} revoked {{target}}'s invite"), actor, target)
             }
             S::Knocked { name } => one(t!("{{name}} asked to join the room"), name),
-            S::AcceptedKnock { actor, target } => two(
-                t!("{{actor}} accepted {{target}}'s join request"),
-                actor,
-                target,
-            ),
+            S::AcceptedKnock { actor, target } => {
+                two(t!("CINNY-SPEC-76 {{actor}} {{target}}"), actor, target)
+            }
             S::RetractedKnock { name } => one(t!("{{name}} took back their request to join"), name),
-            S::DeniedKnock { actor, target } => two(
-                t!("{{actor}} rejected {{target}}'s join request"),
-                actor,
-                target,
-            ),
-            S::NoChange => split(t!("Membership event with no changes"), &[]),
+            S::DeniedKnock { actor, target } => {
+                two(t!("CINNY-SPEC-77 {{actor}} {{target}}"), actor, target)
+            }
+            S::NoChange => split(t!("CINNY-SPEC-75"), &[]),
             S::ChangedDisplayName { old, new } => split(
                 t!("{{old}} changed display name to {{new}}"),
                 &[("old", old), ("new", new)],
@@ -200,9 +196,9 @@ impl StateContent {
 fn room_change_template(change: RoomChange) -> &'static str {
     use RoomChange as C;
     match change {
-        C::Name => t!("{{name}} changed room name"),
-        C::Topic => t!("{{name}} changed room topic"),
-        C::Avatar => t!("{{name}} changed room avatar"),
+        C::Name => t!("CINNY-SPEC-78 {{name}}"),
+        C::Topic => t!("CINNY-SPEC-79 {{name}}"),
+        C::Avatar => t!("CINNY-SPEC-80 {{name}}"),
         C::Created => t!("{{name}} created the room"),
         C::Encrypted => t!("{{name}} turned on end-to-end encryption"),
         C::Address => t!("{{name}} changed the room address"),
@@ -410,10 +406,7 @@ mod tests {
             plain(MembershipChange::KnockRetracted),
             "Leo took back their request to join"
         );
-        assert_eq!(
-            membership(None, "Ava", "Leo").to_plain(),
-            "Membership event with no changes"
-        );
+        assert_eq!(membership(None, "Ava", "Leo").to_plain(), "CINNY-SPEC-75");
     }
 
     #[test]

@@ -491,7 +491,7 @@ impl LobbyView {
                         div()
                             .text_size(fs(font_size::BODY))
                             .text_color(theme.muted_foreground)
-                            .child(t!("This space does not contain any rooms yet.")),
+                            .child(t!("CINNY-SPEC-92")),
                     ),
             ),
         };

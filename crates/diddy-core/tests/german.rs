@@ -9,15 +9,13 @@ use diddy_core::moderation::{ModerationAction, ModerationReport, redaction_summa
 use diddy_core::polls::{self, PollAnswer, PollContent};
 use diddy_core::profile::{Badge, global_badge};
 use diddy_core::retention::lifetime_label;
-use diddy_core::room_permissions::RoomRoles;
 use diddy_core::scheduled::{
     Delivery, INTERRUPTED, Route, SendAtCheck, StoredSchedule, count_label, failure_reason,
     format_duration,
 };
-use diddy_core::senders::{creator_tag, parse_tags, power_tag};
 use diddy_core::settings::{NotificationContent, format_date};
 use diddy_core::state_text::{StateContent, StateKind, StateSentence, StateSpan};
-use diddy_core::{EmojiEntry, PowerTag, PreviewText, StickerPack, Who};
+use diddy_core::{EmojiEntry, PreviewText, Who};
 use serde_json::{Value, json};
 
 #[test]
@@ -214,25 +212,13 @@ fn verification_emojis() {
 
 /// Data with Diddy's own names in it, and names people gave that read alike.
 struct Stored {
-    given: PowerTag,
-    roles: RoomRoles,
-    user_pack: StickerPack,
-    room_pack: StickerPack,
     badge: Badge,
     own_badge: Badge,
 }
 
 impl Stored {
     fn read() -> Self {
-        let tags = json!({"100": {"name": "Admin"}});
         Self {
-            given: power_tag(100, &parse_tags(&tags)),
-            roles: RoomRoles::new(Value::Null, &Value::Null, Vec::new(), "@me:x"),
-            user_pack: StickerPack::default(),
-            room_pack: StickerPack {
-                room_id: Some("!r:x".into()),
-                ..StickerPack::default()
-            },
             badge: global_badge("g.apple").expect("built in"),
             own_badge: Badge {
                 id: "c.tag.1".into(),
@@ -244,21 +230,6 @@ impl Stored {
 }
 
 fn built_in_names(stored: &Stored) {
-    let none = Default::default();
-    assert_eq!(power_tag(0, &none).label(), "Mitglied");
-    assert_eq!(power_tag(75, &none).label(), "Moderator 75");
-    assert_eq!(power_tag(25, &none).label(), "Mitglied 25");
-    assert_eq!(power_tag(-1, &none).label(), "Stumm");
-    assert_eq!(creator_tag().label(), "Gründer");
-    // The data stays English; a name the room gave is shown as written.
-    assert_eq!(power_tag(0, &none).name, "Member");
-    assert_eq!(stored.given.label(), "Admin");
-    assert_eq!(stored.roles.threshold_label(50), "Moderator und höher");
-    assert_eq!(stored.roles.threshold_label(0), "Mitglied und höher");
-
-    assert_eq!(stored.user_pack.label(), "Persönliches Paket");
-    assert_eq!(stored.room_pack.label(), "Unbekannt");
-
     assert_eq!(stored.badge.label(), "Apfel");
     assert_eq!(stored.own_badge.label(), "Apple");
 }

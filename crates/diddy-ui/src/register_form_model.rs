@@ -121,10 +121,7 @@ pub fn browser_notice(form: &RegistrationForm) -> Option<&'static str> {
 /// The text of the step that waits for the mail link, as in the previous
 /// client.
 pub fn email_sent_message(address: &str) -> String {
-    diddy_i18n::t!(
-        "Please check your email \"{{address}}\" and validate before continuing further.",
-        address = address
-    )
+    diddy_i18n::t!("CINNY-SPEC-36 {{address}}", address = address)
 }
 
 #[cfg(test)]
@@ -272,7 +269,7 @@ mod tests {
     fn the_waiting_step_names_the_address() {
         assert_eq!(
             email_sent_message("alice@example.org"),
-            "Please check your email \"alice@example.org\" and validate before continuing further."
+            "CINNY-SPEC-36 alice@example.org"
         );
     }
 

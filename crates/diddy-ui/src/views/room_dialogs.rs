@@ -762,7 +762,7 @@ fn leave_wording(space: bool) -> LeaveWording {
     if space {
         LeaveWording {
             checking: diddy_i18n::t!("Checking who else is in the space…"),
-            consequence: diddy_i18n::t!("Are you sure you want to leave this space?"),
+            consequence: diddy_i18n::t!("CINNY-SPEC-22"),
         }
     } else {
         LeaveWording {
@@ -779,10 +779,7 @@ mod tests {
     #[test]
     fn leaving_a_space_asks_like_the_previous_client() {
         let space = leave_wording(true);
-        assert_eq!(
-            space.consequence,
-            "Are you sure you want to leave this space?"
-        );
+        assert_eq!(space.consequence, "CINNY-SPEC-22");
         assert!(space.checking.contains("space"));
         let room = leave_wording(false);
         assert_eq!(

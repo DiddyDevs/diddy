@@ -332,11 +332,8 @@ impl SettingsView {
         });
         let export_row = row_with(
             cx,
-            diddy_i18n::t!("Export Messages Data"),
-            Some(
-                diddy_i18n::t!("Save password protected copy of encryption data on your device to decrypt messages later.")
-                    .into(),
-            ),
+            diddy_i18n::t!("CINNY-SPEC-84"),
+            Some(diddy_i18n::t!("CINNY-SPEC-8").into()),
             Some(expand.into_any_element()),
             export_form.unwrap_or_else(|| div().into_any_element()),
         );
@@ -401,11 +398,8 @@ impl SettingsView {
         };
         let import_row = row_with(
             cx,
-            diddy_i18n::t!("Import Messages Data"),
-            Some(
-                diddy_i18n::t!("Load password protected copy of encryption data from device to decrypt your messages.")
-                    .into(),
-            ),
+            diddy_i18n::t!("CINNY-SPEC-83"),
+            Some(diddy_i18n::t!("CINNY-SPEC-10").into()),
             Some(import_after),
             import_below,
         );
@@ -453,12 +447,14 @@ impl SettingsView {
         };
         let mismatch = (!confirm_matches(&password, &confirm))
             .then(|| diddy_i18n::t!("The passwords do not match.").into());
-        let export = Cells::titled(diddy_i18n::t!("Export Messages Data"))
+        let export = Cells::titled(diddy_i18n::t!("CINNY-SPEC-84"))
             .cells([new, again, export])
-            .note(backup.exported.clone().unwrap_or_else(|| {
-                diddy_i18n::t!("Save password protected copy of encryption data on your device to decrypt messages later.")
-                    .into()
-            }))
+            .note(
+                backup
+                    .exported
+                    .clone()
+                    .unwrap_or_else(|| diddy_i18n::t!("CINNY-SPEC-8").into()),
+            )
             .error(backup.export_error.clone().or(mismatch));
         let file = Cell::new("import-keys-file", diddy_i18n::t!("Choose File…"))
             .color(theme.primary)
@@ -468,7 +464,7 @@ impl SettingsView {
                     this.pick_key_file(window, cx)
                 }
             }));
-        let mut import = Cells::titled(diddy_i18n::t!("Import Messages Data")).cell(file);
+        let mut import = Cells::titled(diddy_i18n::t!("CINNY-SPEC-83")).cell(file);
         if backup.file.is_some() {
             let typed = !backup.import_password.read(cx).value().is_empty();
             let (decrypt, ready) = act(
@@ -484,10 +480,12 @@ impl SettingsView {
             });
         }
         let import = import
-            .note(backup.imported.clone().unwrap_or_else(|| {
-                diddy_i18n::t!("Load password protected copy of encryption data from device to decrypt your messages.")
-                    .into()
-            }))
+            .note(
+                backup
+                    .imported
+                    .clone()
+                    .unwrap_or_else(|| diddy_i18n::t!("CINNY-SPEC-10").into()),
+            )
             .error(backup.import_error.clone());
         vec![export, import]
     }

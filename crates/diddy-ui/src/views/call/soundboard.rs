@@ -347,7 +347,7 @@ impl Render for SoundboardMenu {
             })
             .when(nothing_found, |el| {
                 el.child(note(
-                    diddy_i18n::t!("No match found for \"{{query}}\".", query = typed).into(),
+                    diddy_i18n::t!("CINNY-SPEC-49 {{query}}", query = typed).into(),
                 ))
             })
             .when(!tiles.is_empty(), |el| {

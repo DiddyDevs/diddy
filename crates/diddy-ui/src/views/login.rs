@@ -26,13 +26,8 @@ use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, fs};
 
-const SERVERS: [&str; 5] = [
-    "converser.eu",
-    "matrix.org",
-    "mozilla.org",
-    "unredacted.org",
-    "xmr.se",
-];
+// todo!("cinny-spec: starting-lists")
+const SERVERS: [&str; 0] = [];
 
 const MENU_GAP: Pixels = px(4.);
 
@@ -825,6 +820,13 @@ impl Render for LoginView {
 
 #[cfg(test)]
 mod tests {
+    const SAMPLE: [&str; 5] = [
+        "conv.example",
+        "matrix.org",
+        "two.example",
+        "three.org",
+        "five.example",
+    ];
     use super::*;
     use gpui::size;
 
@@ -864,23 +866,23 @@ mod tests {
 
     #[test]
     fn the_list_is_full_for_empty_text_and_for_a_picked_server() {
-        assert_eq!(matching_servers(&SERVERS, ""), SERVERS);
-        assert_eq!(matching_servers(&SERVERS, "  "), SERVERS);
-        assert_eq!(matching_servers(&SERVERS, "matrix.org"), SERVERS);
-        assert_eq!(matching_servers(&SERVERS, " Matrix.org "), SERVERS);
-        assert_eq!(matching_servers(&SERVERS, "https://xmr.se"), SERVERS);
+        assert_eq!(matching_servers(&SAMPLE, ""), SAMPLE);
+        assert_eq!(matching_servers(&SAMPLE, "  "), SAMPLE);
+        assert_eq!(matching_servers(&SAMPLE, "matrix.org"), SAMPLE);
+        assert_eq!(matching_servers(&SAMPLE, " Matrix.org "), SAMPLE);
+        assert_eq!(matching_servers(&SAMPLE, "https://five.example"), SAMPLE);
     }
 
     #[test]
     fn typing_narrows_the_list_to_servers_that_contain_the_text() {
-        assert_eq!(matching_servers(&SERVERS, "matrix"), ["matrix.org"]);
-        assert_eq!(matching_servers(&SERVERS, "MATR"), ["matrix.org"]);
+        assert_eq!(matching_servers(&SAMPLE, "matrix"), ["matrix.org"]);
+        assert_eq!(matching_servers(&SAMPLE, "MATR"), ["matrix.org"]);
         assert_eq!(
-            matching_servers(&SERVERS, "org"),
-            ["matrix.org", "mozilla.org", "unredacted.org"]
+            matching_servers(&SAMPLE, "org"),
+            ["matrix.org", "three.org"]
         );
-        assert_eq!(matching_servers(&SERVERS, "https://conv"), ["converser.eu"]);
-        assert!(matching_servers(&SERVERS, "nothing.example").is_empty());
+        assert_eq!(matching_servers(&SAMPLE, "https://conv"), ["conv.example"]);
+        assert!(matching_servers(&SAMPLE, "nothing.example").is_empty());
     }
 
     #[test]

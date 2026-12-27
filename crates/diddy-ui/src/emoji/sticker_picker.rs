@@ -461,9 +461,7 @@ impl Render for StickerPicker {
                     .justify_center()
                     .child(
                         EmptyState::new(Icon::Sticker, diddy_i18n::t!("No Sticker Packs!"))
-                            .text(diddy_i18n::t!(
-                                "Add stickers from user, room or space settings."
-                            ))
+                            .text(diddy_i18n::t!("CINNY-SPEC-27"))
                             .compact()
                             .action(
                                 Button::new("sticker-settings", diddy_i18n::t!("Open Settings"))

@@ -414,7 +414,7 @@ impl Render for QuickSearch {
                     .text_size(fs(font_size::BODY))
                     .text_color(theme.muted_foreground)
                     .child(SharedString::from(diddy_i18n::t!(
-                        "No match found for \"{{query}}\".",
+                        "CINNY-SPEC-49 {{query}}",
                         query = needle.clone()
                     )))
                     .into_any_element(),

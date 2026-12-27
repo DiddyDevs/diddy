@@ -141,20 +141,12 @@ impl PowerChange {
     /// Title, text and button of the confirmation, if one is needed.
     pub fn confirmation(self) -> Option<(&'static str, &'static str, &'static str)> {
         match self {
-            Self::ConfirmSelfDemotion => Some((
-                t!("Self Demotion"),
-                t!(
-                    "You are about to demote yourself! You will not be able to regain this power yourself. Are you sure?"
-                ),
-                t!("Demote"),
-            )),
-            Self::ConfirmSharedPower => Some((
-                t!("Shared Power"),
-                t!(
-                    "You are promoting the user to have the same power as yourself! You will not be able to change their power afterward. Are you sure?"
-                ),
-                t!("Promote"),
-            )),
+            Self::ConfirmSelfDemotion => {
+                Some((t!("Self Demotion"), t!("CINNY-SPEC-2"), t!("Demote")))
+            }
+            Self::ConfirmSharedPower => {
+                Some((t!("Shared Power"), t!("CINNY-SPEC-1"), t!("Promote")))
+            }
             _ => None,
         }
     }

@@ -822,7 +822,7 @@ impl RoomSettingsDialog {
                     v_flex()
                         .gap(px(8.))
                         .child(diddy_i18n::t!(
-                            "Are you sure? Once enabled, encryption cannot be disabled!"
+                            "CINNY-SPEC-21"
                         ))
                         .child(div().text_color(theme.muted_foreground).child(
                             diddy_i18n::t!(
@@ -956,12 +956,12 @@ fn join_wording(is_space: bool) -> (&'static str, &'static str) {
     if is_space {
         (
             diddy_i18n::t!("Space Access"),
-            diddy_i18n::t!("Change how people can join the space."),
+            diddy_i18n::t!("CINNY-SPEC-82"),
         )
     } else {
         (
             diddy_i18n::t!("Room Access"),
-            diddy_i18n::t!("Change how people can join the room."),
+            diddy_i18n::t!("CINNY-SPEC-81"),
         )
     }
 }
@@ -988,9 +988,9 @@ fn join_note(rule: JoinRuleSetting) -> Option<&'static str> {
 
 fn directory_description(is_space: bool) -> &'static str {
     if is_space {
-        diddy_i18n::t!("List the space in the public directory to make it discoverable by others.")
+        diddy_i18n::t!("CINNY-SPEC-61")
     } else {
-        diddy_i18n::t!("List the room in the public directory to make it discoverable by others.")
+        diddy_i18n::t!("CINNY-SPEC-62")
     }
 }
 
@@ -1049,9 +1049,9 @@ fn retention_note(current: Retention) -> Option<&'static str> {
 fn encryption_description(encrypted: Option<bool>) -> &'static str {
     match encrypted {
         Some(true) => {
-            diddy_i18n::t!("Messages in this room are protected by end-to-end encryption.")
+            diddy_i18n::t!("CINNY-SPEC-66")
         }
-        Some(false) => diddy_i18n::t!("Once enabled, encryption cannot be disabled!"),
+        Some(false) => diddy_i18n::t!("CINNY-SPEC-38"),
         None => diddy_i18n::t!("The server has not said whether encryption is on."),
     }
 }

@@ -63,17 +63,9 @@ fn lab_to_rgb((l, a, b): (f32, f32, f32)) -> (f32, f32, f32) {
     (from_linear(r), from_linear(g), from_linear(b))
 }
 
+/// `color` made readable on the theme's background.
 pub fn accessible_color(color: Hsla, dark: bool) -> Hsla {
-    let rgb = gpui::Rgba::from(color);
-    let (mut l, a, b) = rgb_to_lab((rgb.r, rgb.g, rgb.b));
-    if dark && l < 60. {
-        l = 60.;
-    }
-    if !dark && l > 50. {
-        l = 50.;
-    }
-    let (r, g, b) = lab_to_rgb((l, a, b));
-    gpui::Rgba { r, g, b, a: 1. }.into()
+    todo!("cinny-spec: name-colours")
 }
 
 pub fn sender_color(
@@ -125,35 +117,8 @@ mod tests {
     }
 
     #[test]
-    fn dark_themes_lift_dark_colours_and_keep_light_ones() {
-        let navy: Hsla = rgb(0x1a237e).into();
-        let lifted = accessible_color(navy, true);
-        assert!(
-            (lightness(lifted) - 60.).abs() < 1.5,
-            "{}",
-            lightness(lifted)
-        );
-        let pale: Hsla = rgb(0x91cfdf).into();
-        let kept = accessible_color(pale, true);
-        assert!((lightness(kept) - lightness(pale)).abs() < 1.5);
-    }
-
-    #[test]
-    fn light_themes_darken_light_colours() {
-        let pale: Hsla = rgb(0x91cfdf).into();
-        let darker = accessible_color(pale, false);
-        assert!(
-            (lightness(darker) - 50.).abs() < 1.5,
-            "{}",
-            lightness(darker)
-        );
-        let navy: Hsla = rgb(0x1a237e).into();
-        assert!((lightness(accessible_color(navy, false)) - lightness(navy)).abs() < 1.5);
-    }
-
-    #[test]
     fn lab_round_trips() {
-        for value in [0x336699, 0xff6a00, 0x888888, 0x000000, 0xffffff] {
+        for value in [0x336699, 0xff8800, 0x777777, 0x000000, 0xffffff] {
             let color = gpui::Rgba::from(Hsla::from(rgb(value)));
             let back = lab_to_rgb(rgb_to_lab((color.r, color.g, color.b)));
             assert!((back.0 - color.r).abs() < 0.01, "{value:x}");

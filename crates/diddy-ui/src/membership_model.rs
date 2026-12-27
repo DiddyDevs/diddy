@@ -31,7 +31,7 @@ pub fn filter_title(filter: Membership) -> String {
 
 /// Shown when nobody has the chosen membership.
 pub fn no_members_label(filter: Membership) -> String {
-    diddy_i18n::t!("No \"{{filter}}\" Members", filter = filter_label(filter))
+    diddy_i18n::t!("CINNY-SPEC-89 {{filter}}", filter = filter_label(filter))
 }
 
 /// What the member list shows.

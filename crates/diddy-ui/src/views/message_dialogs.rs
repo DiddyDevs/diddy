@@ -4,10 +4,8 @@ use serde_json::{Map, Value};
 /// Title of the delete dialog.
 pub const DELETE_TITLE: &str = diddy_i18n::t_mark!("Delete Message");
 /// The warning above the reason field.
-pub const DELETE_WARNING: &str = diddy_i18n::t_mark!(
-    "This action is irreversible! Are you sure that you want to delete this message?"
-);
-pub const DELETE_FAILED: &str = diddy_i18n::t_mark!("Failed to delete message! Please try again.");
+pub const DELETE_WARNING: &str = diddy_i18n::t_mark!("CINNY-SPEC-7");
+pub const DELETE_FAILED: &str = diddy_i18n::t_mark!("CINNY-SPEC-30");
 
 /// The label of the red confirm button of the delete dialog.
 pub fn delete_button_label(deleting: bool) -> &'static str {
@@ -19,11 +17,9 @@ pub fn delete_button_label(deleting: bool) -> &'static str {
 }
 
 pub const REPORT_TITLE: &str = diddy_i18n::t_mark!("Report Message");
-pub const REPORT_WARNING: &str = diddy_i18n::t_mark!(
-    "Report this message to server, which may then notify the appropriate people to take action."
-);
-pub const REPORT_FAILED: &str = diddy_i18n::t_mark!("Failed to report message! Please try again.");
-pub const REPORTED: &str = diddy_i18n::t_mark!("Message has been reported to server.");
+pub const REPORT_WARNING: &str = diddy_i18n::t_mark!("CINNY-SPEC-5");
+pub const REPORT_FAILED: &str = diddy_i18n::t_mark!("CINNY-SPEC-29");
+pub const REPORTED: &str = diddy_i18n::t_mark!("CINNY-SPEC-39");
 
 /// The label of the red confirm button of the report dialog.
 pub fn report_button_label(reporting: bool) -> &'static str {
@@ -79,10 +75,7 @@ mod tests {
     #[test]
     fn delete_dialog_wording_matches_the_previous_client() {
         assert_eq!(DELETE_TITLE, "Delete Message");
-        assert_eq!(
-            DELETE_WARNING,
-            "This action is irreversible! Are you sure that you want to delete this message?"
-        );
+        assert_eq!(DELETE_WARNING, "CINNY-SPEC-7");
         assert_eq!(delete_button_label(false), "Delete");
         assert_eq!(delete_button_label(true), "Deleting...");
     }
@@ -92,7 +85,7 @@ mod tests {
         assert_eq!(REPORT_TITLE, "Report Message");
         assert_eq!(report_button_label(false), "Report");
         assert_eq!(report_button_label(true), "Reporting...");
-        assert_eq!(REPORTED, "Message has been reported to server.");
+        assert_eq!(REPORTED, "CINNY-SPEC-39");
     }
 
     fn plain(json: &str) -> EventSource {

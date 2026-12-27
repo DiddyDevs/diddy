@@ -262,9 +262,7 @@ impl Workspace {
             .collect();
         let empty = cards.is_empty().then(|| {
             EmptyState::new(Icon::Pin, diddy_i18n::t!("No Pinned Messages"))
-                .text(diddy_i18n::t!(
-                    "Users with sufficient power level can pin a message from its context menu."
-                ))
+                .text(diddy_i18n::t!("CINNY-SPEC-64"))
                 .compact()
         });
         if self.state.read(cx).phone {
@@ -485,7 +483,7 @@ impl Workspace {
             PinBody::Failed => div()
                 .text_size(fs(font_size::BODY))
                 .text_color(theme.danger)
-                .child(diddy_i18n::t!("Failed to load message!")),
+                .child(diddy_i18n::t!("CINNY-SPEC-55")),
         });
         let loading = body.is_none().then(|| skeleton(px(160.), px(12.), theme));
         v_flex()

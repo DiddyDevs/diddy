@@ -37,8 +37,8 @@ pub struct StickerPack {
     pub stickers: Vec<StickerRef>,
     /// Images usable as custom emoji, sorted by shortcode.
     pub emoticons: Vec<StickerRef>,
-    /// `mxc://` URI of the pack icon, if the pack sets one. Cinny falls back
-    /// to the first image; see [`StickerPack::avatar_for_stickers`].
+    /// `mxc://` URI of the pack icon, if the pack sets one; see
+    /// [`StickerPack::avatar_for_stickers`].
     pub avatar_url: Option<String>,
     pub attribution: Option<String>,
     /// Where the pack lives; `None` for the user's pack.
@@ -49,23 +49,14 @@ pub struct StickerPack {
 }
 
 impl StickerPack {
-    /// The name to show. A pack without one is "Personal Pack" when it is the
-    /// user's, else "Unknown" (as Cinny names them).
+    /// The name to show.
     pub fn label(&self) -> &str {
-        if !self.name.trim().is_empty() {
-            &self.name
-        } else if self.room_id.is_none() {
-            diddy_i18n::t!("Personal Pack")
-        } else {
-            diddy_i18n::t!("Unknown")
-        }
+        todo!("cinny-spec: image-packs")
     }
 
-    /// The icon of the pack on the sticker board: its avatar or first sticker.
+    /// The icon of the pack on the sticker board.
     pub fn avatar_for_stickers(&self) -> Option<&str> {
-        self.avatar_url
-            .as_deref()
-            .or_else(|| self.stickers.first().map(|s| s.mxc_uri.as_str()))
+        todo!("cinny-spec: image-packs")
     }
 }
 
@@ -73,8 +64,7 @@ impl StickerPack {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StickerRef {
     pub shortcode: String,
-    /// The text sent as the sticker's `body`: the image's `body`, else its
-    /// shortcode (as Cinny's board labels it).
+    /// The text sent as the sticker's `body`.
     pub body: String,
     pub mxc_uri: String,
     /// The `info` of the image in the pack, if it has one.
@@ -121,23 +111,11 @@ impl PackUsage {
     }
 
     pub(crate) fn json(self) -> Value {
-        match self {
-            Self::Both => serde_json::json!(["emoticon", "sticker"]),
-            Self::Emoji => serde_json::json!(["emoticon"]),
-            Self::Sticker => serde_json::json!(["sticker"]),
-        }
+        todo!("cinny-spec: image-packs")
     }
 
     pub(crate) fn parse(value: Option<&Value>) -> Option<Self> {
-        let list = value?.as_array()?;
-        let emoji = list.iter().any(|item| item == "emoticon");
-        let sticker = list.iter().any(|item| item == "sticker");
-        match (emoji, sticker) {
-            (true, true) => Some(Self::Both),
-            (true, false) => Some(Self::Emoji),
-            (false, true) => Some(Self::Sticker),
-            (false, false) => None,
-        }
+        todo!("cinny-spec: image-packs")
     }
 }
 
@@ -157,107 +135,23 @@ impl ParsedPack {
     }
 }
 
-fn string(value: Option<&Value>) -> Option<String> {
-    value?.as_str().map(str::to_owned)
-}
-
 fn parse_info(value: Option<&Value>) -> StickerInfo {
-    let Some(info) = value.and_then(Value::as_object) else {
-        return StickerInfo::default();
-    };
-    let dimension = |key: &str| {
-        info.get(key)
-            .and_then(Value::as_u64)
-            .and_then(|v| u32::try_from(v).ok())
-    };
-    StickerInfo {
-        width: dimension("w"),
-        height: dimension("h"),
-        mimetype: string(info.get("mimetype")),
-        size: info.get("size").and_then(Value::as_u64),
-    }
+    todo!("cinny-spec: image-packs")
 }
 
-/// Reads the content of an image pack (`pack` metadata and `images`).
-///
-/// Images without a string `url` are skipped. A deleted pack (`{}`) parses to
-/// an empty one. Images are sorted by shortcode, as the board shows them.
+/// Reads the content of an image pack event.
 pub(crate) fn parse_pack(content: &Value) -> ParsedPack {
-    let meta = content.get("pack").and_then(Value::as_object);
-    let meta_field = |key: &str| meta.and_then(|m| m.get(key));
-    let pack_usage = PackUsage::parse(meta_field("usage")).unwrap_or_default();
-
-    let mut pack = ParsedPack {
-        display_name: crate::visible_text::clean_name(
-            meta_field("display_name").and_then(Value::as_str),
-        ),
-        avatar_url: string(meta_field("avatar_url")),
-        attribution: string(meta_field("attribution")),
-        ..ParsedPack::default()
-    };
-    let Some(images) = content.get("images").and_then(Value::as_object) else {
-        return pack;
-    };
-    for (shortcode, image) in images {
-        let Some(url) = image.get("url").and_then(Value::as_str) else {
-            continue;
-        };
-        let body = image
-            .get("body")
-            .and_then(Value::as_str)
-            .filter(|body| !body.is_empty())
-            .unwrap_or(shortcode);
-        let usage = PackUsage::parse(image.get("usage")).unwrap_or(pack_usage);
-        let image = StickerRef {
-            shortcode: shortcode.clone(),
-            body: body.to_owned(),
-            mxc_uri: url.to_owned(),
-            info: parse_info(image.get("info")),
-        };
-        if usage != PackUsage::Sticker {
-            pack.emoticons.push(image.clone());
-        }
-        if usage != PackUsage::Emoji {
-            pack.stickers.push(image);
-        }
-    }
-    let by_shortcode = |a: &StickerRef, b: &StickerRef| {
-        a.shortcode
-            .to_lowercase()
-            .cmp(&b.shortcode.to_lowercase())
-            .then_with(|| a.shortcode.cmp(&b.shortcode))
-    };
-    pack.stickers.sort_by(by_shortcode);
-    pack.emoticons.sort_by(by_shortcode);
-    pack
+    todo!("cinny-spec: image-packs")
 }
 
-/// JavaScript truthiness, which is what Cinny checks the per-state-key value
-/// of `im.ponies.emote_rooms` with (`{}` enables a pack, `false` does not).
+/// Whether a value in `im.ponies.emote_rooms` enables its pack.
 pub(crate) fn is_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(b) => *b,
-        Value::Number(n) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
-        Value::String(s) => !s.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
+    todo!("cinny-spec: image-packs")
 }
 
 /// The `(room id, state key)` pairs `im.ponies.emote_rooms` enables.
 pub(crate) fn global_pack_refs(content: &Value) -> Vec<(String, String)> {
-    let Some(rooms) = content.get("rooms").and_then(Value::as_object) else {
-        return Vec::new();
-    };
-    rooms
-        .iter()
-        .filter_map(|(room_id, keys)| Some((room_id, keys.as_object()?)))
-        .flat_map(|(room_id, keys)| {
-            keys.iter()
-                .filter(|(_, enabled)| is_truthy(enabled))
-                .map(move |(state_key, _)| (room_id.clone(), state_key.clone()))
-        })
-        .collect()
+    todo!("cinny-spec: image-packs")
 }
 
 /// The given room first, then every space above it, nearest first.
@@ -311,60 +205,15 @@ pub(crate) struct PackSources {
 }
 
 fn room_pack(event: &RoomPackEvent, global: bool) -> Option<StickerPack> {
-    let parsed = parse_pack(&event.content);
-    if parsed.is_empty() {
-        return None;
-    }
-    Some(StickerPack {
-        id: format!("{}/{}", event.room_id, event.state_key),
-        name: parsed
-            .display_name
-            .or_else(|| event.room_name.clone())
-            .unwrap_or_default(),
-        stickers: parsed.stickers,
-        emoticons: parsed.emoticons,
-        avatar_url: parsed.avatar_url,
-        attribution: parsed.attribution,
-        room_id: Some(event.room_id.clone()),
-        state_key: Some(event.state_key.clone()),
-        global,
-    })
+    todo!("cinny-spec: image-packs")
 }
 
-/// The packs in board order: user, global, then room packs not global
-/// already. Packs without a single usable image are left out.
+/// The packs to offer, in board order.
 pub(crate) fn merge_packs(sources: &PackSources) -> Vec<StickerPack> {
-    let mut packs = Vec::new();
-    if let Some(content) = &sources.user_pack {
-        let parsed = parse_pack(content);
-        if !parsed.is_empty() {
-            packs.push(StickerPack {
-                id: sources.user_id.clone(),
-                name: parsed.display_name.unwrap_or_default(),
-                stickers: parsed.stickers,
-                emoticons: parsed.emoticons,
-                avatar_url: parsed.avatar_url,
-                attribution: parsed.attribution,
-                ..StickerPack::default()
-            });
-        }
-    }
-    let mut seen: HashSet<(&str, &str)> = HashSet::new();
-    let events = sources
-        .global
-        .iter()
-        .map(|event| (event, true))
-        .chain(sources.rooms.iter().map(|event| (event, false)));
-    for (event, global) in events {
-        if !seen.insert((&event.room_id, &event.state_key)) {
-            continue;
-        }
-        packs.extend(room_pack(event, global));
-    }
-    packs
+    todo!("cinny-spec: image-packs")
 }
 
-/// The `m.sticker` content: body, url and info, as Cinny sends it.
+/// The `m.sticker` content.
 pub(crate) fn sticker_content(sticker: &StickerRef) -> Result<StickerEventContent> {
     let url = OwnedMxcUri::from(sticker.mxc_uri.as_str());
     url.validate()
@@ -377,8 +226,7 @@ pub(crate) fn sticker_content(sticker: &StickerRef) -> Result<StickerEventConten
     Ok(StickerEventContent::new(sticker.body.clone(), info, url))
 }
 
-/// Fills what the pack left out of `info` from the picture itself, as Cinny
-/// does (it always measures the image before sending).
+/// Fills what the pack left out of `info` from the picture itself.
 pub(crate) fn complete_info(info: &StickerInfo, bytes: &[u8]) -> StickerInfo {
     let reader = image::ImageReader::new(Cursor::new(bytes)).with_guessed_format();
     let format = reader.as_ref().ok().and_then(|r| r.format());

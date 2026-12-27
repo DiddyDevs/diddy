@@ -239,7 +239,7 @@ impl SettingsView {
                     cx,
                     "email-notifications",
                     title,
-                    Some(diddy_i18n::t!("Send notification to your email.")),
+                    Some(diddy_i18n::t!("CINNY-SPEC-48")),
                     *on,
                     move |value, _, cx| {
                         view.update(cx, |this, cx| this.set_email_notifications(value, cx))
@@ -259,7 +259,7 @@ impl SettingsView {
                 row(
                     cx,
                     title,
-                    Some(diddy_i18n::t!("Your account does not have any email attached.").into()),
+                    Some(diddy_i18n::t!("CINNY-SPEC-24").into()),
                     Some(open.into_any_element()),
                 )
             }
@@ -337,11 +337,11 @@ impl SettingsView {
                 s.notification_sounds,
                 |v, _, cx| prefs::edit(cx, |s| s.notification_sounds = v),
             ),
-            Setting::NotificationSound => row
-                .note(diddy_i18n::t!("Play a sound when new messages arrive."))
-                .switch("notification-sound", s.notification_sounds, |v, _, cx| {
-                    prefs::edit(cx, |s| s.notification_sounds = v)
-                }),
+            Setting::NotificationSound => row.note(diddy_i18n::t!("CINNY-SPEC-94")).switch(
+                "notification-sound",
+                s.notification_sounds,
+                |v, _, cx| prefs::edit(cx, |s| s.notification_sounds = v),
+            ),
             // How much of a message the notifications show, on this device.
             Setting::NotificationContent => row
                 .note(diddy_i18n::t!(
@@ -522,12 +522,7 @@ impl SettingsView {
         let mut keyword_rows = vec![row_with(
             cx,
             diddy_i18n::t!("Add Keyword"),
-            Some(
-                diddy_i18n::t!(
-                    "Set a notification preference for messages containing the given keyword."
-                )
-                .into(),
-            ),
+            Some(diddy_i18n::t!("CINNY-SPEC-69").into()),
             None,
             h_flex()
                 .gap(px(8.))
@@ -662,14 +657,12 @@ impl SettingsView {
                                 .ok();
                         },
                     ))
-                    .note(diddy_i18n::t!("Send notification to your email."))
+                    .note(diddy_i18n::t!("CINNY-SPEC-48"))
             }
             Email::Loading => Cells::new().cell(cell.end(End::Busy)),
             Email::None => Cells::new()
                 .cell(cell.value(Some(diddy_i18n::t!("Off").into())))
-                .note(diddy_i18n::t!(
-                    "Your account does not have any email attached."
-                )),
+                .note(diddy_i18n::t!("CINNY-SPEC-24")),
             Email::Unavailable(error) => Cells::new()
                 .cell(
                     Cell::new("email-retry", title)
@@ -715,9 +708,7 @@ impl SettingsView {
                 End::Own(add),
                 &theme,
             ))
-            .note(diddy_i18n::t!(
-                "Set a notification preference for messages containing the given keyword."
-            ))
+            .note(diddy_i18n::t!("CINNY-SPEC-69"))
             .error(
                 error
                     .filter(|(area, _)| *area == Area::Keywords)

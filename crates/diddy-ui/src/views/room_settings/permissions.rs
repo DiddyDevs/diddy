@@ -328,7 +328,7 @@ impl RoomSettingsDialog {
             .into_any_element();
         let description = match row {
             PickerRow::DefaultPower => {
-                let base = diddy_i18n::t!("Default power level for all users.").to_owned();
+                let base = diddy_i18n::t!("CINNY-SPEC-43").to_owned();
                 Some(match locked {
                     Some(locked) => format!("{base} {locked}"),
                     None => base,
@@ -558,7 +558,7 @@ impl RoomSettingsDialog {
 
     fn new_role_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
         let title = diddy_i18n::t!("New Power Level");
-        let description = diddy_i18n::t!("Create a new power level.");
+        let description = diddy_i18n::t!("CINNY-SPEC-52");
         let denial = settings.access.denial(RoomSetting::Roles);
         if let Some(denial) = denial {
             let create = disabled_button(
@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn a_color_from_elsewhere_can_be_kept() {
         assert_eq!(colors_to_offer(None), ROLE_COLORS);
-        assert_eq!(colors_to_offer(Some(ROLE_COLORS[1])), ROLE_COLORS);
+        assert_eq!(colors_to_offer(ROLE_COLORS.last().copied()), ROLE_COLORS);
         let other = colors_to_offer(Some("#123456"));
         assert_eq!(other.len(), ROLE_COLORS.len() + 1);
         assert_eq!(other.last().unwrap(), "#123456");

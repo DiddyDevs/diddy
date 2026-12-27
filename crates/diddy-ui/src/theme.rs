@@ -536,15 +536,9 @@ pub fn theme_for(settings: &Settings, appearance: WindowAppearance) -> ThemeDef 
     theme_def(settings, active_theme_id(settings, system_dark))
 }
 
+/// Which of the eight name colours `seed` gets.
 pub fn color_index(seed: &str) -> usize {
-    let mut hash: i32 = 0;
-    for unit in seed.encode_utf16() {
-        hash = hash
-            .wrapping_shl(5)
-            .wrapping_sub(hash)
-            .wrapping_add(i32::from(unit));
-    }
-    (hash.unsigned_abs() % 8) as usize
+    todo!("cinny-spec: name-colours")
 }
 
 /// Whether the palette is dark. Forced modes win; `System` follows the OS.
@@ -720,16 +714,6 @@ mod tests {
     fn default_accent_keeps_the_previous_clients_primary() {
         assert_eq!(Theme::light(None).primary, Hsla::from(rgb(0x1858d5)));
         assert_eq!(Theme::dark(None).primary, Hsla::from(rgb(0xbdb6ec)));
-    }
-
-    #[test]
-    fn color_index_matches_the_previous_clients_hash() {
-        assert_eq!(color_index(""), 0);
-        let mut hash: i64 = 0;
-        for unit in "@ava:localhost".encode_utf16() {
-            hash = ((hash << 5) - hash + i64::from(unit)) as i32 as i64;
-        }
-        assert_eq!(color_index("@ava:localhost"), (hash.abs() % 8) as usize);
     }
 
     #[test]

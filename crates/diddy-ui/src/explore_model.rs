@@ -14,32 +14,17 @@ pub enum ExploreTarget {
     Server(String),
 }
 
-pub const CONFIG_SERVERS: [&str; 4] = [
-    "matrixrooms.info",
-    "matrix.org",
-    "mozilla.org",
-    "unredacted.org",
-];
+/// The servers offered under "Servers".
+// todo!("cinny-spec: starting-lists")
+pub const CONFIG_SERVERS: [&str; 0] = [];
 
-/// "Featured Spaces", from the same config.
-pub const FEATURED_SPACES: [&str; 9] = [
-    "#cinny:matrix.org",
-    "#community:matrix.org",
-    "#space:unredacted.org",
-    "#librewolf-community:matrix.org",
-    "#stickers-and-emojis:tastytea.de",
-    "#videogames:waywardinn.com",
-    "#science-space:matrix.org",
-    "#libregaming-games:tchncs.de",
-    "#mathematics-on:matrix.org",
-];
+/// "Featured Spaces".
+// todo!("cinny-spec: starting-lists")
+pub const FEATURED_SPACES: [&str; 0] = [];
 
-/// "Featured Rooms", from the same config.
-pub const FEATURED_ROOMS: [&str; 3] = [
-    "#tuwunel:grin.hu",
-    "#freesoftware:matrix.org",
-    "#gentoo:matrix.org",
-];
+/// "Featured Rooms".
+// todo!("cinny-spec: starting-lists")
+pub const FEATURED_ROOMS: [&str; 0] = [];
 
 /// A row under "Servers".
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -476,7 +461,7 @@ mod tests {
         let cleared = page_state.clear_search();
         assert_eq!(cleared.query.term, "");
         // Another server starts over.
-        let other = page_state.open("mozilla.org");
+        let other = page_state.open("other.example");
         assert_eq!(other.query.room_type, DirectoryRoomType::All);
         assert_eq!(other.query.limit, DEFAULT_LIMIT);
     }
@@ -484,21 +469,8 @@ mod tests {
     #[test]
     fn servers_are_listed_once_without_the_own_one() {
         let added = vec!["Example.com".to_owned(), "matrix.org".to_owned()];
-        let list = server_list("matrix.org", &added);
-        let names: Vec<&str> = list.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(
-            names,
-            [
-                "matrixrooms.info",
-                "mozilla.org",
-                "unredacted.org",
-                "Example.com"
-            ]
-        );
-        assert!(!list[0].removable && list[3].removable);
-
-        assert_eq!(
-            with_server(&[], "mozilla.org", "own.org"),
+            with_server(&[], "other.example", "own.org"),
             Vec::<String>::new()
         );
         assert_eq!(with_server(&[], "own.org", "own.org"), Vec::<String>::new());
@@ -534,7 +506,7 @@ mod tests {
         assert_eq!(grid_columns(2000., 1.), 4);
         assert_eq!(grid_columns(828., 1.4), 2);
         assert_eq!(grid_columns(828., 0.8), 3);
-        assert_eq!(fallback_name("#cinny:matrix.org"), "cinny");
+        assert_eq!(fallback_name("#rust:matrix.org"), "rust");
         assert_eq!(fallback_name("!abc:x.org"), "abc");
         assert_eq!(fallback_name("#:x.org"), "#:x.org");
     }

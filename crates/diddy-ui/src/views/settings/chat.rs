@@ -32,7 +32,7 @@ pub(crate) const URL_PREVIEW_TEXT: &str = diddy_i18n::t_mark!(
     "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service."
 );
 
-/// What "Url Preview in Encrypted Room" says is contacted. It is on unless
+/// What "CINNY-SPEC-46" says is contacted. It is on unless
 /// turned off here (or on another device that shares this setting).
 pub(crate) const URL_PREVIEW_ENCRYPTED_TEXT: &str = diddy_i18n::t_mark!(
     "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service."
@@ -85,7 +85,7 @@ impl ChatState {
     }
 }
 
-/// Whether "Hide Typing & Read Receipts" shows as on: only when neither is
+/// Whether "CINNY-SPEC-51" shows as on: only when neither is
 /// sent.
 pub fn hides_activity(send_typing: bool, send_read_receipts: bool) -> bool {
     !send_typing && !send_read_receipts
@@ -99,40 +99,8 @@ pub fn custom_date_change(typed: &str, stored: &str) -> Option<String> {
 }
 
 /// The help of the custom date format: tokens and what they print, by group.
-pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 4] = [
-    (
-        diddy_i18n::t_mark!("Year"),
-        &[
-            ("YY", diddy_i18n::t_mark!("Two-digit year")),
-            ("YYYY", diddy_i18n::t_mark!("Four-digit year")),
-        ],
-    ),
-    (
-        diddy_i18n::t_mark!("Month"),
-        &[
-            ("M", diddy_i18n::t_mark!("The month")),
-            ("MM", diddy_i18n::t_mark!("Two-digit month")),
-            ("MMM", diddy_i18n::t_mark!("Short month name")),
-            ("MMMM", diddy_i18n::t_mark!("Full month name")),
-        ],
-    ),
-    (
-        diddy_i18n::t_mark!("Day of the Month"),
-        &[
-            ("D", diddy_i18n::t_mark!("Day of the month")),
-            ("DD", diddy_i18n::t_mark!("Two-digit day of the month")),
-        ],
-    ),
-    (
-        diddy_i18n::t_mark!("Day of the Week"),
-        &[
-            ("d", diddy_i18n::t_mark!("Day of the week (Sunday = 0)")),
-            ("dd", diddy_i18n::t_mark!("Two-letter day name")),
-            ("ddd", diddy_i18n::t_mark!("Short day name")),
-            ("dddd", diddy_i18n::t_mark!("Full day name")),
-        ],
-    ),
-];
+// todo!("cinny-spec: date-help")
+pub const DATE_TOKENS: [(&str, &[(&str, &str)]); 0] = [];
 
 /// What "Only verified devices" for messages does. `pending`: the running
 /// client still has the other value. `unverified`: this session is not.
@@ -320,7 +288,7 @@ impl SettingsView {
                 }),
             Setting::HideActivity => row
                 .note(diddy_i18n::t!(
-                    "Turn off both typing status and read receipts to keep your activity private."
+                    "CINNY-SPEC-9"
                 ))
                 .switch(
                     "hide-activity",
@@ -552,7 +520,7 @@ impl SettingsView {
     }
 }
 
-/// What the return key does with "ENTER for Newline". On a phone there is a button to send with.
+/// What the return key does with "CINNY-SPEC-85". On a phone there is a button to send with.
 fn newline_text(phone: bool) -> String {
     if phone {
         return diddy_i18n::t!(
@@ -561,7 +529,7 @@ fn newline_text(phone: bool) -> String {
         .to_owned();
     }
     diddy_i18n::t!(
-        "Use {{newline_key}} + ENTER to send message and ENTER for newline.",
+        "CINNY-SPEC-19 {{newline_key}}",
         newline_key = if cfg!(target_os = "macos") {
             "⌘"
         } else {

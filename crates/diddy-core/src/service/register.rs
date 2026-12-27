@@ -602,7 +602,7 @@ fn email_send_error(kind: Option<&ErrorKind>, status: Option<u16>) -> Option<&'s
             | ErrorKind::ServerNotTrusted,
         ) => None,
         _ if matches!(status, Some(404 | 405 | 501)) => None,
-        _ => Some(diddy_i18n::t!("Failed to send verification Email request.")),
+        _ => Some(diddy_i18n::t!("CINNY-SPEC-74")),
     }
 }
 
@@ -1112,14 +1112,8 @@ mod tests {
             email_send_error(Some(&ErrorKind::ThreepidDenied), Some(403)),
             Some("This server does not accept this email address.")
         );
-        assert_eq!(
-            email_send_error(None, Some(500)),
-            Some("Failed to send verification Email request.")
-        );
-        assert_eq!(
-            email_send_error(None, None),
-            Some("Failed to send verification Email request.")
-        );
+        assert_eq!(email_send_error(None, Some(500)), Some("CINNY-SPEC-74"));
+        assert_eq!(email_send_error(None, None), Some("CINNY-SPEC-74"));
     }
 
     #[test]

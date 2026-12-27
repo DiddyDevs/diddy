@@ -97,28 +97,9 @@ pub fn glob_matches(pattern: &str, name: &str) -> bool {
     pattern[p..].iter().all(|ch| *ch == '*')
 }
 
-/// The list after `change`: additions first, then removals, sorted. A room
-/// without the event starts from "everyone is allowed", so denying one server
-/// does not lock out all the others (the empty allow list of the spec).
+/// The list after `change`.
 pub fn apply_change(current: Option<&ServerAcl>, change: &AclChange) -> ServerAcl {
-    let mut acl = current.cloned().unwrap_or_else(ServerAcl::open);
-    for server in &change.allow {
-        if !acl.allow.contains(server) {
-            acl.allow.push(server.clone());
-        }
-    }
-    for server in &change.deny {
-        if !acl.deny.contains(server) {
-            acl.deny.push(server.clone());
-        }
-    }
-    acl.allow
-        .retain(|server| !change.remove_allow.contains(server));
-    acl.deny
-        .retain(|server| !change.remove_deny.contains(server));
-    acl.allow.sort();
-    acl.deny.sort();
-    acl
+    todo!("cinny-spec: server-acl")
 }
 
 /// Refuses a list that would lock out the user's own server: the server would

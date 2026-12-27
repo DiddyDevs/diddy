@@ -296,9 +296,7 @@ impl ProfileCard {
                     .child(
                         div()
                             .text_size(fs(font_size::CAPTION))
-                            .child(diddy_i18n::t!(
-                                "You do not receive any messages or invites from this user."
-                            )),
+                            .child(diddy_i18n::t!("CINNY-SPEC-11")),
                     )
                     .into_any_element(),
             );

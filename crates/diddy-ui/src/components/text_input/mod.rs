@@ -151,7 +151,7 @@ pub enum InputEvent {
     PressEnter {
         shift: bool,
         /// Cmd+Enter on macOS, Ctrl+Enter elsewhere: sends even where Enter
-        /// makes a new line (Settings → Chat → ENTER for Newline).
+        /// makes a new line (Settings → Chat → "CINNY-SPEC-85").
         secondary: bool,
     },
     /// Up arrow in a single-line field, or on the first row of a multi-line

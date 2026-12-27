@@ -53,18 +53,9 @@ pub fn access(picked: Option<RoomAccess>, choices: &[RoomAccess]) -> RoomAccess 
 /// Title and explanation of an access tile.
 pub fn access_text(access: RoomAccess) -> (&'static str, &'static str) {
     match access {
-        RoomAccess::Restricted => (
-            t_mark!("Restricted"),
-            t_mark!("Only member of parent space can join."),
-        ),
-        RoomAccess::Private => (
-            t_mark!("Private"),
-            t_mark!("Only people with invite can join."),
-        ),
-        RoomAccess::Public => (
-            t_mark!("Public"),
-            t_mark!("Anyone with the address can join."),
-        ),
+        RoomAccess::Restricted => (t_mark!("Restricted"), t_mark!("CINNY-SPEC-28")),
+        RoomAccess::Private => (t_mark!("Private"), t_mark!("CINNY-SPEC-37")),
+        RoomAccess::Public => (t_mark!("Public"), t_mark!("CINNY-SPEC-44")),
     }
 }
 
@@ -97,8 +88,7 @@ pub enum Address {
     Taken,
 }
 
-pub const ADDRESS_TAKEN: &str =
-    t_mark!("This address is already taken. Please select a different one.");
+pub const ADDRESS_TAKEN: &str = t_mark!("CINNY-SPEC-15");
 
 /// Why the form cannot be sent, or `None`.
 pub fn refusal(

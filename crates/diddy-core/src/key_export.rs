@@ -16,7 +16,7 @@ pub const KEY_EXPORT_FILE_NAME: &str = "diddy-keys.txt";
 pub fn import_error_message(error: &RoomKeyImportError) -> String {
     match error {
         RoomKeyImportError::Export(KeyExportError::InvalidMac) => {
-            diddy_i18n::t!("Authentication check failed: Incorrect password?").to_owned()
+            diddy_i18n::t!("CINNY-SPEC-72").to_owned()
         }
         RoomKeyImportError::Export(
             KeyExportError::InvalidHeaders
@@ -24,7 +24,7 @@ pub fn import_error_message(error: &RoomKeyImportError) -> String {
             | KeyExportError::InvalidUtf8(_)
             | KeyExportError::Json(_)
             | KeyExportError::Decode(_),
-        ) => diddy_i18n::t!("Not a valid keyfile").to_owned(),
+        ) => diddy_i18n::t!("CINNY-SPEC-73").to_owned(),
         RoomKeyImportError::Export(KeyExportError::Io(err)) | RoomKeyImportError::Io(err) => {
             diddy_i18n::t!("Could not read the file: {{error}}", error = err)
         }
@@ -166,10 +166,7 @@ mod tests {
     #[test]
     fn wrong_passphrase_reads_like_the_previous_client() {
         let error = RoomKeyImportError::Export(KeyExportError::InvalidMac);
-        assert_eq!(
-            import_error_message(&error),
-            "Authentication check failed: Incorrect password?"
-        );
+        assert_eq!(import_error_message(&error), "CINNY-SPEC-72");
     }
 
     #[test]
@@ -180,7 +177,7 @@ mod tests {
         ] {
             assert_eq!(
                 import_error_message(&RoomKeyImportError::Export(error)),
-                "Not a valid keyfile"
+                "CINNY-SPEC-73"
             );
         }
     }

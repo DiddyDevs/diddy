@@ -12,104 +12,8 @@ pub const SHRUG: &str = "¯\\_(ツ)_/¯";
 pub const TABLEFLIP: &str = "(╯°□°)╯︵ ┻━┻";
 pub const UNFLIP: &str = "┬─┬ノ( º_ºノ)";
 
-pub const COMMANDS: [CommandSpec; 21] = [
-    CommandSpec {
-        name: "me",
-        description: t_mark!("Send action message"),
-    },
-    CommandSpec {
-        name: "notice",
-        description: t_mark!("Send notice message"),
-    },
-    CommandSpec {
-        name: "shrug",
-        description: t_mark!("Send ¯\\_(ツ)_/¯ as message"),
-    },
-    CommandSpec {
-        name: "startdm",
-        description: t_mark!("Start direct message with user. Example: /startdm userId1"),
-    },
-    CommandSpec {
-        name: "join",
-        description: t_mark!("Join room with address. Example: /join address1 address2"),
-    },
-    CommandSpec {
-        name: "leave",
-        description: t_mark!("Leave current room."),
-    },
-    CommandSpec {
-        name: "invite",
-        description: t_mark!("Invite user to room. Example: /invite userId1 userId2 [-r reason]"),
-    },
-    CommandSpec {
-        name: "disinvite",
-        description: t_mark!(
-            "Disinvite user to room. Example: /disinvite userId1 userId2 [-r reason]"
-        ),
-    },
-    CommandSpec {
-        name: "kick",
-        description: t_mark!(
-            "Kick user from room. Example: /kick userId1 userId2 servername [-r reason]"
-        ),
-    },
-    CommandSpec {
-        name: "ban",
-        description: t_mark!(
-            "Ban user from room. Example: /ban userId1 userId2 servername [-r reason]"
-        ),
-    },
-    CommandSpec {
-        name: "unban",
-        description: t_mark!("Unban user from room. Example: /unban userId1 userId2"),
-    },
-    CommandSpec {
-        name: "ignore",
-        description: t_mark!("Ignore user. Example: /ignore userId1 userId2"),
-    },
-    CommandSpec {
-        name: "unignore",
-        description: t_mark!("Unignore user. Example: /unignore userId1 userId2"),
-    },
-    CommandSpec {
-        name: "myroomnick",
-        description: t_mark!("Change nick in current room."),
-    },
-    CommandSpec {
-        name: "myroomavatar",
-        description: t_mark!(
-            "Change profile picture in current room. Example /myroomavatar mxc://xyzabc"
-        ),
-    },
-    CommandSpec {
-        name: "converttodm",
-        description: t_mark!("Convert room to direct message"),
-    },
-    CommandSpec {
-        name: "converttoroom",
-        description: t_mark!("Convert direct message to room"),
-    },
-    CommandSpec {
-        name: "tableflip",
-        description: t_mark!("Send (╯°□°)╯︵ ┻━┻ as message"),
-    },
-    CommandSpec {
-        name: "unflip",
-        description: t_mark!("Send ┬─┬ノ( º_ºノ) as message"),
-    },
-    CommandSpec {
-        name: "delete",
-        description: t_mark!(
-            "Delete messages from users. Example: /delete userId1 servername -past 1d|2h|5m|30s [-t m.room.message] [-r spam]"
-        ),
-    },
-    CommandSpec {
-        name: "acl",
-        description: t_mark!(
-            "Manage server access control list. Example /acl [-a servername1] [-d servername2] [-ra servername1] [-rd servername2]"
-        ),
-    },
-];
+// todo!("cinny-spec: slash-commands")
+pub const COMMANDS: [CommandSpec; 0] = [];
 
 /// The description of a command, as the usage hint of an error.
 pub fn description(name: &str) -> &'static str {
@@ -206,197 +110,30 @@ pub enum SlashCommand {
 /// act on rooms (so it goes out as typed, or is one of the text commands);
 /// `Some(Err)` is the message to show for a command that cannot run.
 pub fn parse_slash_command(text: &str) -> Option<Result<SlashCommand, String>> {
-    let rest = text.strip_prefix('/')?;
-    let (name, payload) = match rest.split_once(char::is_whitespace) {
-        Some((name, payload)) => (name, payload.trim()),
-        None => (rest, ""),
-    };
-    let command = match name {
-        "startdm" => users_only(payload, |users| SlashCommand::StartDm { users }),
-        "join" => {
-            let addresses: Vec<String> = words(payload)
-                .into_iter()
-                .filter(|word| is_room_id(word) || is_room_alias(word))
-                .map(str::to_owned)
-                .collect();
-            non_empty(addresses, |addresses| SlashCommand::Join { addresses })
-        }
-        "leave" => {
-            if payload.is_empty() {
-                Some(SlashCommand::Leave { rooms: Vec::new() })
-            } else {
-                let rooms: Vec<String> = words(payload)
-                    .into_iter()
-                    .filter(|word| is_room_id(word))
-                    .map(str::to_owned)
-                    .collect();
-                non_empty(rooms, |rooms| SlashCommand::Leave { rooms })
-            }
-        }
-        "invite" => {
-            let (content, flags) = split_flags(payload);
-            non_empty(parse_users(content), |users| SlashCommand::Invite {
-                users,
-                reason: flags.reason(),
-            })
-        }
-        "disinvite" => {
-            let (content, flags) = split_flags(payload);
-            non_empty(parse_users(content), |users| SlashCommand::Disinvite {
-                users,
-                reason: flags.reason(),
-            })
-        }
-        "kick" => {
-            let (content, flags) = split_flags(payload);
-            targets(content).map(|targets| SlashCommand::Kick {
-                targets,
-                reason: flags.reason(),
-            })
-        }
-        "ban" => {
-            let (content, flags) = split_flags(payload);
-            targets(content).map(|targets| SlashCommand::Ban {
-                targets,
-                reason: flags.reason(),
-            })
-        }
-        "unban" => users_only(payload, |users| SlashCommand::Unban { users }),
-        "ignore" => users_only(payload, |users| SlashCommand::Ignore { users }),
-        "unignore" => users_only(payload, |users| SlashCommand::Unignore { users }),
-        "myroomnick" => (!payload.is_empty()).then(|| SlashCommand::MyRoomNick {
-            nick: payload.to_owned(),
-        }),
-        "myroomavatar" => {
-            if payload.is_empty() {
-                Some(SlashCommand::MyRoomAvatar { mxc: None })
-            } else if is_mxc_uri(payload) {
-                Some(SlashCommand::MyRoomAvatar {
-                    mxc: Some(payload.to_owned()),
-                })
-            } else {
-                None
-            }
-        }
-        "converttodm" => Some(SlashCommand::ConvertToDm),
-        "converttoroom" => Some(SlashCommand::ConvertToRoom),
-        "delete" => {
-            let (content, flags) = split_flags(payload);
-            let past_ms = flags.get("past").and_then(parse_past);
-            match (targets(content), past_ms) {
-                (Some(targets), Some(past_ms)) => Some(SlashCommand::Delete {
-                    targets,
-                    past_ms,
-                    event_types: flags
-                        .get("t")
-                        .map(|types| words(types).into_iter().map(str::to_owned).collect())
-                        .unwrap_or_default(),
-                    reason: flags.reason(),
-                }),
-                _ => None,
-            }
-        }
-        "acl" => {
-            let (_, flags) = split_flags(payload);
-            let list = |key: &str| {
-                flags
-                    .get(key)
-                    .map(|value| words(value).into_iter().map(str::to_owned).collect())
-                    .unwrap_or_default()
-            };
-            Some(SlashCommand::Acl(AclChange {
-                allow: list("a"),
-                deny: list("d"),
-                remove_allow: list("ra"),
-                remove_deny: list("rd"),
-            }))
-        }
-        // Not one of ours: a text command or something unknown.
-        _ => return None,
-    };
-    Some(command.ok_or_else(|| {
-        t!(
-            "Nothing to do. {{usage}}",
-            usage = diddy_i18n::text(description(name))
-        )
-    }))
+    todo!("cinny-spec: slash-commands")
 }
 
-fn users_only(
-    payload: &str,
-    build: impl FnOnce(Vec<String>) -> SlashCommand,
-) -> Option<SlashCommand> {
-    non_empty(parse_users(payload), build)
-}
-
-fn non_empty(
-    items: Vec<String>,
-    build: impl FnOnce(Vec<String>) -> SlashCommand,
-) -> Option<SlashCommand> {
-    (!items.is_empty()).then(|| build(items))
-}
-
-fn targets(content: &str) -> Option<Targets> {
-    let targets = Targets {
-        users: parse_users(content),
-        servers: parse_servers(content),
-    };
-    (!targets.users.is_empty() || !targets.servers.is_empty()).then_some(targets)
-}
-
-/// The space-separated words of a text.
-fn words(text: &str) -> Vec<&str> {
-    text.split_whitespace().collect()
-}
-
-/// The Matrix IDs of people in a text, each once, in order.
+/// The user IDs in a text.
 pub fn parse_users(text: &str) -> Vec<String> {
-    let mut users: Vec<String> = Vec::new();
-    for word in words(text) {
-        if is_user_id(word) && !users.iter().any(|known| known == word) {
-            users.push(word.to_owned());
-        }
-    }
-    users
+    todo!("cinny-spec: slash-commands")
 }
 
-/// The server names in a text, each once, in order.
+/// The server names in a text.
 pub fn parse_servers(text: &str) -> Vec<String> {
-    let mut servers: Vec<String> = Vec::new();
-    for word in words(text) {
-        if is_server_name(word) && !servers.iter().any(|known| known == word) {
-            servers.push(word.to_owned());
-        }
-    }
-    servers
+    todo!("cinny-spec: slash-commands")
 }
 
-/// `@local:server`: a local part without spaces or colons, a server.
+/// Whether the text is a user ID.
 pub fn is_user_id(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix('@') else {
-        return false;
-    };
-    local_and_server(rest)
-}
-
-fn local_and_server(rest: &str) -> bool {
-    match rest.split_once(':') {
-        Some((local, server)) => {
-            !local.is_empty()
-                && !local.contains(char::is_whitespace)
-                && !server.is_empty()
-                && !server.contains(char::is_whitespace)
-        }
-        None => false,
-    }
+    todo!("cinny-spec: slash-commands")
 }
 
 pub fn is_room_id(text: &str) -> bool {
-    text.len() > 1 && text.starts_with('!') && !text.contains(char::is_whitespace)
+    todo!("cinny-spec: slash-commands")
 }
 
 pub fn is_room_alias(text: &str) -> bool {
-    text.strip_prefix('#').is_some_and(local_and_server)
+    todo!("cinny-spec: slash-commands")
 }
 
 pub fn is_mxc_uri(text: &str) -> bool {
@@ -405,28 +142,7 @@ pub fn is_mxc_uri(text: &str) -> bool {
 }
 
 pub fn is_server_name(text: &str) -> bool {
-    let (host, port) = match text.split_once(':') {
-        Some((host, port)) => (host, Some(port)),
-        None => (text, None),
-    };
-    if let Some(port) = port
-        && (port.is_empty() || port.len() > 5 || !port.bytes().all(|b| b.is_ascii_digit()))
-    {
-        return false;
-    }
-    let labels: Vec<&str> = host.split('.').collect();
-    let Some((tld, domain)) = labels.split_last() else {
-        return false;
-    };
-    !domain.is_empty()
-        && domain.iter().all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        })
-        && tld.len() >= 2
-        && tld.bytes().all(|b| b.is_ascii_alphabetic())
+    todo!("cinny-spec: slash-commands")
 }
 
 /// The flags (`-r reason`, `-past 1d`) at the end of a command.
@@ -451,72 +167,14 @@ impl Flags {
     }
 }
 
-/// Splits a payload at its first flag: what comes before it, and the flags.
-/// A flag is `-name` at the start or after a space, with letters, digits or `_`.
+/// Splits a command's payload into what comes before its flags, and the flags.
 pub fn split_flags(payload: &str) -> (&str, Flags) {
-    // (start of the flag with the space before it, end of its name, its name)
-    let mut found: Vec<(usize, usize, &str)> = Vec::new();
-    let mut previous: Option<(usize, char)> = None;
-    let mut skip_until = 0;
-    for (index, ch) in payload.char_indices() {
-        let before = previous.replace((index, ch));
-        if index < skip_until || ch != '-' {
-            continue;
-        }
-        let lead = match before {
-            None => index,
-            Some((at, space)) if space.is_whitespace() => at,
-            Some(_) => continue,
-        };
-        let name_start = index + 1;
-        let name_len: usize = payload[name_start..]
-            .chars()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
-            .map(char::len_utf8)
-            .sum();
-        if name_len == 0 {
-            continue;
-        }
-        let name_end = name_start + name_len;
-        found.push((lead, name_end, &payload[name_start..name_end]));
-        skip_until = name_end;
-    }
-    let Some(&(first, _, _)) = found.first() else {
-        return (payload, Flags::default());
-    };
-    let flags = found
-        .iter()
-        .enumerate()
-        .map(|(i, &(_, name_end, name))| {
-            let end = found.get(i + 1).map_or(payload.len(), |next| next.0);
-            (name.to_owned(), payload[name_end..end].trim().to_owned())
-        })
-        .collect();
-    (&payload[..first], Flags(flags))
+    todo!("cinny-spec: slash-commands")
 }
 
-/// `-past` values: `1d`, `2h`, `5m`, `30s`, also `1.5d`. In milliseconds.
+/// A `-past` value in milliseconds; `None` if it is not one.
 pub fn parse_past(input: &str) -> Option<u64> {
-    let unit = input.chars().last()?;
-    let factor: f64 = match unit {
-        'd' => 86_400_000.0,
-        'h' => 3_600_000.0,
-        'm' => 60_000.0,
-        's' => 1_000.0,
-        _ => return None,
-    };
-    let number = &input[..input.len() - 1];
-    let valid = !number.is_empty()
-        && number.split('.').count() <= 2
-        && number
-            .split('.')
-            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
-    if !valid {
-        return None;
-    }
-    let value: f64 = number.parse().ok()?;
-    let ms = (value * factor).round();
-    (1.0..3.0e14).contains(&ms).then_some(ms as u64)
+    todo!("cinny-spec: slash-commands")
 }
 
 /// How long a `-past` span reads in a sentence: `1 day`, `2 hours`.
@@ -545,20 +203,12 @@ pub fn describe_past(past_ms: u64) -> String {
     }
 }
 
-/// People of `members` whose ID ends in one of `servers` (`@a:example.org`
-/// for `example.org`).
+/// The people of `members` who are on one of `servers`.
 pub fn users_on_servers<'a>(
     members: impl IntoIterator<Item = &'a str>,
     servers: &[String],
 ) -> Vec<String> {
-    members
-        .into_iter()
-        .filter(|id| {
-            id.split_once(':')
-                .is_some_and(|(_, server)| servers.iter().any(|wanted| wanted == server))
-        })
-        .map(str::to_owned)
-        .collect()
+    todo!("cinny-spec: slash-commands")
 }
 
 #[cfg(test)]
@@ -569,19 +219,6 @@ mod tests {
         parse_slash_command(text)
             .expect("a command")
             .expect("parses")
-    }
-
-    #[test]
-    fn the_menu_lists_every_command_once_in_the_old_order() {
-        let names: Vec<&str> = COMMANDS.iter().map(|command| command.name).collect();
-        assert_eq!(names[..3], ["me", "notice", "shrug"]);
-        assert_eq!(names.last(), Some(&"acl"));
-        let mut sorted = names.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(sorted.len(), COMMANDS.len());
-        assert_eq!(description("notice"), "Send notice message");
-        assert_eq!(description("shrug"), "Send ¯\\_(ツ)_/¯ as message");
     }
 
     #[test]
@@ -782,7 +419,7 @@ mod tests {
             panic!("expected an error");
         };
         assert!(message.starts_with("Nothing to do."));
-        assert!(message.contains("/invite userId1 userId2 [-r reason]"));
+        assert!(message.contains("/invite"));
         assert!(matches!(parse_slash_command("/kick"), Some(Err(_))));
         assert!(matches!(parse_slash_command("/myroomnick"), Some(Err(_))));
         assert!(matches!(
