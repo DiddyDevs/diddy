@@ -204,7 +204,7 @@ pub(crate) async fn load(
     RoomState {
         spaces,
         rooms,
-        invites: invites(client).await,
+        invites: invites(client.invited_rooms(), reads).await,
         left_rooms: left_rooms(client).await,
     }
 }
@@ -365,27 +365,38 @@ fn latest_may_have_changed(reasons: RoomInfoNotableUpdateReasons) -> bool {
 }
 
 /// Most recent first.
-async fn invites(client: &Client) -> Vec<InviteSummary> {
-    let mut rooms = client.invited_rooms();
+async fn invites(mut rooms: Vec<Room>, reads: &mut RoomReads) -> Vec<InviteSummary> {
+    let invited_ids: HashSet<&RoomId> = rooms.iter().map(|room| room.room_id()).collect();
+    reads.retain_invites(|room_id| invited_ids.contains(room_id));
     rooms.sort_by_key(|room| std::cmp::Reverse(room.recency_stamp().map(u64::from)));
     let mut invites = Vec::with_capacity(rooms.len());
     for room in rooms {
-        invites.push(invite_summary(&room).await);
+        invites.push(reads.invite(&room).await);
     }
     invites
 }
 
-async fn invite_summary(room: &Room) -> InviteSummary {
+/// The second value is false if the store failed to answer, so the summary
+/// may lack something.
+async fn read_invite(room: &Room) -> (InviteSummary, bool) {
     let details = room.invite_details().await.ok();
     let inviter = details
         .as_ref()
         .and_then(|details| details.inviter.as_ref());
+    // A stripped invite can lack the inviter's member event. Show what
+    // we have, but retry on the next rebuild if that data becomes available.
+    let mut complete = inviter.is_some();
     let kind = if room.is_space() {
         InviteKind::Space
-    } else if room.is_direct().await.unwrap_or(false) {
-        InviteKind::DirectMessage
     } else {
-        InviteKind::Room
+        match room.is_direct().await {
+            Ok(true) => InviteKind::DirectMessage,
+            Ok(false) => InviteKind::Room,
+            Err(_) => {
+                complete = false;
+                InviteKind::Room
+            }
+        }
     };
     let mut avatar_url = room.avatar_url().map(|url| url.to_string());
     if avatar_url.is_none() && kind == InviteKind::DirectMessage {
@@ -393,9 +404,11 @@ async fn invite_summary(room: &Room) -> InviteSummary {
             .and_then(|inviter| inviter.avatar_url())
             .map(|url| url.to_string());
     }
-    InviteSummary {
+    let name = read_room_name(room).await;
+    complete &= name.is_some();
+    let summary = InviteSummary {
         room_id: room.room_id().to_string(),
-        name: room_name(room).await,
+        name: name.unwrap_or_else(|| room.room_id().to_string()),
         avatar_url,
         kind,
         inviter_id: details
@@ -404,7 +417,8 @@ async fn invite_summary(room: &Room) -> InviteSummary {
         inviter_name: crate::visible_text::clean_name(
             inviter.and_then(|inviter| inviter.display_name()),
         ),
-    }
+    };
+    (summary, complete)
 }
 
 /// Left and banned rooms, by name.
@@ -428,14 +442,18 @@ async fn left_rooms(client: &Client) -> Vec<LeftRoomSummary> {
 }
 
 pub(crate) async fn room_name(room: &Room) -> String {
+    read_room_name(room)
+        .await
+        .unwrap_or_else(|| room.room_id().to_string())
+}
+
+/// Keep a fallback from becoming the cached name if reading the store failed.
+async fn read_room_name(room: &Room) -> Option<String> {
     let name = match room.cached_display_name() {
         Some(name) => name.to_string(),
-        None => match room.display_name().await {
-            Ok(name) => name.to_string(),
-            Err(_) => return room.room_id().to_string(),
-        },
+        None => room.display_name().await.ok()?.to_string(),
     };
-    crate::visible_text::clean_name(Some(&name)).unwrap_or_else(|| room.room_id().to_string())
+    crate::visible_text::clean_name(Some(&name))
 }
 
 pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
@@ -494,10 +512,10 @@ struct MemberProfile {
 }
 
 /// What [`load`] reads from the store per room and what only changes with the
-/// room's own state: the partner of a direct chat and the children of a
-/// space. The room list is rebuilt after every sync response, typing notices
-/// and read receipts included, and reading these for every room took nearly
-/// all of that time.
+/// room's own state: the partner of a direct chat, the children of a space
+/// and what an invite says. The room list is rebuilt after every sync response,
+/// typing notices and read receipts included. Reading these for every room
+/// took nearly all of that time.
 ///
 /// Every store write of a room's member or state events (sync, loading the
 /// member list) sends a sync room update or a room info update for that room;
@@ -510,6 +528,7 @@ pub(crate) struct RoomReads {
     dm_partners: HashMap<OwnedRoomId, (OwnedUserId, MemberProfile)>,
     space_children: HashMap<OwnedRoomId, SpaceChildren>,
     latest: HashMap<OwnedRoomId, Latest>,
+    invites: HashMap<OwnedRoomId, InviteSummary>,
 }
 
 /// The last message of a room as it was read.
@@ -636,6 +655,7 @@ impl RoomReads {
         self.dm_partners.remove(room_id);
         self.space_children.remove(room_id);
         self.latest.remove(room_id);
+        self.invites.remove(room_id);
     }
 
     /// Takes in a room info update: what it may have changed is read again.
@@ -682,6 +702,32 @@ impl RoomReads {
         self.dm_partners.retain(|room_id, _| keep(room_id));
         self.space_children.retain(|room_id, _| keep(room_id));
         self.latest.retain(|room_id, _| keep(room_id));
+    }
+
+    /// Keep pending invites independently of the joined rooms.
+    fn retain_invites(&mut self, mut invited: impl FnMut(&RoomId) -> bool) {
+        self.invites.retain(|room_id, _| invited(room_id));
+    }
+
+    async fn invite(&mut self, room: &Room) -> InviteSummary {
+        if let Some(invite) = self.known_invite(room.room_id()) {
+            return invite;
+        }
+        let (invite, complete) = read_invite(room).await;
+        self.keep_invite(room.room_id(), &invite, complete);
+        invite
+    }
+
+    fn known_invite(&self, room_id: &RoomId) -> Option<InviteSummary> {
+        self.invites.get(room_id).cloned()
+    }
+
+    /// A summary that lacks something after a store error is not kept: the
+    /// next rebuild tries again.
+    fn keep_invite(&mut self, room_id: &RoomId, invite: &InviteSummary, complete: bool) {
+        if complete {
+            self.invites.insert(room_id.to_owned(), invite.clone());
+        }
     }
 
     /// The profile of `user` in `room`, if it was read since the room
@@ -780,6 +826,9 @@ pub(crate) const CALL_ROOM_TYPE: &str = "org.matrix.msc3417.call";
 pub(crate) fn is_call_room_type(room_type: Option<&str>) -> bool {
     room_type == Some(CALL_ROOM_TYPE)
 }
+
+#[cfg(test)]
+mod spec;
 
 #[cfg(test)]
 mod tests {
@@ -1044,6 +1093,59 @@ mod tests {
         assert_eq!(left, ["!b:x.org"]);
         let left: Vec<_> = reads.space_children.keys().map(|id| id.as_str()).collect();
         assert_eq!(left, ["!b:x.org"]);
+    }
+
+    fn invite(name: &str) -> InviteSummary {
+        InviteSummary {
+            room_id: "!inv:x.org".into(),
+            name: name.into(),
+            avatar_url: None,
+            kind: InviteKind::Room,
+            inviter_id: None,
+            inviter_name: None,
+        }
+    }
+
+    #[test]
+    fn incomplete_invites_are_read_again() {
+        let room = RoomId::parse("!inv:x.org").unwrap();
+        let mut reads = RoomReads::default();
+        reads.keep_invite(&room, &invite("Unknown"), false);
+        assert!(reads.known_invite(&room).is_none());
+        reads.keep_invite(&room, &invite("Tea"), true);
+        assert_eq!(reads.known_invite(&room), Some(invite("Tea")));
+    }
+
+    #[test]
+    fn an_invite_is_kept_until_its_room_changes_or_it_is_answered() {
+        use RoomInfoNotableUpdateReasons as Reasons;
+        let room = RoomId::parse("!inv:x.org").unwrap();
+        let mut reads = RoomReads::default();
+        let keep = |reads: &mut RoomReads| {
+            reads.invites.insert(room.clone(), invite("Tea"));
+        };
+        keep(&mut reads);
+        // Not joined, and kept all the same.
+        reads.retain(|_| false);
+        reads.retain_invites(|id| id == room);
+        reads.apply_info(&room, Reasons::READ_RECEIPT | Reasons::RECENCY_STAMP);
+        reads.apply_info(&room, Reasons::LATEST_EVENT);
+        assert!(reads.invites.contains_key(&room));
+        for reasons in [Reasons::MEMBERSHIP, Reasons::DISPLAY_NAME, Reasons::NONE] {
+            keep(&mut reads);
+            reads.apply_info(&room, reasons);
+            assert!(reads.invites.is_empty(), "{reasons:?}");
+        }
+        keep(&mut reads);
+        reads.forget(&room);
+        assert!(reads.invites.is_empty());
+        // Accepted: joined now, no longer invited.
+        keep(&mut reads);
+        reads.retain_invites(|_| false);
+        assert!(reads.invites.is_empty());
+        keep(&mut reads);
+        reads.clear();
+        assert!(reads.invites.is_empty());
     }
 
     fn state(rooms: &[(&str, u64)]) -> RoomState {

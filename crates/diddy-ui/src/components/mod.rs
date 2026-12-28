@@ -25,6 +25,7 @@ mod toggle;
 mod tooltip;
 mod undo;
 mod unread_badge;
+mod virtual_rows;
 
 pub(crate) use avatar::initials;
 pub use avatar::{Avatar, presence_color, status_icon};
@@ -51,6 +52,7 @@ pub use text_input::{
 pub use toggle::Toggle;
 pub use tooltip::{Tooltip, cover as cover_tooltips};
 pub use unread_badge::{ringed_badge, unread_badge};
+pub(crate) use virtual_rows::virtual_rows;
 
 use gpui::{App, Div, Styled, div};
 

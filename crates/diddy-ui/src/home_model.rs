@@ -37,25 +37,29 @@ pub fn home_state(rooms: usize, invites: usize, waited: Duration) -> HomeState {
     }
 }
 
-/// The conversations of the home page, each in one of the two lists.
+/// The conversations of the home page, each in one of the two lists, as
+/// indices into the rooms: only the rows in sight are looked up and copied.
 #[derive(Debug, Default, PartialEq)]
-pub struct Conversations<'a> {
+pub struct Conversations {
     /// Mentions first, then direct chats, then the most recent.
-    pub unread: Vec<&'a RoomSummary>,
+    pub unread: Vec<usize>,
     /// How many are unread in all.
     pub unread_total: usize,
-    pub recent: Vec<&'a RoomSummary>,
+    pub recent: Vec<usize>,
 }
 
 /// Picks them from `rooms`, which come most recent first. Closed direct chats
-/// stay closed, and replaced rooms gone. `all_unread` lists every unread one instead of the first few.
-pub fn conversations(rooms: &[RoomSummary], all_unread: bool) -> Conversations<'_> {
-    let (mut unread, recent): (Vec<_>, Vec<_>) = rooms
-        .iter()
-        .filter(|room| room.is_listed())
-        .partition(|room| !Unread::of(room).is_empty());
+/// stay closed and replaced rooms stay hidden. `all_unread` lists every unread
+/// one instead of the first few.
+pub fn conversations(rooms: &[RoomSummary], all_unread: bool) -> Conversations {
+    let (mut unread, recent): (Vec<_>, Vec<_>) = (0..rooms.len())
+        .filter(|&index| rooms[index].is_listed())
+        .partition(|&index| !Unread::of(&rooms[index]).is_empty());
     let unread_total = unread.len();
-    unread.sort_by_key(|room| (room.unread_highlights == 0, !room.is_direct));
+    unread.sort_by_key(|&index| {
+        let room = &rooms[index];
+        (room.unread_highlights == 0, !room.is_direct)
+    });
     if !all_unread {
         unread.truncate(MOST_UNREAD);
     }
@@ -126,8 +130,11 @@ mod tests {
         }
     }
 
-    fn ids<'a>(rooms: &[&'a RoomSummary]) -> Vec<&'a str> {
-        rooms.iter().map(|room| room.id.as_str()).collect()
+    fn ids<'a>(rooms: &'a [RoomSummary], shown: &[usize]) -> Vec<&'a str> {
+        shown
+            .iter()
+            .map(|&index| rooms[index].id.as_str())
+            .collect()
     }
 
     #[test]
@@ -142,15 +149,19 @@ mod tests {
             muted,
             closed,
             RoomSummary {
+                is_replaced: true,
+                ..room("old", 2, 1)
+            },
+            RoomSummary {
                 is_direct: true,
                 ..room("chat", 1, 0)
             },
             room("ping", 1, 1),
         ];
         let home = conversations(&rooms, false);
-        assert_eq!(ids(&home.unread), ["ping", "chat", "new"]);
+        assert_eq!(ids(&rooms, &home.unread), ["ping", "chat", "new"]);
         assert_eq!(home.unread_total, 3);
-        assert_eq!(ids(&home.recent), ["read", "muted"]);
+        assert_eq!(ids(&rooms, &home.recent), ["read", "muted"]);
     }
 
     #[test]
