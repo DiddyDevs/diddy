@@ -18,7 +18,6 @@
 
 use anyhow::{Context as _, Result};
 use gpui::App;
-use resvg::tiny_skia;
 
 use super::SetTrayIcon;
 
