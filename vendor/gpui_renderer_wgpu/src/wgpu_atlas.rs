@@ -10,10 +10,12 @@ use std::{borrow::Cow, ops, sync::Arc};
 #[cfg(not(target_family = "wasm"))]
 use std::{
     sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::WgpuContext;
+#[cfg(not(target_family = "wasm"))]
+use crate::spares::{KEPT_FOR, Spares};
 
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
     width: DevicePixels(1024),
@@ -31,6 +33,9 @@ const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;
 /// they would leave holes that the avatars next to them keep alive.
 const DEDICATED_IMAGE_THRESHOLD: i32 = 128;
 const MAX_PACKED_TILES_PER_TEXTURE: u32 = 16_384;
+/// Diddy patch: how much may go to the graphics driver ahead of the next frame. The driver keeps it
+/// until then, also when the image is removed again and the window draws no frame.
+const MAX_BYTES_AHEAD: usize = 32 << 20;
 
 fn is_dedicated_size(size: Size<DevicePixels>, is_image: bool) -> bool {
     let threshold = if is_image {
@@ -70,6 +75,24 @@ struct ReclaimPollState {
     stopped: bool,
 }
 
+/// Diddy patch: the textures of images that were just removed. A thread drops them in time.
+#[cfg(not(target_family = "wasm"))]
+struct SpareTextures {
+    /// By format, width and height.
+    spares: Spares<(wgpu::TextureFormat, u32, u32), (wgpu::Texture, wgpu::TextureView)>,
+    watched: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl SpareTextures {
+    fn new() -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            spares: Spares::new(),
+            watched: false,
+        }))
+    }
+}
+
 pub struct WgpuAtlas {
     state: Mutex<AtlasState<WgpuAtlasTextures>>,
     glyphs_invalidated: AtlasInvalidationFlag,
@@ -94,11 +117,15 @@ struct WgpuAtlasTextures {
     color_texture_format: wgpu::TextureFormat,
     storage: WgpuAtlasStorage,
     pending_uploads: FxHashMap<(AtlasTextureId, u32), PendingUpload>,
+    /// Diddy patch: see `MAX_BYTES_AHEAD`.
+    bytes_ahead: usize,
     next_texture_generation: u64,
     dropped_textures: bool,
     dropped_texture_count: u64,
     #[cfg(not(target_family = "wasm"))]
     reclaim_poll: Arc<Mutex<ReclaimPollState>>,
+    #[cfg(not(target_family = "wasm"))]
+    spare_textures: Arc<Mutex<SpareTextures>>,
 }
 
 pub struct WgpuTextureInfo {
@@ -121,11 +148,14 @@ impl WgpuAtlas {
             color_texture_format,
             storage: WgpuAtlasStorage::default(),
             pending_uploads: FxHashMap::default(),
+            bytes_ahead: 0,
             next_texture_generation: 0,
             dropped_textures: false,
             dropped_texture_count: 0,
             #[cfg(not(target_family = "wasm"))]
             reclaim_poll: Arc::new(Mutex::new(ReclaimPollState::default())),
+            #[cfg(not(target_family = "wasm"))]
+            spare_textures: SpareTextures::new(),
         });
         let glyphs_invalidated = state.glyphs_invalidated_flag();
         WgpuAtlas {
@@ -271,6 +301,10 @@ impl WgpuAtlas {
     pub fn clear(&self) {
         self.state.lock().clear(|textures| {
             textures.dropped_textures |= textures.storage.has_live_textures();
+            #[cfg(not(target_family = "wasm"))]
+            {
+                textures.dropped_textures |= textures.spare_textures.lock().spares.clear();
+            }
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
         });
@@ -290,6 +324,7 @@ impl WgpuAtlas {
             {
                 textures.reclaim_poll.lock().stopped = true;
                 textures.reclaim_poll = Arc::new(Mutex::new(ReclaimPollState::default()));
+                textures.spare_textures = SpareTextures::new();
             }
         });
     }
@@ -391,11 +426,13 @@ impl AtlasBackend for WgpuAtlasTextures {
             texture.allocator.deallocate(tile.tile_id.into());
             texture.decrement_ref_count();
             if texture.is_unreferenced() {
-                self.dropped_textures = true;
-                self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
                 self.storage[id.kind]
                     .free_list
                     .push(texture.id.index as usize);
+                if self.drop_texture(texture) {
+                    self.dropped_textures = true;
+                    self.dropped_texture_count = self.dropped_texture_count.wrapping_add(1);
+                }
             } else {
                 *texture_slot = Some(texture);
             }
@@ -475,23 +512,29 @@ impl WgpuAtlasTextures {
             .saturating_mul(size.height.0 as usize)
             .saturating_mul(bytes_per_pixel);
 
-        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("atlas"),
-            size: wgpu::Extent3d {
-                width: size.width.0 as u32,
-                height: size.height.0 as u32,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
+        let (width, height) = (size.width.0 as u32, size.height.0 as u32);
+        let spare = (dedicated && is_image)
+            .then(|| self.take_spare(format, width, height))
+            .flatten();
+        let (texture, view) = spare.unwrap_or_else(|| {
+            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("atlas"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            (texture, view)
         });
-
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
         let texture_list = &mut self.storage[kind];
         let index = texture_list.free_list.pop();
@@ -538,6 +581,20 @@ impl WgpuAtlasTextures {
         bounds: Bounds<DevicePixels>,
         bytes: &[u8],
     ) {
+        // Diddy patch: a picture or a frame of a video that has a texture to itself goes there
+        // without another copy. The queue writes it before the next frame is drawn, and after all
+        // that were submitted, which may still read what the texture showed before.
+        if let Some(texture) = self.storage.get(id)
+            && texture.dedicated
+            && texture.is_image
+            && !needs_swizzle(texture.format)
+            && self.bytes_ahead.saturating_add(bytes.len()) <= MAX_BYTES_AHEAD
+        {
+            self.bytes_ahead += bytes.len();
+            texture.write(&self.queue, bounds, bytes);
+            return;
+        }
+
         let data = self
             .storage
             .get(id)
@@ -549,35 +606,110 @@ impl WgpuAtlasTextures {
     }
 
     fn flush_uploads(&mut self) {
+        self.bytes_ahead = 0;
         for ((id, _), upload) in self.pending_uploads.drain() {
             let Some(texture) = self.storage.get(id) else {
                 continue;
             };
-            let bytes_per_pixel = texture.bytes_per_pixel();
+            texture.write(&self.queue, upload.bounds, &upload.data);
+        }
+    }
 
-            self.queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: upload.bounds.origin.x.0 as u32,
-                        y: upload.bounds.origin.y.0 as u32,
-                        z: 0,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &upload.data,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(upload.bounds.size.width.0 as u32 * bytes_per_pixel as u32),
-                    rows_per_image: None,
-                },
-                wgpu::Extent3d {
-                    width: upload.bounds.size.width.0 as u32,
-                    height: upload.bounds.size.height.0 as u32,
-                    depth_or_array_layers: 1,
-                },
-            );
+    #[cfg(target_family = "wasm")]
+    fn take_spare(
+        &self,
+        _format: wgpu::TextureFormat,
+        _width: u32,
+        _height: u32,
+    ) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+        None
+    }
+
+    /// Diddy patch: the texture of an image that was just removed. Nobody else has it: frames find
+    /// their textures by id when they are drawn, and those already submitted are done with it
+    /// before the queue writes to it.
+    #[cfg(not(target_family = "wasm"))]
+    fn take_spare(
+        &self,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+    ) -> Option<(wgpu::Texture, wgpu::TextureView)> {
+        let mut textures = self.spare_textures.lock();
+        textures.spares.take(&(format, width, height))
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn drop_texture(&self, _texture: WgpuAtlasTexture) -> bool {
+        true
+    }
+
+    /// Diddy patch: keeps the texture of an image for a moment instead, for the next one of its
+    /// size. Whether any texture was dropped, this one or another. The browser has no thread that
+    /// would drop them when no more frames are drawn, so none is kept there.
+    #[cfg(not(target_family = "wasm"))]
+    fn drop_texture(&self, texture: WgpuAtlasTexture) -> bool {
+        if !texture.dedicated || !texture.is_image {
+            return true;
+        }
+        let kind = (
+            texture.format,
+            texture.texture.width(),
+            texture.texture.height(),
+        );
+        let mut textures = self.spare_textures.lock();
+        let mut dropped = textures.spares.keep(
+            kind,
+            texture.byte_size,
+            (texture.texture, texture.view),
+            Instant::now(),
+        );
+        if !textures.watched && !textures.spares.is_empty() {
+            textures.watched = self.watch_spares();
+            if !textures.watched {
+                dropped |= textures.spares.clear();
+            }
+        }
+        dropped
+    }
+
+    /// Starts the thread that drops the spare textures, and ends when there are none. Whether that
+    /// worked.
+    #[cfg(not(target_family = "wasm"))]
+    fn watch_spares(&self) -> bool {
+        // Nothing here may keep the graphics context after its last window.
+        let device = Arc::downgrade(&self.device);
+        let queue = Arc::downgrade(&self.queue);
+        let textures = Arc::downgrade(&self.spare_textures);
+        let reclaim_poll = Arc::clone(&self.reclaim_poll);
+        let watch = move || {
+            loop {
+                std::thread::sleep(KEPT_FOR / 2);
+                let Some(textures) = textures.upgrade() else {
+                    break;
+                };
+                let (dropped, watched) = {
+                    let mut textures = textures.lock();
+                    let dropped = textures.spares.drop_old(Instant::now());
+                    textures.watched = !textures.spares.is_empty();
+                    (dropped, textures.watched)
+                };
+                if dropped && let (Some(device), Some(queue)) = (device.upgrade(), queue.upgrade())
+                {
+                    WgpuAtlas::schedule_reclaim_poll_with(device, queue, Arc::clone(&reclaim_poll));
+                }
+                if !watched {
+                    break;
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("wgpu-atlas-spares".to_owned());
+        match thread.spawn(watch) {
+            Ok(_) => true,
+            Err(error) => {
+                log::warn!("failed to spawn wgpu atlas spares thread: {error}");
+                false
+            }
         }
     }
 }
@@ -664,6 +796,32 @@ impl WgpuAtlasTexture {
         Some(tile)
     }
 
+    fn write(&self, queue: &wgpu::Queue, bounds: Bounds<DevicePixels>, data: &[u8]) {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: bounds.origin.x.0 as u32,
+                    y: bounds.origin.y.0 as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bounds.size.width.0 as u32 * self.bytes_per_pixel() as u32),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: bounds.size.width.0 as u32,
+                height: bounds.size.height.0 as u32,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
     fn bytes_per_pixel(&self) -> u8 {
         match self.format {
             wgpu::TextureFormat::R8Unorm => 1,
@@ -681,17 +839,19 @@ impl WgpuAtlasTexture {
     }
 }
 
+fn needs_swizzle(format: wgpu::TextureFormat) -> bool {
+    format == wgpu::TextureFormat::Rgba8Unorm
+}
+
 fn swizzle_upload_data<'a>(bytes: &'a [u8], format: wgpu::TextureFormat) -> Cow<'a, [u8]> {
-    match format {
-        wgpu::TextureFormat::Rgba8Unorm => {
-            let mut data = bytes.to_vec();
-            for pixel in data.chunks_exact_mut(4) {
-                pixel.swap(0, 2);
-            }
-            Cow::Owned(data)
-        }
-        _ => Cow::Borrowed(bytes),
+    if !needs_swizzle(format) {
+        return Cow::Borrowed(bytes);
     }
+    let mut data = bytes.to_vec();
+    for pixel in data.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Cow::Owned(data)
 }
 
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -936,6 +1096,9 @@ mod tests {
         atlas.remove(&wide_key);
         assert!(atlas.get_texture_info(wide_tile.texture_id).is_none());
         assert!(atlas.get_texture_info(small_tile.texture_id).is_some());
+        // Diddy patch: kept for the next image of this size.
+        assert!(!atlas.take_dropped_textures());
+        atlas.clear();
         assert!(atlas.take_dropped_textures());
         assert!(!atlas.take_dropped_textures());
         Ok(())
