@@ -1,5 +1,5 @@
 //! Playing a received video: reading an MP4 or QuickTime file, decoding its
-//! H.264 track with OpenH264 or its H.265 track with `rust_h265` into BGRA
+//! H.264 track with OpenH264 or its H.265 track with `rusty_h265` into BGRA
 //! frames at the size they are shown, and a thread that decodes ahead while the UI presents frames on a clock.
 //!
 //! The sound of a video is not handled here: `diddy-audio` decodes the AAC
@@ -14,6 +14,8 @@ mod boxes;
 mod clock;
 mod convert;
 mod decoder;
+#[cfg(not(target_family = "wasm"))]
+mod h265;
 mod hevc;
 mod nal;
 mod present;

@@ -1,6 +1,6 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
-//! H.265 (HEVC) tracks: what their sample entry says, and which pictures a
-//! decoder that starts in the middle leaves out. The `mp4` crate reads
+//! H.265 (HEVC) tracks: what their sample entry says, and where a track can be cut into
+//! stretches that are decoded on their own. The `mp4` crate reads
 //! neither the `hvc1` entries phones write nor the parameter sets of `hev1`.
 
 /// What the sample entry (`hvc1` or `hev1`) says about the track.
@@ -75,50 +75,72 @@ fn parameter_sets(arrays: &[u8]) -> Option<Vec<Vec<u8>>> {
     Some(sets)
 }
 
-/// Which samples a decoder has to be given after it started at a key frame.
-///
-/// With an "open" group of pictures some that follow a key frame in the file
-/// are shown before it and refer to pictures before it (RASL pictures). A
-/// decoder that starts at the key frame leaves them out, so their times must
-/// not wait for a picture either: every later one would be shown too early.
-#[derive(Debug, Default)]
-pub(crate) struct Leading {
-    started: bool,
-    skipping: bool,
-}
-
-impl Leading {
-    /// Whether to decode the next sample, whose slices are NAL units of type
-    /// `kind` (H.265 table 7-1).
-    pub(crate) fn wants(&mut self, kind: u8) -> bool {
-        match kind {
-            // Key frames; after a "broken link" (16 to 18) the ones before
-            // are missing even when decoding did not start here.
-            16..=23 => {
-                self.skipping = !std::mem::replace(&mut self.started, true) || kind <= 18;
-                true
-            }
-            8 | 9 => !self.skipping,
-            _ => true,
-        }
-    }
-}
-
-/// The type of the first slice in a sample, `None` if it has none.
-pub(crate) fn slice_kind(sample: &[u8], length_size: u8) -> Option<u8> {
+/// The NAL units of a sample, each after its length of `length_size` bytes. A damaged sample
+/// ends early.
+pub(crate) fn units(sample: &[u8], length_size: u8) -> impl Iterator<Item = &[u8]> {
     let mut rest = sample;
-    loop {
+    std::iter::from_fn(move || {
         let (length, tail) = rest.split_at_checked(usize::from(length_size))?;
         let length = length
             .iter()
             .fold(0usize, |length, byte| (length << 8) | usize::from(*byte));
         let (unit, tail) = tail.split_at_checked(length)?;
         rest = tail;
-        if let Some(kind) = unit.first().map(|byte| (byte >> 1) & 0x3F)
-            && kind < 32
-        {
-            return Some(kind);
+        Some(unit)
+    })
+}
+
+/// The type of the first slice in a sample (H.265 table 7-1), `None` if it has none.
+pub(crate) fn slice_kind(sample: &[u8], length_size: u8) -> Option<u8> {
+    units(sample, length_size)
+        .filter_map(|unit| unit.first().map(|byte| (byte >> 1) & 0x3F))
+        .find(|kind| *kind < 32)
+}
+
+/// Where the next sample goes when stretches of a video are decoded on their own, each from
+/// one key frame to the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Step {
+    /// To the stretch that is being read.
+    Same,
+    /// A key frame that the next stretch starts with. This one needs it too: with an "open"
+    /// group of pictures some that follow the key frame in the file are shown before it and
+    /// refer to pictures before it.
+    Key,
+    /// This stretch is complete. The next starts with the key frame held back, then this sample.
+    Next,
+}
+
+/// Fewer samples are not worth a stretch of their own (a video of key frames only).
+const SHORTEST_STRETCH: usize = 4;
+
+/// Cuts a track into stretches, by the types of its pictures.
+#[derive(Debug, Default)]
+pub(crate) struct Stretches {
+    length: usize,
+    /// A key frame was found, whose leading pictures are still coming.
+    held: bool,
+}
+
+impl Stretches {
+    pub(crate) fn step(&mut self, kind: u8) -> Step {
+        // Shown before the key frame they follow (RADL and RASL).
+        const LEADING: std::ops::RangeInclusive<u8> = 6..=9;
+        const KEY: std::ops::RangeInclusive<u8> = 16..=23;
+        if self.held {
+            if LEADING.contains(&kind) {
+                return Step::Same;
+            }
+            self.held = false;
+            self.length = 2;
+            return Step::Next;
         }
+        if KEY.contains(&kind) && self.length >= SHORTEST_STRETCH {
+            self.held = true;
+            return Step::Key;
+        }
+        self.length += 1;
+        Step::Same
     }
 }
 
@@ -173,18 +195,28 @@ mod tests {
     }
 
     #[test]
-    fn leading_pictures_are_left_out_only_where_decoding_starts() {
-        let mut leading = Leading::default();
-        // CRA, two RASL, a RADL, ordinary ones, then the next CRA.
-        let kinds = [21, 9, 8, 7, 1, 21, 9, 8, 1];
-        let wanted = kinds.map(|kind| leading.wants(kind));
+    fn a_stretch_ends_after_the_leading_pictures_of_the_next_key_frame() {
+        use Step::{Key, Next, Same};
+        let mut stretches = Stretches::default();
+        // CRA, three ordinary ones, the next CRA with two RASL and a RADL, then ordinary ones.
+        let kinds = [21, 1, 1, 1, 21, 9, 8, 7, 1, 1];
+        let steps = kinds.map(|kind| stretches.step(kind));
         assert_eq!(
-            wanted,
-            [true, false, false, true, true, true, true, true, true]
+            steps,
+            [Same, Same, Same, Same, Key, Same, Same, Same, Next, Same]
         );
-        // After a broken link they refer to pictures that are gone.
-        assert!(leading.wants(16));
-        assert!(!leading.wants(9));
+        // The new stretch counts its key frame: one more sample makes it long enough to be
+        // cut again.
+        let steps = [1, 19, 1].map(|kind| stretches.step(kind));
+        assert_eq!(steps, [Same, Key, Next]);
+    }
+
+    #[test]
+    fn key_frames_close_together_stay_in_one_stretch() {
+        use Step::{Key, Next, Same};
+        let mut stretches = Stretches::default();
+        let steps = [19; 7].map(|kind| stretches.step(kind));
+        assert_eq!(steps, [Same, Same, Same, Same, Key, Next, Same]);
     }
 
     #[test]

@@ -2511,7 +2511,7 @@ dependencies = [
  "anyhow",
  "mp4",
  "openh264",
- "rust_h265",
+ "rusty_h265",
  "tracing",
  "web-time",
 ]
@@ -8804,12 +8804,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rust_h265"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "136c8cbd70fc2e95b3d40a089a06f8af6a5d913aae29954ef26faf78369773f6"
-
-[[package]]
 name = "rustc-demangle"
 version = "0.1.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8955,6 +8949,21 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rusty_h265"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f93a33b6d968f1e54c2ff333ce6566a6805f3220253e2e1b7218cf244340d38e"
+dependencies = [
+ "rusty_h265-accel",
+]
+
+[[package]]
+name = "rusty_h265-accel"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "679f76f8d37b64e49d9820245aea31d83d76ddf5e58487b026174066c105ff3b"
 
 [[package]]
 name = "ryu"

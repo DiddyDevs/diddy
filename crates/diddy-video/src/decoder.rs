@@ -6,7 +6,9 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::sync::PoisonError;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -15,12 +17,12 @@ use mp4::{MediaType, Mp4Reader, TrackType};
 use openh264::OpenH264API;
 #[cfg(not(target_family = "wasm"))]
 use openh264::decoder::{Decoder, DecoderConfig, Flush};
-#[cfg(not(target_family = "wasm"))]
-use rust_h265::{Decoder as HevcDecoder, Frame as HevcFrame, PixelData, parse_hvcc, parse_nal};
 
 use crate::boxes;
 use crate::convert::{Converter, Matrix, YuvPlanes, fit_size};
-use crate::hevc::{HevcEntry, Leading, slice_kind};
+#[cfg(not(target_family = "wasm"))]
+use crate::h265;
+use crate::hevc::HevcEntry;
 use crate::nal::{avcc_to_annexb, parameter_sets};
 use crate::present::VideoFrame;
 use crate::ready::{Readiness, media_end, sample_ends};
@@ -63,12 +65,13 @@ enum Samples {
         headers: Vec<u8>,
         length_size: usize,
     },
-    H265(HevcEntry),
+    H265(Arc<HevcEntry>),
 }
 
 /// An opened video: its picture track, ready to decode.
 pub struct VideoFile {
-    reader: Mp4Reader<Box<dyn VideoSource>>,
+    /// Shared with the thread that reads ahead for an H.265 track.
+    reader: Arc<Mutex<Mp4Reader<Box<dyn VideoSource>>>>,
     track_id: u32,
     table: SampleTable,
     samples: Samples,
@@ -208,8 +211,12 @@ impl VideoFile {
             && let Some(track) = videos.iter().find(|track| track.track_id() == id)
         {
             #[cfg(not(target_family = "wasm"))]
-            new_hevc_decoder(&entry, 1)?;
-            (track, (entry.width, entry.height), Samples::H265(entry))
+            h265::check(&entry).map_err(|error| {
+                tracing::debug!(%error, "an H.265 video that cannot be decoded");
+                Unsupported
+            })?;
+            let size = (entry.width, entry.height);
+            (track, size, Samples::H265(Arc::new(entry)))
         } else {
             bail!(Unsupported);
         };
@@ -271,7 +278,7 @@ impl VideoFile {
             turn,
             table,
             info,
-            reader,
+            reader: Arc::new(Mutex::new(reader)),
         })
     }
 
@@ -348,13 +355,9 @@ fn readiness<R: Read + Seek>(
     readiness
 }
 
-/// Most pictures the decoder holds back to reorder B-frames, or because they
-/// are still being decoded ([`HEVC_THREADS`]); beyond this the oldest
-/// presentation time is taken for lost.
-const MAX_PENDING: usize = 16 + HEVC_THREADS;
-/// Most pictures of an H.265 video decoded at the same time: with two, a slow
-/// computer keeps up with 1080p, and each one more holds another picture.
-const HEVC_THREADS: usize = 4;
+/// Most pictures OpenH264 holds back to reorder B-frames; beyond this the oldest presentation
+/// time is taken for lost.
+const MAX_PENDING: usize = 16;
 
 #[cfg(target_family = "wasm")]
 pub struct VideoDecoder {
@@ -399,12 +402,14 @@ pub struct VideoDecoder {
     next: usize,
     schedule: Schedule,
     painter: Painter,
+    /// The cores of the computer, which say how much of an H.265 video is decoded at once.
+    cores: usize,
 }
 
 #[cfg(not(target_family = "wasm"))]
 enum Engine {
     H264(H264),
-    H265(Box<H265>),
+    H265(H265),
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -419,8 +424,11 @@ struct H264 {
 
 #[cfg(not(target_family = "wasm"))]
 struct H265 {
-    decoder: HevcDecoder,
-    leading: Leading,
+    entry: Arc<HevcEntry>,
+    /// From the first frame asked for on; a seek ends it.
+    reading: Option<h265::Reading>,
+    /// The time of the last picture it gave.
+    last: Option<i64>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -433,13 +441,11 @@ impl Engine {
                 flushed: None,
                 scratch: Vec::new(),
             }),
-            Samples::H265(entry) => {
-                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-                Self::H265(Box::new(H265 {
-                    decoder: new_hevc_decoder(entry, threads.min(HEVC_THREADS))?,
-                    leading: Leading::default(),
-                }))
-            }
+            Samples::H265(entry) => Self::H265(H265 {
+                entry: entry.clone(),
+                reading: None,
+                last: None,
+            }),
         })
     }
 }
@@ -470,9 +476,14 @@ impl Schedule {
         }
     }
 
-    /// When the picture that came out is shown; `None` if it is left out.
+    /// When the picture that came out of OpenH264 is shown; `None` if it is left out.
     fn due(&mut self, table: &SampleTable) -> Option<Duration> {
         let Reverse(pts) = self.pending.pop()?;
+        self.show(pts, table)
+    }
+
+    /// When a picture of the presentation time `pts` is shown; `None` if it is left out.
+    fn show(&mut self, pts: i64, table: &SampleTable) -> Option<Duration> {
         let time = table.time(pts);
         if pts < self.skip_before || time < self.next_picture {
             return None;
@@ -551,22 +562,6 @@ fn new_decoder() -> Result<Decoder> {
         .map_err(|error| anyhow!("the video decoder could not start: {error}"))
 }
 
-/// A decoder that knows the track's parameter sets. Fails for pictures it
-/// cannot decode (too big, or a rare format).
-#[cfg(not(target_family = "wasm"))]
-fn new_hevc_decoder(entry: &HevcEntry, threads: usize) -> Result<HevcDecoder> {
-    let mut decoder = HevcDecoder::new()
-        .with_threads(threads)
-        .with_display_order();
-    for set in entry.sets.iter().filter_map(|set| parse_nal(set)) {
-        decoder.decode_nal(&set).map_err(|error| {
-            tracing::debug!(%error, "an H.265 video that cannot be decoded");
-            Unsupported
-        })?;
-    }
-    Ok(decoder)
-}
-
 /// The planes of an OpenH264 picture.
 #[cfg(not(target_family = "wasm"))]
 fn h264_planes(picture: &impl openh264::formats::YUVSource) -> YuvPlanes<'_> {
@@ -579,25 +574,32 @@ fn h264_planes(picture: &impl openh264::formats::YUVSource) -> YuvPlanes<'_> {
     }
 }
 
-/// Makes a frame of an H.265 picture, whose samples may have more than 8 bits.
+/// The planes of an H.265 picture.
 #[cfg(not(target_family = "wasm"))]
-fn paint_h265(painter: &mut Painter, picture: HevcFrame, time: Duration) -> VideoFrame {
-    let shift = picture.bit_depth.saturating_sub(8);
-    let bytes = |plane: PixelData| match plane {
-        PixelData::U8(samples) => samples,
-        PixelData::U16(samples) => samples.iter().map(|s| (s >> shift) as u8).collect(),
-    };
-    let size = (picture.width as usize, picture.height as usize);
-    let chroma = size.0.div_ceil(2);
-    let (y, u, v) = (bytes(picture.y), bytes(picture.u), bytes(picture.v));
-    let planes = YuvPlanes {
-        y: &y,
-        u: &u,
-        v: &v,
-        strides: (size.0, chroma, chroma),
-        size,
-    };
-    painter.paint(&planes, time)
+fn h265_planes(picture: &h265::Picture) -> YuvPlanes<'_> {
+    let chroma = picture.width.div_ceil(2);
+    YuvPlanes {
+        y: &picture.y,
+        u: &picture.u,
+        v: &picture.v,
+        strides: (picture.width, chroma, chroma),
+        size: (picture.width, picture.height),
+    }
+}
+
+/// The bytes of the sample at `index` of a track.
+#[cfg(not(target_family = "wasm"))]
+fn read_sample(
+    reader: &Mutex<Mp4Reader<Box<dyn VideoSource>>>,
+    track: u32,
+    index: usize,
+) -> Result<Option<Vec<u8>>> {
+    let sample = reader
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .read_sample(track, index as u32 + 1)
+        .context("could not read the video")?;
+    Ok(sample.map(|sample| sample.bytes.to_vec()))
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -617,6 +619,7 @@ impl VideoDecoder {
                 max_size,
                 ..Painter::default()
             },
+            cores: std::thread::available_parallelism().map_or(1, |n| n.get()),
             file,
         })
     }
@@ -651,12 +654,23 @@ impl VideoDecoder {
 
     /// Jumps to a later key frame when the next picture is long overdue.
     fn catch_up(&mut self) -> Result<()> {
-        let Some(&pts) = self.file.table.pts.get(self.next) else {
+        // The picture that is being decoded, and the sample from which on a key frame would
+        // be a way ahead.
+        let (pts, at) = match &self.engine {
+            Engine::H264(_) => (self.file.table.pts.get(self.next).copied(), self.next),
+            Engine::H265(H265 {
+                reading: Some(reading),
+                last,
+                ..
+            }) => (*last, reading.at()),
+            Engine::H265(_) => return Ok(()),
+        };
+        let Some(pts) = pts else {
             return Ok(());
         };
         let playing = self.schedule.playing;
         if self.file.table.time(pts) + LOST < playing
-            && let Some(key) = self.file.table.catch_up(self.next, playing)
+            && let Some(key) = self.file.table.catch_up(at, playing)
         {
             tracing::debug!(?playing, ?key, "video behind, skipping ahead");
             self.seek(key)?;
@@ -684,7 +698,10 @@ impl VideoDecoder {
                 }
             }
             // All it holds are pictures that have to go.
-            Engine::H265(_) => self.engine = Engine::new(&self.file.samples)?,
+            Engine::H265(engine) => {
+                engine.reading = None;
+                engine.last = None;
+            }
         }
         self.next = self.file.table.start_for(to);
         self.schedule = Schedule {
@@ -698,106 +715,109 @@ impl VideoDecoder {
 
     /// The next frame in display order, `None` at the end of the video.
     pub fn next_frame(&mut self) -> Result<Option<VideoFrame>> {
-        // The reader and the H.265 decoder work on whatever a sender put in
-        // the file; a panic in them ends this video, not its thread.
+        // The reader and the decoder work on whatever a sender put in the
+        // file; a panic in them ends this video, not its thread.
         catch_unwind(AssertUnwindSafe(|| self.decode_next()))
             .unwrap_or_else(|_| Err(anyhow!("this video file is damaged")))
     }
 
     fn decode_next(&mut self) -> Result<Option<VideoFrame>> {
         self.catch_up()?;
+        match self.engine {
+            Engine::H264(_) => self.decode_h264(),
+            Engine::H265(_) => self.decode_h265(),
+        }
+    }
+
+    fn decode_h264(&mut self) -> Result<Option<VideoFrame>> {
+        let (
+            Engine::H264(engine),
+            Samples::H264 {
+                headers,
+                length_size,
+            },
+        ) = (&mut self.engine, &self.file.samples)
+        else {
+            return Ok(None);
+        };
         loop {
             // What the decoder has ready goes first.
-            match &mut self.engine {
-                Engine::H264(engine) => {
-                    if let Some(rest) = &mut engine.flushed {
-                        return Ok(rest.pop_front());
-                    }
-                }
-                Engine::H265(engine) => {
-                    let ended = self.next >= self.file.table.len();
-                    let picture = match engine.decoder.next_output() {
-                        None if ended => match engine.decoder.flush() {
-                            None => return Ok(None),
-                            last => last,
-                        },
-                        picture => picture,
-                    };
-                    if let Some(picture) = picture {
-                        let Some(time) = self.schedule.due(&self.file.table) else {
-                            continue;
-                        };
-                        return Ok(Some(paint_h265(&mut self.painter, picture, time)));
-                    }
-                }
+            if let Some(rest) = &mut engine.flushed {
+                return Ok(rest.pop_front());
             }
             if self.next >= self.file.table.len() {
-                self.flush_h264();
-                continue;
+                break;
             }
             let index = self.next;
             self.next += 1;
-            let sample = self
-                .file
-                .reader
-                .read_sample(self.file.track_id, index as u32 + 1)
-                .context("could not read the video")?;
+            let sample = read_sample(&self.file.reader, self.file.track_id, index)?;
             let Some(sample) = sample else {
                 continue;
             };
             let pts = self.file.table.pts[index];
-            match (&mut self.engine, &self.file.samples) {
-                (
-                    Engine::H264(engine),
-                    Samples::H264 {
-                        headers,
-                        length_size,
-                    },
-                ) => {
-                    engine.scratch.clear();
-                    if std::mem::take(&mut engine.needs_headers) {
-                        engine.scratch.extend_from_slice(headers);
-                    }
-                    if let Err(error) =
-                        avcc_to_annexb(&sample.bytes, *length_size, &mut engine.scratch)
-                    {
-                        tracing::debug!(%error, index, "skipping a damaged video sample");
-                        continue;
-                    }
-                    self.schedule.fed(pts);
-                    let picture = match engine.decoder.decode(&engine.scratch) {
-                        Ok(Some(picture)) => picture,
-                        Ok(None) => continue,
-                        Err(error) => {
-                            // Damaged pictures are skipped, as players do.
-                            tracing::debug!(%error, index, "skipping a picture that did not decode");
-                            continue;
-                        }
-                    };
-                    if let Some(time) = self.schedule.due(&self.file.table) {
-                        return Ok(Some(self.painter.paint(&h264_planes(&picture), time)));
-                    }
+            engine.scratch.clear();
+            if std::mem::take(&mut engine.needs_headers) {
+                engine.scratch.extend_from_slice(headers);
+            }
+            if let Err(error) = avcc_to_annexb(&sample, *length_size, &mut engine.scratch) {
+                tracing::debug!(%error, index, "skipping a damaged video sample");
+                continue;
+            }
+            self.schedule.fed(pts);
+            let picture = match engine.decoder.decode(&engine.scratch) {
+                Ok(Some(picture)) => picture,
+                Ok(None) => continue,
+                Err(error) => {
+                    // Damaged pictures are skipped, as players do.
+                    tracing::debug!(%error, index, "skipping a picture that did not decode");
+                    continue;
                 }
-                (Engine::H265(engine), Samples::H265(entry)) => {
-                    let Some(kind) = slice_kind(&sample.bytes, entry.length_size) else {
-                        tracing::debug!(index, "skipping a video sample without a picture");
-                        continue;
-                    };
-                    if !engine.leading.wants(kind) {
-                        continue;
-                    }
-                    self.schedule.fed(pts);
-                    for unit in parse_hvcc(&sample.bytes, entry.length_size) {
-                        // What is missing of a damaged picture is grey.
-                        if let Err(error) = engine.decoder.decode_nal(&unit) {
-                            tracing::debug!(%error, index, "damaged video data");
-                        }
-                    }
-                }
-                // The decoder is made for the samples.
-                _ => return Ok(None),
+            };
+            if let Some(time) = self.schedule.due(&self.file.table) {
+                return Ok(Some(self.painter.paint(&h264_planes(&picture), time)));
             }
         }
+        self.flush_h264();
+        let Engine::H264(engine) = &mut self.engine else {
+            return Ok(None);
+        };
+        Ok(engine.flushed.as_mut().and_then(VecDeque::pop_front))
+    }
+
+    fn decode_h265(&mut self) -> Result<Option<VideoFrame>> {
+        let Engine::H265(engine) = &mut self.engine else {
+            return Ok(None);
+        };
+        let reading = match &mut engine.reading {
+            Some(reading) => reading,
+            none => {
+                let (reader, track) = (self.file.reader.clone(), self.file.track_id);
+                let times = self.file.table.pts.clone();
+                let from = h265::Start {
+                    sample: self.next,
+                    time: self.schedule.skip_before,
+                };
+                let plan = h265::plan(engine.entry.width, engine.entry.height, self.cores);
+                let entry = engine.entry.clone();
+                none.insert(h265::Reading::start(
+                    entry,
+                    from,
+                    times.len(),
+                    plan,
+                    move |index| {
+                        let sample = read_sample(&reader, track, index)?;
+                        Ok(sample.map(|sample| (sample, times[index])))
+                    },
+                )?)
+            }
+        };
+        while let Some(picture) = reading.next()? {
+            engine.last = Some(picture.pts);
+            if let Some(time) = self.schedule.show(picture.pts, &self.file.table) {
+                return Ok(Some(self.painter.paint(&h265_planes(&picture), time)));
+            }
+        }
+        Ok(None)
     }
 
     /// Takes the pictures OpenH264 still holds at the end of the video.
@@ -1105,6 +1125,40 @@ pub(crate) mod tests {
             let frame = decoder.next_frame().expect("decodes").expect("a frame");
             assert_hevc_frame(&frame, target);
         }
+    }
+
+    #[test]
+    fn an_h265_video_is_the_same_whether_one_stretch_is_decoded_at_a_time_or_two() {
+        let frames = |cores| {
+            let file = VideoFile::open(Arc::new(HEVC.to_vec())).expect("opens");
+            let mut decoder = VideoDecoder::new(file, Duration::ZERO, (128, 64)).expect("decoder");
+            decoder.cores = cores;
+            let frames: Vec<_> =
+                std::iter::from_fn(|| decoder.next_frame().expect("decodes")).collect();
+            // It was cut at every key frame, each with the pictures of the next one
+            // that are shown before it.
+            let Engine::H265(H265 {
+                reading: Some(reading),
+                ..
+            }) = &decoder.engine
+            else {
+                panic!("not an H.265 video");
+            };
+            assert!(reading.at() > 8, "{}", reading.at());
+            frames
+        };
+        let one = frames(1);
+        assert_eq!(one.len(), 24);
+        assert_eq!(frames(2), one);
+    }
+
+    #[test]
+    fn an_h265_video_that_fell_behind_goes_on_from_a_later_key_frame() {
+        let file = VideoFile::open(Arc::new(HEVC.to_vec())).expect("opens");
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (128, 64)).expect("decoder");
+        assert_hevc_frame(&decoder.next_frame().unwrap().unwrap(), 0);
+        decoder.set_playing(Duration::from_millis(2300));
+        assert_hevc_frame(&decoder.next_frame().unwrap().unwrap(), 16);
     }
 
     #[test]

@@ -23,6 +23,6 @@ mp4 = "0.14"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 openh264 = { version = "0.9.10", default-features = false, features = ["source"] }
-# H.265, as phones and cameras record: a decoder in Rust without dependencies,
-# exact on the conformance streams of its formats.
-rust_h265 = "0.5"
+# H.265, as phones and cameras record: a decoder in Rust written from the standard, exact on
+# its conformance streams. Its one crate with `unsafe` code is the SIMD kernels.
+rusty_h265 = "1.0"
