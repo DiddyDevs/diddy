@@ -315,22 +315,14 @@ impl PendingRegistration {
         let username = normalize_registration_username(&username)?;
         let store = LoginStore::create(&core.inner.paths.stores_dir())?;
         let passphrase = session::random_string(32);
-        let builder = core
-            .client_builder()
-            .server_name_or_homeserver_url(homeserver);
-        #[cfg(not(target_family = "wasm"))]
-        let builder = builder.sqlite_store_with_config_and_cache_path(
-            super::store_config(store.path(), &passphrase),
-            None::<std::path::PathBuf>,
-        );
-        #[cfg(target_family = "wasm")]
-        let builder = core
-            .browser_store(builder, store.path(), &passphrase)
-            .await?;
-        #[cfg(not(target_family = "wasm"))]
-        let builder = core.with_sender_trust(builder);
-        let builder = builder.handle_refresh_tokens();
-        let client = super::homeserver::build(builder, homeserver).await?;
+        let client = super::homeserver::new_session(
+            core,
+            homeserver,
+            store.path(),
+            &passphrase,
+            super::homeserver::Purpose::Register,
+        )
+        .await?;
 
         // Some homeservers omit the endpoint. Registration is authoritative.
         if let Some(status) = availability(&client, &username).await
