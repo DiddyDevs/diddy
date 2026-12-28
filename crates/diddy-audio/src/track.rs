@@ -317,7 +317,8 @@ pub(crate) fn open_symphonia(
 ) -> Result<Box<dyn FormatReader>> {
     let streamed = !source.is_seekable();
     let len = source.byte_len();
-    let input = MediaSourceStream::new(source, Default::default());
+    let source = crate::mp4::Sound::of(source).context("could not read the sound")?;
+    let input = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     if !extension.is_empty() {
         hint.with_extension(extension);

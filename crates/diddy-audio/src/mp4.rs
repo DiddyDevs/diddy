@@ -1,4 +1,6 @@
-//! A small check of the MP4 boxes before symphonia reads them. Symphonia 0.6 bounds the
+//! Two things symphonia does not do with an MP4 file. [`Sound`] keeps from it what would make
+//! it refuse a file whose sound it can read, and [`check`] looks at the boxes before it reads
+//! them. Symphonia 0.6 bounds the
 //! allocations it makes, but a fragment run that lists no per-sample fields still walks
 //! every sample it claims; run counts there only need to fit in the file, so a count
 //! that cannot fit is refused. A run that claims samples of a default size of zero is
@@ -7,6 +9,7 @@
 use std::io::{Read, Seek, SeekFrom};
 
 use anyhow::{Context, Result, bail};
+use symphonia::core::io::MediaSource;
 
 use crate::track::MAX_TRACK_SAMPLES;
 
@@ -16,6 +19,148 @@ const NOT_AT_START: &str = "mp4 does not start with ftyp";
 
 /// Bits in a `trun` that make the size or duration of each sample listed.
 const PER_SAMPLE: u32 = 0x100 | 0x200 | 0x400 | 0x800;
+
+/// The largest configuration of a video track (`hvcC`, `avcC`) that symphonia reads.
+const MAX_CONFIGURATION: u64 = 1024;
+/// The fields of a video sample entry before the boxes inside it.
+const VISUAL_ENTRY: u64 = 78;
+/// How deep a video configuration lies below `moov`, and no file is followed further.
+const CONFIGURATION_DEPTH: u32 = 6;
+
+/// A file as symphonia is to read it for its sound.
+///
+/// Symphonia's MP4 reader refuses a whole file, sound and all, when the configuration of a
+/// video track is over 1 KiB, and x265 writes such ones: it puts its settings in there. The
+/// sound needs nothing of that box, so it reads as `free`, the name readers skip. The file
+/// stays as it is.
+pub(crate) struct Sound<'s> {
+    inner: Box<dyn MediaSource + 's>,
+    /// Where the names are that read as `free`.
+    hidden: Vec<u64>,
+    at: u64,
+}
+
+impl<'s> Sound<'s> {
+    pub(crate) fn of(mut inner: Box<dyn MediaSource + 's>) -> std::io::Result<Self> {
+        let at = inner.stream_position()?;
+        let streamed = !inner.is_seekable();
+        let len = inner.byte_len();
+        // What cannot be walked is left for symphonia to judge.
+        let hidden = large_configurations(&mut inner, streamed, len).unwrap_or_default();
+        inner.seek(SeekFrom::Start(at))?;
+        Ok(Self { inner, hidden, at })
+    }
+}
+
+impl Read for Sound<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.inner.read(buf)?;
+        let end = self.at + got as u64;
+        for &name in &self.hidden {
+            for (at, &letter) in (name..).zip(b"free") {
+                if (self.at..end).contains(&at) {
+                    buf[(at - self.at) as usize] = letter;
+                }
+            }
+        }
+        self.at = end;
+        Ok(got)
+    }
+}
+
+impl Seek for Sound<'_> {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.at = self.inner.seek(to)?;
+        Ok(self.at)
+    }
+}
+
+impl MediaSource for Sound<'_> {
+    fn is_seekable(&self) -> bool {
+        self.inner.is_seekable()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.inner.byte_len()
+    }
+}
+
+/// Where the names of the video configurations are that are too large for symphonia. A
+/// streamed file is looked at only up to its media data, so that nothing is waited for that
+/// symphonia would not wait for.
+fn large_configurations<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    streamed: bool,
+    file_len: Option<u64>,
+) -> Result<Vec<u64>> {
+    seek_to(reader, 0)?;
+    let mut head = [0u8; 8];
+    let mut found = Vec::new();
+    if read_some(reader, &mut head)? < 8 || head[4..8] != *b"ftyp" {
+        return Ok(found);
+    }
+    let mut pos = 0;
+    loop {
+        seek_to(reader, pos)?;
+        let Some(header) = read_header(reader, None, file_len)? else {
+            break;
+        };
+        if streamed && matches!(&header.kind, b"mdat" | b"moof") {
+            break;
+        }
+        let Some(end) = header.end else {
+            break;
+        };
+        if header.kind == *b"moov" {
+            find_configurations(reader, header.body, end, 0, &mut found)?;
+            break;
+        }
+        pos = end;
+    }
+    Ok(found)
+}
+
+/// Looks through the boxes from `pos` to `to`, `depth` boxes below `moov`.
+fn find_configurations<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    mut pos: u64,
+    to: u64,
+    depth: u32,
+    found: &mut Vec<u64>,
+) -> Result<()> {
+    while pos < to {
+        seek_to(reader, pos)?;
+        let Some(header) = read_header(reader, Some(to), None)? else {
+            break;
+        };
+        let Some(end) = header.end else {
+            break;
+        };
+        let inside = match &header.kind {
+            b"trak" | b"mdia" | b"minf" | b"stbl" => Some(header.body),
+            // The entries follow version, flags and their number.
+            b"stsd" => Some(header.body + 8),
+            b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" | b"avc1" | b"avc3" => {
+                Some(header.body + VISUAL_ENTRY)
+            }
+            b"hvcC" | b"avcC" => {
+                if end - header.body > MAX_CONFIGURATION {
+                    // The name follows the four bytes of the size.
+                    found.push(pos + 4);
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(inside) = inside
+            && depth < CONFIGURATION_DEPTH
+        {
+            find_configurations(reader, inside, end, depth + 1, found)?;
+        }
+        pos = end;
+    }
+    Ok(())
+}
 
 fn u32_at(raw: &[u8]) -> u32 {
     u32::from_be_bytes([raw[0], raw[1], raw[2], raw[3]])
@@ -72,6 +217,52 @@ mod tests {
         file.extend_from_slice(&boxed(b"moof", &traf));
         file.extend_from_slice(&boxed(b"mdat", &[1; 32]));
         file
+    }
+
+    /// `ftyp` and a `moov` with one video track whose configuration has `size` bytes.
+    fn video(size: usize) -> Vec<u8> {
+        let config = boxed(b"hvcC", &vec![7; size]);
+        let entry = boxed(b"hvc1", &[vec![0; 78], config].concat());
+        let mut table = boxed(b"stsd", &[vec![0; 8], entry].concat());
+        for name in [b"stbl", b"minf", b"mdia", b"trak", b"moov"] {
+            table = boxed(name, &table);
+        }
+        [boxed(b"ftyp", b"isom\0\0\x02\0"), table].concat()
+    }
+
+    /// Everything symphonia gets to read, a few bytes at a time.
+    fn as_read(file: &[u8]) -> Vec<u8> {
+        let source = Box::new(std::io::Cursor::new(file));
+        let mut sound = Sound::of(source).expect("opens");
+        let mut read = Vec::new();
+        let mut buf = [0; 3];
+        loop {
+            match sound.read(&mut buf).expect("reads") {
+                0 => return read,
+                got => read.extend_from_slice(&buf[..got]),
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_configuration_too_large_for_symphonia_is_hidden() {
+        let small = video(1024);
+        assert_eq!(as_read(&small), small);
+        let large = video(1025);
+        let mut hidden = large.clone();
+        let at = large.windows(4).position(|name| name == b"hvcC").unwrap();
+        hidden[at..at + 4].copy_from_slice(b"free");
+        assert_eq!(as_read(&large), hidden);
+    }
+
+    #[test]
+    fn a_file_of_tracks_within_tracks_is_not_followed_down() {
+        let mut inner = Vec::new();
+        for _ in 0..20_000 {
+            inner = boxed(b"trak", &inner);
+        }
+        let file = [boxed(b"ftyp", b"isom\0\0\x02\0"), boxed(b"moov", &inner)].concat();
+        assert_eq!(as_read(&file), file);
     }
 
     #[test]

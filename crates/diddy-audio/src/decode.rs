@@ -82,7 +82,8 @@ fn read(
     max_seconds: usize,
     mode: Mode,
 ) -> Result<(PcmClip, bool)> {
-    let input = MediaSourceStream::new(Box::new(Cursor::new(bytes.as_slice())), Default::default());
+    let source = crate::mp4::Sound::of(Box::new(Cursor::new(bytes.as_slice())))?;
+    let input = MediaSourceStream::new(Box::new(source), Default::default());
     let mut hint = Hint::new();
     hint.with_extension(extension);
     let mut format = get_probe().probe(
