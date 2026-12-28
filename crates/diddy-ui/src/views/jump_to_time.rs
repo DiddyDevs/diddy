@@ -1,11 +1,12 @@
 use std::rc::Rc;
 use web_time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, NaiveDateTime};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FontWeight, SharedString, Window, div, px,
 };
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 
 use super::date_time_picker::{OnPick, PickerScrolls, date_columns, time_columns, value_chip};
 use crate::components::{Button, Modal, focus, h_flex, v_flex};
@@ -101,8 +102,8 @@ impl JumpToTimeDialog {
         cx.notify();
     }
 
-    fn pick(&mut self, picked: NaiveDateTime, cx: &mut Context<Self>) {
-        if let Some(at) = picked_minute(picked, &Local) {
+    fn pick(&mut self, picked: DateTime, cx: &mut Context<Self>) {
+        if let Some(at) = picked_minute(picked, &TimeZone::system()) {
             self.set_value(at, cx);
         }
     }
@@ -118,13 +119,13 @@ impl JumpToTimeDialog {
             earliest(self.created_ms, self.opened_at),
             self.opened_at,
             self.value,
-            &Local,
+            &TimeZone::system(),
         )
     }
 
     fn on_pick(cx: &mut Context<Self>) -> OnPick {
         let this = cx.entity();
-        Rc::new(move |picked: NaiveDateTime, cx: &mut App| {
+        Rc::new(move |picked: DateTime, cx: &mut App| {
             this.update(cx, |this, cx| this.pick(picked, cx))
         })
     }
@@ -200,7 +201,7 @@ impl Render for JumpToTimeDialog {
             .child(caption(diddy_i18n::t!("Time"), cx))
             .child(picker_chip(
                 "jump-to-time-time",
-                time_label(self.value, hour24, &Local),
+                time_label(self.value, hour24, &TimeZone::system()),
                 PickerKind::Time,
                 cx,
             ));
@@ -209,13 +210,13 @@ impl Render for JumpToTimeDialog {
             .child(caption(diddy_i18n::t!("Date"), cx))
             .child(picker_chip(
                 "jump-to-time-date",
-                date_label(self.value, &Local),
+                date_label(self.value, &TimeZone::system()),
                 PickerKind::Date,
                 cx,
             ));
 
         let value = self.value;
-        let preset_chips: Vec<_> = presets(self.opened_at, self.created_ms, &Local)
+        let preset_chips: Vec<_> = presets(self.opened_at, self.created_ms, &TimeZone::system())
             .into_iter()
             .map(|(preset, at)| {
                 let this = this.clone();

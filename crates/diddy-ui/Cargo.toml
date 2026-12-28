@@ -45,7 +45,7 @@ emojis = "0.9.1"
 serde.workspace = true
 serde_json = { workspace = true, features = ["preserve_order"] }
 tempfile = "3"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tz-fat", "tzdb-bundle-platform", "tzdb-zoneinfo", "tzdb-concatenated"] }
 # Remote video frames and the frames of animated PNGs are handed to GPUI as
 # `RenderImage`s; big timeline pictures are scaled down before GPUI sees them,
 # and timeline GIFs and WebPs are split into frames to play at their own pace.
@@ -85,6 +85,8 @@ apple-native-keyring-store = { version = "1", default-features = false, features
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 diddy-core = { path = "../diddy-core", default-features = false }
+# The browser tells the time zone and the time.
+jiff = { version = "1.1", default-features = false, features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["DataTransfer", "DragEvent", "FileList", "Window"] }

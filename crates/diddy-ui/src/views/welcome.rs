@@ -4,7 +4,6 @@
 use std::collections::{HashMap, HashSet};
 use web_time::{Duration, Instant};
 
-use chrono::Timelike as _;
 use diddy_core::{InviteSummary, RoomSummary};
 use gpui::prelude::*;
 use gpui::{
@@ -660,7 +659,10 @@ impl Render for HomePage {
                     .child(if shown == HomeState::Fresh {
                         t!("Welcome to Diddy").to_owned()
                     } else {
-                        model::greeting(chrono::Local::now().hour(), &name)
+                        model::greeting(
+                            jiff::ZonedDateTime::now().hour().unsigned_abs().into(),
+                            &name,
+                        )
                     }),
             )
             .child(
