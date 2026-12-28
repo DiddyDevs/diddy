@@ -248,6 +248,49 @@ fn the_user_keeps_their_name_until_the_server_answers() {
     });
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_a_card_skips_the_queue_and_supersedes_its_waiting_row() {
+    use crate::service::test_homeserver::{BOT, Homeserver, sign_in};
+
+    let (homeserver, server, _dir, core, events) = Homeserver::start("!room:x.org").await;
+    sign_in(&homeserver, &core, &server, &events).await;
+    let profiles = &core.inner.profiles;
+    // Occupy both stages as a long list would, without relying on network timing.
+    let rows = &profiles.rows;
+    let matrix = rows
+        .matrix
+        .try_acquire_many(rows.matrix.available_permits() as u32)
+        .unwrap();
+    let extra = rows
+        .extra
+        .try_acquire_many(rows.extra.available_permits() as u32)
+        .unwrap();
+    let ticket = profiles.begin(BOT, false).unwrap();
+    let mut row = std::pin::pin!(core.load_profile(BOT, ticket, rows));
+    assert!(futures_util::poll!(&mut row).is_pending());
+
+    crate::tasks::time::timeout(
+        Duration::from_secs(30),
+        core.request_profile(BOT.to_owned(), true),
+    )
+    .await
+    .expect("the card waited for a row")
+    .unwrap();
+    assert!(profiles.fresh(BOT).is_some());
+    drop((matrix, extra));
+    // The superseded row must stop before asking the server a second time.
+    assert_eq!(
+        row.await.unwrap_err().to_string(),
+        "superseded profile request"
+    );
+    let requests = server.received_requests().await.unwrap();
+    let profiles_asked = requests
+        .iter()
+        .filter(|r| r.url.path().contains("/profile/") && r.url.path().contains("bot"))
+        .count();
+    assert_eq!(profiles_asked, 1);
+}
+
 #[test]
 fn a_profile_on_its_way_arrives_although_nobody_looks() {
     let dir = tempfile::tempdir().unwrap();
