@@ -44,11 +44,13 @@ It forwards the search, a sound's page and its audio file, nothing else, to that
 
 ## Background notifications
 
-Without a tab, notifications need the gateway in [`push`](push). It tells the browser's push
-service that something happened: no text, sender, room or account. Create its keys once with
-`npx web-push generate-vapid-keys` and pass `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and
-`VAPID_CONTACT` (a `mailto:` or `https:` address for the push services). Changing the keys ends all
-subscriptions. The homeserver has to reach the gateway on the client's origin:
+Without a tab, notifications need the push gateway: the same image started with `--push-gateway`
+(`docker compose --profile push up`). It tells the browser's push service that something happened:
+no text, sender, room or account. Create its keys once with `docker run --rm diddy-browser
+--vapid-keys` and pass `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_CONTACT` (a `mailto:` or
+`https:` address for the push services). Keys made with `web-push generate-vapid-keys` for the
+earlier gateway keep working. Changing the keys ends all subscriptions. The homeserver has to reach
+the gateway on the client's origin:
 
 ```
 chat.example.org {
@@ -64,12 +66,12 @@ People turn it on under "Open keyboard and screen reader controls" (Alt+Shift+D)
 
 | Variable            | Default | Meaning                                                        |
 | ------------------- | ------- | -------------------------------------------------------------- |
-| `PORT`              | `8080`  | Port to listen on, on all IPv4 interfaces                      |
+| `PORT`              | `8080`  | Port to listen on, on all IPv4 interfaces (gateway: `8081`)    |
 | `DIDDY_BROWSER_DIR` | `/app`  | Directory with the client                                      |
 | `DIDDY_HOMESERVER`  | unset   | Homeserver preset: a server name or an `http(s)` URL           |
 | `RUST_LOG`          | `info`  | Log filter                                                     |
 
-`/healthz` answers `ok`; `diddy-browser-server --health` asks it (the image's health check).
+The image sets `PORT` to 8080, so give the gateway its own. `/healthz` answers `ok`; `diddy-browser-server --health` asks it (the image's health check).
 
 ## HTTPS
 

@@ -22,10 +22,15 @@ services:
   # See "Background notifications" in README.md for the keys and the proxy's routes.
   push:
     profiles: [push]
-    build: push
+    image: diddy-browser
+    build:
+      context: ../..
+      dockerfile: crates/diddy-browser-server/Dockerfile
+    command: ["--push-gateway"]
     ports:
       - "8081:8081"
     environment:
+      PORT: "8081"
       # https: or mailto:, where push services reach the operator.
       VAPID_CONTACT: "${VAPID_CONTACT:-}"
       VAPID_PUBLIC_KEY: "${VAPID_PUBLIC_KEY:-}"

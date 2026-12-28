@@ -351,7 +351,7 @@ fn no_npm_package_is_under_the_gpl() {
         .expect("git runs");
     assert!(output.status.success(), "git ls-files failed");
     let locks = String::from_utf8(output.stdout).expect("paths");
-    assert!(locks.lines().count() >= 2, "no lock files found");
+    assert!(locks.lines().next().is_some(), "no lock files found");
     for lock in locks.lines() {
         let text = std::fs::read_to_string(workspace_root().join(lock)).expect("readable");
         let lock_file: Value = serde_json::from_str(&text).expect("JSON");

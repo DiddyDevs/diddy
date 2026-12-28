@@ -6,9 +6,12 @@
 //! 1: the container health check, as the image has no shell or curl.
 //! `diddy-browser-server --compress <dir>` writes the `.br` and `.gz` files the server sends to
 //! browsers that accept them; the image build runs it.
+//! `diddy-browser-server --push-gateway` is the push gateway instead (see `push.rs`), on `PORT`
+//! (default 8081); `--vapid-keys` prints a new key pair for it.
 
 mod files;
 mod myinstants;
+mod push;
 mod rules;
 mod site;
 
@@ -19,8 +22,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
+use bytes::Bytes;
+use http_body_util::Full;
+use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
+use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
@@ -39,16 +46,26 @@ async fn main() -> anyhow::Result<()> {
     match arguments.as_slice() {
         [] => {}
         [flag] if flag == "--health" => {
-            let healthy = health(port()?).await.unwrap_or(false);
+            let healthy = health(port(8080)?).await.unwrap_or(false);
             std::process::exit(if healthy { 0 } else { 1 });
         }
         [flag, directory] if flag == "--compress" => {
             return files::compress(&PathBuf::from(directory));
         }
-        _ => anyhow::bail!("usage: diddy-browser-server [--health | --compress <dir>]"),
+        [flag] if flag == "--push-gateway" => return push_gateway().await,
+        [flag] if flag == "--vapid-keys" => {
+            #[allow(clippy::print_stdout)]
+            {
+                println!("{}", push::new_keys());
+            }
+            return Ok(());
+        }
+        _ => anyhow::bail!(
+            "usage: diddy-browser-server [--health | --compress <dir> | --push-gateway | --vapid-keys]"
+        ),
     }
 
-    let port = port()?;
+    let port = port(8080)?;
     let directory =
         std::env::var_os("DIDDY_BROWSER_DIR").map_or_else(|| "/app".into(), PathBuf::from);
     let homeserver = match std::env::var("DIDDY_HOMESERVER") {
@@ -60,24 +77,56 @@ async fn main() -> anyhow::Result<()> {
     };
     let site = Site::load(&directory, homeserver.as_deref())?;
 
+    listen(port, Service::Client(site)).await
+}
+
+async fn push_gateway() -> anyhow::Result<()> {
+    let setting = |name: &str| std::env::var(name).with_context(|| name.to_owned());
+    let gateway = push::Gateway::new(
+        &setting("VAPID_CONTACT")?,
+        &setting("VAPID_PUBLIC_KEY")?,
+        &setting("VAPID_PRIVATE_KEY")?,
+    )?;
+    listen(port(8081)?, Service::Push(Box::new(gateway))).await
+}
+
+async fn listen(port: u16, service: Service) -> anyhow::Result<()> {
     let listener = TcpListener::bind(("0.0.0.0", port))
         .await
         .with_context(|| format!("cannot listen on port {port}"))?;
     tracing::info!("diddy-browser-server listening on :{port}");
-    serve(listener, Arc::new(site), shutdown()).await;
+    serve(listener, Arc::new(service), shutdown()).await;
     tracing::info!("shutting down");
     Ok(())
 }
 
-fn port() -> anyhow::Result<u16> {
+fn port(otherwise: u16) -> anyhow::Result<u16> {
     match std::env::var("PORT") {
         Ok(port) => port.parse().context("PORT is not a port number"),
-        Err(_) => Ok(8080),
+        Err(_) => Ok(otherwise),
+    }
+}
+
+/// What this process serves.
+enum Service {
+    Client(Site),
+    Push(Box<push::Gateway>),
+}
+
+impl Service {
+    async fn respond(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
+        match self {
+            Self::Client(_) if request.uri().path().starts_with("/myinstants/") => {
+                myinstants::respond(request).await
+            }
+            Self::Client(site) => site.respond(&request),
+            Self::Push(gateway) => gateway.respond(request).await,
+        }
     }
 }
 
 /// Answers connections until `shutdown` resolves.
-async fn serve(listener: TcpListener, site: Arc<Site>, shutdown: impl Future<Output = ()>) {
+async fn serve(listener: TcpListener, service: Arc<Service>, shutdown: impl Future<Output = ()>) {
     tokio::pin!(shutdown);
     loop {
         let (stream, _) = tokio::select! {
@@ -92,23 +141,16 @@ async fn serve(listener: TcpListener, site: Arc<Site>, shutdown: impl Future<Out
             },
             () = &mut shutdown => return,
         };
-        let site = Arc::clone(&site);
+        let service = Arc::clone(&service);
         tokio::spawn(async move {
-            let service = service_fn(move |request| {
-                let site = Arc::clone(&site);
-                async move {
-                    let response = if request.uri().path().starts_with("/myinstants/") {
-                        myinstants::respond(request).await
-                    } else {
-                        site.respond(&request)
-                    };
-                    Ok::<_, Infallible>(response)
-                }
+            let answer = service_fn(move |request| {
+                let service = Arc::clone(&service);
+                async move { Ok::<_, Infallible>(service.respond(request).await) }
             });
             let connection = http1::Builder::new()
                 .timer(TokioTimer::new())
                 .header_read_timeout(Duration::from_secs(10))
-                .serve_connection(TokioIo::new(stream), service);
+                .serve_connection(TokioIo::new(stream), answer);
             if let Err(error) = connection.await {
                 tracing::debug!("connection ended: {error}");
             }
@@ -194,7 +236,11 @@ mod tests {
         let site = Site::load(&directory.0, Some("example.org")).expect("site");
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let port = listener.local_addr().expect("address").port();
-        tokio::spawn(serve(listener, Arc::new(site), std::future::pending()));
+        tokio::spawn(serve(
+            listener,
+            Arc::new(Service::Client(site)),
+            std::future::pending(),
+        ));
 
         let ask = async |line: &str, headers: &str| {
             let head = format!("{line} HTTP/1.1\r\nHost: localhost\r\n{headers}");

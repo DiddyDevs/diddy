@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow, bail};
+use diddy_audio::devices;
 use diddy_rtc::media::AudioFrame;
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use nnnoiseless::DenoiseState;
 use rodio::cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
-use rodio::{OutputStreamBuilder, Source};
+use rodio::{DeviceSinkBuilder, Source};
 use tracing::{debug, warn};
 
 use crate::failure::CallFailure;
@@ -148,20 +149,15 @@ fn module(settings: VoiceSettings) -> AudioProcessingModule {
     )
 }
 
-fn device_name(device: &cpal::Device) -> Option<String> {
-    device.name().ok()
-}
-
-fn find_device<I: Iterator<Item = cpal::Device>>(
-    devices: impl FnOnce() -> Result<I>,
+fn find_device(
+    devices: impl FnOnce() -> Result<Vec<(String, cpal::Device)>>,
     wanted: Option<&str>,
     fallback: Option<cpal::Device>,
     allow_fallback: bool,
 ) -> Result<Option<cpal::Device>> {
     if let Some(wanted) = wanted {
-        if let Some(device) =
-            devices()?.find(|device| device_name(device).as_deref() == Some(wanted))
-        {
+        let mut devices = devices()?.into_iter();
+        if let Some((_, device)) = devices.find(|(name, _)| name == wanted) {
             return Ok(Some(device));
         }
         if !allow_fallback {
@@ -175,27 +171,18 @@ fn find_device<I: Iterator<Item = cpal::Device>>(
 /// Microphones and speakers the system offers. A device's ID is its name.
 pub fn list_devices() -> Result<AudioDevices> {
     let host = cpal::default_host();
-    let names = |devices: Vec<cpal::Device>| -> Vec<AudioDevice> {
+    let names = |devices: Vec<(String, cpal::Device)>| -> Vec<AudioDevice> {
         devices
-            .iter()
-            .filter_map(device_name)
-            .map(|name| AudioDevice {
+            .into_iter()
+            .map(|(name, _)| AudioDevice {
                 id: name.clone(),
                 name,
             })
             .collect()
     };
     Ok(AudioDevices {
-        inputs: names(
-            host.input_devices()
-                .map(Iterator::collect)
-                .unwrap_or_default(),
-        ),
-        outputs: names(
-            host.output_devices()
-                .map(Iterator::collect)
-                .unwrap_or_default(),
-        ),
+        inputs: names(devices::inputs(&host).unwrap_or_default()),
+        outputs: names(devices::outputs(&host).unwrap_or_default()),
     })
 }
 
@@ -373,16 +360,10 @@ fn has_recording_device() -> bool {
 
 /// What kind of failure [`Capture::start`] returned.
 fn open_failure(err: &anyhow::Error) -> OpenFailure {
-    use cpal::{BuildStreamError, DefaultStreamConfigError, PlayStreamError};
+    // Another program holding the device is as good as it being gone.
     let unavailable = matches!(
-        err.downcast_ref::<DefaultStreamConfigError>(),
-        Some(DefaultStreamConfigError::DeviceNotAvailable)
-    ) || matches!(
-        err.downcast_ref::<BuildStreamError>(),
-        Some(BuildStreamError::DeviceNotAvailable)
-    ) || matches!(
-        err.downcast_ref::<PlayStreamError>(),
-        Some(PlayStreamError::DeviceNotAvailable)
+        err.downcast_ref::<cpal::Error>().map(cpal::Error::kind),
+        Some(cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::DeviceBusy)
     );
     if err.downcast_ref::<NoMicrophone>().is_some() {
         OpenFailure::NoMicrophone
@@ -411,7 +392,7 @@ fn open_input(
 ) -> Result<cpal::Stream> {
     let host = cpal::default_host();
     let device = find_device(
-        || host.input_devices().context("no audio input system"),
+        || devices::inputs(&host).context("no audio input system"),
         wanted,
         host.default_input_device(),
         allow_fallback,
@@ -422,7 +403,7 @@ fn open_input(
         .context("the microphone has no usable format")?;
     let config: cpal::StreamConfig = supported.config();
     let channels = usize::from(config.channels);
-    let rate = config.sample_rate.0;
+    let rate = config.sample_rate;
 
     let mut resampler = Resampler::new(rate, SAMPLE_RATE);
     let mut chunker = Chunker::default();
@@ -445,12 +426,20 @@ fn open_input(
         }
     };
 
-    let on_error = |err| warn!("microphone error: {err}");
+    let on_error = |err: cpal::Error| {
+        if devices::stream_still_runs(err.kind()) {
+            debug!("microphone: {err}");
+        } else {
+            warn!("microphone error: {err}");
+        }
+    };
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => input_stream::<f32>(&device, &config, sink, on_error),
-        cpal::SampleFormat::I16 => input_stream::<i16>(&device, &config, sink, on_error),
-        cpal::SampleFormat::U16 => input_stream::<u16>(&device, &config, sink, on_error),
-        cpal::SampleFormat::I32 => input_stream::<i32>(&device, &config, sink, on_error),
+        cpal::SampleFormat::F32 => input_stream::<f32>(&device, config, sink, on_error),
+        cpal::SampleFormat::I16 => input_stream::<i16>(&device, config, sink, on_error),
+        cpal::SampleFormat::U16 => input_stream::<u16>(&device, config, sink, on_error),
+        cpal::SampleFormat::I32 => input_stream::<i32>(&device, config, sink, on_error),
+        cpal::SampleFormat::I24 => input_stream::<cpal::I24>(&device, config, sink, on_error),
+        cpal::SampleFormat::F64 => input_stream::<f64>(&device, config, sink, on_error),
         other => {
             bail!("unsupported microphone sample format {other:?}")
         }
@@ -461,9 +450,9 @@ fn open_input(
 
 fn input_stream<T>(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     mut sink: impl FnMut(&[f32]) + Send + 'static,
-    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + Send + 'static,
@@ -613,17 +602,28 @@ fn open_output(
     wanted: Option<&str>,
     source: MixSource,
     allow_fallback: bool,
-) -> Result<rodio::OutputStream> {
+) -> Result<rodio::MixerDeviceSink> {
     let host = cpal::default_host();
     let device = find_device(
-        || host.output_devices().context("no audio output system"),
+        || devices::outputs(&host).context("no audio output system"),
         wanted,
         host.default_output_device(),
         allow_fallback,
     )?
     .context("no speakers found")?;
-    let mut stream = OutputStreamBuilder::from_device(device)
-        .and_then(|builder| builder.open_stream_or_fallback())
+    let on_error = |err: cpal::Error| {
+        if devices::stream_still_runs(err.kind()) {
+            debug!("speakers: {err}");
+        } else {
+            warn!("speaker error: {err}");
+        }
+    };
+    let mut stream = DeviceSinkBuilder::from_device(device)
+        .and_then(|builder| {
+            builder
+                .with_error_callback(on_error)
+                .open_sink_or_fallback()
+        })
         .context("could not open the speakers")?;
     stream.log_on_drop(false);
     stream.mixer().add(source);
@@ -694,11 +694,11 @@ impl Source for MixSource {
     }
 
     fn channels(&self) -> rodio::ChannelCount {
-        2
+        rodio::nz!(2)
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
-        SAMPLE_RATE
+        const { std::num::NonZeroU32::new(SAMPLE_RATE).unwrap() }
     }
 
     fn total_duration(&self) -> Option<std::time::Duration> {
@@ -837,7 +837,7 @@ mod tests {
     fn open_failures_are_told_apart_through_their_context() {
         let none = anyhow::Error::new(NoMicrophone);
         assert_eq!(open_failure(&none), OpenFailure::NoMicrophone);
-        let gone = anyhow::Error::new(cpal::BuildStreamError::DeviceNotAvailable)
+        let gone = anyhow::Error::new(cpal::Error::from(cpal::ErrorKind::DeviceNotAvailable))
             .context("could not open the microphone");
         assert_eq!(open_failure(&gone), OpenFailure::Unavailable);
         let odd = anyhow!("access is denied").context("could not open the microphone");
