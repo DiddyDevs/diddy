@@ -83,8 +83,8 @@ anyhow = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-matrix-sdk-common = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["js"] }
-matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+matrix-sdk-common = { version = "0.21.0", features = ["js"] }
+matrix-sdk = { version = "0.21.0", default-features = false, features = [
     "js",
     "indexeddb",
     "e2e-encryption",
@@ -94,7 +94,7 @@ matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-r
     "experimental-send-custom-to-device",
     "unstable-msc4354",
 ] }
-matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+matrix-sdk-base = { version = "0.21.0", default-features = false, features = [
     "js",
     "e2e-encryption",
 ] }
@@ -124,7 +124,7 @@ tokio = { workspace = true, features = ["test-util"] }
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 matrix-sdk = { workspace = true, features = ["testing"] }
 wiremock = "0.6"
-matrix-sdk-test = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069" }
+matrix-sdk-test = { version = "0.21.0" }
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.

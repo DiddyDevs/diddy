@@ -43,8 +43,6 @@ updates:
       # patch unused without a word.
       - dependency-name: 'gpui*'
       - dependency-name: 'ruma*'
-      # Pinned to a git revision.
-      - dependency-name: 'matrix-*'
       - dependency-name: 'calloop'
       - dependency-name: 'khronos-egl'
       # livekit 0.9.7 does not build with newer parts of its own.
