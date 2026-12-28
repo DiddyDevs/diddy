@@ -470,9 +470,9 @@ impl RoomDialogs {
             }
             if can_knock(access, &version) {
                 let text = if kind == Kind::Space {
-                    t!("Anyone can send request to join this space.")
+                    t!("Anyone can ask to be let into the space.")
                 } else {
-                    t!("Anyone can send request to join this room.")
+                    t!("Anyone can ask to be let into the room.")
                 };
                 parts.push(
                     self.option(
@@ -491,7 +491,7 @@ impl RoomDialogs {
                 self.option(
                     "create-federate",
                     t!("Allow Federation").into(),
-                    t!("Users from other servers can join."),
+                    t!("People with accounts on other homeservers can join."),
                     form.federate,
                     |form, on| form.federate = on,
                     &theme,
@@ -517,12 +517,12 @@ impl RoomDialogs {
             Choice {
                 glyph: Icon::Hash,
                 title: t!("Chat Room"),
-                text: t!("Messages, photos, and videos."),
+                text: t!("A normal room for text, pictures and videos."),
             },
             Choice {
                 glyph: Icon::VolumeHigh,
                 title: t!("Voice Room"),
-                text: t!("Live audio and video conversations."),
+                text: t!("A room for talking live, with voice and video."),
             },
         ];
         let selected = TYPES.iter().position(|t| *t == kind).unwrap_or(0);
@@ -591,7 +591,7 @@ impl RoomDialogs {
             .unwrap_or_default();
         let note = match form.address_state {
             Address::Unknown => (
-                t!("Pick a unique address to make it discoverable."),
+                t!("Optional: a unique address helps people find it."),
                 theme.muted_foreground,
             ),
             Address::Checking => (t!("Checking…"), theme.muted_foreground),
@@ -722,10 +722,7 @@ impl RoomDialogs {
                 div()
                     .text_size(fs(font_size::CAPTION))
                     .text_color(theme.muted_foreground)
-                    .child(t!(
-                        "Special privileged users can be assigned during creation. These users \
-                         have elevated control and can only be modified during an upgrade."
-                    )),
+                    .child(t!("Founders you pick now have the highest rights. Only a room upgrade can change this list.")),
             )
             .child(
                 h_flex()

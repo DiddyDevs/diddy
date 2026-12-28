@@ -590,7 +590,7 @@ pub fn media_summary(media: &MediaContent) -> String {
 pub fn check_upload_size(size: u64, max: Option<u64>) -> Result<()> {
     match max {
         Some(max) if size > max => bail!(diddy_i18n::t!(
-            "The file size exceeds the limit. Maximum allowed size is {{max}}, but the uploaded file is {{size}}.",
+            "This file is too large: it is {{size}}, the limit is {{max}}.",
             max = format_size(max),
             size = format_size(size)
         )),
@@ -1504,8 +1504,7 @@ mod tests {
         let err = check_upload_size(60_000_000, Some(50_000_000)).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "The file size exceeds the limit. Maximum allowed size is 50 MB, \
-             but the uploaded file is 60 MB."
+            "This file is too large: it is 60 MB, the limit is 50 MB."
         );
     }
 
@@ -1870,7 +1869,7 @@ mod tests {
         std::fs::write(file.path(), [0u8; 100]).expect("write");
         let on_disk = || AttachmentSource::Path(file.path().to_path_buf());
         let error = prepare(on_disk(), Some(99)).err().expect("too large");
-        assert!(error.to_string().contains("exceeds the limit"));
+        assert!(error.to_string().contains("This file is too large"));
         assert!(prepare(on_disk(), Some(100)).is_ok());
 
         let in_memory = AttachmentSource::Bytes {

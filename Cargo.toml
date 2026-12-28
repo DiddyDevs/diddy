@@ -22,6 +22,7 @@ publish = false
 diddy-audio = { path = "crates/diddy-audio" }
 diddy-call = { path = "crates/diddy-call", default-features = false }
 diddy-core = { path = "crates/diddy-core" }
+diddy-rtc = { path = "crates/diddy-rtc" }
 diddy-plugins = { path = "crates/diddy-plugins" }
 diddy-idle = { path = "crates/diddy-idle" }
 diddy-i18n = { path = "crates/diddy-i18n" }
@@ -43,24 +44,12 @@ unicode-normalization = "0.1"
 unicode-segmentation = "1"
 
 # Includes matrix-rust-sdk#7576: delayed 401s reuse the new access token.
-# The MatrixRTC adapter must share these Client and Room types. Remove the
-# forwarding crates below once MatrixRTC pins an SDK with that fix.
 # Windows has no system SQLite.
 matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["bundled-sqlite", "markdown", "qrcode"] }
 # Only for `RoomInfoNotableUpdateReasons`, which matrix-sdk does not re-export.
 matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069" }
 # `unstable-msc4354` makes sliding sync request sticky events, which carry MatrixRTC memberships.
 matrix-sdk-ui = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", features = ["unstable-msc4354"] }
-# Element's MatrixRTC SDK (matrix-rust-rtc, AGPL-3.0-only OR commercial): MSC4143
-# membership, key exchange over Olm, SFU tokens and the media engine. Not on
-# crates.io; pinned to v0.6.1 plus later fixes.
-matrix-rtc-call-sdk = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554", default-features = false }
-matrix-rtc-call = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
-matrix-rtc-core = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
-matrix-rtc-transport = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
-# The matrix-rust-sdk host of the above, patched below; named directly only for
-# the call media key setting (`set_media_key_trust`).
-matrix-rtc-matrix-sdk = { git = "https://github.com/element-hq/matrix-rust-rtc", rev = "daf2e37bbf8a05546452ede88d4ae82d6f7ec554" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs"] }
 async-channel = "2"
@@ -142,23 +131,12 @@ ruma-html.opt-level = 2
 curve25519-dalek.opt-level = 3
 # Their specs go through a hundred thousand steps.
 diddy-games.opt-level = 2
+diddy-rtc.opt-level = 2
 diddy-watch-together.opt-level = 2
 # Decoding H.265 in the tests of videos.
 rust_h265.opt-level = 2
 # On macOS, where plugins are interpreted.
 pulley-interpreter.opt-level = 3
-
-# Diddy's copy of the RTC SDK's matrix-rust-sdk host, with the dead man's switch
-# of the spec-current call format that upstream still leaves out (#38), call
-# media keys exchanged with unverified devices unless the user asks for verified
-# ones only (#737), and sent again after an expired access token (#839), and room-state
-# memberships that pass a filter and never read as gone when the store fails (#909): see the
-# "Diddy:" comments in vendor/matrix-rtc-matrix-sdk/src. Taken from the
-# matrix-rust-rtc rev pinned above; when that pin moves, copy the crate again
-# from the new rev and re-apply those changes, or drop this patch once upstream
-# sends the delayed sticky leave itself.
-[patch."https://github.com/element-hq/matrix-rust-rtc"]
-matrix-rtc-matrix-sdk = { path = "vendor/matrix-rtc-matrix-sdk" }
 
 # Linux fixes GPUI recommends for applications (see its README); no release has them yet.
 [patch.crates-io]
@@ -180,12 +158,6 @@ gpui_platform_linux = { path = "vendor/gpui_platform_linux" }
 # paragraph: 35 KB of them took 2.6 GB (#870). Frees trees without recursion.
 # Drop once upstream bounds what it builds; see its README.
 ruma-html = { path = "vendor/ruma-html" }
-
-# MatrixRTC still names the previous SDK revision. Cargo cannot patch a Git
-# source with another revision of itself, so forward its two SDK imports.
-[patch."https://github.com/matrix-org/matrix-rust-sdk"]
-matrix-sdk = { path = "vendor/matrix-sdk" }
-matrix-sdk-ui = { path = "vendor/matrix-sdk-ui" }
 
 # Keep code generation parallel for the full UI and Matrix SDK on wasm.
 [profile.browser]

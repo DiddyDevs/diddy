@@ -291,41 +291,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
-name = "arc-swap"
-version = "1.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84a22b5d51209f6de83d37a0b33d320acb8da88823e42a94c075140708f032a5"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
 name = "archery"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33ca55ee147b1926dbea904f50fe4902494e97bc742205abbbf10c709e43815f"
-
-[[package]]
-name = "archmage"
-version = "0.9.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2261f8722a6b01db495cddca47194ddcb293747025192ae189ab5412e724e358"
-dependencies = [
- "archmage-macros",
- "safe_unaligned_simd",
- "winarm-cpufeatures",
-]
-
-[[package]]
-name = "archmage-macros"
-version = "0.9.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cbd5e93a65bd3c08bc1f8fdddc1eff1f42a39bf2b4395f11281eb939d097ba8"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.10",
-]
 
 [[package]]
 name = "arg_enum_proc_macro"
@@ -2214,7 +2183,7 @@ dependencies = [
  "windows 0.62.2",
  "winresource",
  "x11rb",
- "zbus 5.19.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -2280,28 +2249,27 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "async-trait",
  "camera-rs",
+ "diddy-rtc",
  "diddy-spec",
+ "diddy-to-device",
  "futures-util",
  "image",
  "js-sys",
  "libc",
  "livekit",
- "log",
- "matrix-rtc-call",
- "matrix-rtc-call-sdk",
- "matrix-rtc-core",
- "matrix-rtc-matrix-sdk",
- "matrix-rtc-transport",
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
+ "matrix-sdk-base",
  "matrix-sdk-common",
+ "matrix-sdk-test",
  "nnnoiseless",
  "objc2 0.6.5",
  "objc2-av-foundation",
  "objc2-foundation 0.3.2",
  "pkg-config",
  "pulseaudio",
+ "rand 0.9.5",
+ "reqwest 0.13.5",
  "rodio",
  "serde",
  "serde-wasm-bindgen",
@@ -2315,6 +2283,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-registry",
+ "wiremock",
 ]
 
 [[package]]
@@ -2330,26 +2299,25 @@ dependencies = [
  "diddy-call",
  "diddy-i18n",
  "diddy-plugins",
+ "diddy-rtc",
  "diddy-spec",
  "diddy-to-device",
  "diddy-video",
  "directories",
  "futures-util",
- "heic",
+ "heifer",
  "hex",
  "http-body-util",
  "hyper",
  "hyper-util",
  "image",
- "matrix-rtc-call",
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-common",
  "matrix-sdk-indexeddb",
- "matrix-sdk-ui 0.20.0",
+ "matrix-sdk-ui",
  "mime",
  "mime_guess",
- "moxcms",
  "rand 0.9.5",
  "regex",
  "reqwest 0.13.5",
@@ -2406,7 +2374,7 @@ dependencies = [
  "wayland-protocols",
  "windows 0.62.2",
  "x11rb",
- "zbus 5.19.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -2456,6 +2424,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-rtc"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "diddy-spec",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "diddy-spec"
 version = "0.1.0"
 
@@ -2463,6 +2441,9 @@ version = "0.1.0"
 name = "diddy-spell"
 version = "0.1.0"
 dependencies = [
+ "hex",
+ "reqwest 0.13.5",
+ "sha2 0.11.3",
  "spellbook",
  "sys-locale",
  "unicode-segmentation",
@@ -2472,7 +2453,7 @@ dependencies = [
 name = "diddy-to-device"
 version = "0.1.0"
 dependencies = [
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
  "matrix-sdk-base",
  "serde_json",
  "tokio",
@@ -2520,7 +2501,7 @@ dependencies = [
  "web-sys",
  "web-time",
  "wry",
- "zbus 5.19.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -2843,12 +2824,6 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
-
-[[package]]
-name = "enough"
-version = "0.4.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "877362cb7b70d1c617f0cd3c67708bd58d894a86af5104018e2c10ebaee3c02f"
 
 [[package]]
 name = "enum-primitive-derive"
@@ -3434,15 +3409,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54614a3312934d066701a80f20f15fa3b56d67ac7722b39eea5b4c9dd1d66c94"
 dependencies = [
  "thread_local",
-]
-
-[[package]]
-name = "garb"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ce29d5e0ef3d0073d8925ac410f010313e7a402436b0cbbf7e42eec95f751c1"
-dependencies = [
- "archmage",
 ]
 
 [[package]]
@@ -4438,39 +4404,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "heic"
-version = "0.2.1"
+name = "heifer"
+version = "1.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4af649d678aa1271e88ad72e56dd42f9f4bce04365d95340ecba0a2f1a153294"
+checksum = "7c11ad4cfb73732c8b300b0bbca7c71d8183237c0f498d48f465532a53adc578"
 dependencies = [
- "archmage",
- "bytemuck",
- "enough",
- "heic-core",
- "how-far",
- "linear-srgb",
- "magetypes",
- "memchr",
- "rayon",
- "safe_unaligned_simd",
- "whereat",
- "zenpixels",
- "zenpixels-convert",
+ "heifer-core",
+ "heifer-hevc-dec",
+ "heifer-isobmff",
 ]
 
 [[package]]
-name = "heic-core"
-version = "0.2.1"
+name = "heifer-core"
+version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c6392f806fe5a6f19971de40d42117a4f43f514e764263af68c49d79603d89b"
-dependencies = [
- "archmage",
- "bytemuck",
- "enough",
- "magetypes",
- "safe_unaligned_simd",
- "whereat",
-]
+checksum = "69f566f7f2ffc36fd7b038bcef0eccbec2a1175aad786059c39c25ef67244bba"
+
+[[package]]
+name = "heifer-hevc-dec"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8a3f823dbd272ca03a2d33a0bc154adfb2e9330b273bf6ac1fea281f7c247c85"
+
+[[package]]
+name = "heifer-isobmff"
+version = "1.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2740bc52818f80ac96d600fda537464079201bad0d18bacb58458dee868d9bae"
 
 [[package]]
 name = "hermit-abi"
@@ -4500,15 +4460,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
-]
-
-[[package]]
-name = "how-far"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "090dfeab9752b8574ff7b6fcfc96af46f4e4fc5b2cd0a3462e6d419b076eb7d1"
-dependencies = [
- "enough",
 ]
 
 [[package]]
@@ -5298,22 +5249,19 @@ dependencies = [
 
 [[package]]
 name = "ksni"
-version = "0.3.9"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5a8d7f1e0780c380123b30566c46f273a42612eb54b607724ed99a6f7dedb332"
+checksum = "9099ded0b0743cfa2f5a3ac0794528a51f0f22fb340b74e0c1df2e33202c76e0"
 dependencies = [
- "arc-swap",
- "async-executor",
- "async-io",
- "async-lock",
  "crossbeam-queue",
  "futures-channel",
- "futures-lite",
  "futures-util",
  "pastey 0.2.4",
+ "rustc-hash 2.1.5",
  "serde",
  "task-local",
- "zbus 5.19.0",
+ "zbus 6.9.0",
+ "zruntime",
 ]
 
 [[package]]
@@ -5427,18 +5375,6 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "webrtc-sys",
-]
-
-[[package]]
-name = "linear-srgb"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f0875925502bc058e2420f09a1bf5ec90f27f73837e8ba8f485c999f3933729"
-dependencies = [
- "archmage",
- "magemath",
- "magetypes",
- "num-traits",
 ]
 
 [[package]]
@@ -5689,15 +5625,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lru"
-version = "0.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
-dependencies = [
- "hashbrown 0.17.2",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5877,26 +5804,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "magemath"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "62f25cb4021b6804927a86171a7263361f19bfce90440967c712c042ce444780"
-dependencies = [
- "archmage",
- "magetypes",
-]
-
-[[package]]
-name = "magetypes"
-version = "0.9.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c97530899f0a93eebffd5e8a9ce8e733e35236e7349ada63ad4126142014bf45"
-dependencies = [
- "archmage",
- "rustversion",
-]
-
-[[package]]
 name = "maplit"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5953,130 +5860,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "matrix-rtc-call"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "log",
- "matrix-rtc-core",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "unicode-segmentation",
- "web-time",
-]
-
-[[package]]
-name = "matrix-rtc-call-sdk"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "futures-util",
- "livekit",
- "log",
- "matrix-rtc-call",
- "matrix-rtc-core",
- "matrix-rtc-livekit",
- "matrix-rtc-matrix-sdk",
- "matrix-rtc-transport",
- "matrix-sdk 0.19.1",
- "matrix-sdk-ui 0.19.1",
- "reqwest 0.12.28",
- "thiserror 2.0.24",
- "tokio",
-]
-
-[[package]]
-name = "matrix-rtc-core"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "base64 0.21.7",
- "futures-util",
- "getrandom 0.2.17",
- "gloo-timers 0.3.0",
- "log",
- "lru",
- "rand 0.8.8",
- "rand_core 0.6.4",
- "secrecy",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "wasm-bindgen-futures",
- "web-time",
-]
-
-[[package]]
-name = "matrix-rtc-livekit"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "futures-util",
- "jni 0.21.1",
- "livekit",
- "livekit-signaling",
- "log",
- "matrix-rtc-core",
- "matrix-rtc-transport",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
-]
-
-[[package]]
-name = "matrix-rtc-matrix-sdk"
-version = "0.6.1"
-dependencies = [
- "async-trait",
- "diddy-to-device",
- "futures-util",
- "log",
- "matrix-rtc-core",
- "matrix-sdk 0.20.0",
- "matrix-sdk-base",
- "matrix-sdk-common",
- "ruma",
- "serde",
- "serde_json",
- "tokio",
- "web-time",
-]
-
-[[package]]
-name = "matrix-rtc-transport"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures-core",
- "log",
- "matrix-rtc-core",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.24",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "matrix-sdk"
-version = "0.19.1"
-dependencies = [
- "matrix-sdk 0.20.0",
 ]
 
 [[package]]
@@ -6358,13 +6141,6 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-ui"
-version = "0.19.1"
-dependencies = [
- "matrix-sdk-ui 0.20.0",
-]
-
-[[package]]
-name = "matrix-sdk-ui"
 version = "0.20.0"
 source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
@@ -6385,7 +6161,7 @@ dependencies = [
  "indexmap",
  "itertools 0.15.0",
  "jiff 1.1.1",
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-common",
  "mime",
@@ -8722,6 +8498,7 @@ checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "futures-channel",
  "futures-core",
  "futures-util",
  "h2",
@@ -9195,12 +8972,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "safe_unaligned_simd"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9c874fb993656d484725d58fbfddb39dfcf98ebcadc1a1d09568aa6b39bafba"
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9285,16 +9056,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "secrecy"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
-dependencies = [
- "serde",
- "zeroize",
 ]
 
 [[package]]
@@ -12114,12 +11875,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "whereat"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab90f361db038ba3135da12c938c328fb43a012992101879e3d6ebccb4d7eba8"
-
-[[package]]
 name = "which"
 version = "8.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12183,12 +11938,6 @@ name = "winapi-x86_64-pc-windows-gnu"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
-
-[[package]]
-name = "winarm-cpufeatures"
-version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d107c80dd656e1a2c254dfb1d57ece73b7f515b8a8684c270c23cab68f4a440d"
 
 [[package]]
 name = "windows"
@@ -13175,7 +12924,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
- "zbus_macros 5.19.0",
+ "zbus_macros 5.19.1",
  "zbus_names",
  "zvariant",
 ]
@@ -13246,9 +12995,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "6dc816465340e04d4ee24d162b2884cc783a034fa2ab235a7542a6cc6250abdb"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -13390,51 +13139,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "zenhash"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7bea930ffe448288370027407f7e996a9c478c7101b6b802f7c72bc5761b2902"
-dependencies = [
- "archmage",
- "whereat",
-]
-
-[[package]]
 name = "zeno"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6df3dc4292935e51816d896edcd52aa30bc297907c26167fec31e2b0c6a32524"
-
-[[package]]
-name = "zenpixels"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5f655a3e7017a7ea205a3cf821c94273d81b5297b41c7ebfb7541e29aa800f6e"
-dependencies = [
- "bytemuck",
- "whereat",
- "zenhash",
-]
-
-[[package]]
-name = "zenpixels-convert"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9826ecf998abea685c9a6a7d75eb25d23704bbc54ea6ca7745c7239569ece06f"
-dependencies = [
- "archmage",
- "bytemuck",
- "enough",
- "garb",
- "how-far",
- "libm",
- "linear-srgb",
- "magemath",
- "magetypes",
- "once_cell",
- "whereat",
- "zenpixels",
-]
 
 [[package]]
 name = "zerocopy"

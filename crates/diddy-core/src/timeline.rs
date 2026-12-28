@@ -8,8 +8,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
-use crate::incoming_call::is_notification_event;
-use crate::message_actions::{self, MessageRelations, ReplyState};
+use crate::message_actions::{
+    self, MessageRelations, ReplyPreview, ReplyState, SNIPPET_CHARS, quote_snippet,
+};
+use crate::private_reply::{shown_quote, take_quote};
 use crate::quotes::{Original, Originals};
 use crate::state_text;
 use crate::trust::refresh::{Changed, Key, Marks};
@@ -310,8 +312,12 @@ pub enum TimelineDiff {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimelineUpdate {
-    /// All items; sent right after a room is opened.
-    Snapshot(Vec<TimelineItem>),
+    /// All items; sent right after a room is opened. `around`: they are not the
+    /// newest ones but those around an event, see [`crate::Core::open_room_at`].
+    Snapshot {
+        items: Vec<TimelineItem>,
+        around: bool,
+    },
     /// Changes in the order they must be applied.
     Diffs(Vec<TimelineDiff>),
     /// How old a message may get before it is hidden, in milliseconds;
@@ -530,6 +536,48 @@ impl NameCache {
             &|user| self.cached(user).name,
             &|user| self.cached(user).avatar_url,
         ))
+    }
+
+    /// The quote of a private reply, if it is shown as one: `content` is then
+    /// left with the answer alone.
+    fn private_quote_of(
+        &self,
+        event: &EventTimelineItem,
+        content: &mut EventContent,
+    ) -> Option<ReplyPreview> {
+        let EventContent::Message {
+            body,
+            formatted_html,
+            ..
+        } = content
+        else {
+            return None;
+        };
+        let (quote, own_body, own_html) = take_quote(body, formatted_html.as_deref())?;
+        let room = self.room.room_id().as_str();
+        if !shown_quote(&quote, event.is_own(), self.own_user_id.as_str(), room) {
+            return None;
+        }
+        let user = UserId::parse(&quote.sender_id).ok()?;
+        *body = own_body;
+        *formatted_html = own_html;
+        let sender = self.names.get(&user).cloned().unwrap_or_else(|| {
+            crate::visible_text::clean_name(Some(&quote.sender))
+                .unwrap_or_else(|| fallback_name(user.as_str()))
+        });
+        Some(ReplyPreview {
+            event_id: quote.event_id,
+            state: ReplyState::Ready {
+                sender,
+                sender_avatar: self.avatars.get(&user).cloned(),
+                sender_id: quote.sender_id,
+                snippet: quote_snippet(&quote.snippet, SNIPPET_CHARS),
+                // Of the original only the quote is known.
+                sent_ms: u64::from(event.timestamp().0),
+                trust: None,
+            },
+            elsewhere: Some(quote.room_id),
+        })
     }
 
     fn warning_of(&self, known: &trust::Known) -> Option<TrustWarning> {
@@ -1118,6 +1166,9 @@ impl NameCache {
         {
             relations.thread_root = Some(root);
         }
+        if relations.in_reply_to.is_none() && relations.thread_root.is_none() {
+            relations.in_reply_to = self.private_quote_of(event, &mut content);
+        }
 
         EventItem {
             event_id: event.event_id().map(ToString::to_string),
@@ -1344,7 +1395,7 @@ fn category_of(content: &TimelineItemContent) -> EventCategory {
         TimelineItemContent::ProfileChange(_) => EventCategory::Profile,
         TimelineItemContent::OtherState(state) => other_state_category(state.content()),
         TimelineItemContent::FailedToParseMessageLike { event_type, .. }
-            if is_notification_event(&event_type.to_string()) =>
+            if diddy_rtc::ring::is_notification(&event_type.to_string()) =>
         {
             EventCategory::Call
         }
@@ -1418,7 +1469,7 @@ fn map_content(content: &TimelineItemContent, sender: &str) -> EventContent {
         }
         TimelineItemContent::FailedToParseMessageLike { event_type, .. } => {
             let event_type = event_type.to_string();
-            if is_notification_event(&event_type) {
+            if diddy_rtc::ring::is_notification(&event_type) {
                 // The SDK cannot parse the current invitation format (it lacks
                 // `notification_type`), so it arrives here as a failure.
                 EventContent::State(state_text::call_started(sender))

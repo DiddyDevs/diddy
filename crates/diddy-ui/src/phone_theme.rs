@@ -1,12 +1,13 @@
-//! The colours of a phone. The two standard themes take those the first Diddy for iPhone had
-//! (`DiddyTheme` in `ios/Diddy/UI/DiddyTheme.swift` of the previous client): the messages lie
-//! deepest, the lists one step above them, cells and sheets one more. A theme the user picked
+//! The colours of a phone. The two standard themes have their own set
+//! (`theme_colors::PHONE_DARK` and `PHONE_LIGHT`): the messages lie deepest, the lists one step
+//! above them, cells and sheets one more. A theme the user picked
 //! (Diddy, Butter, …) keeps its own colours in the same roles.
 
 use diddy_core::settings::{THEME_DARK, THEME_LIGHT};
 use gpui::{Hsla, rgb};
 
 use crate::theme::Theme;
+use crate::theme_colors;
 
 fn hex(color: u32) -> Hsla {
     rgb(color).into()
@@ -21,16 +22,22 @@ pub fn on_phone(theme: Theme) -> Theme {
         return in_roles(theme);
     }
     let dark = theme.dark;
-    let pick = |light: u32, on_dark: u32| hex(if dark { on_dark } else { light });
-    // The names in the comments are those of `DiddyTheme`.
-    let chat = pick(0xffffff, 0x000000);
-    let sidebar = pick(0xf2f2f2, 0x111111);
-    let elevated = pick(0xf2f2f2, 0x1a1a1a);
-    let input = pick(0xe5e5e5, 0x1f1f1f);
-    let text = pick(0x000000, 0xf5f5f5);
-    let muted = pick(0x616161, 0xb0b0b0);
-    let green = pick(0x00844c, 0x23a55a);
-    let red = pick(0xc40e0e, 0xf23f43);
+    let [
+        chat,
+        sidebar,
+        elevated,
+        input,
+        text,
+        muted,
+        accent,
+        green,
+        red,
+    ] = if dark {
+        theme_colors::PHONE_DARK
+    } else {
+        theme_colors::PHONE_LIGHT
+    }
+    .map(hex);
     // An accent the user chose stays.
     let standard = if dark {
         Theme::dark(None)
@@ -38,7 +45,7 @@ pub fn on_phone(theme: Theme) -> Theme {
         Theme::light(None)
     };
     let tint = if theme.primary == standard.primary {
-        pick(0x1858d5, 0x346bf1)
+        accent
     } else {
         theme.primary
     };
@@ -129,13 +136,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_standard_themes_take_the_colours_of_the_first_app() {
+    fn the_standard_themes_have_the_colours_of_a_phone() {
         let dark = on_phone(Theme::dark(None));
         assert_eq!(dark.background, hex(0x000000));
-        assert_eq!(dark.window, hex(0x111111));
-        assert_eq!(dark.primary, hex(0x346bf1));
+        assert_eq!(dark.window, hex(theme_colors::PHONE_DARK[1]));
+        assert_eq!(dark.primary, hex(theme_colors::PHONE_DARK[6]));
         let light = on_phone(Theme::light(None));
-        assert_eq!(light.window, hex(0xf2f2f2));
+        assert_eq!(light.window, hex(theme_colors::PHONE_LIGHT[1]));
         // Cells stand out from what they lie on in both.
         assert_ne!(Some(dark.window), dark.cell);
         assert_ne!(Some(light.window), light.cell);

@@ -688,7 +688,7 @@ impl Settings {
     }
 
     /// Whether a press of Enter in the composer sends the message. With
-    /// "ENTER for Newline" Enter makes a new line and only Cmd+Enter (macOS)
+    /// "Enter Starts a New Line" Enter makes a new line and only Cmd+Enter (macOS)
     /// or Ctrl+Enter sends; otherwise both send.
     pub fn enter_sends(&self, secondary: bool) -> bool {
         secondary || !self.enter_for_newline

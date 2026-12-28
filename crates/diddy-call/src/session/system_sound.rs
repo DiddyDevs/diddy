@@ -4,15 +4,14 @@
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use matrix_rtc_call_sdk::LiveKitCall;
-use matrix_rtc_transport::{
-    AudioFrame, AudioSourceConfig, LocalTrackHandle, MediaStreamKind, PublishOptions,
-};
+use diddy_rtc::media::{AudioFrame, PublishOptions, StreamKind};
 use tokio::task::JoinHandle;
 
 use super::retract;
 use crate::CallFailure;
 use crate::pcm::SAMPLE_RATE;
+use crate::rtc::livekit::LocalTrack;
+use crate::rtc::native::Call;
 use crate::system_audio::{self, BLOCK_FRAMES, CHANNELS, SystemAudioCapture};
 
 pub(super) struct SystemSound {
@@ -23,7 +22,7 @@ pub(super) struct SystemSound {
 impl SystemSound {
     /// `from_phone`: what a phone's screen recording brings along. Otherwise the system's sound.
     pub async fn start(
-        call: &LiveKitCall,
+        call: &Call,
         from_phone: Option<async_channel::Receiver<Vec<i16>>>,
     ) -> Result<Self> {
         // The capture first: where it cannot run, nothing is published.
@@ -34,30 +33,23 @@ impl SystemSound {
                 .context("the sound capture stopped unexpectedly")??,
         };
         let track = call
-            .publish(PublishOptions {
-                kind: MediaStreamKind::ScreenShareAudio,
-                audio: Some(AudioSourceConfig {
-                    sample_rate: SAMPLE_RATE,
-                    num_channels: CHANNELS as u32,
-                }),
-                ..PublishOptions::microphone()
-            })
+            .publish(PublishOptions::audio(StreamKind::ScreenShareAudio))
             .await
             .context("could not publish the system sound")?;
         let task = tokio::spawn(pump(capture, track));
         Ok(Self { task })
     }
 
-    pub async fn stop(self, call: Option<&LiveKitCall>) {
+    pub async fn stop(self, call: Option<&Call>) {
         self.task.abort();
         // The capture ends with the task, before the track goes.
         let _ = self.task.await;
-        retract(call, MediaStreamKind::ScreenShareAudio, "the system sound").await;
+        retract(call, StreamKind::ScreenShareAudio).await;
     }
 
     /// For a task the actor has already joined.
-    pub async fn finish(self, call: Option<&LiveKitCall>) {
-        retract(call, MediaStreamKind::ScreenShareAudio, "the system sound").await;
+    pub async fn finish(self, call: Option<&Call>) {
+        retract(call, StreamKind::ScreenShareAudio).await;
     }
 }
 
@@ -78,7 +70,7 @@ impl SystemAudioCapture for PhoneSound {
 /// words if it is one.
 async fn pump(
     capture: Box<dyn SystemAudioCapture>,
-    track: Arc<dyn LocalTrackHandle>,
+    track: Arc<dyn LocalTrack>,
 ) -> (String, Option<CallFailure>) {
     let blocks = capture.blocks();
     while let Ok(data) = blocks.recv().await {

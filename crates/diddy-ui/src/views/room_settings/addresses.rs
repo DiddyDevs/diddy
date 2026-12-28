@@ -204,7 +204,7 @@ impl RoomSettingsDialog {
                         .text_size(fs(12.))
                         .text_color(theme.muted_foreground)
                         .child(diddy_i18n::t!(
-                            "To publish an address, it needs to be set as a local address first"
+                            "Add it as a local address first, then you can publish it."
                         )),
                 )
                 .into_any_element()
@@ -285,7 +285,7 @@ impl RoomSettingsDialog {
         .into_any_element();
         let title = diddy_i18n::t!("Local Addresses");
         let description = Some(
-            diddy_i18n::t!("Set local address so users can join through your homeserver.").into(),
+            diddy_i18n::t!("A local address lets people join through your homeserver.").into(),
         );
         if !expanded {
             return kit::row(cx, title, description, Some(toggle));

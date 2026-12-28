@@ -1,18 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { EventEmitter } from "node:events";
-import { BrowserCall } from "../web/calls.js";
 import { preparePlugins } from "../web/plugins.js";
-import "../web/livekit.js";
 
-const sdk = globalThis.LivekitClient;
-const config = {muted:true, deafened:false, volume:1};
-
-test("the image contains compatible LiveKit and WASI bindings", async t => {
-  assert.equal(typeof sdk.Room, "function");
-  assert.equal(typeof sdk.createKeyMaterialFromBuffer, "function");
-  new BrowserCall(sdk, config);
+test("the image contains compatible WASI bindings", async t => {
   t.mock.method(globalThis, "fetch", async url => new Response(await readFile(url), {
     headers:{"Content-Type":"application/wasm"},
   }));
@@ -34,74 +25,6 @@ test("the image contains compatible LiveKit and WASI bindings", async t => {
     diddyUnloadPlugin(handle);
     assert.throws(() => diddyLoadPlugin("third-party"));
   }
-});
-
-test("the own focus can connect before or after MatrixRTC asks to publish", async () => {
-  for (const first of [true,false]) {
-    const call = new BrowserCall(sdk,config);
-    let count = 0;
-    const room = {localParticipant:{
-      publishTrack:async () => { count++; },
-      getTrackPublication:() => undefined,
-    }};
-    call.context = {};
-    call.destination = {stream:{active:true,getAudioTracks:() => [{}]}};
-    if (first) await call.publish("own");
-    call.rooms.set("own",room);
-    if (call.own === "own") await call.publish("own");
-    if (!first) await call.publish("own");
-    await call.publish("own");
-    assert.equal(count,1);
-  }
-});
-
-test("a late microphone grant after mute or leave stops every track", async () => {
-  for (const leave of [true,false]) {
-    const request = Promise.withResolvers();
-    let stopped = 0;
-    const call = new BrowserCall(sdk, config);
-    call.destination = {};
-    Object.defineProperty(navigator, "mediaDevices", {
-      configurable:true, value:{getUserMedia:() => request.promise},
-    });
-    try {
-      call.configure({...config, muted:false});
-      if (leave) await call.stop();
-      else call.configure(config);
-      request.resolve({getTracks:() => [{stop:() => stopped++}, {stop:() => stopped++}]});
-      await request.promise;
-      assert.equal(stopped,2);
-      assert.equal(call.capture,null);
-    } finally {
-      delete navigator.mediaDevices;
-    }
-  }
-});
-
-test("an unencrypted publication in an encrypted call never reaches playback", () => {
-  const call = new BrowserCall(sdk,config);
-  const room = new EventEmitter();
-  const refused = [];
-  call.registerSink(room,{trackNotEncrypted:(...args) => refused.push(args)},true);
-  const pub = {source:"microphone",isEncrypted:false,setSubscribed:on => assert.equal(on,false)};
-  room.emit(sdk.RoomEvent.TrackSubscribed,{},pub,{identity:"peer"});
-  assert.deepEqual(refused,[["peer","microphone"]]);
-  assert.equal(call.elements.size,0);
-});
-
-test("only mapped members are audible and deafen silences them again", () => {
-  const call = new BrowserCall(sdk,config);
-  const element = {tagName:"AUDIO"};
-  call.elements.set({}, {id:"peer", source:"microphone", element});
-  call.mix();
-  assert.ok(element.muted);
-  call.members.set("peer","member");
-  call.levels.set("member",[0.5,0]);
-  call.mix();
-  assert.equal(element.muted,false);
-  assert.equal(element.volume,0.5);
-  call.configure({...config,deafened:true});
-  assert.ok(element.muted);
 });
 
 test("audio replacements are atomic on quota failure and reset independently", async () => {
@@ -156,26 +79,6 @@ test("the Watch together frame executes only packaged application code", async (
   assert.match(player,/EMBED_ORIGINS.includes\(event.origin\)/);
 });
 
-test("a camera or display grant cannot restart capture after leaving", async () => {
-  for (const kind of ["cameraRequest","shareRequest"]) {
-    const call = new BrowserCall(sdk,config);
-    const grant = Promise.withResolvers();
-    const localParticipant = {
-      setCameraEnabled:() => grant.promise,
-      setScreenShareEnabled:() => grant.promise,
-      getTrackPublication:() => undefined,
-    };
-    call.own = "own";
-    call.rooms.set("own", {localParticipant, disconnect:async () => {}});
-    let stopped = false;
-    const pending = call.setVideo(kind,true);
-    await call.stop();
-    grant.resolve({track:{stop:() => {stopped = true;}}});
-    await pending;
-    assert.ok(stopped);
-  }
-});
-
 test("closing the timeline video leaves the background decoder alive", async () => {
   await import("../web/video.js");
   const videos = [];
@@ -203,31 +106,6 @@ test("closing the timeline video leaves the background decoder alive", async () 
   } finally {
     delete globalThis.document;
   }
-});
-
-test("turning off system sound during the picker releases a late audio grant", async () => {
-  const call = new BrowserCall(sdk, {...config,system:true});
-  const grant = Promise.withResolvers();
-  let published = false, stopped = false;
-  const track = {stop:() => {stopped = true;}};
-  const localParticipant = {
-    setScreenShareEnabled:(_, options) => {
-      assert.equal(options.systemAudio,"include");
-      assert.equal(options.audio,true);
-      return grant.promise;
-    },
-    getTrackPublication:source => published && source === "screen_share_audio" ? {track} : undefined,
-    unpublishTrack:async value => {assert.equal(value,track); published = false;},
-  };
-  call.own = "own";
-  call.rooms.set("own", {localParticipant});
-  const pending = call.setVideo("shareRequest",15);
-  call.configure({...config,system:false});
-  published = true;
-  grant.resolve({});
-  await pending;
-  assert.ok(stopped);
-  assert.equal(published,false);
 });
 
 test("private previews are bounded and omit credentials, redirects and referrers", async t => {

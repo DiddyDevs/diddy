@@ -271,8 +271,7 @@ is under "Text input: GPUI Kit and GPUI" above.
 
 `crates/diddy-ui/src/bad_words.txt` is the word list of
 [badwords-list](https://www.npmjs.com/package/badwords-list) 2.0.1, which the previous client
-uses to sort invites into Spam, plus two words that client adds and without "God", which never
-matched there. License:
+uses to sort invites into Spam, without "God". License:
 
 ````text
 The MIT License (MIT)
@@ -420,12 +419,13 @@ the following terms:
 The shared libraries that the `.AppImage` carries from the Ubuntu system it is built on have
 their copyright files inside it, under `usr/share/doc/<package>/copyright`.
 
-### Spelling dictionaries: SCOWL en_US and igerman98 de_DE
+### Spelling dictionary: SCOWL en_US
 
-`crates/diddy-spell/dictionaries/` holds the Hunspell dictionaries the composer checks spelling with,
-taken unchanged from [wooorm/dictionaries](https://github.com/wooorm/dictionaries). `en_US` comes from
-SCOWL ([wordlist.sourceforge.net](http://wordlist.sourceforge.net)), `de_DE` from igerman98 by Björn
-Jacke, used under the GPL version 3. Their licenses:
+`crates/diddy-spell/dictionaries/` holds the English Hunspell dictionary the composer checks
+spelling with, taken unchanged from [wooorm/dictionaries](https://github.com/wooorm/dictionaries).
+`en_US` comes from SCOWL ([wordlist.sourceforge.net](http://wordlist.sourceforge.net)), under the
+MIT and BSD license below. The German dictionary is not bundled; see `dictionaries/de/` in this
+repository for its license.
 
 ````text
 en_US Hunspell Dictionary
@@ -775,24 +775,6 @@ and Australian word list.  It is under the following copyright:
 
 Build Date: Mon Dec  7 20:19:27 EST 2020
 Wordlist Command: mk-list --accents=strip en_US 60
-
----
-
-igerman98 - dictionaries for German language
-Copyright (C) 1999-2016 Björn Jacke <bjoern@j3e.de>.
-
-    This program is free software; you can redistribute it and/or modify
-    it under the terms of the GNU General Public License version 2 or 3 as
-    published by the Free Software Foundation.
-
-    This program is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with this program; if not, write to the Free Software
-    Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 
 ````
 

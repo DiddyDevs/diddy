@@ -827,9 +827,9 @@ mod tests {
     }
 
     #[test]
-    fn card_fill_matches_the_previous_clients_light_and_dark_cards() {
-        assert_eq!(hex(card_fill(&Theme::light(None))), 0xf7f7f7);
-        assert_eq!(hex(card_fill(&Theme::dark(None))), 0x2c2c2c);
+    fn card_fill_of_the_light_and_dark_themes() {
+        assert_eq!(hex(card_fill(&Theme::light(None))), 0xf8f8f8);
+        assert_eq!(hex(card_fill(&Theme::dark(None))), 0x2c2c2f);
     }
 
     #[test]
@@ -837,9 +837,9 @@ mod tests {
         // DAAARK: a near-black card on the black page, not a grey slab.
         let daaark = Theme::from_def(def("daaark"), None);
         assert_eq!(hex(card_fill(&daaark)), 0x070707);
-        // Silver: a hair darker than its #eaeaea surface.
+        // Silver: a hair darker than its #e7eaee surface.
         let silver = Theme::from_def(def("silver"), None);
-        assert_eq!(hex(card_fill(&silver)), 0xe3e3e3);
+        assert_eq!(hex(card_fill(&silver)), 0xe0e3e7);
     }
 
     #[test]

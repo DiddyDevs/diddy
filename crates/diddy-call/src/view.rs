@@ -147,7 +147,7 @@ impl FrameSlot {
 
     /// Calls `media` for every request from now on, and for one that waits
     /// already.
-    #[cfg(any(feature = "livekit", test))]
+    #[cfg(any(feature = "livekit", target_family = "wasm", test))]
     pub(crate) fn on_request(&self, media: impl Fn() + Send + Sync + 'static) {
         let media = Arc::new(media);
         let waiting = {

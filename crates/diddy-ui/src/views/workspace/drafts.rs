@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use diddy_core::private_file::{self, Stored};
-use diddy_core::{CoreFuture, ScheduledDraft, VoiceClip};
+use diddy_core::{CoreFuture, PrivateQuote, ScheduledDraft, VoiceClip};
 use gpui::prelude::*;
 use gpui::{Context, KeyDownEvent, Keystroke, Window};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,32 @@ pub(super) struct DraftReply {
     pub sender: String,
     pub sender_id: String,
     pub snippet: String,
+    /// Set if the message is in another room, which makes this a private
+    /// reply. Missing in files of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<OtherRoom>,
+}
+
+/// The room of a message that is quoted in a direct chat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct OtherRoom {
+    pub room_id: String,
+    pub via: Vec<String>,
+}
+
+impl From<PrivateQuote> for DraftReply {
+    fn from(quote: PrivateQuote) -> Self {
+        Self {
+            event_id: quote.event_id,
+            sender: quote.sender,
+            sender_id: quote.sender_id,
+            snippet: quote.snippet,
+            elsewhere: Some(OtherRoom {
+                room_id: quote.room_id,
+                via: quote.via,
+            }),
+        }
+    }
 }
 
 /// What a room's composer held: text, the people and rooms chosen from the
@@ -66,14 +92,24 @@ impl Draft {
 
     /// The mode the composer is in with this draft.
     fn mode(&self) -> ComposerMode {
-        match self.reply.clone() {
-            Some(reply) => ComposerMode::Reply {
+        let Some(reply) = self.reply.clone() else {
+            return ComposerMode::Send;
+        };
+        match reply.elsewhere {
+            Some(other) => ComposerMode::ReplyPrivately(PrivateQuote {
+                room_id: other.room_id,
+                event_id: reply.event_id,
+                sender_id: reply.sender_id,
+                sender: reply.sender,
+                snippet: reply.snippet,
+                via: other.via,
+            }),
+            None => ComposerMode::Reply {
                 event_id: reply.event_id,
                 sender: reply.sender,
                 sender_id: reply.sender_id,
                 snippet: reply.snippet,
             },
-            None => ComposerMode::Send,
         }
     }
 }
@@ -98,7 +134,9 @@ impl From<Unsent> for Draft {
                     sender,
                     sender_id,
                     snippet,
+                    elsewhere: None,
                 }),
+                ComposerMode::ReplyPrivately(quote) => Some(quote.into()),
                 ComposerMode::Send | ComposerMode::Edit { .. } => None,
             },
         }
@@ -119,6 +157,7 @@ impl From<ScheduledDraft> for Draft {
                 sender: reply.sender,
                 sender_id: reply.sender_id,
                 snippet: reply.snippet,
+                elsewhere: None,
             }),
         }
     }
@@ -179,6 +218,14 @@ impl Drafts {
     pub fn takes(&self, room_id: &str, message: &Unsent, open: bool, staged: bool) -> bool {
         let free = self.get(room_id).is_none() && !staged;
         free && message.voice.is_none() && (open || message.files.is_empty())
+    }
+
+    /// Has the draft of `room_id` answer `quote`, instead of what it answered.
+    /// What is typed there stays.
+    pub fn reply_privately(&mut self, room_id: &str, quote: PrivateQuote) {
+        let mut draft = self.get(room_id).cloned().unwrap_or_default();
+        draft.reply = Some(quote.into());
+        self.set(room_id, draft);
     }
 
     /// Adds `draft` to what `room_id` has.
@@ -329,6 +376,27 @@ impl Workspace {
     ) {
         self.sync_draft(cx);
         self.drafts.add(room_id, draft);
+        self.write_drafts_soon(cx);
+        if self.composer_room() == Some(room_id) {
+            self.restore_draft(Some(room_id), window, cx);
+            cx.notify();
+        }
+    }
+
+    /// [`Drafts::reply_privately`], in the composer if `room_id` is open.
+    pub(super) fn quote_in_draft(
+        &mut self,
+        room_id: &str,
+        quote: PrivateQuote,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sync_draft(cx);
+        // An edit is not in the draft: it gives way to the reply.
+        if self.composer_room() == Some(room_id) && self.is_editing() {
+            self.cancel_mode(window, cx);
+        }
+        self.drafts.reply_privately(room_id, quote);
         self.write_drafts_soon(cx);
         if self.composer_room() == Some(room_id) {
             self.restore_draft(Some(room_id), window, cx);
@@ -674,6 +742,59 @@ mod tests {
         assert!(!drafts.set("!a:x", draft("")));
     }
 
+    fn private_quote() -> PrivateQuote {
+        PrivateQuote {
+            room_id: "!group:x".into(),
+            event_id: "$q".into(),
+            sender_id: "@al:x".into(),
+            sender: "Al".into(),
+            snippet: "hey".into(),
+            via: vec!["x".into()],
+        }
+    }
+
+    #[test]
+    fn a_private_quote_takes_the_place_of_the_reply_and_keeps_what_was_typed() {
+        let mut drafts = Drafts::default();
+        drafts.set(
+            "!dm:x",
+            Draft {
+                text: "about that @Bo".into(),
+                mentions: vec![("@Bo".into(), "@bo:x".into())],
+                reply: Some(DraftReply {
+                    event_id: "$old".into(),
+                    sender: "Al".into(),
+                    sender_id: "@al:x".into(),
+                    snippet: "old".into(),
+                    elsewhere: None,
+                }),
+            },
+        );
+        drafts.reply_privately("!dm:x", private_quote());
+        let draft = drafts.get("!dm:x").unwrap();
+        assert_eq!(draft.text, "about that @Bo");
+        assert_eq!(draft.mentions.len(), 1);
+        assert_eq!(draft.mode(), ComposerMode::ReplyPrivately(private_quote()));
+        // A quote alone is worth keeping.
+        drafts.reply_privately("!new:x", private_quote());
+        assert!(drafts.get("!new:x").is_some());
+    }
+
+    #[test]
+    fn a_private_quote_survives_the_file_and_old_files_load() {
+        let mut drafts = Drafts::default();
+        drafts.reply_privately("!dm:x", private_quote());
+        let json = drafts.take_json().unwrap();
+        let read = Drafts::from_file(serde_json::from_str(&json).unwrap());
+        assert_eq!(read.get("!dm:x"), drafts.get("!dm:x"));
+
+        let old = r#"{"drafts":{"!a:x":{"text":"hi","reply":{"event_id":"$e",
+            "sender":"Al","sender_id":"@al:x","snippet":"hey"}}}}"#;
+        let read = Drafts::from_file(serde_json::from_str(old).unwrap());
+        let mode = read.get("!a:x").unwrap().mode();
+        assert_eq!(mode.reply_id().as_deref(), Some("$e"));
+    }
+
     #[test]
     fn what_was_sent_goes_from_its_own_room_only() {
         let reply = |event_id: &str| {
@@ -682,6 +803,7 @@ mod tests {
                 sender: "Al".into(),
                 sender_id: "@al:x".into(),
                 snippet: "hey".into(),
+                elsewhere: None,
             })
         };
         let sent = Draft {
@@ -793,6 +915,7 @@ mod tests {
                     sender: "Al".into(),
                     sender_id: "@al:x".into(),
                     snippet: "hey".into(),
+                    elsewhere: None,
                 }),
             },
         );

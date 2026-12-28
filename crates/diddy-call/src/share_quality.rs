@@ -8,7 +8,7 @@
 
 use std::time::{Duration, Instant};
 
-use matrix_rtc_transport::{PublishOptions, VideoEncodingLimits, VideoSourceConfig};
+use diddy_rtc::media::{PublishOptions, StreamKind};
 
 /// The largest picture a screen share publishes: 1440p on the long edge
 /// (2560 px), 1440 px on the short one. Bigger screens (4K, ultrawide) are
@@ -53,23 +53,8 @@ pub fn next_capture(due: Instant, now: Instant, interval: Duration) -> (Duration
 /// [`share_frame_size`] allows are scaled to fit; the track itself always
 /// announces this box so the encoder's layers do not depend on which screen
 /// happens to be shared.
-pub fn share_source() -> VideoSourceConfig {
-    VideoSourceConfig {
-        width: SHARE_MAX_LONG_EDGE,
-        height: SHARE_MAX_SHORT_EDGE,
-    }
-}
-
-/// The encoder caps of a screen share's top layer.
-pub fn share_encoding(smooth: bool) -> VideoEncodingLimits {
-    VideoEncodingLimits {
-        max_bitrate_bps: Some(if smooth {
-            SMOOTH_SHARE_MAX_BITRATE_BPS
-        } else {
-            SHARE_MAX_BITRATE_BPS
-        }),
-        max_framerate: Some(share_fps(smooth)),
-    }
+pub fn share_source() -> (u32, u32) {
+    (SHARE_MAX_LONG_EDGE, SHARE_MAX_SHORT_EDGE)
 }
 
 /// How a screen share is published: one layer.
@@ -81,10 +66,15 @@ pub fn share_encoding(smooth: bool) -> VideoEncodingLimits {
 /// `share_watch::share_constraints`), because text is unreadable on the smaller
 /// ones.
 pub fn share_publish_options(smooth: bool) -> PublishOptions {
-    let mut options =
-        PublishOptions::screen_share(share_source()).with_video_encoding(share_encoding(smooth));
-    options.simulcast = false;
-    options
+    PublishOptions {
+        max_bitrate_bps: Some(if smooth {
+            SMOOTH_SHARE_MAX_BITRATE_BPS
+        } else {
+            SHARE_MAX_BITRATE_BPS
+        }),
+        max_framerate: Some(share_fps(smooth)),
+        ..PublishOptions::video(StreamKind::ScreenShare, share_source(), false)
+    }
 }
 
 /// The size to publish a captured `width` x `height` frame at: unchanged when
@@ -174,7 +164,7 @@ mod tests {
         let source = share_source();
         for (w, h) in [(3840, 2160), (1920, 1080), (3440, 1440)] {
             let (sw, sh) = share_frame_size(w, h).unwrap();
-            assert!(sw <= source.width && sh <= source.height);
+            assert!(sw <= source.0 && sh <= source.1);
         }
     }
 
@@ -182,21 +172,15 @@ mod tests {
     fn a_share_is_published_as_a_single_layer() {
         let options = share_publish_options(false);
         assert!(!options.simulcast);
-        assert_eq!(
-            options.kind,
-            matrix_rtc_transport::MediaStreamKind::ScreenShare
-        );
-        assert_eq!(options.video_encoding, share_encoding(false));
-        let source = share_source();
-        let video = options.video.expect("a video source");
-        assert_eq!((video.width, video.height), (source.width, source.height));
+        assert_eq!(options.kind, StreamKind::ScreenShare);
+        assert_eq!(options.size, share_source());
     }
 
     #[test]
     fn a_share_sets_bitrate_and_frame_rate_explicitly() {
-        let limits = share_encoding(false);
+        let limits = share_publish_options(false);
         assert_eq!(limits.max_framerate, Some(SHARE_FPS));
-        let smooth = share_encoding(true);
+        let smooth = share_publish_options(true);
         assert_eq!(smooth.max_framerate, Some(30));
         assert!(smooth.max_bitrate_bps > limits.max_bitrate_bps);
         // Above what the SDK picks for 1080p15 (1.5 Mbit/s): text in motion

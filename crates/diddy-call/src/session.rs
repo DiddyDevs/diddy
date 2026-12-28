@@ -1,39 +1,39 @@
-//! One running call: joins through the MatrixRTC SDK, runs the audio and
+//! One running call: joins it ([`crate::rtc`]), runs the audio and
 //! camera and screen pipelines and keeps the UI's view of the call up to date.
 //!
-//! The session is an actor. [`join`] does the slow part (slot, membership,
-//! key exchange, SFU connection, devices) and returns a [`CallHandle`];
-//! afterwards a single task owns everything and serves commands, SDK events
+//! The session is an actor. [`join`] does the slow part (membership,
+//! key exchange, media server, devices) and returns a [`CallHandle`];
+//! afterwards a single task owns everything and serves commands, events
 //! and roster changes, so no state needs locking.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use diddy_rtc::media::{AudioFrame, PublishOptions, StreamKind};
+use diddy_rtc::port::Wish;
+use diddy_rtc::view::{CallEvent as RtcEvent, CallStatus as RtcStatus, KeyRefusal};
 use futures_util::StreamExt as _;
-use matrix_rtc_call::CallStatus as RtcStatus;
-use matrix_rtc_call_sdk::{
-    CallEvent as SdkEvent, LiveKitCall, LiveKitCallError, LiveKitCallOptions, SdkMatrixBackend,
-};
-use matrix_rtc_core::compat::MembershipFormat;
-use matrix_rtc_core::{KeyRejection, RoomOptions, SlotEncryption, SlotState};
-use matrix_rtc_matrix_sdk::MediaKeyTrust;
-use matrix_rtc_transport::{MediaStreamKind, PublishOptions};
-use tokio::sync::{Notify, oneshot, watch};
+use tokio::sync::{Notify, oneshot};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use crate::audio::{self, Capture, Playback, PlaybackMix, Processing};
 use crate::camera::{self, CameraInput};
 use crate::early_camera::EarlyCamera;
-use crate::failure::{CallBlock, CallFailure, CallNotice};
+use crate::failure::{CallFailure, CallNotice};
 use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, Capturing, LocalFlags, SessionInputs};
 use crate::pcm;
 use crate::ping;
 use crate::reactions::{self, Reactions};
+use crate::rtc;
+use crate::rtc::call::JoinError;
+use crate::rtc::livekit::LocalTrack;
+use crate::rtc::matrix::KeyTrust;
+use crate::rtc::native::Call;
 use crate::screen::{self, ScreenCapture};
 use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
@@ -44,11 +44,9 @@ use crate::view::{
 };
 
 mod camera_track;
-mod memberships;
 mod remote_video;
 mod system_sound;
 use camera_track::CameraTrack;
-use memberships::Memberships;
 pub(crate) use remote_video::receive_video;
 use remote_video::{RemoteVideo, convert};
 use system_sound::SystemSound;
@@ -58,9 +56,6 @@ include!("session/control.rs");
 /// How often the microphone and the speakers are checked on: whether they
 /// still work, and whether the system still lets us use the microphone.
 const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
-/// How long a call that ended by itself may take to leave the room: two requests, each with the
-/// timeouts and the retry the backend gives it.
-const LEAVE_WITHIN: Duration = Duration::from_secs(45);
 /// Microphones and speakers; call from a blocking thread.
 pub fn list_audio_devices() -> Result<AudioDevices> {
     audio::list_devices()
@@ -71,7 +66,7 @@ pub async fn list_camera_devices() -> Result<Vec<MediaDevice>> {
 }
 
 async fn start_capture(
-    track: Arc<dyn matrix_rtc_transport::LocalTrackHandle>,
+    track: Arc<dyn LocalTrack>,
     source: Option<ShareSource>,
     interval: Duration,
 ) -> Result<ScreenCapture> {
@@ -96,19 +91,12 @@ pub fn list_share_sources() -> Vec<ShareSource> {
     screen::list_sources()
 }
 
-/// What every call is joined with. Its HTTP client, for the tokens of the media server, is shared:
-/// making one reads the certificates of the system, and its connections can be used again.
-static CALL_OPTIONS: LazyLock<LiveKitCallOptions> = LazyLock::new(|| LiveKitCallOptions {
-    http: Some(Default::default()),
-    ..LiveKitCallOptions::default()
-});
-
 /// Opens the microphone and the speakers; blocks until the system has answered.
 fn open_devices(
     input: Option<&str>,
     output: Option<&str>,
     processing: &Processing,
-    frames: async_channel::Sender<matrix_rtc_transport::AudioFrame>,
+    frames: async_channel::Sender<AudioFrame>,
 ) -> (Result<Capture>, Result<Playback>) {
     (
         Capture::start(input, processing.clone(), frames, true),
@@ -126,25 +114,18 @@ pub async fn join(
     events: EventSink,
 ) -> Result<CallHandle> {
     let room_id = room.room_id().to_string();
-    let format = if options.legacy_format {
-        MembershipFormat::RoomState
-    } else {
-        MembershipFormat::Msc
-    };
     let _ = events.try_send(CallEvent::Session(Some(connecting_view(
         &room_id,
         options.direct,
         options.audio,
     ))));
 
-    ensure_slot(&room, format).await?;
-    // Read by the backend whenever a key is sent or received; set before the
-    // first one.
-    matrix_rtc_matrix_sdk::set_media_key_trust(if options.verified_devices_only {
-        MediaKeyTrust::VerifiedOnly
+    let trust = if options.verified_devices_only {
+        KeyTrust::VerifiedOnly
     } else {
-        MediaKeyTrust::AllDevices
-    });
+        KeyTrust::AllDevices
+    };
+    let config = rtc::config(&room, &options)?;
     let own_device_verified = match room.client().encryption().verification_state().get() {
         matrix_sdk::encryption::VerificationState::Verified => Some(true),
         matrix_sdk::encryption::VerificationState::Unverified => Some(false),
@@ -170,39 +151,24 @@ pub async fn join(
     } else {
         EarlyCamera::default()
     };
-    let memberships = Memberships::install(&room_id);
-    let joined = LiveKitCall::join(
-        &room,
-        LiveKitCallOptions {
-            slot_id: SLOT_ID.to_owned(),
-            application: APPLICATION.to_owned(),
-            format,
-            kind: model::call_kind(options.direct, options.announce, options.video),
-            ..CALL_OPTIONS.clone()
-        },
-    )
-    .await;
-    if joined.is_err() {
-        matrix_rtc_matrix_sdk::forget_rtc_transports();
-    }
-    let call = joined.map_err(describe_join_error)?;
+    let call = Call::join(&room, trust, config)
+        .await
+        .map_err(describe_join_error)?;
     info!(room = %room_id, "joined the call");
 
-    let local_member = call.membership_id().to_owned();
+    let local_member = call.member_id().to_owned();
     // Off in a room that is not encrypted.
-    let encrypted = call.session().room().e2ee_manager().enabled();
+    let encrypted = call.is_encrypted();
     let mut notice = None;
     #[cfg(feature = "test-control")]
     tokio::spawn(crate::meter::log_while_in_call(crate::meter::begin_call()));
 
-    let microphone = call.publish(PublishOptions::microphone());
+    let microphone = call.publish(PublishOptions::audio(StreamKind::Microphone));
     let (mic, devices) = tokio::join!(microphone, devices);
     let mic = mic.context(CallFailure::PublishMicrophone)?;
     let (capture, playback) = devices.context("opening the audio devices was interrupted")?;
-    if options.audio.muted
-        && let Err(err) = mic.set_muted(true)
-    {
-        debug!("muting the published microphone failed: {err}");
+    if options.audio.muted {
+        mic.set_muted(true);
     }
     let mut mic_failure = None;
     let capture = match capture {
@@ -240,7 +206,6 @@ pub async fn join(
         room_id: room_id.clone(),
         direct: options.direct,
         call: Some(call),
-        memberships,
         events,
         local_member,
         agent: CallAudio::default(),
@@ -301,30 +266,23 @@ pub async fn join(
     })
 }
 
-fn describe_join_error(error: LiveKitCallError) -> anyhow::Error {
-    let text = error.to_string();
-    warn!("joining the call failed: {text}");
-    if text.contains("no LiveKit") || text.contains("transport") && text.contains("advertis") {
-        CallFailure::NoCallService.into()
-    } else {
-        CallFailure::JoinFailed(text).into()
+fn describe_join_error(error: JoinError) -> anyhow::Error {
+    warn!("joining the call failed: {error:?}");
+    match error {
+        JoinError::Room(why) => CallFailure::RoomStateUnreadable(why),
+        JoinError::Ended(reason) => model::join_failure(reason),
     }
+    .into()
 }
 
 struct Screen {
     capture: ScreenCapture,
 }
 
-/// Takes one of our own publications down through the engine. That is what
-/// drops the stream from our roster entry, which the call controls read; the
-/// track handle's own `unpublish` leaves the roster showing the stream for the
-/// rest of the call. A failure is only logged: the capture is gone either way.
-async fn retract(call: Option<&LiveKitCall>, kind: MediaStreamKind, what: &str) {
-    let Some(call) = call else {
-        return;
-    };
-    if let Err(err) = call.engine().unpublish(kind).await {
-        debug!("unpublishing {what} failed: {err}");
+/// Takes one of our own streams down, which the call controls read from the roster.
+async fn retract(call: Option<&Call>, kind: StreamKind) {
+    if let Some(call) = call {
+        call.unpublish(kind).await;
     }
 }
 
@@ -346,9 +304,7 @@ struct Actor {
     /// Taken when leaving, since leaving consumes the call.
     /// See [`CallSessionView::direct`].
     direct: bool,
-    call: Option<LiveKitCall>,
-    /// Whose memberships outlast a lapse.
-    memberships: Memberships,
+    call: Option<Call>,
     events: EventSink,
     local_member: String,
     agent: CallAudio,
@@ -367,7 +323,7 @@ struct Actor {
     keyed: HashSet<String>,
     /// Why the last media key for each member was refused, until one of
     /// theirs is taken.
-    refused: HashMap<String, KeyRejection>,
+    refused: HashMap<String, KeyRefusal>,
     /// Media keys are only exchanged with verified devices.
     verified_only: bool,
     /// See [`CallSessionView::unverified_device`].
@@ -379,7 +335,7 @@ struct Actor {
     processing: Processing,
     input_device: Option<String>,
     output_device: Option<String>,
-    frames_tx: async_channel::Sender<matrix_rtc_transport::AudioFrame>,
+    frames_tx: async_channel::Sender<AudioFrame>,
     mic_commands: async_channel::Sender<MicCommand>,
     mic_pump: JoinHandle<()>,
     capture: Option<Capture>,
@@ -401,7 +357,7 @@ struct Actor {
     /// What we last asked the server about each member's share.
     share_requests: HashMap<String, bool>,
     /// Receiving tasks by (member, stream).
-    remote: HashMap<(String, MediaStreamKind), JoinHandle<()>>,
+    remote: HashMap<(String, StreamKind), JoinHandle<()>>,
     video: HashMap<(String, VideoSource), RemoteVideo>,
     /// What we want of one of them changed.
     video_changed: Arc<Notify>,
@@ -425,9 +381,8 @@ impl Actor {
         let Some(call) = self.call.as_ref() else {
             return;
         };
-        let mut sdk_events = call.subscribe_call_events();
-        let mut roster = call.subscribe_participants();
-        let mut status = call.subscribe_status();
+        let mut rtc_events = call.events();
+        let mut views = call.views();
         self.sync_streams();
         self.note_lingering();
         self.publish();
@@ -452,26 +407,20 @@ impl Actor {
                     Ok(command) => self.command(command).await,
                     Err(_) => break,
                 },
-                event = sdk_events.recv() => match event {
-                    Ok(event) => self.sdk_event(event),
+                event = rtc_events.recv() => match event {
+                    Ok(event) => self.rtc_event(event),
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         self.sync_streams();
                         self.publish();
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 },
-                changed = roster.changed() => {
-                    if changed.is_err() {
+                changed = views.changed() => {
+                    let over = matches!(views.borrow_and_update().status, RtcStatus::Ended(_));
+                    if changed.is_err() || over {
                         break;
                     }
                     self.sync_streams();
-                    self.note_lingering();
-                    self.publish();
-                }
-                changed = status.changed() => {
-                    if changed.is_err() || self.status_ended(&status) {
-                        break;
-                    }
                     self.note_lingering();
                     self.publish();
                 }
@@ -640,20 +589,10 @@ impl Actor {
         let Some(call) = self.call.as_ref() else {
             return;
         };
-        let session = call.session();
-        self.ping = Some(tokio::spawn(async move {
-            let stats = tokio::time::timeout(ping::TIMEOUT, session.room().get_stats())
-                .await
-                .ok()?
-                .ok()?;
-            ping::ping_ms(&[
-                ping::round_trips(&stats.publisher_stats),
-                ping::round_trips(&stats.subscriber_stats),
-            ])
-        }));
+        self.ping = Some(tokio::spawn(call.round_trip()));
     }
 
-    /// Notes who has lost their media connection (#38), and whose media arrives (#909).
+    /// Notes who has lost their media connection (#38).
     fn note_lingering(&mut self) {
         let Some(call) = self.call.as_ref() else {
             return;
@@ -662,13 +601,6 @@ impl Actor {
         let participants = call.participants();
         self.lingering
             .update(&participants, connected, Instant::now());
-        if let Some(sending) = model::sending(&participants, connected) {
-            self.memberships.set_sending(sending);
-        }
-    }
-
-    fn status_ended(&self, status: &watch::Receiver<RtcStatus>) -> bool {
-        matches!(&*status.borrow(), RtcStatus::Ended { .. })
     }
 
     async fn command(&mut self, command: Command) {
@@ -802,36 +734,23 @@ impl Actor {
 
     async fn set_hand(&self, raised: bool) -> Result<()> {
         let call = self.call.as_ref().context(CallFailure::CallEnded)?;
-        let result = if raised {
-            call.raise_hand().await
-        } else {
-            call.lower_hand().await
-        };
-        result.map_err(|error| {
-            warn!("changing the raised hand failed: {error}");
-            let reaction = match &error {
-                LiveKitCallError::Reaction(reaction) => Some(reaction),
-                _ => None,
-            };
-            model::hand_failure(raised, reaction, &error).into()
+        call.wish(Wish::RaiseHand(raised)).await.map_err(|why| {
+            warn!("changing the raised hand failed: {why:?}");
+            model::hand_failure(raised, &why).into()
         })
     }
 
     async fn react(&self, emoji: &str) -> Result<()> {
         let call = self.call.as_ref().context(CallFailure::CallEnded)?;
-        let name = reactions::reaction_name(emoji);
-        let Err(error) = call.send_reaction(emoji, name).await else {
+        let wish = Wish::React {
+            emoji: emoji.to_owned(),
+            name: reactions::reaction_name(emoji).to_owned(),
+        };
+        let Err(why) = call.wish(wish).await else {
             return Ok(());
         };
-        warn!("sending a reaction failed: {error}");
-        let reaction = match &error {
-            LiveKitCallError::Reaction(reaction) => Some(reaction),
-            _ => None,
-        };
-        match reactions::reaction_failure(reaction, &error) {
-            Some(failure) => Err(failure.into()),
-            None => Ok(()),
-        }
+        warn!("sending a reaction failed: {why:?}");
+        reactions::reaction_failure(&why).map_or(Ok(()), |failure| Err(failure.into()))
     }
 
     fn switch_input(&mut self, id: Option<String>) -> Result<()> {
@@ -875,10 +794,10 @@ impl Actor {
 
     /// Before the first sound of a stream too, so that nobody who is muted or
     /// quiet is loud for a moment.
-    fn apply_volume(&self, member: &str, kind: MediaStreamKind) {
+    fn apply_volume(&self, member: &str, kind: StreamKind) {
         let screen_share = match kind {
-            MediaStreamKind::Microphone => false,
-            MediaStreamKind::ScreenShareAudio => true,
+            StreamKind::Microphone => false,
+            StreamKind::ScreenShareAudio => true,
             _ => return,
         };
         let (Some(playback), Some(call)) = (&self.playback, &self.call) else {
@@ -937,10 +856,7 @@ impl Actor {
             .remote
             .keys()
             .filter(|(_, kind)| {
-                matches!(
-                    kind,
-                    MediaStreamKind::Microphone | MediaStreamKind::ScreenShareAudio
-                )
+                matches!(kind, StreamKind::Microphone | StreamKind::ScreenShareAudio)
             })
             .cloned()
             .collect();
@@ -1020,7 +936,7 @@ impl Actor {
                 Ok(())
             }
             Err(err) => {
-                retract(Some(call), MediaStreamKind::ScreenShare, "the screen share").await;
+                retract(Some(call), StreamKind::ScreenShare).await;
                 Err(err)
             }
         }
@@ -1029,12 +945,7 @@ impl Actor {
     async fn stop_screen_share(&mut self) {
         if let Some(Screen { capture }) = self.screen.take() {
             drop(capture);
-            retract(
-                self.call.as_ref(),
-                MediaStreamKind::ScreenShare,
-                "the screen share",
-            )
-            .await;
+            retract(self.call.as_ref(), StreamKind::ScreenShare).await;
         }
         self.sync_system_sound().await;
     }
@@ -1075,37 +986,28 @@ impl Actor {
         }
     }
 
-    fn sdk_event(&mut self, event: SdkEvent) {
+    fn rtc_event(&mut self, event: RtcEvent) {
         match event {
-            SdkEvent::ActiveSpeakers { speakers } => {
+            RtcEvent::Speaking(speakers) => {
                 self.speaking = speakers
                     .into_iter()
-                    .filter(|speaker| speaker.level > 0.)
-                    .map(|speaker| speaker.member_id)
+                    .filter(|(_, level)| *level > 0.)
+                    .map(|(member_id, _)| member_id)
                     .collect();
             }
-            SdkEvent::KeyImported { member_id, .. } => {
+            RtcEvent::KeyTaken { member_id } => {
                 self.refused.remove(&member_id);
                 self.keyed.insert(member_id);
             }
-            SdkEvent::FrameEncryptionState {
-                member_id, state, ..
-            } => model::note_frame_encryption(&mut self.keyed, &member_id, state),
-            SdkEvent::KeyDiscarded {
-                member_id, reason, ..
-            } => {
-                self.refused.insert(member_id, reason);
+            RtcEvent::Decrypting { member_id, problem } => {
+                model::note_frame_encryption(&mut self.keyed, &member_id, problem);
             }
-            SdkEvent::StreamStarted { member_id, kind } => {
-                self.start_receiving(&member_id, kind);
+            RtcEvent::KeyRefused { member_id, why } => {
+                self.refused.insert(member_id, why);
             }
-            SdkEvent::StreamStopped { member_id, kind } => {
-                self.stop_receiving(&member_id, kind);
+            RtcEvent::Reaction { member_id, emoji } => {
+                self.reactions.receive(&member_id, &emoji, Instant::now());
             }
-            SdkEvent::Reaction {
-                member_id, emoji, ..
-            } => self.reactions.receive(&member_id, &emoji, Instant::now()),
-            _ => {}
         }
         self.publish();
     }
@@ -1123,11 +1025,7 @@ impl Actor {
             .collect();
         let sharing = participants
             .iter()
-            .filter(|p| {
-                p.streams
-                    .iter()
-                    .any(|s| s.kind == MediaStreamKind::ScreenShare)
-            })
+            .filter(|p| p.streams.iter().any(|s| s.kind == StreamKind::ScreenShare))
             .map(|p| p.member_id.clone())
             .collect();
         self.shares.update(&sharing, Instant::now());
@@ -1141,8 +1039,8 @@ impl Actor {
                 .insert(participant.member_id.clone(), watched)
                 != Some(watched)
             {
-                for (kind, constraints) in share_watch::share_constraints(watched) {
-                    call.set_constraints(&participant.member_id, kind, constraints);
+                for (kind, demand) in share_watch::share_demands(watched) {
+                    call.set_demand(&participant.member_id, kind, demand);
                 }
             }
         }
@@ -1155,11 +1053,12 @@ impl Actor {
                 }
             }
         }
+        // One that has ended belongs to a connection that is gone. The stream may be there again.
         let gone: Vec<_> = self
             .remote
-            .keys()
-            .filter(|key| !wanted.contains(*key))
-            .cloned()
+            .iter()
+            .filter(|(key, task)| !wanted.contains(*key) || task.is_finished())
+            .map(|(key, _)| key.clone())
             .collect();
         for (member, kind) in gone {
             self.stop_receiving(&member, kind);
@@ -1169,7 +1068,7 @@ impl Actor {
         }
     }
 
-    fn start_receiving(&mut self, member: &str, kind: MediaStreamKind) {
+    fn start_receiving(&mut self, member: &str, kind: StreamKind) {
         if member == self.local_member
             || !share_watch::receives(kind, self.shares.is_watched(member))
             || self.remote.contains_key(&(member.to_owned(), kind))
@@ -1179,13 +1078,13 @@ impl Actor {
         let Some(call) = self.call.as_ref() else {
             return;
         };
-        // Not subscribed yet: a later roster change or event retries.
+        // Not subscribed yet: the view changes again once it is.
         let Some(track) = call.remote_track(member, kind) else {
             return;
         };
         let key = (member.to_owned(), kind);
         match kind {
-            MediaStreamKind::Microphone | MediaStreamKind::ScreenShareAudio => {
+            StreamKind::Microphone | StreamKind::ScreenShareAudio => {
                 let (Some(mut frames), Some(playback)) =
                     (track.audio_frames(), self.playback.as_ref())
                 else {
@@ -1194,7 +1093,7 @@ impl Actor {
                 let mix: PlaybackMix = playback.mix();
                 self.apply_volume(member, kind);
                 // A shared sound plays beside the same person's voice.
-                let queue = if kind == MediaStreamKind::ScreenShareAudio {
+                let queue = if kind == StreamKind::ScreenShareAudio {
                     pcm::screen_share_queue(member)
                 } else {
                     member.to_owned()
@@ -1216,8 +1115,8 @@ impl Actor {
                 });
                 self.remote.insert(key, task);
             }
-            MediaStreamKind::Camera | MediaStreamKind::ScreenShare => {
-                let source = if kind == MediaStreamKind::Camera {
+            StreamKind::Camera | StreamKind::ScreenShare => {
+                let source = if kind == StreamKind::Camera {
                     VideoSource::Camera
                 } else {
                     VideoSource::ScreenShare
@@ -1241,7 +1140,6 @@ impl Actor {
                 // A stream that came back goes on as it was asked for before.
                 self.ask_for_video();
             }
-            _ => {}
         }
     }
 
@@ -1255,38 +1153,38 @@ impl Actor {
             if let Some(wanted) = video.changed() {
                 debug!("video of {member} ({source:?}): {wanted:?}");
                 let kind = match source {
-                    VideoSource::Camera => MediaStreamKind::Camera,
-                    VideoSource::ScreenShare => MediaStreamKind::ScreenShare,
+                    VideoSource::Camera => StreamKind::Camera,
+                    VideoSource::ScreenShare => StreamKind::ScreenShare,
                 };
-                call.set_constraints(member, kind, wanted.constraints());
+                call.set_demand(member, kind, wanted.demand());
             }
         }
     }
 
-    fn stop_receiving(&mut self, member: &str, kind: MediaStreamKind) {
+    fn stop_receiving(&mut self, member: &str, kind: StreamKind) {
         if let Some(task) = self.remote.remove(&(member.to_owned(), kind)) {
             task.abort();
         }
         #[cfg(feature = "test-control")]
         match kind {
-            MediaStreamKind::Microphone => crate::meter::remove_remote(member),
-            MediaStreamKind::ScreenShareAudio => {
+            StreamKind::Microphone => crate::meter::remove_remote(member),
+            StreamKind::ScreenShareAudio => {
                 crate::meter::remove_remote(&pcm::screen_share_queue(member));
             }
             _ => {}
         }
         if let Some(playback) = &self.playback {
             match kind {
-                MediaStreamKind::Microphone => playback.mix().remove(member),
-                MediaStreamKind::ScreenShareAudio => {
+                StreamKind::Microphone => playback.mix().remove(member),
+                StreamKind::ScreenShareAudio => {
                     playback.mix().remove(&pcm::screen_share_queue(member))
                 }
                 _ => {}
             }
         }
         let source = match kind {
-            MediaStreamKind::Camera => Some(VideoSource::Camera),
-            MediaStreamKind::ScreenShare => Some(VideoSource::ScreenShare),
+            StreamKind::Camera => Some(VideoSource::Camera),
+            StreamKind::ScreenShare => Some(VideoSource::ScreenShare),
             _ => None,
         };
         if let Some(source) = source {
@@ -1415,11 +1313,12 @@ impl Actor {
         let mut reason = crate::view::CallEndReason::Over;
         if let Some(call) = self.call.take() {
             // Why it ended, unless we are the ones leaving.
-            if let RtcStatus::Ended { reason: end } = call.status() {
-                reason = model::end_reason(&end);
-                tokio::spawn(let_go_once_left(call));
-            } else if let Err(err) = call.leave().await {
-                debug!("leaving the call reported: {err}");
+            if let RtcStatus::Ended(end) = call.status() {
+                reason = model::end_reason(end);
+                // It is leaving the room already. Nobody has to wait for that.
+                drop(call);
+            } else {
+                call.leave().await;
             }
         }
         let ended_by_server = leaving.is_none();
@@ -1435,47 +1334,5 @@ impl Actor {
             let _ = done.send(());
         }
         // Closing the channel marks the handle as no longer running.
-    }
-}
-
-/// Drops a call that ended by itself (declined, unanswered, or the other person hung up) once it
-/// has left the room.
-///
-/// The SDK says that it ended before it sends the leave, and sends it from a task that dies with
-/// the call. Dropped at once, the delayed leave (the homeserver's, for a client that is gone)
-/// stayed armed, and half a minute later took us out of the next call in the same room.
-async fn let_go_once_left(call: LiveKitCall) {
-    // Until that task has the lock of the call, which it keeps for the whole leave. Asking for the
-    // members needs the same lock.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    if tokio::time::timeout(LEAVE_WITHIN, call.member_count())
-        .await
-        .is_err()
-    {
-        warn!("the call that ended has not left the room in time");
-    }
-    if let Err(err) = call.leave().await {
-        debug!("letting go of the call reported: {err}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Joining fails before anything else happens when the SDK does not
-    /// accept the slot id, which made every call fail.
-    #[test]
-    fn the_room_slot_id_is_one_the_sdk_accepts() {
-        matrix_rtc_core::validate_slot_id(SLOT_ID, APPLICATION).unwrap();
-    }
-
-    #[test]
-    fn a_slot_nobody_opened_is_opened_before_joining() {
-        // The SDK answers `Closed` for an unknown slot once the room's slot
-        // state is known; treating that as "exists" meant nobody could start
-        // a call.
-        assert!(slot_needs_opening(Some(&SlotState::Closed)));
-        assert!(slot_needs_opening(None));
     }
 }

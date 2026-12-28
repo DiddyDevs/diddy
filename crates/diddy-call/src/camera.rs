@@ -10,9 +10,9 @@ use camera::{
     ColorMatrix, ColorRange, ConversionRequest, DeviceId, DeviceSelector, FrameLayout, PixelFormat,
     RgbConverter,
 };
+use diddy_rtc::media::{I420Buffer, VideoFrame, VideoRotation};
 use image::{ImageFormat, ImageReader, Limits};
 use livekit::webrtc::native::yuv_helper;
-use matrix_rtc_transport::{I420Buffer, VideoFrame, VideoRotation};
 
 use crate::failure::CallFailure;
 use crate::view::MediaDevice;

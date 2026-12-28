@@ -442,28 +442,25 @@ impl Render for StickerPicker {
             &theme,
         );
         let packs = self.pack_row(&grid, cx);
-        let body =
-            if self.loading {
-                v_flex()
-                    .h(height)
-                    .p(px(16.))
-                    .gap(px(16.))
-                    .overflow_hidden()
-                    .children((0..2).map(|_| {
-                        h_flex()
-                            .gap(px(16.))
-                            .children((0..COLUMNS).map(|_| skeleton(px(92.), px(92.), &theme)))
-                    }))
-                    .into_any_element()
-            } else if self.packs.is_empty() {
-                v_flex()
+        let body = if self.loading {
+            v_flex()
+                .h(height)
+                .p(px(16.))
+                .gap(px(16.))
+                .overflow_hidden()
+                .children((0..2).map(|_| {
+                    h_flex()
+                        .gap(px(16.))
+                        .children((0..COLUMNS).map(|_| skeleton(px(92.), px(92.), &theme)))
+                }))
+                .into_any_element()
+        } else if self.packs.is_empty() {
+            v_flex()
                     .h(height)
                     .justify_center()
                     .child(
                         EmptyState::new(Icon::Sticker, diddy_i18n::t!("No Sticker Packs!"))
-                            .text(diddy_i18n::t!(
-                                "Add stickers from user, room or space settings."
-                            ))
+                            .text(diddy_i18n::t!("Add sticker packs in your settings, or in the settings of a room or space."))
                             .compact()
                             .action(
                                 Button::new("sticker-settings", diddy_i18n::t!("Open Settings"))
@@ -474,25 +471,27 @@ impl Render for StickerPicker {
                             ),
                     )
                     .into_any_element()
-            } else if grid.cells.is_empty() {
-                v_flex()
-                    .h(height)
-                    .justify_center()
-                    .child(
-                        EmptyState::new(Icon::Search, diddy_i18n::t!("No stickers found"))
-                            .compact()
-                            .action(
-                                Button::new("sticker-no-hits", diddy_i18n::t!("Clear search"))
-                                    .secondary()
-                                    .on_click(cx.listener(|this, _, window, cx| {
+        } else if grid.cells.is_empty() {
+            v_flex()
+                .h(height)
+                .justify_center()
+                .child(
+                    EmptyState::new(Icon::Search, diddy_i18n::t!("No stickers found"))
+                        .compact()
+                        .action(
+                            Button::new("sticker-no-hits", diddy_i18n::t!("Clear search"))
+                                .secondary()
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.clear_search(window, cx)
-                                    })),
-                            ),
-                    )
-                    .into_any_element()
-            } else {
-                self.rows(grid.clone(), height, cx)
-            };
+                                    }),
+                                ),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            self.rows(grid.clone(), height, cx)
+        };
         // Without packs there is nothing to jump to or to name.
         let empty = !self.loading && self.packs.is_empty();
         // A finger rests on nothing, so a phone has no preview at the foot.

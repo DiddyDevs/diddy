@@ -163,8 +163,10 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
 }
 
 fn close(id: u32) {
-    let result = zbus::blocking::Connection::session().and_then(|bus| {
+    let result = zbus::block_on(async {
+        let bus = zbus::Connection::session().await?;
         bus.call_method(Some(SERVICE), PATH, Some(SERVICE), "CloseNotification", &id)
+            .await
     });
     if let Err(error) = result {
         // Some servers answer with an error when it is already gone.

@@ -201,7 +201,7 @@ impl ExploreNav {
                 cx.notify();
             }))
             .child(div().text_size(fs(font_size::BODY)).child(diddy_i18n::t!(
-                "Add server name to explore public communities."
+                "Enter a server name to browse its public communities."
             )))
             .child(
                 v_flex()

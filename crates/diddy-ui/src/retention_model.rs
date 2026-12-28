@@ -180,6 +180,7 @@ pub(crate) mod tests {
         let mut reply = message("b", 500);
         if let ItemKind::Event(event) = &mut reply.kind {
             event.relations.in_reply_to = Some(ReplyPreview {
+                elsewhere: None,
                 event_id: "$a".into(),
                 state: ReplyState::Ready {
                     sender: "Bob".into(),

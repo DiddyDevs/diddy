@@ -144,8 +144,6 @@
                 "khronos-egl-6.0.0" = "sha256-VeDtEMFI7C9b5INaIIVI3AO9akPxXiE11TiM3Gw/knU=";
                 # matrix-org/matrix-rust-sdk (all matrix-sdk* crates)
                 "matrix-sdk-0.20.0" = "sha256-s7E5U8Kke/DoHad14OtIz70eRiN4s+ggED6aTX+vXCw=";
-                # element-hq/matrix-rust-rtc (all matrix-rtc* crates)
-                "matrix-rtc-call-sdk-0.6.1" = "sha256-tAL64tu9G6YmbpS/OA700DPM6FXqgX79j4XD54edadQ=";
               };
             };
 

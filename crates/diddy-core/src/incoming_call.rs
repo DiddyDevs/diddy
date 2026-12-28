@@ -1,29 +1,17 @@
 //! Incoming calls: which MSC4075 events ring or notify us, and when that
 //! stops.
 //!
-//! The MatrixRTC SDK only implements the sending half, so the receiving rules
-//! live here. Nothing in this module needs a client, a clock or a task; the
+//! What the events say is read by `diddy_rtc::ring`; when to ring for them is
+//! decided here. Nothing in this module needs a client, a clock or a task; the
 //! wiring is in `incoming_call_service.rs`.
 
 use std::collections::{HashMap, VecDeque};
 use web_time::SystemTime;
 
 use diddy_call::CallMember;
-use matrix_rtc_call::{
-    CALL_INTENT_KEY, CallIntent, DECLINE_EVENT_TYPES, MAX_RING_LIFETIME_MS,
-    NOTIFICATION_EVENT_TYPE, NotificationType,
-};
-use serde_json::Value;
+use diddy_rtc::ring::{Notification, NotificationKind};
 
 use crate::call::is_one_to_one;
-
-/// MSC4075's event type while the proposal is unstable, which is what goes over
-/// the wire today.
-const UNSTABLE_NOTIFICATION_EVENT_TYPE: &str = "org.matrix.msc4075.rtc.notification";
-
-/// MSC4075: when the sender's clock is further than this from the server's,
-/// the lifetime counts from the server's timestamp.
-const MAX_CLOCK_OFFSET_MS: u64 = 20_000;
 
 /// Finished calls and withdrawals remembered so a redelivery or something that
 /// arrives late does not ring again.
@@ -61,167 +49,32 @@ pub struct IncomingCall {
     pub expires_at: SystemTime,
 }
 
-/// What a room event means for incoming calls.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Signal {
-    Invite(Invite),
-    /// The sender took their invite back: they hung up before anyone answered.
-    Withdrawn,
-    /// MSC4310: the sender will not answer the invite with this event ID.
-    Declined {
-        invite_event_id: String,
-    },
-}
-
-/// The content of an invitation to a call, in either shape in use: the
-/// `m.rtc.notification` Element clients send, and the `m.rtc.invite` the
-/// MatrixRTC SDK sends for calls in the current membership format. Both travel
-/// under the same event type.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Invite {
-    /// `None` for an `m.rtc.invite`, which leaves it to the receiver.
-    pub notification_type: Option<NotificationType>,
-    pub sender_ts: u64,
-    pub lifetime_ms: u64,
-    pub mentions_room: bool,
-    pub mentioned_users: Vec<String>,
-    /// MSC4196: whether it says to be a video call. One that says nothing is
-    /// none, as in Element Call.
-    pub video: bool,
-}
-
-impl Invite {
-    /// An `m.rtc.notification` invites to a call whose members are in the
-    /// pre-2026 format, so answering has to join in that format too.
-    pub fn is_legacy_format(&self) -> bool {
-        self.notification_type.is_some()
-    }
-
-    pub fn addresses(&self, user_id: &str) -> bool {
-        self.mentions_room || self.mentioned_users.iter().any(|user| user == user_id)
-    }
-}
-
-pub(crate) fn is_notification_event(event_type: &str) -> bool {
-    event_type == NOTIFICATION_EVENT_TYPE || event_type == UNSTABLE_NOTIFICATION_EVENT_TYPE
-}
-
-pub(crate) fn is_call_signal(event_type: &str) -> bool {
-    is_notification_event(event_type) || DECLINE_EVENT_TYPES.contains(&event_type)
-}
-
-/// Reads a room event. `None` for anything that is not about a call, including
-/// invites to other MatrixRTC applications.
-pub(crate) fn parse(event_type: &str, content: &Value) -> Option<Signal> {
-    if DECLINE_EVENT_TYPES.contains(&event_type) {
-        let relation = content.get("m.relates_to")?;
-        if relation.get("rel_type")?.as_str()? != "m.reference" {
-            return None;
-        }
-        return Some(Signal::Declined {
-            invite_event_id: relation.get("event_id")?.as_str()?.to_owned(),
-        });
-    }
-    if !is_notification_event(event_type) {
-        return None;
-    }
-
-    // MSC4075 nests the call fields under `application`; deployed clients put
-    // them at the top level.
-    let application = content.get("application");
-    let field = |name: &str| {
-        content
-            .get(name)
-            .or_else(|| application.and_then(|application| application.get(name)))
-    };
-    let Some(sender_ts) = field("sender_ts") else {
-        // A withdrawal is the sticky key and nothing else.
-        let sticky =
-            content.get("msc4354_sticky_key").is_some() || content.get("sticky_key").is_some();
-        let bare = field("lifetime").is_none() && field("notification_type").is_none();
-        return (sticky && bare).then_some(Signal::Withdrawn);
-    };
-
-    let slot_id = content.get("slot_id").and_then(Value::as_str);
-    let application_type = application
-        .and_then(|application| application.get("type"))
-        .and_then(Value::as_str);
-    if slot_id.is_some_and(|slot| !slot.starts_with("m.call#"))
-        || application_type.is_some_and(|kind| kind != "m.call")
-    {
-        return None;
-    }
-    let notification_type = match field("notification_type").map(Value::as_str) {
-        Some(Some("ring")) => Some(NotificationType::Ring),
-        Some(Some("notification")) => Some(NotificationType::Notification),
-        // Only an `m.rtc.invite` may leave it out, and that one names a slot.
-        None if slot_id.is_some() => None,
-        _ => return None,
-    };
-    let mentions = content.get("m.mentions");
-    Some(Signal::Invite(Invite {
-        notification_type,
-        sender_ts: sender_ts.as_u64()?,
-        lifetime_ms: field("lifetime")?.as_u64()?,
-        video: field(CALL_INTENT_KEY).and_then(Value::as_str) == Some(CallIntent::Video.as_str()),
-        mentions_room: mentions
-            .and_then(|mentions| mentions.get("room"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
-        mentioned_users: mentions
-            .and_then(|mentions| mentions.get("user_ids"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
-    }))
-}
-
-/// When an invite lapses, in Unix milliseconds, or `None` if it already has.
-///
-/// MSC4075: the lifetime counts from `sender_ts` unless that disagrees with the
-/// server's timestamp, and is capped. Neither timestamp can push the end
-/// further out than one maximum lifetime from now.
-pub(crate) fn expires_at_ms(invite: &Invite, origin_server_ts: u64, now_ms: u64) -> Option<u64> {
-    let start = if invite.sender_ts.abs_diff(origin_server_ts) > MAX_CLOCK_OFFSET_MS {
-        origin_server_ts
-    } else {
-        invite.sender_ts
-    };
-    let end = start
-        .saturating_add(invite.lifetime_ms.min(MAX_RING_LIFETIME_MS))
-        .min(now_ms.saturating_add(MAX_RING_LIFETIME_MS));
-    (end > now_ms).then_some(end)
-}
-
 /// Whether an invite should be shown: it is somebody else's (our own devices'
 /// calls never ring us), it addresses us and it is still running. Returns when
 /// it lapses.
 pub(crate) fn live_invite_for_us(
-    invite: &Invite,
+    invite: &Notification,
     sender: &str,
     own_user_id: &str,
     origin_server_ts: u64,
     now_ms: u64,
 ) -> Option<u64> {
-    if sender == own_user_id || !invite.addresses(own_user_id) {
+    if sender == own_user_id || !invite.mentions(own_user_id) {
         return None;
     }
-    expires_at_ms(invite, origin_server_ts, now_ms)
+    invite.expires_at_ms(origin_server_ts, now_ms)
 }
 
 /// Ring or notify. Only a two-person room ever rings, whatever the sender
 /// asked for, so nobody can make a large room ring.
 pub(crate) fn incoming_kind(
-    requested: Option<NotificationType>,
+    requested: Option<NotificationKind>,
     is_direct: bool,
     active_members: u64,
 ) -> IncomingCallKind {
     let rings = match requested {
-        Some(NotificationType::Ring) => active_members <= 2,
-        Some(NotificationType::Notification) => false,
+        Some(NotificationKind::Ring) => active_members <= 2,
+        Some(NotificationKind::Notification) => false,
         None => is_one_to_one(is_direct, active_members),
     };
     if rings {
@@ -244,7 +97,9 @@ pub(crate) struct Pending {
     pub also: Vec<String>,
     pub caller_id: String,
     pub kind: IncomingCallKind,
-    /// See [`Invite::is_legacy_format`].
+    /// The invitation says how to ring, as Element's clients write it. Diddy itself used to send
+    /// calls in the current format without. Which format a call is in is up to its members; this
+    /// is the best guess while none is seen.
     pub legacy_format: bool,
     /// Somebody has been seen in the call, so it emptying means it is over.
     /// An invite can arrive before the caller's membership does.
@@ -481,10 +336,6 @@ impl PendingCalls {
 
 #[cfg(test)]
 mod tests {
-    use matrix_rtc_call::notification::{build_invite_content, build_invite_withdrawal};
-    use matrix_rtc_call::{Mentions, NotifyConfig, build_notification_content};
-    use serde_json::json;
-
     use super::*;
 
     const ME: &str = "@me:example.org";
@@ -492,119 +343,15 @@ mod tests {
     const ROOM: &str = "!room:example.org";
     const NOW: u64 = 1_800_000_000_000;
 
-    fn invite(sender_ts: u64, lifetime_ms: u64) -> Invite {
-        Invite {
-            notification_type: Some(NotificationType::Ring),
+    fn invite(sender_ts: u64, lifetime_ms: u64) -> Notification {
+        Notification {
+            kind: Some(NotificationKind::Ring),
             sender_ts,
             lifetime_ms,
             mentions_room: true,
             mentioned_users: Vec::new(),
-            video: false,
+            intent: None,
         }
-    }
-
-    fn parsed(content: &Value) -> Invite {
-        match parse(UNSTABLE_NOTIFICATION_EVENT_TYPE, content) {
-            Some(Signal::Invite(invite)) => invite,
-            other => panic!("not an invite: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn reads_what_the_sdk_sends_to_element_clients() {
-        for (config, kind) in [
-            (NotifyConfig::ring(), NotificationType::Ring),
-            (NotifyConfig::notification(), NotificationType::Notification),
-        ] {
-            let content = build_notification_content(&config, "m.call", BOB, "DEV", "$member", NOW);
-            let invite = parsed(&content);
-            assert_eq!(invite.notification_type, Some(kind));
-            assert_eq!((invite.sender_ts, invite.lifetime_ms), (NOW, 90_000));
-            assert!(invite.addresses(ME) && invite.is_legacy_format());
-        }
-    }
-
-    #[test]
-    fn reads_whether_it_is_a_video_call() {
-        let mut config = NotifyConfig::ring();
-        for (intent, video) in [(None, false), (Some("audio"), false), (Some("video"), true)] {
-            config.intent = intent.map(str::to_owned);
-            let content = build_notification_content(&config, "m.call", BOB, "DEV", "$member", NOW);
-            assert_eq!(parsed(&content).video, video, "{intent:?}");
-            // Only where the proposal has it.
-            let nested = json!({ "application": content["application"] });
-            assert_eq!(parsed(&nested).video, video, "{intent:?}");
-        }
-    }
-
-    #[test]
-    fn reads_the_sdks_invite_and_its_withdrawal() {
-        let content = build_invite_content("m.call#ROOM", &Mentions::default(), 90_000, NOW);
-        let invite = parsed(&content);
-        assert_eq!(invite.notification_type, None);
-        assert!(invite.addresses(ME) && !invite.is_legacy_format());
-        assert_eq!(
-            parse(
-                NOTIFICATION_EVENT_TYPE,
-                &build_invite_withdrawal("m.call#ROOM")
-            ),
-            Some(Signal::Withdrawn)
-        );
-    }
-
-    #[test]
-    fn reads_the_nested_shape_of_the_proposal() {
-        let invite = parsed(&json!({
-            "application": {
-                "type": "m.call", "notification_type": "ring",
-                "sender_ts": NOW, "lifetime": 30_000,
-            },
-            "m.mentions": { "user_ids": [ME] },
-        }));
-        assert_eq!(invite.notification_type, Some(NotificationType::Ring));
-        assert!(invite.addresses(ME) && !invite.addresses(BOB));
-    }
-
-    #[test]
-    fn ignores_what_is_not_a_call_invite() {
-        let base = json!({ "sender_ts": NOW, "lifetime": 30_000, "notification_type": "ring" });
-        let with = |key: &str, value: Value| {
-            let mut content = base.clone();
-            content[key] = value;
-            content
-        };
-        for content in [
-            json!({}),
-            json!({ "sender_ts": NOW }),
-            // No type and no slot: neither shape.
-            json!({ "sender_ts": NOW, "lifetime": 30_000 }),
-            with("notification_type", json!("shout")),
-            with("application", json!({ "type": "m.whiteboard" })),
-            with("slot_id", json!("m.whiteboard#ROOM")),
-        ] {
-            assert_eq!(parse(NOTIFICATION_EVENT_TYPE, &content), None, "{content}");
-        }
-        assert_eq!(parse("m.room.message", &base), None);
-    }
-
-    #[test]
-    fn reads_declines_under_both_names() {
-        use matrix_sdk::ruma::events::StaticEventContent as _;
-        use matrix_sdk::ruma::events::rtc::decline::RtcDeclineEventContent;
-
-        // What `decline_call` sends is what the caller's SDK listens for.
-        assert!(DECLINE_EVENT_TYPES.contains(&RtcDeclineEventContent::TYPE));
-        let content = json!({ "m.relates_to": { "rel_type": "m.reference", "event_id": "$ring" } });
-        for event_type in DECLINE_EVENT_TYPES {
-            assert_eq!(
-                parse(event_type, &content),
-                Some(Signal::Declined {
-                    invite_event_id: "$ring".into()
-                })
-            );
-        }
-        let other = json!({ "m.relates_to": { "rel_type": "m.annotation", "event_id": "$ring" } });
-        assert_eq!(parse(DECLINE_EVENT_TYPES[0], &other), None);
     }
 
     #[test]
@@ -631,41 +378,10 @@ mod tests {
     }
 
     #[test]
-    fn the_lifetime_is_capped_and_a_wrong_sender_clock_is_ignored() {
-        assert_eq!(
-            expires_at_ms(&invite(NOW, 30_000), NOW, NOW),
-            Some(NOW + 30_000)
-        );
-        assert_eq!(
-            expires_at_ms(&invite(NOW - 30_000, 30_000), NOW - 30_000, NOW),
-            None
-        );
-        assert_eq!(
-            expires_at_ms(&invite(NOW, u64::MAX), NOW, NOW),
-            Some(NOW + MAX_RING_LIFETIME_MS)
-        );
-        // An hour slow: the server's time counts.
-        assert_eq!(
-            expires_at_ms(&invite(NOW - 3_600_000, 30_000), NOW, NOW),
-            Some(NOW + 30_000)
-        );
-        // An hour fast on a message the server got an hour ago: long over.
-        assert_eq!(
-            expires_at_ms(&invite(NOW + 3_600_000, 30_000), NOW - 3_600_000, NOW),
-            None
-        );
-        // Both clocks far ahead cannot keep us ringing for longer than the cap.
-        assert_eq!(
-            expires_at_ms(&invite(NOW + 3_600_000, 30_000), NOW + 3_600_000, NOW),
-            Some(NOW + MAX_RING_LIFETIME_MS)
-        );
-    }
-
-    #[test]
     fn only_two_person_rooms_ring() {
         use IncomingCallKind::{Notify, Ring};
-        let ring = Some(NotificationType::Ring);
-        let notification = Some(NotificationType::Notification);
+        let ring = Some(NotificationKind::Ring);
+        let notification = Some(NotificationKind::Notification);
         assert_eq!(incoming_kind(ring, true, 2), Ring);
         // The caller marked the room as direct, we have not.
         assert_eq!(incoming_kind(ring, false, 2), Ring);

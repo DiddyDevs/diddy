@@ -41,6 +41,14 @@ ignore = [
     # oauth2 (matrix-sdk), livekit and pbjson-types, none of which expose a way
     # to drop it yet. Revisit when those move to jiff/time.
     { id = "RUSTSEC-2026-0543", reason = "unmaintained, not vulnerable; transitive via matrix-sdk-ui/oauth2/livekit, no upgrade path yet" },
+    # zbus before 6.9 stops reading from D-Bus at a message with a header field it
+    # does not know (RUSTSEC-2026-0724, denial of service). On the session bus only
+    # programs of the same user can send one, and all it takes from Diddy is what
+    # goes over D-Bus with zbus 5, until the next start: the keyring, the file and
+    # settings portals and screen readers. There is no fixed 5.x. accesskit_unix and
+    # atspi need 5, GPUI 0.3 needs ashpd 0.13 and zbus-secret-service-keyring-store
+    # needs secret-service 5, which do too. Revisit when those move to 6.9 or later.
+    { id = "RUSTSEC-2026-0724", reason = "denial of service by the user's own programs; accesskit_unix, atspi, GPUI and the keyring store have no version with zbus 6.9" },
 ]
 
 [licenses]
@@ -68,11 +76,6 @@ allow = [
     "Unlicense",               # ksni
     "Unicode-3.0",
     "Zlib",
-    # Element's MatrixRTC SDK (matrix-rust-rtc) is dual-licensed
-    # "AGPL-3.0-only OR LicenseRef-Element-Commercial"; we ship it under the
-    # AGPL side, so the LicenseRef alternative never applies. Allow it anyway so
-    # the expression resolves instead of failing the whole check.
-    "LicenseRef-Element-Commercial",
     # GPL-2.0-only appears only as one OR-alternative (self_cell); AGPL-3.0-only
     # is one way to satisfy it.
     "GPL-2.0-only",
@@ -98,8 +101,7 @@ unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 allow-git = [
-    # Element's MatrixRTC and the shared Matrix SDK (see Cargo.toml).
-    "https://github.com/element-hq/matrix-rust-rtc",
+    # The Matrix SDK (see Cargo.toml).
     "https://github.com/matrix-org/matrix-rust-sdk",
     # Zed's forks of crates.io crates (see [patch.crates-io] in Cargo.toml).
     "https://github.com/zed-industries/calloop",

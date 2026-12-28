@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use diddy_core::{
     Core, CoreEvent, MemberRole, MemberSort, MemberSummary, Membership, RoomMembers, UserRef,
@@ -8,8 +9,8 @@ use diddy_core::{
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Entity, EventEmitter, Focusable as _, FontWeight, MouseButton,
-    MouseDownEvent, Pixels, Point, Rems, SharedString, StyleRefinement, UniformListScrollHandle,
-    WeakEntity, Window, div, px, relative, uniform_list,
+    MouseDownEvent, Pixels, Point, Rems, SharedString, StyleRefinement, Task,
+    UniformListScrollHandle, WeakEntity, Window, div, px, relative, uniform_list,
 };
 
 use super::phone;
@@ -23,9 +24,9 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::members_page_model::count_label;
 use crate::membership_model::{
-    MemberList, MemberQuery, MemberRow, MemberSearchIndex, Standing, compact_count, filter_title,
-    groups_offline, member_badge, member_result_label, member_rows_indexed, member_subtitle,
-    member_tag, no_members_label, role_note, waiting_requests,
+    MemberList, MemberRow, MemberSearchIndex, MemberView, ReadMembers, Standing, compact_count,
+    filter_title, groups_offline, member_badge, member_result_label, member_subtitle, member_tag,
+    no_members_label, reads_at_once, role_note, rows_show, waiting_requests,
 };
 use crate::native::FieldKind;
 use crate::phone_model::drawer_width;
@@ -62,7 +63,8 @@ enum Menu {
 
 /// The panel as a cached view: typing in the composer redraws the workspace
 /// but reuses the members until the panel notifies (#559). It notifies on
-/// every app state change, which holds presence and profiles.
+/// every app state change, and when the presence or the profile of somebody on
+/// screen changes.
 pub fn cached(panel: &Entity<MemberPanel>, width: Pixels) -> impl IntoElement {
     panel
         .clone()
@@ -75,7 +77,10 @@ pub struct MemberPanel {
     room_id: String,
     search: Entity<TextInput>,
     /// `None` while loading.
-    members: Option<Rc<RoomMembers>>,
+    members: Option<Arc<RoomMembers>>,
+    /// Reads the list that came last, if it is a big one; the one before it
+    /// stays until then.
+    reading: Option<Task<()>>,
     /// Precomputed lowercase name and user-ID keys for `members`.
     search_index: MemberSearchIndex,
     /// Cached joined count from `members`, avoiding a full scan per render.
@@ -92,7 +97,7 @@ pub struct MemberPanel {
     /// It is without the headers, as a phone shows it.
     one_list: bool,
     /// Who is online, by member, as the list was last grouped; to notice
-    /// when somebody comes or goes.
+    /// when somebody comes or goes. Empty in a large room, which has no groups.
     presence: Vec<Standing>,
     presence_generation: u64,
     /// Whose presence is kept current: everybody joined, or in large rooms
@@ -100,6 +105,8 @@ pub struct MemberPanel {
     watched: Rc<[String]>,
     /// The rows `watched` was taken from in a large room.
     watched_rows: Range<usize>,
+    /// The rows on screen when the panel was last drawn.
+    drawn: Range<usize>,
     /// IDs of the members typing right now.
     typing: Rc<HashSet<String>>,
     /// The member whose profile card is open.
@@ -142,11 +149,12 @@ impl MemberPanel {
         // Presence moves members between their group and "Offline"; badges
         // and names follow presence and profiles.
         cx.subscribe(&state, |this, _, change: &StateChange, cx| match change {
-            StateChange::Presence(_) => {
+            StateChange::Presence(user_id) => {
+                // For everybody: one ID can stand for several people.
                 this.regroup(cx);
-                cx.notify();
+                this.redraw_for(user_id, cx);
             }
-            StateChange::Profile(_) => cx.notify(),
+            StateChange::Profile(user_id) => this.redraw_for(user_id, cx),
             StateChange::RoomTyping
             | StateChange::Toasts
             | StateChange::CallActivity
@@ -185,6 +193,7 @@ impl MemberPanel {
             room_id,
             search,
             members: None,
+            reading: None,
             search_index: MemberSearchIndex::default(),
             joined_count: None,
             include_historic: false,
@@ -196,6 +205,7 @@ impl MemberPanel {
             presence_generation: 0,
             watched: Rc::from([]),
             watched_rows: 0..0,
+            drawn: 0..0,
             typing: Rc::default(),
             selected: None,
             menu: None,
@@ -235,27 +245,56 @@ impl MemberPanel {
         cx.notify();
     }
 
-    fn apply(&mut self, result: &Result<RoomMembers, String>, cx: &mut Context<Self>) {
-        self.loading_historic = false;
-        match result {
-            Ok(members) => {
-                self.search_index = MemberSearchIndex::build(&members.members);
-                self.joined_count = Some(
-                    members
-                        .members
-                        .iter()
-                        .filter(|m| m.membership == Membership::Joined)
-                        .count() as u64,
-                );
-                self.members = Some(Rc::new(members.clone()));
-                self.error = None;
-                self.watch_everybody(cx);
-                self.refresh_presence(cx);
-                self.rebuild_rows(cx);
-            }
-            Err(error) => self.error = Some(error.clone().into()),
-        }
+    fn apply(&mut self, result: &Result<Arc<RoomMembers>, String>, cx: &mut Context<Self>) {
         cx.notify();
+        let list = match result {
+            Ok(list) => list.clone(),
+            Err(error) => {
+                self.loading_historic = false;
+                self.error = Some(error.clone().into());
+                return;
+            }
+        };
+        self.error = None;
+        // If those who left are only asked for from now on, they are not in it.
+        let historic = self.loading_historic;
+        let view = self.view(cx);
+        if reads_at_once(list.members.len()) {
+            self.reading = None;
+            self.show(ReadMembers::new(list, view), historic, cx);
+            return;
+        }
+        let read = cx.background_spawn(async move { ReadMembers::new(list, view) });
+        // Takes the place of an older list that is still being read.
+        self.reading = Some(cx.spawn(async move |this, cx| {
+            let read = read.await;
+            this.update(cx, |this, cx| this.show(read, historic, cx))
+                .ok();
+        }));
+    }
+
+    /// Puts `read` in the place of the list there is. `historic` if it ends the
+    /// wait for those who left.
+    fn show(&mut self, read: ReadMembers, historic: bool, cx: &mut Context<Self>) {
+        let ReadMembers {
+            list,
+            index,
+            joined,
+            rows,
+        } = read;
+        self.loading_historic &= !historic;
+        self.joined_count = Some(joined as u64);
+        let old_index = std::mem::replace(&mut self.search_index, index);
+        let old = (self.members.replace(list), old_index);
+        // Letting go of the names of a big room takes a moment as well.
+        cx.background_spawn(async move { drop(old) }).detach();
+        self.watch_everybody(cx);
+        self.refresh_presence(cx);
+        match rows {
+            Some((view, rows)) if view == self.view(cx) => self.show_rows(rows, view.one_list, cx),
+            // Something else was chosen or typed meanwhile, or the room is small.
+            _ => self.rebuild_rows(cx),
+        }
     }
 
     /// Whether the room is small enough to group who is offline.
@@ -293,6 +332,8 @@ impl MemberPanel {
 
     /// The list draws these rows. It also draws a single one to measure it.
     fn watch_rows(&mut self, rows: Range<usize>, cx: &mut Context<Self>) {
+        // Those on screen come last.
+        self.drawn = rows.clone();
         if self.grouped() || rows.len() < 2 || rows == self.watched_rows {
             return;
         }
@@ -321,7 +362,9 @@ impl MemberPanel {
     fn refresh_presence(&mut self, cx: &App) -> bool {
         let state = self.state.read(cx);
         self.presence_generation = state.presence_generation;
-        let Some(list) = &self.members else {
+        // Without groups nobody moves between them.
+        let Some(list) = self.members.as_ref().filter(|_| self.grouped()) else {
+            self.presence.clear();
             return false;
         };
         self.presence.resize(list.members.len(), Standing::Unknown);
@@ -343,21 +386,36 @@ impl MemberPanel {
         }
     }
 
+    /// Redraws the panel if somebody on screen is `user_id`. Rows that changed
+    /// since it was drawn have asked for that already.
+    fn redraw_for(&self, user_id: &str, cx: &mut Context<Self>) {
+        let rows = self.list.rows.get(self.drawn.clone()).unwrap_or_default();
+        if let Some(list) = &self.members
+            && rows_show(rows, &list.members, user_id)
+        {
+            cx.notify();
+        }
+    }
+
     fn sort(cx: &App) -> MemberSort {
         prefs::store(cx).read(cx).settings().member_sort
     }
 
-    fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
-        let Some(list) = self.members.clone() else {
-            return;
-        };
-        let state = self.state.read(cx);
-        let query = MemberQuery {
+    fn view(&self, cx: &App) -> MemberView {
+        MemberView {
             filter: self.filter,
             sort: Self::sort(cx),
-            search: self.search.read(cx).value(),
-            own_user_id: state.own_user_id(),
+            search: self.search.read(cx).value().to_owned(),
+            one_list: self.state.read(cx).phone,
+        }
+    }
+
+    fn rebuild_rows(&mut self, cx: &mut Context<Self>) {
+        let Some(list) = &self.members else {
+            return;
         };
+        let view = self.view(cx);
+        let state = self.state.read(cx);
         let grouped = self.grouped();
         let standing = |user_id: &str| {
             if grouped {
@@ -366,15 +424,13 @@ impl MemberPanel {
                 Standing::Unknown
             }
         };
-        let rows = member_rows_indexed(
-            &list.members,
-            &self.search_index,
-            &list.power_tags,
-            &query,
-            standing,
-        );
-        self.one_list = state.phone;
-        self.list = Rc::new(if state.phone { rows.in_one() } else { rows });
+        let rows = view.rows(list, &self.search_index, state.own_user_id(), standing);
+        self.show_rows(rows, view.one_list, cx);
+    }
+
+    fn show_rows(&mut self, rows: MemberList, one_list: bool, cx: &mut Context<Self>) {
+        self.one_list = one_list;
+        self.list = Rc::new(rows);
         self.watched_rows = 0..0;
         cx.notify();
     }
@@ -459,7 +515,7 @@ impl MemberPanel {
         })
     }
 
-    fn render_list(&self, members: Rc<RoomMembers>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, members: Arc<RoomMembers>, cx: &mut Context<Self>) -> AnyElement {
         let list = self.list.clone();
         let state = self.state.clone();
         let typing = self.typing.clone();
