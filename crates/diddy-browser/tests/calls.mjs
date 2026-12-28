@@ -557,7 +557,7 @@ test("the real livekit-client encrypts for everybody, with our key in use", asyn
   assert.deepEqual(sent, ["me 1 true", "mia 0 false", "enable me true"]);
   // A server that says that mia no longer encrypts is not believed.
   room.emit(real.RoomEvent.TrackPublished, {trackInfo:{encryption:0}}, {identity:"mia"});
-  assert.deepEqual(worker.posted.at(-1), {kind:"enable", data:{enabled:true, participantIdentity:"mia"}});
+  assert.deepEqual(worker.posted.at(-1), {kind:"enable", data:{enabled:true, participantIdentity:"mia", local:false}});
 });
 
 test("small rules", () => {

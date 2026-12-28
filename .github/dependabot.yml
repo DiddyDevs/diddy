@@ -45,7 +45,7 @@ updates:
       - dependency-name: 'ruma*'
       - dependency-name: 'calloop'
       - dependency-name: 'khronos-egl'
-      # livekit 0.9.7 does not build with newer parts of its own.
+      # livekit and its parts only build together, and calls need a test by hand.
       - dependency-name: 'livekit*'
       - dependency-name: 'libwebrtc'
       - dependency-name: 'webrtc-sys*'
