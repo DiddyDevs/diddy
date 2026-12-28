@@ -1195,6 +1195,7 @@ impl AppState {
     pub fn close_dm(&mut self, room_id: String, cx: &mut Context<Self>) -> CoreFuture<()> {
         if let Some(room) = self.rooms.iter_mut().find(|room| room.id == room_id) {
             room.is_closed = true;
+            self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
         }
         let shown = RailView::Room(room_id.clone());
         self.rail_views.retain(|_, view| *view != shown);

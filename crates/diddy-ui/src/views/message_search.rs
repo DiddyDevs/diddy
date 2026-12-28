@@ -21,7 +21,7 @@ use crate::components::bounce::bounce;
 use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
-    h_flex, icon, kbd, v_flex,
+    h_flex, icon, kbd, v_flex, virtual_rows,
 };
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
@@ -30,13 +30,16 @@ use crate::native::FieldKind;
 use crate::search_model::{
     ENCRYPTED_NOTE, Handoff, NO_ROOMS_TEXT, SearchFilter, SearchList, SearchRequest, SearchScope,
     SearchStatus, base_label, escape_clears, match_ranges, no_results_text, order_label,
-    results_title, room_choices, rooms_to_search,
+    picker_rows, results_title, rooms_to_search,
 };
 use crate::sender_model::sender_color;
 use crate::settings;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_message_time_label;
+
+/// Height of a row of "Select Rooms".
+const PICK_ROW: f32 = 36.;
 
 /// A term to search everywhere for, left for the page of Home by the quick
 /// switcher.
@@ -97,6 +100,18 @@ struct RoomPicker {
     position: Point<Pixels>,
     filter: Entity<TextInput>,
     selected: Vec<String>,
+    scroll: ScrollHandle,
+    choices: Choices,
+}
+
+/// The rooms the popover lists, kept until what they were picked from changes:
+/// finding them in every frame is work for every room of the account.
+#[derive(Default)]
+struct Choices {
+    /// The filter text, the search filter and the revision of the rooms.
+    of: Option<(String, SearchFilter, u64)>,
+    /// Indices into the rooms of that revision.
+    rows: Vec<usize>,
 }
 
 impl MessageSearchView {
@@ -319,6 +334,8 @@ impl MessageSearchView {
             position,
             filter,
             selected: self.filter.rooms.clone(),
+            scroll: ScrollHandle::new(),
+            choices: Choices::default(),
         });
         cx.notify();
     }
@@ -774,58 +791,119 @@ impl MessageSearchView {
         Some(menu)
     }
 
-    fn render_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let picker = self.picker.as_ref()?;
+    /// Finds the rooms of the popover again if its filter text, the search
+    /// filter or the rooms changed.
+    fn update_choices(&mut self, cx: &App) {
+        let Some(picker) = self.picker.as_mut() else {
+            return;
+        };
         let state = self.state.read(cx);
         let wanted = folded(picker.filter.read(cx).value().trim());
-        let choices: Vec<RoomSummary> = room_choices(&self.filter, &state.rooms, &state.spaces)
-            .into_iter()
-            .filter(|room| wanted.is_empty() || folded(room.title()).contains(&wanted))
-            .cloned()
-            .collect();
-        let rows: Vec<AnyElement> = choices
-            .iter()
-            .enumerate()
-            .map(|(index, room)| {
-                let selected = picker.selected.contains(&room.id);
-                let id = room.id.clone();
-                list_row(
-                    ElementId::NamedInteger("search-pick".into(), index as u64),
-                    theme,
-                )
-                .flex_none()
-                .h(fs(36.))
-                .when(theme.cell.is_some(), |el| el.h_auto().min_h(px(50.)))
-                .py(px(0.))
-                .gap(px(8.))
-                .when(selected, |el| {
-                    let (fill, text) = Tone::Accent.colors(theme);
-                    el.bg(fill).text_color(text)
-                })
-                .child(room_avatar(Some(room), room.title(), &room.id, 24., theme))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(room.title().to_owned()),
-                )
-                .children(selected.then(|| icon(Icon::Check, px(16.))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(picker) = this.picker.as_mut() {
-                        if let Some(at) = picker.selected.iter().position(|r| r == &id) {
-                            picker.selected.remove(at);
-                        } else {
-                            picker.selected.push(id.clone());
-                        }
-                        cx.notify();
-                    }
-                }))
-                .into_any_element()
-            })
-            .collect();
-        let count = picker.selected.len();
+        let revision = state.rooms_spaces_revision;
+        let of = picker.choices.of.as_ref();
+        if of.is_some_and(|(text, filter, rooms)| {
+            *text == wanted && *filter == self.filter && *rooms == revision
+        }) {
+            return;
+        }
+        // Another text starts at the top.
+        if of.is_some_and(|(text, ..)| *text != wanted) {
+            picker.scroll.set_offset(Point::default());
+        }
+        picker.choices.rows = picker_rows(&self.filter, &state.rooms, &state.spaces, &wanted);
+        picker.choices.of = Some((wanted, self.filter.clone(), revision));
+    }
+
+    fn render_pick(
+        &self,
+        index: usize,
+        row_height: Pixels,
+        room: &RoomSummary,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let selected = self
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.selected.contains(&room.id));
+        let id = room.id.clone();
+        list_row(
+            ElementId::NamedInteger("search-pick".into(), index as u64),
+            theme,
+        )
+        .flex_none()
+        .h(row_height)
+        .py(px(0.))
+        .gap(px(8.))
+        .when(selected, |el| {
+            let (fill, text) = Tone::Accent.colors(theme);
+            el.bg(fill).text_color(text)
+        })
+        .child(room_avatar(Some(room), room.title(), &room.id, 24., theme))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(room.title().to_owned()),
+        )
+        .children(selected.then(|| icon(Icon::Check, px(16.))))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(picker) = this.picker.as_mut() {
+                if let Some(at) = picker.selected.iter().position(|r| r == &id) {
+                    picker.selected.remove(at);
+                } else {
+                    picker.selected.push(id.clone());
+                }
+                cx.notify();
+            }
+        }))
+        .into_any_element()
+    }
+
+    fn render_picker(
+        &self,
+        theme: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let picker = self.picker.as_ref()?;
+        let wanted = picker
+            .choices
+            .of
+            .as_ref()
+            .map_or_else(String::new, |(wanted, ..)| wanted.clone());
+        let found = picker.choices.rows.len();
         let phone = theme.cell.is_some();
+        let row_height =
+            fs(PICK_ROW)
+                .to_pixels(window.rem_size())
+                .max(px(if phone { 50. } else { 24. }));
+        let rows = (found > 0).then(|| {
+            let theme = theme.clone();
+            virtual_rows(
+                found,
+                row_height,
+                px(2.),
+                &picker.scroll,
+                cx,
+                move |this, range, _, cx| {
+                    range
+                        .map(|row| {
+                            let room = this.picker.as_ref().and_then(|picker| {
+                                let index = *picker.choices.rows.get(row)?;
+                                this.state.read(cx).rooms.get(index).cloned()
+                            });
+                            match room {
+                                Some(room) => this.render_pick(row, row_height, &room, &theme, cx),
+                                None => div().into_any_element(),
+                            }
+                        })
+                        .collect()
+                },
+            )
+        });
+        let count = picker.selected.len();
         let title = if wanted.is_empty() {
             diddy_i18n::t!("Rooms").to_owned()
         } else {
@@ -863,9 +941,9 @@ impl MessageSearchView {
                     .min_h(px(0.))
                     .max_h(px(if phone { 420. } else { 240. }))
                     .overflow_y_scroll()
-                    .gap(px(2.))
+                    .track_scroll(&picker.scroll)
                     .children(rows)
-                    .when(choices.is_empty(), |el| {
+                    .when(found == 0, |el| {
                         el.child(
                             div()
                                 .p(px(16.))
@@ -949,6 +1027,7 @@ impl Render for MessageSearchView {
         if should_load_more(remaining, paging) {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
+        self.update_choices(cx);
         let header = page_header(Icon::Search, diddy_i18n::t!("Message Search"), None, cx);
         let column = page_column()
             .gap(px(20.))
@@ -985,7 +1064,7 @@ impl Render for MessageSearchView {
                     .child(column),
             ))
             .children(self.render_filter_menu(cx))
-            .children(self.render_picker(&theme, cx))
+            .children(self.render_picker(&theme, window, cx))
     }
 }
 
