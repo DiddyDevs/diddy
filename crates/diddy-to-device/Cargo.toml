@@ -20,7 +20,7 @@ matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device
 matrix-sdk-base = { workspace = true, features = ["e2e-encryption"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+matrix-sdk = { version = "0.21.0", default-features = false, features = [
     "js",
     "indexeddb",
     "e2e-encryption",
@@ -29,7 +29,7 @@ matrix-sdk = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-r
     "qrcode",
     "experimental-send-custom-to-device",
 ] }
-matrix-sdk-base = { version = "0.20.0", git = "https://github.com/matrix-org/matrix-rust-sdk", rev = "b57870d3ba5195723639bfa9b504b715d94af069", default-features = false, features = [
+matrix-sdk-base = { version = "0.21.0", default-features = false, features = [
     "js",
     "e2e-encryption",
 ] }
