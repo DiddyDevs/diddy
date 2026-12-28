@@ -103,6 +103,34 @@ pub fn word_around(text: &str, cursor: usize) -> Option<Range<usize>> {
     Some(units[first].0..end)
 }
 
+/// Whether the link goes through the system rather than the app's web view.
+/// X's links are universal links: only the system opens them in the X app, while the
+/// Safari view stays on X's web page. The previous client followed them through the system.
+pub fn x_link_goes_to_system(url: &str) -> bool {
+    let Some(authority) = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .and_then(|rest| rest.split(['/', '?', '#']).next())
+    else {
+        return false;
+    };
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    matches!(
+        host.as_str(),
+        "x.com"
+            | "www.x.com"
+            | "mobile.x.com"
+            | "twitter.com"
+            | "www.twitter.com"
+            | "mobile.twitter.com"
+            | "m.twitter.com"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -153,6 +181,34 @@ mod tests {
         assert!(!goes_back(0.3, 0.));
         assert!(goes_back(0.05, 500.));
         assert!(!goes_back(0.8, -500.));
+    }
+
+    #[test]
+    fn x_links_open_in_x_app_not_its_web_page() {
+        for url in [
+            "https://x.com/DiddyDevs/status/1",
+            "https://www.x.com/DiddyDevs/status/1?s=20",
+            "https://mobile.x.com/DiddyDevs/status/1",
+            "http://x.com/i/status/1",
+            "https://X.COM./i/status/1",
+            "https://x.com:443/i/status/1",
+            "https://DiddyDevs@x.com/i/status/1",
+            "https://twitter.com/DiddyDevs/status/1",
+            "https://www.twitter.com/DiddyDevs/status/1",
+            "https://mobile.twitter.com/DiddyDevs/status/1",
+        ] {
+            assert!(x_link_goes_to_system(url), "{url}");
+        }
+        for url in [
+            "https://example.com/?next=https://x.com/",
+            "https://example.com/x.com/status/1",
+            "https://x.com.example.com/status/1",
+            "https://x.community/status/1",
+            "https://x.com@example.com/status/1",
+            "ftp://x.com/status/1",
+        ] {
+            assert!(!x_link_goes_to_system(url), "{url}");
+        }
     }
 
     #[test]
