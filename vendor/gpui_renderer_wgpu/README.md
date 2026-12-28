@@ -10,6 +10,10 @@ The changes, each marked "Diddy patch":
   faces, so Noto Color Emoji never joined Diddy's emoji fallback list and
   cosmic-text drew emoji with DejaVu Sans' monochrome glyphs instead (#644).
   Primary fonts keep the check.
+- `src/best_face.rs` instead of the `font-kit` feature: which face of a family a
+  font asks for. It was all Linux took from `font-kit`, which brought FreeType and
+  the fontconfig bindings; glyphs are drawn with `swash`. The tests are in
+  `crates/diddy/tests/best_face.rs`.
 - `src/cosmic_text_system.rs`, `layout_line`: the lines laid out last are kept
   (`src/recent.rs`), up to 2 MB and with texts up to 2048 bytes. GPUI's own cache
   only has the last frame, so another room, a message scrolled back to and every

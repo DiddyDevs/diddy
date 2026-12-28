@@ -45,10 +45,10 @@ const WEBRTC_TARGETS: [(&str, &str); 4] = [
 
 /// C and C++ code that a crate compiles into Diddy, with the license files it ships for it.
 /// cargo-about takes one text per license id of the crate's manifest, which loses the copyright
-/// lines these files hold (AWS-LC's OpenSSL and SSLeay notices) or the code altogether (FreeType
-/// is listed under the MIT license of its Rust wrapper). A crate or file that is gone fails the
+/// lines these files hold (AWS-LC's OpenSSL and SSLeay notices) or the code altogether (a crate
+/// is listed under the license of its Rust wrapper). A crate or file that is gone fails the
 /// command: update this list then.
-const VENDORED: [Vendored; 4] = [
+const VENDORED: [Vendored; 3] = [
     Vendored {
         package: "aws-lc-sys",
         title: "AWS-LC",
@@ -71,19 +71,6 @@ const VENDORED: [Vendored; 4] = [
         title: "Zstandard",
         about: "Compression of the cache of compiled plugins.",
         files: &["zstd/LICENSE", "LICENSE.BSD-2-Clause"],
-    },
-    Vendored {
-        package: "freetype-sys",
-        title: "FreeType",
-        about: "Font rendering. The Linux packages contain the copy that this crate ships, \
-                because the system they are built on has an older FreeType than it asks for. \
-                Diddy uses it under the FreeType License (FTL).",
-        files: &[
-            "freetype2/LICENSE.TXT",
-            "freetype2/docs/FTL.TXT",
-            "freetype2/src/bdf/README",
-            "freetype2/src/pcf/README",
-        ],
     },
 ];
 
@@ -468,28 +455,12 @@ Libraries that come with the source of a Rust crate and are compiled into Diddy.
                 "\n### {} ({} {})\n\n{}\n",
                 library.title, package.name, package.version, library.about
             ));
-            if library.package == "freetype-sys" {
-                let header = read("freetype2/include/freetype/freetype.h")?;
-                let year = copyright_year(&header).context("No copyright year in freetype.h")?;
-                out.push_str(&format!(
-                    "\nPortions of this software are copyright © {year} The FreeType Project \
-                     (www.freetype.org). All rights reserved.\n"
-                ));
-            }
             for file in library.files {
                 out.push_str(&format!("\n`{file}`:\n\n{}", fenced(&read(file)?)));
             }
         }
     }
     Ok(out)
-}
-
-/// The last year of the first `Copyright (C) <from>-<to>` line.
-fn copyright_year(source: &str) -> Option<String> {
-    let (_, rest) = source.split_once("Copyright (C) ")?;
-    let years = rest.split_whitespace().next()?;
-    let year = years.rsplit('-').next()?;
-    (year.len() == 4 && year.chars().all(|c| c.is_ascii_digit())).then(|| year.to_owned())
 }
 
 /// The notices of the standard library, which is linked into the binary but is no dependency
@@ -840,13 +811,6 @@ mod tests {
         );
         assert!(licensed_fonts(&names(&["Other.ttf", "LICENSE-Inter.txt"])).is_err());
         assert!(licensed_fonts(&names(&["LICENSE-Inter.txt"])).is_err());
-    }
-
-    #[test]
-    fn reads_the_year_of_the_freetype_credit() {
-        let header = " *\n * Copyright (C) 1996-2023 by\n * David Turner\n";
-        assert_eq!(copyright_year(header).as_deref(), Some("2023"));
-        assert_eq!(copyright_year("no notice"), None);
     }
 
     #[test]
