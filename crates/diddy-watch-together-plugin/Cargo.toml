@@ -26,4 +26,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 diddy-watch-together = { path = "../diddy-watch-together" }
-wit-bindgen = "0.57"
+wit-bindgen = "0.64"
