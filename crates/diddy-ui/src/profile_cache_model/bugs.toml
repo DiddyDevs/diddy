@@ -3,35 +3,27 @@
 [[bug]]
 name = "shown-profiles-are-not-held"
 file = "profile_cache_model.rs"
-find = """
-            self.shown.insert(user_id.to_owned(), now);
-"""
-plant = ""
+find = "self.shown.insert(user_id.to_owned(), now)"
+plant = "None"
 rule = "everything on screen is there and stays"
 
 [[bug]]
 name = "kept-profiles-are-dropped"
 file = "profile_cache_model.rs"
-find = "|id| kept(id) || shown.contains_key(id)"
-plant = "|id| shown.contains_key(id)"
+find = "kept(id)"
+plant = "false"
 rule = "a kept profile is never dropped"
 
 [[bug]]
 name = "a-dropped-profile-counts-as-asked"
 file = "profile_cache_model.rs"
-find = """
-            self.asked.remove(victim);
-"""
-plant = ""
+find = "self.asked.remove(victim)"
+plant = "None"
 rule = "everything on screen is there and stays"
 
 [[bug]]
 name = "nothing-is-dropped"
 file = "profile_cache_model.rs"
-find = """
-        if self.cached.len() <= self.limit {
-"""
-plant = """
-        if true {
-"""
+find = "self.cached.len() <= self.limit"
+plant = "true"
 rule = "the cache drops something"
