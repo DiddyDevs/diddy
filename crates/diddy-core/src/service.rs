@@ -2070,6 +2070,137 @@ mod tests {
         }
     }
 
+    /// A sync response that brings or changes the invite to `!inv:localhost`.
+    fn invited(sender: &str, name: Option<&str>, display_name: &str) -> serde_json::Value {
+        use serde_json::json;
+        let event = |kind: &str, key: &str, content: serde_json::Value| json!({"type": kind, "state_key": key, "sender": sender, "content": content});
+        let mut events = vec![
+            event(
+                "m.room.member",
+                sender,
+                json!({"membership": "join", "displayname": display_name,
+                    "avatar_url": format!("mxc://localhost/{display_name}")}),
+            ),
+            event(
+                "m.room.member",
+                "@example:localhost",
+                json!({"membership": "invite", "is_direct": name.is_none()}),
+            ),
+        ];
+        if let Some(name) = name {
+            events.push(event("m.room.name", "", json!({"name": name})));
+        }
+        // The SDK skips a response with the token of the last one.
+        let token = format!("{sender} {name:?} {display_name}");
+        json!({"next_batch": token, "rooms": {"invite": {
+            "!inv:localhost": {"invite_state": {"events": events}}
+        }}})
+    }
+
+    async fn sync_once(
+        server: &matrix_sdk::test_utils::mocks::MatrixMockServer,
+        client: &Client,
+        response: serde_json::Value,
+    ) {
+        let _guard = server.mock_sync().ok_json(response).mount_as_scoped().await;
+        client.sync_once(Default::default()).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_invite_is_read_once_until_an_update_forgets_it() {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        sync_once(
+            &server,
+            &client,
+            invited("@ann:localhost", Some("Tea"), "Ann"),
+        )
+        .await;
+        let stale = room_state::StaleServerCounts::default();
+        let mut reads = room_state::RoomReads::default();
+        let name = async |reads: &mut room_state::RoomReads| {
+            let state = room_state::load(&client, false, &stale, reads).await;
+            state.invites[0].name.clone()
+        };
+        assert_eq!(name(&mut reads).await, "Tea");
+        let mut updates = client.subscribe_to_all_room_updates();
+        sync_once(
+            &server,
+            &client,
+            invited("@ann:localhost", Some("Coffee"), "Ann"),
+        )
+        .await;
+        // Without the update nothing is read again.
+        assert_eq!(name(&mut reads).await, "Tea");
+        forget_rooms(
+            &mut reads,
+            &Default::default(),
+            &Default::default(),
+            &updates.recv().await.unwrap(),
+        );
+        assert_eq!(name(&mut reads).await, "Coffee");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_or_retracted_invite_shows() {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        sync_once(&server, &client, invited("@ann:localhost", None, "Ann")).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        let watcher = core.spawn(core.clone().watch_rooms(client.clone()));
+        let next = async || loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .expect("no new invites")
+                .unwrap();
+            if let CoreEvent::Invites(invites) = event {
+                return invites
+                    .into_iter()
+                    .map(|invite| {
+                        (
+                            invite.inviter_id.unwrap_or_default(),
+                            invite.inviter_name.unwrap_or_default(),
+                            invite.avatar_url.unwrap_or_default(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+            }
+        };
+        let from = |user: &str, name: &str| {
+            vec![(
+                user.to_owned(),
+                name.to_owned(),
+                format!("mxc://localhost/{name}"),
+            )]
+        };
+        assert_eq!(next().await, from("@ann:localhost", "Ann"));
+        // The inviter has another name and avatar.
+        sync_once(&server, &client, invited("@ann:localhost", None, "Anna")).await;
+        assert_eq!(next().await, from("@ann:localhost", "Anna"));
+        // Someone else invites again.
+        sync_once(&server, &client, invited("@bob:localhost", None, "Bob")).await;
+        assert_eq!(next().await, from("@bob:localhost", "Bob"));
+        // Retracted.
+        sync_once(
+            &server,
+            &client,
+            serde_json::json!({"next_batch": "gone", "rooms": {"leave": {
+                "!inv:localhost": {"timeline": {"events": [{
+                    "type": "m.room.member", "state_key": "@example:localhost",
+                    "sender": "@bob:localhost", "event_id": "$gone", "origin_server_ts": 1,
+                    "content": {"membership": "leave"}
+                }]}}
+            }}}),
+        )
+        .await;
+        assert_eq!(next().await, []);
+        // A new invitation to the same room must not reuse the previous sender.
+        sync_once(&server, &client, invited("@cee:localhost", None, "Cee")).await;
+        assert_eq!(next().await, from("@cee:localhost", "Cee"));
+        watcher.abort();
+    }
+
     #[test]
     fn only_someone_else_typing_counts() {
         let me = matrix_sdk::ruma::owned_user_id!("@me:example.org");
