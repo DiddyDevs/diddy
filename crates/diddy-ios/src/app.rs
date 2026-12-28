@@ -58,6 +58,7 @@ pub fn run() {
             return;
         }
     };
+    core.preload();
     #[cfg(feature = "test-control")]
     settings_for_test(&root);
     if let Err(err) = system::prepare_sound() {

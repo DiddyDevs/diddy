@@ -103,6 +103,8 @@ mod space_survey;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 mod pins;
+#[cfg(not(target_family = "wasm"))]
+mod preload;
 mod senders;
 mod sso;
 pub use sso::{SsoAuthorization, SsoLoginRequest};
@@ -253,6 +255,9 @@ struct Inner {
     /// account, so that neither overtakes the other and leaves a second client
     /// on the same stores.
     session_change: Mutex<()>,
+    /// See [`Core::preload`].
+    #[cfg(not(target_family = "wasm"))]
+    preload: std::sync::Mutex<preload::Slot<preload::Preload>>,
     /// A browser login waiting for the redirect, see [`Core::oauth_begin`].
     oauth: Mutex<Option<oauth::PendingOAuth>>,
     /// The same for `m.login.sso`, see [`Core::sso_begin`]. Shares the
@@ -561,6 +566,8 @@ impl Core {
                 notifications: Arc::new(Notifications::new()),
                 registration: Mutex::new(None),
                 session_change: Mutex::new(()),
+                #[cfg(not(target_family = "wasm"))]
+                preload: Default::default(),
                 oauth: Mutex::new(None),
                 sso: Mutex::new(None),
                 oauth_attempt: tokio::sync::watch::Sender::new(0),
@@ -1126,13 +1133,23 @@ impl Core {
         Ok(active.as_ref().context("not logged in")?.client.clone())
     }
 
-    async fn restore_inner(&self) -> Result<bool> {
-        let session_path = self.inner.paths.session_file();
-        let Some(stored) = crate::tasks::task::spawn_blocking(move || session::load(&session_path))
+    async fn load_session(&self) -> Result<Option<StoredSession>> {
+        let path = self.inner.paths.session_file();
+        crate::tasks::task::spawn_blocking(move || session::load(&path))
             .await
             .map_err(crate::tasks::error)
-            .context("loading the session was interrupted")??
-        else {
+            .context("loading the session was interrupted")?
+    }
+
+    async fn restore_inner(&self) -> Result<bool> {
+        #[cfg(not(target_family = "wasm"))]
+        let (stored, stores) = match self.take_preload().await {
+            Some(preloaded) => (preloaded.session, Some(preloaded.stores)),
+            None => (self.load_session().await?, None),
+        };
+        #[cfg(target_family = "wasm")]
+        let stored = self.load_session().await?;
+        let Some(stored) = stored else {
             return Ok(false);
         };
         self.emit(CoreEvent::Session(SessionState::Restoring));
@@ -1140,15 +1157,23 @@ impl Core {
 
         let builder = self.client_builder().homeserver_url(&stored.homeserver);
         #[cfg(not(target_family = "wasm"))]
-        let builder = builder.store_config(
-            open_stores(
-                &stored.store_dir,
-                &stored.store_passphrase,
-                self.is_on_screen(),
-                self.store_lock(),
-            )
-            .await?,
-        );
+        let stores = match stores {
+            Some(stores) => stores.await.ok().flatten(),
+            None => None,
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let builder = builder.store_config(match stores {
+            Some(stores) => stores,
+            None => {
+                open_stores(
+                    &stored.store_dir,
+                    &stored.store_passphrase,
+                    self.is_on_screen(),
+                    self.store_lock(),
+                )
+                .await?
+            }
+        });
         #[cfg(target_family = "wasm")]
         let builder = self
             .browser_store(builder, &stored.store_dir, &stored.store_passphrase)
@@ -1661,6 +1686,8 @@ impl Core {
         self.leave_call_inner().await;
         self.stop_companion_worker();
         self.stop_phone_worker();
+        #[cfg(not(target_family = "wasm"))]
+        self.discard_preload().await;
         let active = self.inner.active.lock().await.take()?;
         #[cfg(target_family = "wasm")]
         self.inner.browser_base.take();
@@ -1759,6 +1786,8 @@ impl Core {
     /// Saves the session (file and OS keychain) on the blocking pool so
     /// slow keychain IPC does not stall Tokio async workers.
     pub(super) async fn save_session(&self, stored: StoredSession) -> Result<()> {
+        #[cfg(not(target_family = "wasm"))]
+        self.discard_preload().await;
         let path = self.inner.paths.session_file();
         crate::tasks::task::spawn_blocking(move || session::save(&path, &stored))
             .await
