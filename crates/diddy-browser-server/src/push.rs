@@ -441,7 +441,7 @@ mod tests {
         assert_eq!(request.uri(), FCM);
         assert_eq!(request.headers()["ttl"], "300");
         assert_eq!(request.headers()[header::CONTENT_ENCODING], "aes128gcm");
-        let read = web_push_native::decrypt(request.body().clone(), &browser, &AUTH.into());
+        let read = web_push_native::decrypt(request.body().clone(), &browser, &AUTH);
         assert_eq!(read.expect("readable"), PAYLOAD.as_bytes());
 
         let authorization = request.headers()[header::AUTHORIZATION]
