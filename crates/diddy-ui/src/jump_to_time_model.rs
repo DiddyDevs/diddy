@@ -1,6 +1,8 @@
-use chrono::{Datelike, Days, NaiveDateTime, NaiveTime, TimeZone, Timelike};
+use jiff::ToSpan as _;
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 
-use crate::send_later_model::{datetime_of, local, picked_ms, to_ms};
+use crate::send_later_model::{datetime_of, day_of, local, picked_ms, to_ms};
 use crate::timeline_model::clock_label_with;
 
 /// 2014-01-01 UTC: no Matrix room is older. The earliest moment offered
@@ -38,20 +40,18 @@ pub fn clamp_choice(value: u64, created_ms: Option<u64>, now: u64) -> u64 {
 /// The moment a click in the pickers chose: the start of the minute they show.
 /// The dialog opens in the middle of one, whose earlier messages would be
 /// skipped otherwise.
-pub fn picked_minute<Tz: TimeZone>(picked: NaiveDateTime, tz: &Tz) -> Option<u64> {
-    let minute = picked.with_second(0)?.with_nanosecond(0)?;
+pub fn picked_minute(picked: DateTime, tz: &TimeZone) -> Option<u64> {
+    let minute = picked.with().second(0).subsec_nanosecond(0).build().ok()?;
     picked_ms(minute, tz)
 }
 
 /// The presets and the moments they choose: the start of today and of
 /// yesterday, while the room is older than that, and the room's creation.
-pub fn presets<Tz: TimeZone>(now: u64, created_ms: Option<u64>, tz: &Tz) -> Vec<(JumpPreset, u64)> {
+pub fn presets(now: u64, created_ms: Option<u64>, tz: &TimeZone) -> Vec<(JumpPreset, u64)> {
     let first = earliest(created_ms, now);
-    let midnight = |days_back: u64| {
-        let day = local(now, tz)?
-            .date()
-            .checked_sub_days(Days::new(days_back))?;
-        to_ms(day.and_time(NaiveTime::MIN), tz)
+    let midnight = |days_back: i64| {
+        let day = local(now, tz)?.date().checked_sub(days_back.days()).ok()?;
+        to_ms(day.at(0, 0, 0, 0), tz)
     };
     let mut presets = Vec::with_capacity(3);
     for (preset, days_back) in [(JumpPreset::Today, 0), (JumpPreset::Yesterday, 1)] {
@@ -63,40 +63,32 @@ pub fn presets<Tz: TimeZone>(now: u64, created_ms: Option<u64>, tz: &Tz) -> Vec<
     presets
 }
 
-pub fn date_label<Tz: TimeZone>(at: u64, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn date_label(at: u64, tz: &TimeZone) -> String {
     datetime_of(at, tz).map_or_else(String::new, |time| {
-        diddy_core::dates::long_date(time.year(), time.month(), time.day())
+        let (year, month, day) = day_of(time.datetime());
+        diddy_core::dates::long_date(year, month, day)
     })
 }
 
 /// The time chip's wording: "18:05" or "6:05 PM".
-pub fn time_label<Tz: TimeZone>(at: u64, hour24: bool, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn time_label(at: u64, hour24: bool, tz: &TimeZone) -> String {
     datetime_of(at, tz).map_or_else(String::new, |time| clock_label_with(&time, hour24))
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::{FixedOffset, Utc};
+    use jiff::civil::date;
+    use jiff::tz::Offset;
 
     use super::*;
 
-    fn at<Tz: TimeZone>(tz: &Tz, day: u32, hour: u32, minute: u32) -> u64 {
-        let time = tz
-            .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
-            .single()
-            .unwrap();
-        u64::try_from(time.timestamp_millis()).unwrap()
+    fn at(tz: &TimeZone, day: i8, hour: i8, minute: i8) -> u64 {
+        to_ms(date(2026, 12, day).at(hour, minute, 0, 0), tz).unwrap()
     }
 
     #[test]
     fn presets_start_at_local_midnight_and_skip_days_before_the_room() {
-        let berlin = FixedOffset::east_opt(3600).unwrap();
+        let berlin = TimeZone::fixed(Offset::constant(1));
         let now = at(&berlin, 11, 0, 30);
         let created = at(&berlin, 1, 9, 0);
         assert_eq!(
@@ -131,13 +123,13 @@ mod tests {
 
     #[test]
     fn the_choice_stays_between_the_room_and_now() {
-        let now = at(&Utc, 11, 12, 0);
-        let created = at(&Utc, 1, 9, 0);
+        let now = at(&TimeZone::UTC, 11, 12, 0);
+        let created = at(&TimeZone::UTC, 1, 9, 0);
         assert_eq!(clamp_choice(now + 1, Some(created), now), now);
         assert_eq!(clamp_choice(0, Some(created), now), created);
         assert_eq!(
-            clamp_choice(at(&Utc, 5, 0, 0), Some(created), now),
-            at(&Utc, 5, 0, 0)
+            clamp_choice(at(&TimeZone::UTC, 5, 0, 0), Some(created), now),
+            at(&TimeZone::UTC, 5, 0, 0)
         );
         assert_eq!(clamp_choice(0, None, now), MATRIX_EPOCH_MS);
         // A creation time ahead of the clock does not invert the range.
@@ -146,17 +138,20 @@ mod tests {
 
     #[test]
     fn a_picked_time_starts_with_its_minute() {
-        let opened = at(&Utc, 11, 18, 5) + 33_120;
-        let shown = local(opened, &Utc).unwrap();
-        assert_eq!(picked_minute(shown, &Utc), Some(at(&Utc, 11, 18, 5)));
+        let opened = at(&TimeZone::UTC, 11, 18, 5) + 33_120;
+        let shown = local(opened, &TimeZone::UTC).unwrap();
+        assert_eq!(
+            picked_minute(shown, &TimeZone::UTC),
+            Some(at(&TimeZone::UTC, 11, 18, 5))
+        );
     }
 
     #[test]
     fn the_chips_use_the_old_wording() {
-        let moment = at(&Utc, 11, 18, 5);
-        assert_eq!(date_label(moment, &Utc), "11 December 2026");
-        assert_eq!(time_label(moment, true, &Utc), "18:05");
-        assert_eq!(time_label(moment, false, &Utc), "6:05 PM");
+        let moment = at(&TimeZone::UTC, 11, 18, 5);
+        assert_eq!(date_label(moment, &TimeZone::UTC), "11 December 2026");
+        assert_eq!(time_label(moment, true, &TimeZone::UTC), "18:05");
+        assert_eq!(time_label(moment, false, &TimeZone::UTC), "6:05 PM");
         let labels: Vec<_> = [
             JumpPreset::Today,
             JumpPreset::Yesterday,

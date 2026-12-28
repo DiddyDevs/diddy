@@ -705,9 +705,13 @@ fn post_body(
         .map(|c| c.to_uppercase().to_string())
         .unwrap_or_default();
     let stats = post_stats(post);
-    let date = post
-        .created
-        .and_then(|seconds| post_date_label(&chrono::Local, seconds, crate::settings::hour24(cx)));
+    let date = post.created.and_then(|seconds| {
+        post_date_label(
+            &jiff::tz::TimeZone::system(),
+            seconds,
+            crate::settings::hour24(cx),
+        )
+    });
     v_flex()
         .gap(px(4.))
         .child(

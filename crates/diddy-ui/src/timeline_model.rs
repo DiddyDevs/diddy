@@ -5,7 +5,11 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use web_time::{Duration, Instant};
 
-use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ZonedDateTime};
+
+use crate::send_later_model::days_between;
 use diddy_core::settings::{MessageLayout, MessageSpacing};
 use diddy_core::{
     EventContent, EventItem, ItemKind, ReplyState, TimelineDiff, TimelineFilter, TimelineItem,
@@ -874,57 +878,65 @@ pub fn set_24_hour_clock(on: bool) {
 }
 
 /// Local time of day: `9:05 AM`, or `09:05` on a 24-hour clock.
-pub fn clock_label<Tz: TimeZone>(time: &DateTime<Tz>) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn clock_label(time: &ZonedDateTime) -> String {
     clock_label_with(time, HOUR24.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-pub fn clock_label_with<Tz: TimeZone>(time: &DateTime<Tz>, hour24: bool) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn clock_label_with(time: &ZonedDateTime, hour24: bool) -> String {
     if hour24 {
-        time.format("%H:%M").to_string()
+        time.strftime("%H:%M").to_string()
     } else {
-        time.format("%-I:%M %p").to_string()
+        time.strftime("%-I:%M %p").to_string()
     }
 }
 
-pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
-    match today.signed_duration_since(date).num_days() {
+pub fn day_label(date: Date, today: Date) -> String {
+    match days_between(date, today) {
         0 => diddy_i18n::t!("Today").to_owned(),
         1 => diddy_i18n::t!("Yesterday").to_owned(),
-        _ => diddy_core::dates::long_date(date.year(), date.month(), date.day()),
+        _ => {
+            let (year, month, day) = parts(date);
+            diddy_core::dates::long_date(year, month, day)
+        }
     }
+}
+
+/// The year, month and day of a date.
+pub(crate) fn parts(date: Date) -> (i32, u32, u32) {
+    (
+        i32::from(date.year()),
+        u32::from(date.month().unsigned_abs()),
+        u32::from(date.day().unsigned_abs()),
+    )
+}
+
+/// The day of the week of a date, 0 for Sunday.
+pub(crate) fn weekday(date: Date) -> u32 {
+    u32::from(date.weekday().to_sunday_zero_offset().unsigned_abs())
+}
+
+/// The date of this moment here.
+pub(crate) fn today() -> Date {
+    ZonedDateTime::now().date()
 }
 
 /// The date as the user's date format writes it (default `D MMM YYYY`).
-pub fn short_date_label(date: NaiveDate, pattern: &str) -> String {
-    diddy_core::settings::format_date(
-        pattern,
-        date.year(),
-        date.month(),
-        date.day(),
-        date.weekday().num_days_from_sunday(),
-    )
+pub fn short_date_label(date: Date, pattern: &str) -> String {
+    let (year, month, day) = parts(date);
+    diddy_core::settings::format_date(pattern, year, month, day, weekday(date))
 }
 
 /// The time next to a sender's name: just the clock for today, "Yesterday
 /// 9:43 AM" for yesterday and "5 Dec 2026 9:43 AM" for older messages.
-pub fn header_time_label<Tz: TimeZone>(
-    time: &DateTime<Tz>,
-    today: NaiveDate,
+pub fn header_time_label(
+    time: &ZonedDateTime,
+    today: Date,
     hour24: bool,
     date_format: &str,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+) -> String {
     let clock = clock_label_with(time, hour24);
-    let date = time.date_naive();
-    match today.signed_duration_since(date).num_days() {
+    let date = time.date();
+    match days_between(date, today) {
         0 => clock,
         1 => diddy_i18n::t!("Yesterday {{clock}}", clock = clock).to_owned(),
         _ => format!("{} {clock}", short_date_label(date, date_format)),
@@ -932,35 +944,29 @@ where
 }
 
 /// The tooltip of a header time: the full date, then the time with seconds.
-pub fn full_time_label<Tz: TimeZone>(time: &DateTime<Tz>, hour24: bool, date_format: &str) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn full_time_label(time: &ZonedDateTime, hour24: bool, date_format: &str) -> String {
     let seconds = if hour24 { "%H:%M:%S" } else { "%-I:%M:%S %p" };
     format!(
         "{}\n{}",
-        short_date_label(time.date_naive(), date_format),
-        time.format(seconds)
+        short_date_label(time.date(), date_format),
+        time.strftime(seconds)
     )
 }
 
-/// The last millisecond of the year 9999 (UTC). Whoever sends an event picks
-/// its timestamp, and near chrono's own maximum the local date does not exist:
-/// asking for it panics.
-const LAST_TIME_MS: u64 = 253_402_300_799_999;
-
-/// A millisecond timestamp in the zone `tz`; `None` past the year 9999. Every
-/// time that comes from an event or another remote source goes through here.
-pub fn time_in<Tz: TimeZone>(timestamp_ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
-    if timestamp_ms > LAST_TIME_MS {
-        return None;
-    }
-    tz.timestamp_millis_opt(i64::try_from(timestamp_ms).ok()?)
-        .single()
+/// A millisecond timestamp in the zone `tz`; `None` past what `jiff` counts, near the end of
+/// the year 9999. Whoever sends an event picks its timestamp: every time that comes from an
+/// event or another remote source goes through here.
+pub fn time_in(timestamp_ms: u64, tz: &TimeZone) -> Option<ZonedDateTime> {
+    let millisecond = i64::try_from(timestamp_ms).ok()?;
+    Some(
+        Timestamp::from_millisecond(millisecond)
+            .ok()?
+            .to_zoned_datetime(tz.clone()),
+    )
 }
 
-fn local_time(timestamp_ms: u64) -> Option<DateTime<Local>> {
-    time_in(timestamp_ms, &Local)
+fn local_time(timestamp_ms: u64) -> Option<ZonedDateTime> {
+    time_in(timestamp_ms, &TimeZone::system())
 }
 
 pub fn local_clock_label(timestamp_ms: u64) -> String {
@@ -970,7 +976,7 @@ pub fn local_clock_label(timestamp_ms: u64) -> String {
 /// The date of a moment, in the user's date format.
 pub fn local_date_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| {
-        short_date_label(time.date_naive(), &date_format())
+        short_date_label(time.date(), &date_format())
     })
 }
 
@@ -979,7 +985,7 @@ pub fn local_header_time_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| {
         header_time_label(
             &time,
-            Local::now().date_naive(),
+            today(),
             HOUR24.load(std::sync::atomic::Ordering::Relaxed),
             &date_format(),
         )
@@ -1004,10 +1010,10 @@ pub fn local_full_time_label(timestamp_ms: u64) -> String {
 }
 
 /// Clock, date and language settings snapshotted once per render pass so row rendering
-/// does not call `Local::now()` or lock `DATE_FORMAT` for every message.
+/// does not ask for today's date or lock `DATE_FORMAT` for every message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeContext {
-    today: NaiveDate,
+    today: Date,
     hour24: bool,
     date_format: String,
     /// "Today" and the month names are in this language.
@@ -1017,7 +1023,7 @@ pub struct TimeContext {
 impl TimeContext {
     pub fn now() -> Self {
         Self {
-            today: Local::now().date_naive(),
+            today: today(),
             hour24: HOUR24.load(std::sync::atomic::Ordering::Relaxed),
             date_format: date_format(),
             language: diddy_i18n::active_language(),
@@ -1036,8 +1042,7 @@ impl TimeContext {
     }
 
     pub fn day_label(&self, timestamp_ms: u64) -> String {
-        local_time(timestamp_ms)
-            .map_or_else(String::new, |time| day_label(time.date_naive(), self.today))
+        local_time(timestamp_ms).map_or_else(String::new, |time| day_label(time.date(), self.today))
     }
 }
 
@@ -1116,9 +1121,7 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
 }
 
 pub fn local_day_label(timestamp_ms: u64) -> String {
-    local_time(timestamp_ms).map_or_else(String::new, |time| {
-        day_label(time.date_naive(), Local::now().date_naive())
-    })
+    local_time(timestamp_ms).map_or_else(String::new, |time| day_label(time.date(), today()))
 }
 
 /// How often "typing" is renewed while the user keeps typing. Shorter than the
@@ -1301,8 +1304,8 @@ mod tests {
     #[test]
     fn time_label_cache_invalidates_when_format_or_day_changes() {
         let mut cache: TimeLabelCache<String> = TimeLabelCache::default();
-        let day1 = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
-        let day2 = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let day1 = date(2026, 12, 20);
+        let day2 = date(2026, 12, 21);
         let ts = 1_700_000_000_000;
 
         cache.sync(TimeContext {
@@ -1335,7 +1338,7 @@ mod tests {
     #[test]
     fn time_label_cache_invalidates_when_the_language_changes() {
         let context = |language: &str| TimeContext {
-            today: NaiveDate::from_ymd_opt(2026, 12, 20).unwrap(),
+            today: date(2026, 12, 20),
             hour24: true,
             date_format: "D MMM YYYY".into(),
             language: language.into(),
@@ -1445,7 +1448,7 @@ mod tests {
         for hour24 in [false, true] {
             let mut cache: TimeLabelCache<String> = TimeLabelCache::default();
             cache.sync(TimeContext {
-                today: NaiveDate::from_ymd_opt(2027, 5, 1).unwrap(),
+                today: date(2027, 5, 1),
                 hour24,
                 date_format: "D MMM YYYY".into(),
                 language: "en".into(),
@@ -1495,9 +1498,9 @@ mod tests {
         assert!(!wants_newer_page(93, 100, 6));
         assert!(wants_newer_page(0, 0, 6));
     }
-    use chrono::Utc;
     use diddy_core::EventCategory;
     use diddy_core::{EventItem, MessageStyle, SendState};
+    use jiff::civil::date;
 
     fn user(name: &str) -> UserRef {
         UserRef {
@@ -2212,23 +2215,26 @@ mod tests {
 
     #[test]
     fn time_and_day_labels() {
-        let time = Utc.with_ymd_and_hms(2026, 12, 3, 14, 5, 9).unwrap();
+        let time = date(2026, 12, 3)
+            .at(14, 5, 9, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
         assert_eq!(clock_label_with(&time, true), "14:05");
         assert_eq!(clock_label_with(&time, false), "2:05 PM");
 
-        let day = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
+        let day = date(2026, 12, 3);
         assert_eq!(day_label(day, day), "Today");
-        assert_eq!(day_label(day, day.succ_opt().unwrap()), "Yesterday");
-        assert_eq!(
-            day_label(day, NaiveDate::from_ymd_opt(2026, 12, 20).unwrap()),
-            "3 December 2026"
-        );
+        assert_eq!(day_label(day, day.tomorrow().unwrap()), "Yesterday");
+        assert_eq!(day_label(day, date(2026, 12, 20)), "3 December 2026");
     }
 
     #[test]
     fn header_time_names_yesterday_and_older_dates() {
-        let time = Utc.with_ymd_and_hms(2026, 12, 5, 9, 43, 7).unwrap();
-        let on = |day| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+        let time = date(2026, 12, 5)
+            .at(9, 43, 7, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
+        let on = |day| date(2026, 12, day);
         assert_eq!(
             header_time_label(&time, on(5), false, "D MMM YYYY"),
             "9:43 AM"
@@ -2417,16 +2423,19 @@ mod tests {
         use crate::jump_to_time_model::{date_label, time_label};
         use crate::link_card_model::post_date_label;
         use crate::send_later_model::{PickerRange, datetime_of, format_send_at};
-        use chrono::FixedOffset;
+        use jiff::tz::Offset;
 
-        let zones = [14, -12, 0].map(|hours| FixedOffset::east_opt(hours * 3600).unwrap());
+        let zones = [14, -12, 0].map(|hours| TimeZone::fixed(Offset::constant(hours)));
         let now = 1_800_000_000_000;
-        let today = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let today = date(2027, 1, 15);
+        let last = u64::try_from(jiff::Timestamp::MAX.as_millisecond()).unwrap();
         let values = [
             (0, true),
             (1, true),
-            (LAST_TIME_MS, true),
-            (LAST_TIME_MS + 1, false),
+            (last, true),
+            (last + 1, false),
+            // The last millisecond of the year 9999, and the last `chrono` counted.
+            (253_402_300_799_999, false),
             (8_210_266_876_740_000, false),
             (8_210_266_876_799_999, false),
             (8_210_266_876_800_000, false),
@@ -2436,11 +2445,11 @@ mod tests {
         for tz in zones {
             for (ms, known) in values {
                 let time = time_in(ms, &tz);
-                assert_eq!(time.is_some(), known, "{ms} {tz}");
+                assert_eq!(time.is_some(), known, "{ms} {tz:?}");
                 if let Some(time) = time {
                     header_time_label(&time, today, true, "D MMM YYYY");
                     full_time_label(&time, false, "D MMM YYYY");
-                    day_label(time.date_naive(), today);
+                    day_label(time.date(), today);
                     crate::state_rows_model::created_by_line("ava", &time);
                 }
                 assert_eq!(datetime_of(ms, &tz).is_some(), known);

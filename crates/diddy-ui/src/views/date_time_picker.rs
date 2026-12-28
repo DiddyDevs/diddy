@@ -1,17 +1,17 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use chrono::{Datelike, NaiveDateTime, Timelike};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, FontWeight, ScrollHandle, SharedString, div, px};
+use jiff::civil::DateTime;
 
 use crate::components::{focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::send_later_model::{PickerRange, days_in_month, hour_12};
+use crate::send_later_model::{PickerRange, clock_of, day_of, days_in_month, hour_12};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Takes the local date and time a click picked.
-pub type OnPick = Rc<dyn Fn(NaiveDateTime, &mut App)>;
+pub type OnPick = Rc<dyn Fn(DateTime, &mut App)>;
 
 /// The scroll positions of the day, month, year, hour and minute columns.
 /// Fresh ones show the choice once their column opens.
@@ -137,7 +137,7 @@ fn pick_chip(
     selected: bool,
     disabled: bool,
     on_pick: &OnPick,
-    picked: impl Fn() -> NaiveDateTime + 'static,
+    picked: impl Fn() -> DateTime + 'static,
     cx: &App,
 ) -> gpui::Stateful<gpui::Div> {
     let on_pick = on_pick.clone();
@@ -190,13 +190,13 @@ pub fn date_columns(
     on_pick: OnPick,
     cx: &App,
 ) -> AnyElement {
-    let value = range.value;
-    let days = (1..=days_in_month(value.year(), value.month()))
+    let (chosen_year, chosen_month, chosen_day) = day_of(range.value);
+    let days = (1..=days_in_month(chosen_year, chosen_month))
         .map(|day| {
             pick_chip(
                 ("day", day as usize),
                 day.to_string(),
-                day == value.day(),
+                day == chosen_day,
                 range.day_disabled(day),
                 &on_pick,
                 move || range.with_day(day),
@@ -209,10 +209,10 @@ pub fn date_columns(
             pick_chip(
                 ("month", month as usize),
                 diddy_core::dates::short_month_name(month).to_owned(),
-                month == value.month(),
+                month == chosen_month,
                 range.month_disabled(month),
                 &on_pick,
-                move || range.with_month_and_year(month, range.value.year()),
+                move || range.with_month_and_year(month, chosen_year),
                 cx,
             )
         })
@@ -223,18 +223,18 @@ pub fn date_columns(
             pick_chip(
                 ("year", usize::try_from(year).unwrap_or(0)),
                 year.to_string(),
-                year == value.year(),
+                year == chosen_year,
                 false,
                 &on_pick,
-                move || range.with_month_and_year(range.value.month(), year),
+                move || range.with_month_and_year(chosen_month, year),
                 cx,
             )
         })
         .collect();
     let [day_scroll, month_scroll, year_scroll, ..] = scrolls;
-    let day = value.day0() as usize;
-    let month = value.month0() as usize;
-    let year = usize::try_from(value.year() - *range.year_range().start()).unwrap_or(0);
+    let day = chosen_day as usize - 1;
+    let month = chosen_month as usize - 1;
+    let year = usize::try_from(chosen_year - *range.year_range().start()).unwrap_or(0);
     h_flex()
         .gap(px(8.))
         .child(column(diddy_i18n::t!("Day"), day_scroll, day, days, cx))
@@ -258,18 +258,18 @@ pub fn time_columns(
     on_pick: OnPick,
     cx: &App,
 ) -> AnyElement {
-    let value = range.value;
+    let (chosen_hour, chosen_minute) = clock_of(range.value);
     let hours = if hour24_clock {
         (0..24u32).collect::<Vec<_>>()
     } else {
         [12u32].into_iter().chain(1..12).collect()
     };
     let shown_hour = if hour24_clock {
-        value.hour()
+        chosen_hour
     } else {
-        hour_12(value.hour())
+        hour_12(chosen_hour)
     };
-    let pm = value.hour() >= 12;
+    let pm = chosen_hour >= 12;
     let hour_chips = hours
         .iter()
         .map(|&hour| {
@@ -300,7 +300,7 @@ pub fn time_columns(
             pick_chip(
                 ("minute", minute as usize),
                 format!("{minute:02}"),
-                minute == value.minute(),
+                minute == chosen_minute,
                 range.minute_disabled(minute),
                 &on_pick,
                 move || range.with_minute(minute),
@@ -322,7 +322,7 @@ pub fn time_columns(
         .child(column(
             diddy_i18n::t!("Minutes"),
             minute_scroll,
-            value.minute() as usize,
+            chosen_minute as usize,
             minute_chips,
             cx,
         ));

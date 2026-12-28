@@ -1,7 +1,6 @@
 use std::rc::Rc;
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
-use chrono::Local;
 use diddy_core::scheduled::{
     MAX_AHEAD_MS, MIN_LEAD_MS, SendAtCheck, check_send_at, count_label, failure_reason,
     route_explanation,
@@ -12,6 +11,8 @@ use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, EventEmitter, FontWeight, SharedString,
     Window, div, px,
 };
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
 
 use super::date_time_picker::{OnPick, PickerScrolls, date_columns, time_columns, value_chip};
 use crate::components::{
@@ -80,8 +81,8 @@ impl SendLaterDialog {
             state,
             room_id,
             opened_at: now,
-            picks: quick_picks(now, &Local),
-            custom_ms: default_custom_time(now, &Local),
+            picks: quick_picks(now, &TimeZone::system()),
+            custom_ms: default_custom_time(now, &TimeZone::system()),
             prefer_local: false,
             busy: false,
             cancelled: false,
@@ -173,13 +174,13 @@ impl SendLaterDialog {
             self.opened_at + MIN_LEAD_MS,
             self.opened_at + MAX_AHEAD_MS,
             self.custom_ms,
-            &Local,
+            &TimeZone::system(),
         )
     }
 
     /// Applies a change of the picker: the new local date and time.
-    fn pick(&mut self, picked: chrono::NaiveDateTime, cx: &mut Context<Self>) {
-        if let Some(at) = picked_ms(picked, &Local) {
+    fn pick(&mut self, picked: DateTime, cx: &mut Context<Self>) {
+        if let Some(at) = picked_ms(picked, &TimeZone::system()) {
             self.set_custom(at, cx);
         }
     }
@@ -189,7 +190,7 @@ impl SendLaterDialog {
     /// The picked date and time go to [`Self::pick`].
     fn on_pick(cx: &mut Context<Self>) -> OnPick {
         let this = cx.entity();
-        Rc::new(move |picked: chrono::NaiveDateTime, cx: &mut App| {
+        Rc::new(move |picked: DateTime, cx: &mut App| {
             this.update(cx, |this, cx| this.pick(picked, cx))
         })
     }
@@ -217,7 +218,8 @@ impl Render for SendLaterDialog {
         let hour24 = settings::hour24(cx);
         let opened = self.opened_at;
         let check = check_send_at(self.custom_ms, now_ms());
-        let (day_label, time_label) = send_at_parts(self.custom_ms, opened, hour24, &Local);
+        let (day_label, time_label) =
+            send_at_parts(self.custom_ms, opened, hour24, &TimeZone::system());
         let this = cx.entity();
 
         let busy = self.busy;
@@ -259,7 +261,12 @@ impl Render for SendLaterDialog {
                         div()
                             .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
-                            .child(format_send_at(pick.at_ms, opened, hour24, &Local)),
+                            .child(format_send_at(
+                                pick.at_ms,
+                                opened,
+                                hour24,
+                                &TimeZone::system(),
+                            )),
                     );
                 if busy {
                     return row;
@@ -630,7 +637,7 @@ impl Render for ScheduledBar {
                         .when(!self.open && failed == 0, |el| {
                             el.child(diddy_i18n::t!(
                                 "Next: {{time}}",
-                                time = format_send_at(next, now, hour24, &Local)
+                                time = format_send_at(next, now, hour24, &TimeZone::system())
                             ))
                         }),
                 )
@@ -666,7 +673,7 @@ impl Render for ScheduledBar {
                         ),
                         Delivery::Waiting | Delivery::Sending => (
                             queue_detail(
-                                &format_send_at(row.send_at_ms, now, hour24, &Local),
+                                &format_send_at(row.send_at_ms, now, hour24, &TimeZone::system()),
                                 row.route.label(),
                                 row.encrypted_ahead,
                                 row.own,

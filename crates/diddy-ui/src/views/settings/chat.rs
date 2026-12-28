@@ -1,6 +1,5 @@
 //! Settings → Chat: messages, timeline, media, editor and date and time.
 
-use chrono::{Datelike, Local};
 use diddy_core::DeviceVerification;
 use diddy_core::settings::{MessageLayout, MessageSpacing, ReplySwipe, format_date};
 use gpui::prelude::*;
@@ -15,6 +14,7 @@ use crate::components::{IconButton, IconButtonSize, InputEvent, TextInput, h_fle
 use crate::icons::Icon;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
+use crate::timeline_model::{parts, today, weekday};
 
 /// The presets of "Date Format"; the empty one is "Custom".
 pub const DATE_PRESETS: [&str; 6] = [
@@ -40,14 +40,9 @@ pub(crate) const URL_PREVIEW_ENCRYPTED_TEXT: &str = diddy_i18n::t_mark!(
 
 /// Today formatted with `pattern`.
 pub fn today_as(pattern: &str) -> String {
-    let today = Local::now().date_naive();
-    format_date(
-        pattern,
-        today.year(),
-        today.month(),
-        today.day(),
-        today.weekday().num_days_from_sunday(),
-    )
+    let date = today();
+    let (year, month, day) = parts(date);
+    format_date(pattern, year, month, day, weekday(date))
 }
 
 pub struct ChatState {
