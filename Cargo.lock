@@ -2249,28 +2249,27 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-channel",
- "async-trait",
  "camera-rs",
+ "diddy-rtc",
  "diddy-spec",
+ "diddy-to-device",
  "futures-util",
  "image",
  "js-sys",
  "libc",
  "livekit",
- "log",
- "matrix-rtc-call",
- "matrix-rtc-call-sdk",
- "matrix-rtc-core",
- "matrix-rtc-matrix-sdk",
- "matrix-rtc-transport",
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
+ "matrix-sdk-base",
  "matrix-sdk-common",
+ "matrix-sdk-test",
  "nnnoiseless",
  "objc2 0.6.5",
  "objc2-av-foundation",
  "objc2-foundation 0.3.2",
  "pkg-config",
  "pulseaudio",
+ "rand 0.9.5",
+ "reqwest 0.13.5",
  "rodio",
  "serde",
  "serde-wasm-bindgen",
@@ -2284,6 +2283,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-core 0.62.2",
  "windows-registry",
+ "wiremock",
 ]
 
 [[package]]
@@ -2299,6 +2299,7 @@ dependencies = [
  "diddy-call",
  "diddy-i18n",
  "diddy-plugins",
+ "diddy-rtc",
  "diddy-spec",
  "diddy-to-device",
  "diddy-video",
@@ -2310,12 +2311,11 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
- "matrix-rtc-call",
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-common",
  "matrix-sdk-indexeddb",
- "matrix-sdk-ui 0.20.0",
+ "matrix-sdk-ui",
  "mime",
  "mime_guess",
  "rand 0.9.5",
@@ -2424,6 +2424,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-rtc"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "diddy-spec",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "diddy-spec"
 version = "0.1.0"
 
@@ -2443,7 +2453,7 @@ dependencies = [
 name = "diddy-to-device"
 version = "0.1.0"
 dependencies = [
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
  "matrix-sdk-base",
  "serde_json",
  "tokio",
@@ -5615,15 +5625,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lru"
-version = "0.19.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d4e2a1b977b42ee8b53a2a4adbd1183431c493f1d1960b7ccd893e2f0b9407ba"
-dependencies = [
- "hashbrown 0.17.2",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5859,130 +5860,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "matrix-rtc-call"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "log",
- "matrix-rtc-core",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "unicode-segmentation",
- "web-time",
-]
-
-[[package]]
-name = "matrix-rtc-call-sdk"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "futures-util",
- "livekit",
- "log",
- "matrix-rtc-call",
- "matrix-rtc-core",
- "matrix-rtc-livekit",
- "matrix-rtc-matrix-sdk",
- "matrix-rtc-transport",
- "matrix-sdk 0.19.1",
- "matrix-sdk-ui 0.19.1",
- "reqwest 0.12.28",
- "thiserror 2.0.24",
- "tokio",
-]
-
-[[package]]
-name = "matrix-rtc-core"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "base64 0.21.7",
- "futures-util",
- "getrandom 0.2.17",
- "gloo-timers 0.3.0",
- "log",
- "lru",
- "rand 0.8.8",
- "rand_core 0.6.4",
- "secrecy",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "wasm-bindgen-futures",
- "web-time",
-]
-
-[[package]]
-name = "matrix-rtc-livekit"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "futures-util",
- "jni 0.21.1",
- "livekit",
- "livekit-signaling",
- "log",
- "matrix-rtc-core",
- "matrix-rtc-transport",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
-]
-
-[[package]]
-name = "matrix-rtc-matrix-sdk"
-version = "0.6.1"
-dependencies = [
- "async-trait",
- "diddy-to-device",
- "futures-util",
- "log",
- "matrix-rtc-core",
- "matrix-sdk 0.20.0",
- "matrix-sdk-base",
- "matrix-sdk-common",
- "ruma",
- "serde",
- "serde_json",
- "tokio",
- "web-time",
-]
-
-[[package]]
-name = "matrix-rtc-transport"
-version = "0.6.1"
-source = "git+https://github.com/element-hq/matrix-rust-rtc?rev=daf2e37bbf8a05546452ede88d4ae82d6f7ec554#daf2e37bbf8a05546452ede88d4ae82d6f7ec554"
-dependencies = [
- "async-trait",
- "base64 0.22.1",
- "futures-core",
- "log",
- "matrix-rtc-core",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.24",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "matrix-sdk"
-version = "0.19.1"
-dependencies = [
- "matrix-sdk 0.20.0",
 ]
 
 [[package]]
@@ -6264,13 +6141,6 @@ dependencies = [
 
 [[package]]
 name = "matrix-sdk-ui"
-version = "0.19.1"
-dependencies = [
- "matrix-sdk-ui 0.20.0",
-]
-
-[[package]]
-name = "matrix-sdk-ui"
 version = "0.20.0"
 source = "git+https://github.com/matrix-org/matrix-rust-sdk?rev=b57870d3ba5195723639bfa9b504b715d94af069#b57870d3ba5195723639bfa9b504b715d94af069"
 dependencies = [
@@ -6291,7 +6161,7 @@ dependencies = [
  "indexmap",
  "itertools 0.15.0",
  "jiff 1.1.1",
- "matrix-sdk 0.20.0",
+ "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-common",
  "mime",
@@ -9186,16 +9056,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "secrecy"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e891af845473308773346dc847b2c23ee78fe442e0472ac50e22a18a93d3ae5a"
-dependencies = [
- "serde",
- "zeroize",
 ]
 
 [[package]]

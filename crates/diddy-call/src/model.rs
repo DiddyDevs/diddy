@@ -1,29 +1,25 @@
-//! Turns what the MatrixRTC SDK reports (roster, status, speakers) into the
+//! Turns what `diddy-rtc` reports (roster, status, speakers) into the
 //! plain data the UI renders.
 //!
 //! Everything here is pure, so it is unit tested without a media stack. The
-//! SDK already merges Matrix membership with live media state; this module
+//! session already merges Matrix membership with live media state; this module
 //! only adds who is speaking, our own local flags and wording for the UI.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use web_time::{Duration, Instant};
 
-use matrix_rtc_call::{
-    CallEnd, CallIntent, CallKind, CallStatus as RtcStatus, ConnectionLossReason, GroupNotify,
-    ReactionError, RingConfig,
-};
-use matrix_rtc_call_sdk::{Participant, UnableToDecrypt};
-use matrix_rtc_core::KeyRejection;
-use matrix_rtc_transport::{ConnectionState, FrameEncryptionState, MediaStreamKind};
+use diddy_rtc::media::StreamKind;
+use diddy_rtc::port::{Denied, Failure};
+use diddy_rtc::view::{CallStatus as RtcStatus, EndReason, KeyRefusal, Participant, Undecryptable};
 
-use crate::failure::{CallFailure, CallNotice};
+use crate::failure::{CallBlock, CallFailure, CallNotice};
 use crate::reactions::Reactions;
 use crate::view::{
     CallEndReason, CallParticipant, CallSessionView, CallStatus, KeyProblem, SystemSoundState,
     VideoStream,
 };
 
-/// State that lives in the adapter, not in the SDK.
+/// State that lives here, not in the session.
 #[derive(Clone, Debug, Default)]
 pub struct LocalFlags {
     pub muted: bool,
@@ -45,75 +41,59 @@ pub fn own_media_on(in_roster: bool, capturing: bool) -> bool {
     in_roster && capturing
 }
 
-/// What a join asks the SDK to tell the room: starting a call rings the other
-/// person in a one-to-one chat and notifies everybody elsewhere, both with the
-/// SDK's default lifetime. Joining a call says nothing.
-///
-/// A start also says whether it is a voice or a video call, or the SDK would
-/// announce every one as a video call, and others would answer with their
-/// camera on. Who joins takes what the others in the call say.
-pub fn call_kind(direct: bool, announce: bool, video: bool) -> CallKind {
-    let intent = if video {
-        CallIntent::Video
-    } else {
-        CallIntent::Audio
-    };
-    let intent = Some(intent.as_str().to_owned());
-    if direct {
-        CallKind::Direct {
-            ring: announce.then(|| RingConfig {
-                intent,
-                ..RingConfig::default()
-            }),
-        }
-    } else {
-        CallKind::Group {
-            notify: announce.then(|| GroupNotify {
-                intent,
-                ..GroupNotify::default()
-            }),
-        }
-    }
-}
-
-/// Maps the SDK's call status to the phases the UI shows.
+/// Maps the session's status to the phases the UI shows.
 pub fn status(status: &RtcStatus) -> CallStatus {
     match status {
         RtcStatus::Connecting => CallStatus::Connecting,
         // Our media may already be up, but until the callee picks up the call
-        // is only ringing; the SDK says so whatever our own media is doing.
-        RtcStatus::Calling { .. } => CallStatus::Ringing,
-        RtcStatus::Connected { degraded, .. } => {
-            if *degraded {
-                CallStatus::Reconnecting
-            } else {
-                CallStatus::Connected
-            }
-        }
-        RtcStatus::Ended { reason } => CallStatus::Ended(end_reason(reason)),
+        // is only ringing.
+        RtcStatus::Ringing => CallStatus::Ringing,
+        RtcStatus::Connected => CallStatus::Connected,
+        RtcStatus::Reconnecting => CallStatus::Reconnecting,
+        RtcStatus::Ended(reason) => CallStatus::Ended(end_reason(*reason)),
     }
 }
 
-/// The SDK's reason as the UI tells them apart; its diagnostics stay in logs.
-pub fn end_reason(end: &CallEnd) -> CallEndReason {
+/// Why a call ended, as the UI tells the reasons apart.
+pub fn end_reason(end: EndReason) -> CallEndReason {
     match end {
         // Never shown: a call the user leaves reports no session at all.
-        CallEnd::Left => CallEndReason::Over,
-        CallEnd::Declined => CallEndReason::Declined,
-        CallEnd::Unanswered => CallEndReason::Unanswered,
-        CallEnd::RingNotSent => CallEndReason::NotStarted,
-        CallEnd::OthersLeft | CallEnd::Empty => CallEndReason::EverybodyLeft,
-        CallEnd::SlotClosed => CallEndReason::Closed,
-        CallEnd::ConnectionClosed { reason, .. } => match reason {
-            ConnectionLossReason::Budget => CallEndReason::ConnectionLost,
-            ConnectionLossReason::Refused => CallEndReason::Refused,
-            ConnectionLossReason::NeverConnected => CallEndReason::Unreachable,
-            ConnectionLossReason::TokenEndpointUnsupported => CallEndReason::Unsupported,
-        },
+        EndReason::Left => CallEndReason::Over,
+        EndReason::Declined => CallEndReason::Declined,
+        EndReason::Unanswered => CallEndReason::Unanswered,
+        EndReason::RingNotSent => CallEndReason::NotStarted,
+        EndReason::OthersLeft => CallEndReason::EverybodyLeft,
+        EndReason::SlotClosed => CallEndReason::Closed,
+        EndReason::ConnectionLost => CallEndReason::ConnectionLost,
+        EndReason::Refused | EndReason::NotAllowed | EndReason::MayNotStart => {
+            CallEndReason::Refused
+        }
+        EndReason::Unreachable => CallEndReason::Unreachable,
+        EndReason::Unsupported | EndReason::NoMediaServer => CallEndReason::Unsupported,
     }
 }
 
-fn stream(participant: &Participant, kind: MediaStreamKind) -> Option<bool> {
+/// What to tell the user when a call could not be joined for this reason.
+pub fn join_failure(end: EndReason) -> CallFailure {
+    let why = match end {
+        EndReason::NoMediaServer | EndReason::Unsupported => return CallFailure::NoCallService,
+        EndReason::MayNotStart => return CallFailure::Denied(CallBlock::Start),
+        EndReason::NotAllowed => return CallFailure::Denied(CallBlock::Join),
+        EndReason::Left => return CallFailure::CallEnded,
+        EndReason::Unreachable | EndReason::ConnectionLost => {
+            "the media server could not be reached"
+        }
+        EndReason::Refused => "the media server turned us away",
+        EndReason::Declined => "it was declined",
+        EndReason::Unanswered => "nobody answered",
+        EndReason::RingNotSent => "the other side could not be called",
+        EndReason::OthersLeft => "everybody has left",
+        EndReason::SlotClosed => "it was closed",
+    };
+    CallFailure::JoinFailed(why.to_owned())
+}
+
+fn stream(participant: &Participant, kind: StreamKind) -> Option<bool> {
     participant
         .streams
         .iter()
@@ -123,7 +103,7 @@ fn stream(participant: &Participant, kind: MediaStreamKind) -> Option<bool> {
 
 /// One roster row. `speaking` comes from the active-speaker events.
 pub fn participant(participant: &Participant, speaking: bool) -> CallParticipant {
-    let mic = stream(participant, MediaStreamKind::Microphone);
+    let mic = stream(participant, StreamKind::Microphone);
     // A muted microphone and one that was never published look the same to
     // the user; a muted track is also not speaking.
     let mic_muted = mic.is_none_or(|muted| muted);
@@ -132,11 +112,11 @@ pub fn participant(participant: &Participant, speaking: bool) -> CallParticipant
         user_id: participant.user_id.clone(),
         device_id: participant.device_id.clone(),
         is_local: participant.is_local,
-        connected: participant.connection == ConnectionState::Connected,
+        connected: participant.connected,
         speaking: speaking && !mic_muted,
         mic_muted,
-        camera_on: stream(participant, MediaStreamKind::Camera) == Some(false),
-        screen_sharing: stream(participant, MediaStreamKind::ScreenShare) == Some(false),
+        camera_on: stream(participant, StreamKind::Camera) == Some(false),
+        screen_sharing: stream(participant, StreamKind::ScreenShare) == Some(false),
         hand_raised: participant.hand_raised_at_ms.is_some(),
         reaction: None,
         key_problem: None,
@@ -154,24 +134,24 @@ pub fn participant(participant: &Participant, speaking: bool) -> CallParticipant
 pub fn key_problem(
     participant: &Participant,
     keyed: bool,
-    refused: Option<&KeyRejection>,
+    refused: Option<&KeyRefusal>,
     verified_only: bool,
 ) -> Option<KeyProblem> {
-    if participant.is_local || keyed && participant.unable_to_decrypt.is_none() {
+    if participant.is_local || keyed && participant.undecryptable.is_none() {
         return None;
     }
     if let Some(reason) = refused {
         return Some(match reason {
-            KeyRejection::SenderNotConfirmed if verified_only => KeyProblem::NotVerified,
-            KeyRejection::SenderNotConfirmed => KeyProblem::NotTrusted,
+            KeyRefusal::NotTrusted if verified_only => KeyProblem::NotVerified,
+            KeyRefusal::NotTrusted => KeyProblem::NotTrusted,
             _ => KeyProblem::Refused,
         });
     }
     // No key yet and none refused: still within the time a key takes to
     // arrive, until the SDK reports that their media does not decrypt.
-    Some(match participant.unable_to_decrypt.as_ref()? {
-        UnableToDecrypt::NotEncrypted => KeyProblem::NotEncrypted,
-        UnableToDecrypt::MissingKey | UnableToDecrypt::BadKey => KeyProblem::Undecryptable,
+    Some(match participant.undecryptable.as_ref()? {
+        Undecryptable::Cleartext => KeyProblem::NotEncrypted,
+        Undecryptable::MissingKey | Undecryptable::BadKey => KeyProblem::Undecryptable,
     })
 }
 
@@ -237,7 +217,7 @@ impl Lingering {
         }
         let missing: HashSet<&str> = participants
             .iter()
-            .filter(|p| !p.is_local && p.connection != ConnectionState::Connected)
+            .filter(|p| !p.is_local && !p.connected)
             .map(|p| p.member_id.as_str())
             .collect();
         self.since
@@ -291,7 +271,7 @@ pub struct SessionInputs<'a> {
     /// The members a key of whom was taken.
     pub keyed: &'a HashSet<String>,
     /// Why the last key for each member was refused, while it stands.
-    pub refused: &'a HashMap<String, KeyRejection>,
+    pub refused: &'a HashMap<String, KeyRefusal>,
     /// Calls only exchange keys with verified devices.
     pub verified_only: bool,
     /// The emoji on the tiles.
@@ -350,23 +330,22 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
 pub fn missing_keys(participants: &[Participant], keyed: &HashSet<String>) -> usize {
     participants
         .iter()
-        .filter(|p| !p.is_local && (!keyed.contains(&p.member_id) || p.unable_to_decrypt.is_some()))
+        .filter(|p| !p.is_local && (!keyed.contains(&p.member_id) || p.undecryptable.is_some()))
         .count()
 }
 
 /// Keeps `keyed` in step with what the media layer says about their frames.
 ///
-/// `KeyImported` alone is not enough: keys held from before our call's key
-/// handler existed are replayed to it, but the SDK delivers those events to a
-/// subscriber we never get, so a member who was there first would stay "keyed"
-/// by nothing. Frames that decrypt (`Ok`) prove a key works; any failure takes
-/// it back, so a later missing or wrong key shows again.
+/// That a key was taken is not enough: those that came while the call was still
+/// being joined were reported before anybody listened. Frames that decrypt prove
+/// a key works; any `problem` takes it back, so a later missing or wrong key
+/// shows again.
 pub fn note_frame_encryption(
     keyed: &mut HashSet<String>,
     member_id: &str,
-    state: FrameEncryptionState,
+    problem: Option<Undecryptable>,
 ) {
-    if state.is_failure() {
+    if problem.is_some() {
         keyed.remove(member_id);
     } else {
         keyed.insert(member_id.to_owned());
@@ -374,71 +353,37 @@ pub fn note_frame_encryption(
 }
 
 /// What to tell the user when raising (`raised`) or lowering our hand failed.
-/// `reaction` is the SDK's reason when it is one of its reaction errors.
-pub fn hand_failure(
-    raised: bool,
-    reaction: Option<&ReactionError>,
-    error: &dyn std::fmt::Display,
-) -> CallFailure {
-    match reaction {
-        Some(ReactionError::NotJoined | ReactionError::NoSession) if raised => {
-            CallFailure::HandBeforeJoining
-        }
-        Some(ReactionError::Disabled) => CallFailure::HandsDisabled,
-        _ if raised => CallFailure::RaiseHand(error.to_string()),
-        _ => CallFailure::LowerHand(error.to_string()),
+pub fn hand_failure(raised: bool, why: &Denied) -> CallFailure {
+    match why {
+        Denied::NotInCall if raised => CallFailure::HandBeforeJoining,
+        Denied::NotInCall => CallFailure::CallEnded,
+        Denied::Failed(Failure::Forbidden(_)) => CallFailure::HandsDisabled,
+        Denied::Failed(why) if raised => CallFailure::RaiseHand(why.to_string()),
+        Denied::Failed(why) => CallFailure::LowerHand(why.to_string()),
+        // Only said of reactions.
+        Denied::TooSoon => CallFailure::NotConnected,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use matrix_rtc_call::{MediaPhase, RingPhase};
-    use matrix_rtc_call_sdk::{StreamState, UnableToDecrypt};
+    use diddy_rtc::view::Stream;
 
     use super::*;
 
-    #[test]
-    fn only_starting_a_call_rings_or_notifies() {
-        assert!(matches!(
-            call_kind(true, true, false),
-            CallKind::Direct { ring: Some(ring) }
-                if ring.lifetime_ms.is_none() && ring.intent.as_deref() == Some("audio")
-        ));
-        assert!(matches!(
-            call_kind(true, false, true),
-            CallKind::Direct { ring: None }
-        ));
-        assert!(matches!(
-            call_kind(false, true, true),
-            CallKind::Group { notify: Some(notify) }
-                if notify.mentions.room && notify.intent.as_deref() == Some("video")
-        ));
-        assert!(matches!(
-            call_kind(false, false, false),
-            CallKind::Group { notify: None }
-        ));
-    }
-
-    fn member(
-        id: &str,
-        user: &str,
-        local: bool,
-        streams: &[(MediaStreamKind, bool)],
-    ) -> Participant {
+    fn member(id: &str, user: &str, local: bool, streams: &[(StreamKind, bool)]) -> Participant {
         Participant {
             member_id: id.to_owned(),
             user_id: user.to_owned(),
             device_id: Some("DEV".to_owned()),
             is_local: local,
-            connection: ConnectionState::Connected,
-            unable_to_decrypt: None,
+            connected: true,
+            undecryptable: None,
             streams: streams
                 .iter()
-                .map(|&(kind, muted)| StreamState { kind, muted })
+                .map(|&(kind, muted)| Stream { kind, muted })
                 .collect(),
             hand_raised_at_ms: None,
-            hand_raised_position: None,
-            joined_at_ms: None,
         }
     }
 
@@ -448,11 +393,11 @@ mod tests {
         assert!(participant(&silent, true).mic_muted);
         assert!(!participant(&silent, true).speaking);
 
-        let muted = member("b", "@b:x", false, &[(MediaStreamKind::Microphone, true)]);
+        let muted = member("b", "@b:x", false, &[(StreamKind::Microphone, true)]);
         let row = participant(&muted, true);
         assert!(row.mic_muted && !row.speaking);
 
-        let live = member("c", "@c:x", false, &[(MediaStreamKind::Microphone, false)]);
+        let live = member("c", "@c:x", false, &[(StreamKind::Microphone, false)]);
         let row = participant(&live, true);
         assert!(!row.mic_muted && row.speaking);
         assert!(!participant(&live, false).speaking);
@@ -464,10 +409,7 @@ mod tests {
             "a",
             "@a:x",
             false,
-            &[
-                (MediaStreamKind::Camera, true),
-                (MediaStreamKind::ScreenShare, false),
-            ],
+            &[(StreamKind::Camera, true), (StreamKind::ScreenShare, false)],
         );
         let row = participant(&sharing, false);
         assert!(!row.camera_on, "a muted camera is off");
@@ -477,43 +419,43 @@ mod tests {
     #[test]
     fn unreachable_members_stay_listed_but_not_connected() {
         let mut gone = member("a", "@a:x", false, &[]);
-        gone.connection = ConnectionState::Unreachable;
+        gone.connected = false;
         assert!(!participant(&gone, false).connected);
     }
 
     #[test]
     fn members_without_a_connection_are_gone_after_the_grace_period() {
-        let with = |id: &str, local: bool, connection: ConnectionState| {
+        let with = |id: &str, local: bool, connected: bool| {
             let mut row = member(id, &format!("@{id}:x"), local, &[]);
-            row.connection = connection;
+            row.connected = connected;
             row
         };
-        let roster = |a: ConnectionState| {
+        let roster = |a: bool| {
             [
-                with("me", true, ConnectionState::Unreachable),
+                with("me", true, false),
                 with("a", false, a),
-                with("b", false, ConnectionState::Connected),
+                with("b", false, true),
             ]
         };
         let start = Instant::now();
         let mut lingering = Lingering::default();
-        lingering.update(&roster(ConnectionState::Unreachable), true, start);
+        lingering.update(&roster(false), true, start);
         assert!(lingering.gone(start).is_empty());
         assert_eq!(lingering.next_change(start), Some(start + GONE_AFTER));
 
         // A later update keeps the first moment it went missing.
         let later = start + Duration::from_secs(20);
-        lingering.update(&roster(ConnectionState::Unreachable), true, later);
+        lingering.update(&roster(false), true, later);
         let after = start + GONE_AFTER;
         assert_eq!(lingering.gone(after), HashSet::from(["a".to_owned()]));
         assert_eq!(lingering.next_change(after), None);
 
         // Back on the media server, it shows again.
-        lingering.update(&roster(ConnectionState::Connected), true, after);
+        lingering.update(&roster(true), true, after);
         assert!(lingering.gone(after).is_empty());
 
         // While our own connection is down nobody is counted as gone.
-        lingering.update(&roster(ConnectionState::Unreachable), false, after);
+        lingering.update(&roster(false), false, after);
         assert!(lingering.gone(after + GONE_AFTER).is_empty());
         assert_eq!(lingering.next_change(after), None);
     }
@@ -521,8 +463,8 @@ mod tests {
     #[test]
     fn only_media_that_reaches_us_counts_as_sending() {
         let others = [
-            member("0", "@me:x", true, &[(MediaStreamKind::Microphone, false)]),
-            member("1", "@amy:x", false, &[(MediaStreamKind::Microphone, true)]),
+            member("0", "@me:x", true, &[(StreamKind::Microphone, false)]),
+            member("1", "@amy:x", false, &[(StreamKind::Microphone, true)]),
             member("2", "@zed:x", false, &[]),
         ];
         assert_eq!(sending(&others, true), Some(BTreeSet::from(["1".into()])));
@@ -542,74 +484,35 @@ mod tests {
     }
 
     #[test]
-    fn status_maps_to_the_phases() {
-        assert_eq!(status(&RtcStatus::Connecting), CallStatus::Connecting);
-        assert_eq!(
-            status(&RtcStatus::Connected {
-                since_ms: 1,
-                degraded: false
-            }),
-            CallStatus::Connected
-        );
-        assert_eq!(
-            status(&RtcStatus::Connected {
-                since_ms: 1,
-                degraded: true
-            }),
-            CallStatus::Reconnecting
-        );
-    }
-
-    #[test]
-    fn a_dm_call_waiting_for_the_callee_is_ringing_whatever_our_media_does() {
-        let ringing = |media| RtcStatus::Calling {
-            callee: "@bob:x".to_owned(),
-            ring: RingPhase::Ringing {
-                sent_at_ms: 1,
-                lifetime_ms: 90_000,
-            },
-            media,
-        };
-        assert_eq!(
-            status(&ringing(MediaPhase::Connecting)),
-            CallStatus::Ringing
-        );
-        assert_eq!(
-            status(&ringing(MediaPhase::Connected { degraded: false })),
-            CallStatus::Ringing
-        );
-        let sending = RtcStatus::Calling {
-            callee: "@bob:x".to_owned(),
-            ring: RingPhase::Sending,
-            media: MediaPhase::Connecting,
-        };
-        assert_eq!(status(&sending), CallStatus::Ringing);
-    }
-
-    #[test]
     fn a_broken_call_is_told_apart_from_one_that_is_over() {
         for over in [
-            CallEnd::Left,
-            CallEnd::OthersLeft,
-            CallEnd::Empty,
-            CallEnd::Declined,
-            CallEnd::Unanswered,
-            CallEnd::SlotClosed,
+            EndReason::Left,
+            EndReason::OthersLeft,
+            EndReason::Declined,
+            EndReason::Unanswered,
+            EndReason::SlotClosed,
         ] {
-            assert!(!end_reason(&over).is_failure(), "{over:?}");
+            assert!(!end_reason(over).is_failure(), "{over:?}");
         }
-        assert!(end_reason(&CallEnd::RingNotSent).is_failure());
-        let lost = RtcStatus::Ended {
-            reason: CallEnd::ConnectionClosed {
-                reason: ConnectionLossReason::Budget,
-                message: "debug text".to_owned(),
-            },
-        };
+        for broken in [EndReason::RingNotSent, EndReason::ConnectionLost] {
+            assert!(end_reason(broken).is_failure(), "{broken:?}");
+        }
         assert_eq!(
-            status(&lost),
+            status(&RtcStatus::Ended(EndReason::ConnectionLost)),
             CallStatus::Ended(CallEndReason::ConnectionLost)
         );
-        assert!(CallEndReason::ConnectionLost.is_failure());
+    }
+
+    #[test]
+    fn a_join_that_failed_says_what_can_be_done_about_it() {
+        let failure = join_failure(EndReason::NoMediaServer);
+        assert_eq!(failure, CallFailure::NoCallService);
+        let failure = join_failure(EndReason::MayNotStart);
+        assert_eq!(failure, CallFailure::Denied(CallBlock::Start));
+        assert_eq!(
+            join_failure(EndReason::Unreachable).to_string(),
+            "Could not join the call: the media server could not be reached"
+        );
     }
 
     #[test]
@@ -620,29 +523,25 @@ mod tests {
         ];
         let mut keyed = HashSet::new();
         assert_eq!(missing_keys(&call, &keyed), 1);
-        note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+        note_frame_encryption(&mut keyed, "a", None);
         assert_eq!(
             missing_keys(&call, &keyed),
             0,
             "a replayed key emits no event"
         );
-        for failure in [
-            FrameEncryptionState::MissingKey,
-            FrameEncryptionState::DecryptionFailed,
-            FrameEncryptionState::InternalError,
-        ] {
-            note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
-            note_frame_encryption(&mut keyed, "a", failure);
+        for failure in [Undecryptable::MissingKey, Undecryptable::BadKey] {
+            note_frame_encryption(&mut keyed, "a", None);
+            note_frame_encryption(&mut keyed, "a", Some(failure));
             assert_eq!(missing_keys(&call, &keyed), 1, "{failure:?}");
         }
-        note_frame_encryption(&mut keyed, "a", FrameEncryptionState::Ok);
+        note_frame_encryption(&mut keyed, "a", None);
         assert_eq!(missing_keys(&call, &keyed), 0, "works again");
     }
 
     #[test]
     fn a_key_is_missing_until_it_arrives_and_works() {
         let mut broken = member("c", "@c:x", false, &[]);
-        broken.unable_to_decrypt = Some(UnableToDecrypt::BadKey);
+        broken.undecryptable = Some(Undecryptable::BadKey);
         let call = [
             member("me", "@me:x", true, &[]),
             member("a", "@a:x", false, &[]),
@@ -660,11 +559,8 @@ mod tests {
     #[test]
     fn a_refused_key_says_why_and_a_late_one_says_nothing_yet() {
         let them = member("b", "@b:x", false, &[]);
-        let not_confirmed = KeyRejection::SenderNotConfirmed;
-        let mismatch = KeyRejection::DeviceMismatch {
-            expected: "DEV".to_owned(),
-            actual: Some("OTHER".to_owned()),
-        };
+        let not_confirmed = KeyRefusal::NotTrusted;
+        let mismatch = KeyRefusal::NotTheirs;
 
         // Within the time a key takes: nothing to say.
         assert_eq!(key_problem(&them, false, None, false), None);
@@ -682,7 +578,7 @@ mod tests {
             Some(KeyProblem::Refused)
         );
         assert_eq!(
-            key_problem(&them, false, Some(&KeyRejection::Cleartext), true),
+            key_problem(&them, false, Some(&KeyRefusal::Cleartext), true),
             Some(KeyProblem::Refused)
         );
         // A key of theirs works: a refused one claiming to be theirs is
@@ -690,18 +586,18 @@ mod tests {
         assert_eq!(key_problem(&them, true, Some(&not_confirmed), true), None);
 
         let mut late = them.clone();
-        late.unable_to_decrypt = Some(UnableToDecrypt::MissingKey);
+        late.undecryptable = Some(Undecryptable::MissingKey);
         assert_eq!(
             key_problem(&late, false, None, false),
             Some(KeyProblem::Undecryptable)
         );
         // Keyed, but what they send does not decrypt.
-        late.unable_to_decrypt = Some(UnableToDecrypt::BadKey);
+        late.undecryptable = Some(Undecryptable::BadKey);
         assert_eq!(
             key_problem(&late, true, Some(&not_confirmed), false),
             Some(KeyProblem::NotTrusted)
         );
-        late.unable_to_decrypt = Some(UnableToDecrypt::NotEncrypted);
+        late.undecryptable = Some(Undecryptable::Cleartext);
         assert_eq!(
             key_problem(&late, true, None, false),
             Some(KeyProblem::NotEncrypted)
@@ -709,7 +605,7 @@ mod tests {
 
         // Never about ourselves.
         let mut ours = member("me", "@me:x", true, &[]);
-        ours.unable_to_decrypt = Some(UnableToDecrypt::MissingKey);
+        ours.undecryptable = Some(Undecryptable::MissingKey);
         assert_eq!(key_problem(&ours, false, Some(&not_confirmed), true), None);
     }
 
@@ -719,7 +615,7 @@ mod tests {
             member("me", "@me:x", true, &[]),
             member("b", "@b:x", false, &[]),
         ];
-        let refused = HashMap::from([("b".to_owned(), KeyRejection::SenderNotConfirmed)]);
+        let refused = HashMap::from([("b".to_owned(), KeyRefusal::NotTrusted)]);
         let (local, none) = (LocalFlags::default(), HashSet::new());
         let status = RtcStatus::Connecting;
         let quiet = Reactions::default();
@@ -772,8 +668,8 @@ mod tests {
             "@me:x",
             true,
             &[
-                (MediaStreamKind::Microphone, false),
-                (MediaStreamKind::ScreenShare, false),
+                (StreamKind::Microphone, false),
+                (StreamKind::ScreenShare, false),
             ],
         );
         let view = session_view(SessionInputs {
@@ -807,8 +703,8 @@ mod tests {
             "@me:x",
             true,
             &[
-                (MediaStreamKind::Camera, false),
-                (MediaStreamKind::ScreenShare, false),
+                (StreamKind::Camera, false),
+                (StreamKind::ScreenShare, false),
             ],
         );
         let view = session_view(SessionInputs {
@@ -844,7 +740,7 @@ mod tests {
             "them",
             "@them:x",
             false,
-            &[(MediaStreamKind::ScreenShare, false)],
+            &[(StreamKind::ScreenShare, false)],
         );
         let view = session_view(SessionInputs {
             room_id: "!r:x",
@@ -897,23 +793,19 @@ mod tests {
 
     #[test]
     fn hand_failures_are_worded_for_the_user() {
-        let not_joined = ReactionError::NotJoined;
         assert_eq!(
-            hand_failure(true, Some(&not_joined), &not_joined).to_string(),
-            "You can raise your hand once you are in the call."
+            hand_failure(true, &Denied::NotInCall),
+            CallFailure::HandBeforeJoining
         );
+        let forbidden = Denied::Failed(Failure::Forbidden("no".to_owned()));
         assert_eq!(
-            hand_failure(false, Some(&not_joined), &not_joined).to_string(),
-            format!("Could not lower your hand: {not_joined}")
-        );
-        let disabled = ReactionError::Disabled;
-        assert_eq!(
-            hand_failure(false, Some(&disabled), &disabled).to_string(),
+            hand_failure(false, &forbidden).to_string(),
             "Raised hands are turned off in this call."
         );
+        let failed = Denied::Failed(Failure::Unreachable("no answer".to_owned()));
         assert_eq!(
-            hand_failure(true, None, &"signalling failed").to_string(),
-            "Could not raise your hand: signalling failed"
+            hand_failure(true, &failed).to_string(),
+            "Could not raise your hand: no answer"
         );
     }
 }

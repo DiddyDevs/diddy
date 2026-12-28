@@ -895,7 +895,6 @@
     "Could not lower your hand: {{reason}}": "Could not lower your hand: {{reason}}",
     "You can react once you are in the call.": "You can react once you are in the call.",
     "Reactions are turned off in this call.": "Reactions are turned off in this call.",
-    "Your reaction could not be sent.": "Your reaction could not be sent.",
     "Could not send your reaction: {{reason}}": "Could not send your reaction: {{reason}}",
     "The call ended.": "The call ended.",
     "The call is over: everybody left.": "The call is over: everybody left.",

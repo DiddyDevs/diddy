@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use matrix_rtc_transport::{AudioFrame, LocalTrackHandle};
+use diddy_rtc::media::AudioFrame;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time;
@@ -21,6 +21,7 @@ use tracing::debug;
 use crate::audio::PlaybackMix;
 use crate::failure::CallFailure;
 use crate::pcm::{FRAME_SAMPLES, SAMPLE_RATE};
+use crate::rtc::livekit::LocalTrack;
 use crate::soundboard::{ClipPlaying, PlayError, SoundboardMix, TrackQueue};
 use crate::view::CallAudio;
 
@@ -48,7 +49,7 @@ pub(crate) enum MicCommand {
 /// Starts the task. `audio` is what the call starts with; a muted track has
 /// already been muted by the caller.
 pub(crate) fn spawn(
-    track: Arc<dyn LocalTrackHandle>,
+    track: Arc<dyn LocalTrack>,
     frames: async_channel::Receiver<AudioFrame>,
     playback: Option<PlaybackMix>,
     audio: CallAudio,
@@ -72,7 +73,7 @@ pub(crate) fn spawn(
 }
 
 struct Microphone {
-    track: Arc<dyn LocalTrackHandle>,
+    track: Arc<dyn LocalTrack>,
     playback: Option<PlaybackMix>,
     soundboard: SoundboardMix,
     muted: bool,
@@ -231,10 +232,8 @@ impl Microphone {
 
     fn mute_track(&mut self, muted: bool) {
         if self.track_muted != muted {
-            match self.track.set_muted(muted) {
-                Ok(()) => self.track_muted = muted,
-                Err(error) => debug!("muting the published microphone failed: {error}"),
-            }
+            self.track.set_muted(muted);
+            self.track_muted = muted;
         }
     }
 }
@@ -244,11 +243,12 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
 
-    use async_trait::async_trait;
-    use matrix_rtc_transport::{MediaStreamKind, TransportError};
+    use diddy_rtc::media::{SendLayer, VideoFrame};
+    use futures_util::future::{BoxFuture, ready};
 
     use super::*;
     use crate::pcm::{f32_to_i16, i16_to_f32};
+    use crate::rtc::livekit::TrackError;
 
     const MIC: i16 = 1_000;
     const CLIP: f32 = 0.5;
@@ -261,20 +261,22 @@ mod tests {
         sent: Mutex<Vec<i16>>,
     }
 
-    #[async_trait]
-    impl LocalTrackHandle for Track {
-        fn kind(&self) -> MediaStreamKind {
-            MediaStreamKind::Microphone
-        }
-
-        fn set_muted(&self, muted: bool) -> Result<(), TransportError> {
-            self.muted.store(muted, Ordering::SeqCst);
-            Ok(())
-        }
-
-        async fn capture_audio(&self, frame: AudioFrame) -> Result<(), TransportError> {
+    impl LocalTrack for Track {
+        fn capture_audio(&self, frame: AudioFrame) -> BoxFuture<'_, Result<(), TrackError>> {
             self.sent.lock().unwrap().push(frame.data[0]);
-            Ok(())
+            Box::pin(ready(Ok(())))
+        }
+
+        fn capture_video(&self, _: VideoFrame) -> Result<(), TrackError> {
+            Err(TrackError::Gone)
+        }
+
+        fn set_muted(&self, muted: bool) {
+            self.muted.store(muted, Ordering::SeqCst);
+        }
+
+        fn send_layers(&self) -> BoxFuture<'_, Option<Vec<SendLayer>>> {
+            Box::pin(ready(None))
         }
     }
 

@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "call-publishes-before-its-key-is-used"
+file = "session.rs"
+find = "self.our_keys.identities(self.links.our_identities())"
+plant = "self.our_keys.identities(BTreeSet::new())"
+rule = "nothing is published before our key is set and in use"
+
+[[bug]]
+name = "call-left-with-its-connections-open"
+file = "session.rs"
+find = "self.links.close()"
+plant = "Vec::new()"
+rule = "whoever hangs up leaves nothing behind"
+
+[[bug]]
+name = "call-waits-forever-with-a-membership-that-was-never-sent"
+file = "session.rs"
+find = "self.lifeline.answer(ask, never, now)"
+plant = "Vec::new()"
+rule = "whoever hangs up leaves nothing behind"
+
+[[bug]]
+name = "call-never-asks-for-its-own-media-server"
+file = "session.rs"
+find = "session.link_steps(first, &mut out)"
+plant = "drop(first)"
+rule = "whoever stays ends up publishing"

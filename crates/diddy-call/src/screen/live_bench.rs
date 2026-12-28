@@ -23,14 +23,11 @@ use futures_util::StreamExt;
 use livekit::options::{TrackPublishOptions, VideoCodec};
 use livekit::prelude::*;
 use livekit::track::VideoQuality;
-use livekit::webrtc::native::yuv_helper;
-use livekit::webrtc::video_frame::{
-    I420Buffer as LkI420Buffer, VideoBuffer, VideoFrame as LkFrame, VideoRotation,
-};
 use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 
+use crate::rtc::livekit::frames;
 use crate::share_quality::{self, SHARE_FPS};
 use crate::video::FRAME_INTERVAL_MS;
 use crate::video_demand::Wanted;
@@ -161,59 +158,10 @@ impl Screen {
     }
 }
 
-/// What `LiveKitLocalTrack::capture_video` of the transport does.
-fn capture_like_transport(source: &NativeVideoSource, frame: &matrix_rtc_transport::VideoFrame) {
-    let b = &frame.buffer;
-    let mut out = LkI420Buffer::new(b.width, b.height);
-    let (sy, su, sv) = out.strides();
-    let (dy, du, dv) = out.data_mut();
-    let (cw, ch) = (b.width.div_ceil(2) as usize, b.height.div_ceil(2) as usize);
-    let copy = |dst: &mut [u8], ds: u32, src: &[u8], ss: u32, w: usize, rows: usize| {
-        for row in 0..rows {
-            dst[row * ds as usize..][..w].copy_from_slice(&src[row * ss as usize..][..w]);
-        }
-    };
-    copy(
-        dy,
-        sy,
-        &b.data_y,
-        b.stride_y,
-        b.width as usize,
-        b.height as usize,
-    );
-    copy(du, su, &b.data_u, b.stride_u, cw, ch);
-    copy(dv, sv, &b.data_v, b.stride_v, cw, ch);
-    source.capture_frame(&LkFrame {
-        rotation: VideoRotation::VideoRotation0,
-        timestamp_us: frame.timestamp_us,
-        frame_metadata: None,
-        buffer: out,
-    });
-}
-
-/// What `to_media_video_frame` of the transport does to a decoded frame.
-fn media_frame(
-    frame: &livekit::webrtc::video_frame::BoxVideoFrame,
-) -> matrix_rtc_transport::I420Buffer {
-    let i420 = frame.buffer.to_i420();
-    let (stride_y, stride_u, stride_v) = i420.strides();
-    let (y, u, v) = i420.data();
-    matrix_rtc_transport::I420Buffer {
-        width: i420.width(),
-        height: i420.height(),
-        data_y: y.to_vec(),
-        stride_y,
-        data_u: u.to_vec(),
-        stride_u,
-        data_v: v.to_vec(),
-        stride_v,
-    }
-}
-
+/// Nothing is received that was not asked for, as in a call.
 fn room_options() -> RoomOptions {
     let mut options = RoomOptions::default();
-    options.dynacast = true;
-    options.single_peer_connection = false;
+    options.auto_subscribe = false;
     options
 }
 
@@ -248,14 +196,14 @@ async fn share_memory() {
     let source_size = share_quality::share_source();
     let source = NativeVideoSource::new(
         VideoResolution {
-            width: source_size.width,
-            height: source_size.height,
+            width: source_size.0,
+            height: source_size.1,
         },
         true,
     );
     let track =
         LocalVideoTrack::create_video_track("screen", RtcVideoSource::Native(source.clone()));
-    let encoding = share_quality::share_encoding(false);
+    let encoding = share_quality::share_publish_options(false);
     let mut options = TrackPublishOptions {
         source: TrackSource::Screenshare,
         simulcast: false,
@@ -284,7 +232,7 @@ async fn share_memory() {
         .expect("publishes");
     report("track published");
 
-    // The capture thread: the app's own conversion, then the transport's copy.
+    // The capture thread: the app's own conversion, then the copy for LiveKit.
     let stop = Arc::new(AtomicBool::new(false));
     let sent = Arc::new(AtomicU64::new(0));
     let capture = {
@@ -301,7 +249,7 @@ async fn share_memory() {
                     (width * 4) as u32,
                 ) {
                     frame.timestamp_us = started.elapsed().as_micros() as i64;
-                    capture_like_transport(&source, &frame);
+                    source.capture_frame(&frames::to_native(&frame).expect("a whole picture"));
                     sent.fetch_add(1, Ordering::Relaxed);
                 }
                 std::thread::sleep(Duration::from_millis(1000 / u64::from(SHARE_FPS)));
@@ -347,13 +295,8 @@ async fn share_memory() {
             fills: false,
         };
         let open = move || {
-            let frames = NativeVideoStream::new(track.rtc_track()).map(|frame| {
-                matrix_rtc_transport::VideoFrame {
-                    buffer: media_frame(&frame),
-                    rotation: matrix_rtc_transport::VideoRotation::Deg0,
-                    timestamp_us: frame.timestamp_us,
-                }
-            });
+            let frames = NativeVideoStream::new(track.rtc_track());
+            let frames = frames.map(|frame| frames::from_native(&frame));
             Some(frames.boxed())
         };
         // The session's own loop: it converts only while the slot is asked for frames.
@@ -397,7 +340,6 @@ async fn share_memory() {
     capture.join().unwrap();
     tokio::time::sleep(Duration::from_secs(3)).await;
     report("capture stopped");
-    let _ = yuv_helper::argb_to_i420;
     publisher.close().await.ok();
     viewer.close().await.ok();
 }

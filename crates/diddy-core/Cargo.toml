@@ -31,7 +31,7 @@ diddy-plugins.workspace = true
 # Checking a video nameplate and taking its first frame before the upload (#599).
 diddy-video.workspace = true
 # Constants of the call protocol: event types and ring lifetimes.
-matrix-rtc-call.workspace = true
+diddy-rtc.workspace = true
 async-channel.workspace = true
 futures-util.workspace = true
 anyhow.workspace = true

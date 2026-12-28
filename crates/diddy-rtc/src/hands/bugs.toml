@@ -1,0 +1,43 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "rtc-hand-sent-after-lowering-stays"
+file = "hands.rs"
+find = "self.take_down(event_id.to_owned())"
+plant = "()"
+rule = "a lowered hand leaves nothing behind"
+
+[[bug]]
+name = "rtc-hand-is-not-redacted-on-lowering"
+file = "hands.rs"
+find = "self.take_down(id)"
+plant = "()"
+rule = "a lowered hand leaves nothing behind"
+
+[[bug]]
+name = "rtc-hand-stays-on-the-old-membership"
+file = "hands.rs"
+find = "self.own.up.as_ref().is_some_and(|(_, on)| on == current)"
+plant = "self.own.up.is_some()"
+rule = "a raised hand is on our current membership"
+
+[[bug]]
+name = "rtc-hand-raised-twice"
+file = "hands.rs"
+find = "self.take_down(old)"
+plant = "()"
+rule = "there is never a second hand left"
+
+[[bug]]
+name = "rtc-hand-shown-after-lowering"
+file = "hands.rs"
+find = "ours && !self.own.wanted"
+plant = "false"
+rule = "our tile shows what we want"
+
+[[bug]]
+name = "rtc-hand-drops-on-a-refresh"
+file = "hands.rs"
+find = "known.events.push(member.event_id.clone())"
+plant = "{ known.events.clear(); known.events.push(member.event_id.clone()) }"
+rule = "a refresh does not drop the hand"

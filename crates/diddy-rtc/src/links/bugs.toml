@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "links-connect-twice-to-one-server"
+file = "links.rs"
+find = "other.names.contains(&address)"
+plant = "false"
+rule = "there is one connection to each media server"
+
+[[bug]]
+name = "links-wait-without-a-timer"
+file = "links.rs"
+find = "self.is_due(until, now)"
+plant = "until <= now"
+rule = "we are where the members are"
+
+[[bug]]
+name = "links-stay-after-everybody-left"
+file = "links.rs"
+find = "ends.is_some_and(|since| self.is_due(since + LINGER, now))"
+plant = "ends.is_some_and(|since| self.is_due(since + LINGER, now)) && false"
+rule = "we are nowhere else"
+
+[[bug]]
+name = "links-say-they-are-found-by-another-name"
+file = "links.rs"
+find = "matches!(way, Some(TokenWay::OldService { .. }))"
+plant = "false"
+rule = "others find us where we publish"

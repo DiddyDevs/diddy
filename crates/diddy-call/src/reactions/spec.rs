@@ -139,6 +139,6 @@ fn what_the_tiles_show() {
     check(&Tiles {
         start: Instant::now(),
         reactions: 3,
-        seconds: 8,
+        seconds: 12,
     });
 }

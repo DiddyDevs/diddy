@@ -153,7 +153,7 @@ mod tests {
             "packaging/ios/Info.plist",
             "packaging/version.sh",
             "vendor/gpui_platform_ios/src/ios/window.rs",
-            "vendor/matrix-sdk/src/tests.rs",
+            "vendor/ruma-html/src/tests.rs",
             ".github/workflows/release-ios.yml",
         ] {
             assert!(is_part(part), "{part}");

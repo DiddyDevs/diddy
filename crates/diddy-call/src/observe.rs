@@ -3,24 +3,18 @@
 //! so the room header can show who is in a call matrix-sdk cannot read.
 //!
 //! matrix-sdk only reads the pre-2026 membership state events, so calls in the
-//! current MatrixRTC format are only visible through the MatrixRTC SDK.
+//! current MatrixRTC format are read here.
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
-use matrix_rtc_call::RtcClient;
-use matrix_rtc_core::RoomOptions;
-use matrix_rtc_core::compat::MembershipFormat;
-use matrix_rtc_matrix_sdk::SdkMatrixBackend;
-use matrix_sdk::timeout::timeout;
+use anyhow::Result;
+use diddy_rtc::members::{Format, present};
+use diddy_rtc::port::CallRoom;
+use matrix_sdk::sleep::sleep;
+use web_time::{SystemTime, UNIX_EPOCH};
 
-use crate::session::SLOT_ID;
+use crate::rtc::matrix::{snapshot, watch};
 use crate::view::CallMember;
-
-/// How long [`current_call_members`] waits for the room's state before it
-/// reports that nobody is there.
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who is in `room`'s call in the current MatrixRTC format right now.
 /// Sends nothing to the room.
@@ -28,94 +22,69 @@ const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// matrix-sdk cannot see these calls, so this is how joining finds out that a
 /// call is already running before it would start a second one beside it.
 pub async fn current_call_members(room: matrix_sdk::Room) -> Result<Vec<CallMember>> {
-    let (sender, receiver) = async_channel::bounded(1);
-    // The first snapshot is all we need; dropping the future detaches.
-    let watch = watch_call_members(room, sender);
-    tokio::select! {
-        result = watch => {
-            result?;
-            Ok(Vec::new())
-        }
-        first = timeout(receiver.recv(), SNAPSHOT_TIMEOUT) => {
-            Ok(first.ok().and_then(Result::ok).unwrap_or_default())
-        }
-    }
+    Ok(members(&snapshot(&room).await?).0)
 }
 
-/// Watches the calls of many rooms over one MatrixRTC client, so a single
-/// to-device subscription and one state backend serve them all.
-///
-/// Creating it does no I/O. Cloning is cheap and shares the one client.
-#[derive(Clone)]
-pub struct CallObserver {
-    client: Arc<RtcClient<SdkMatrixBackend>>,
+/// The members, and how long until one of them expires.
+fn members(room: &CallRoom) -> (Vec<CallMember>, Option<Duration>) {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |now| u64::try_from(now.as_millis()).unwrap_or(u64::MAX));
+    let present = present(room, now);
+    let members = present.members.into_iter();
+    let members = members
+        .filter(|member| member.format == Format::Sticky)
+        .map(|member| CallMember {
+            user_id: member.user_id,
+            device_id: member.device_id,
+        })
+        .collect();
+    let changes = present.changes_at_ms;
+    let changes = changes.map(|at| Duration::from_millis(at.saturating_sub(now)));
+    (members, changes)
 }
 
-#[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
+/// Watches the calls of rooms. Reads the store when a room changes, and asks the server nothing.
+#[derive(Clone, Debug, Default)]
+pub struct CallObserver;
+
 impl CallObserver {
-    /// Observes over `client`'s own Matrix connection.
-    pub fn new(client: matrix_sdk::Client) -> Self {
-        Self {
-            client: Arc::new(RtcClient::new(Arc::new(SdkMatrixBackend::new(client)))),
-        }
-    }
-
     /// Sends who is in `room`'s call now and after every change, until the
     /// receiver is dropped or `stop` resolves. Sends nothing to the room.
-    ///
-    /// Closing `stop` (or sending on it) ends the observation and closes the
-    /// `RtcRoom` cleanly so the shared `RtcClient` does not retain its
-    /// subscription.
     pub async fn observe_until(
         &self,
         room: matrix_sdk::Room,
-        members: async_channel::Sender<Vec<CallMember>>,
+        members_out: async_channel::Sender<Vec<CallMember>>,
         stop: async_channel::Receiver<()>,
     ) -> Result<()> {
-        let options = RoomOptions {
-            format: MembershipFormat::Msc,
-        };
-        let rtc_room = self
-            .client
-            .room(room.room_id().to_string(), options)
-            .await
-            .map_err(|err| anyhow!("could not read the room's call state: {err}"))?;
-        let seeded = tokio::select! {
-            biased;
-            _ = stop.recv() => false,
-            () = rtc_room.seeded() => true,
-        };
-        if seeded {
-            let mut snapshots = rtc_room.observe(SLOT_ID).await;
-            loop {
-                let current = snapshots
-                    .borrow_and_update()
-                    .iter()
-                    .map(|member| CallMember {
-                        user_id: member.sender.clone(),
-                        device_id: member.origin.sender_device_id().map(str::to_owned),
-                    })
-                    .collect();
-                let sent = tokio::select! {
-                    biased;
-                    _ = stop.recv() => false,
-                    res = members.send(current) => res.is_ok(),
-                };
-                if !sent {
-                    break;
-                }
-                let changed = tokio::select! {
-                    biased;
-                    _ = stop.recv() => false,
-                    res = snapshots.changed() => res.is_ok(),
-                };
-                if !changed {
-                    break;
+        let watch = watch(room);
+        let mut newest: Option<CallRoom> = None;
+        let mut told: Option<Vec<CallMember>> = None;
+        loop {
+            let mut changes = None;
+            if let Some(room) = &newest {
+                let (members, expires) = members(room);
+                changes = expires;
+                if told.as_ref() != Some(&members) {
+                    tokio::select! {
+                        biased;
+                        _ = stop.recv() => return Ok(()),
+                        sent = members_out.send(members.clone()) => if sent.is_err() {
+                            return Ok(());
+                        },
+                    }
+                    told = Some(members);
                 }
             }
+            tokio::select! {
+                biased;
+                _ = stop.recv() => return Ok(()),
+                room = watch.rooms.recv() => match room {
+                    Ok(room) => newest = Some(room),
+                    Err(_) => return Ok(()),
+                },
+                () = sleep(changes.unwrap_or_default()), if changes.is_some() => {}
+            }
         }
-        rtc_room.close().await;
-        Ok(())
     }
 
     /// Sends who is in `room`'s call now and after every change, until the
@@ -140,7 +109,5 @@ pub async fn watch_call_members(
     room: matrix_sdk::Room,
     members: async_channel::Sender<Vec<CallMember>>,
 ) -> Result<()> {
-    CallObserver::new(room.client())
-        .observe(room, members)
-        .await
+    CallObserver.observe(room, members).await
 }

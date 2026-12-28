@@ -1,280 +1,203 @@
-/*
-Copyright 2026 Element Creations Ltd.
+// Calls: this device's microphone, camera and screen, and what the others send. Rust asks for one
+// call at a time (crates/diddy-call/src/browser), gets reports as JSON, and draws the pictures.
+// What goes wrong is told in words for the log only.
 
-SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Element-Commercial
-Please see LICENSE in the repository root for full details.
-*/
+import {Keys, Link, roundTrip, short} from "./links.js";
+import {Sending} from "./sending.js";
 
-// Adapted from matrix-rust-rtc web/src/matrix-rtc-call.mjs, daf2e37.
-// The Rust SDK drives the media engine and owns the Matrix session.
-/** livekit-js `Track.Source` values that map onto roster stream kinds. */
-const KNOWN_KINDS = new Set([
-  'microphone',
-  'camera',
-  'screen_share',
-  'screen_share_audio',
-]);
+const REOPEN_AFTER = 1000;
 
+const running = new Set();
+const stopAll = stream => stream?.getTracks().forEach(track => track.stop());
+// Its name is what Rust tells the reasons apart by.
+const fault = error => `${error?.name ?? "Error"}: ${short(error)}`;
 
-export class BrowserCall {
-  constructor(livekit, config) {
-    this.livekit = livekit;
-    this.config = config;
-    this.rooms = new Map();
-    this.pending = new Set();
-    this.keyProvider = makePerParticipantKeyProvider(livekit);
-    this.fetchJson = defaultFetchJson;
-    this.members = new Map();
-    this.levels = new Map();
-    this.elements = new Map();
+async function faulty(work) {
+  try {
+    return await work;
+  } catch (error) {
+    throw fault(error);
   }
+}
 
-  /** The delegate the wasm transport drives (see the transport module docs). */
-  delegate() {
-    const wrapper = this;
-    return {
-      fetchJson: (url, body) => wrapper.fetchJson(url, body),
-      connect: (request, sink) => wrapper.connectRoom(request, sink),
-      setKey: (identity, index, key) =>
-        // livekit-js's provider: material, participant identity, key index.
-        Promise.resolve(wrapper.keyProvider.setKey(key, identity, index)).then(
-          (accepted) => accepted ?? true,
-        ),
-      // livekit-js moves the local sender with `setKey` for the local
-      // participant; nothing further to do. Kept as a seam for versions (or
-      // providers) where the sender index is a separate call.
-      setLocalKeyIndex: () => {},
+// Sound and pictures of the others. Nobody is heard before it is said how loud.
+export class Player {
+  streams = new Map(); // By livekit-client's track.
+  levels = {}; // By identity: how loud their voice is, and the sound of their screen.
+  volume = 1;
+  deafened = false;
+  sink = "";
 
-    };
-  }
-  async connectRoom(request, sink) {
-    if (this.closed) throw new Error("Call ended");
-    const worker = request.e2ee ? new Worker(new URL("./livekit-worker.js", import.meta.url)) : null;
-    const room = new this.livekit.Room(worker ? {e2ee: {keyProvider:this.keyProvider, worker}} : {});
-    this.pending.add(room);
-    const key = request.connectionKey;
-    const close = async () => {
-      this.pending.delete(room);
-      if (this.rooms.get(key) === room) this.rooms.delete(key);
-      this.detach(room);
-      await room.disconnect().finally(() => worker?.terminate());
-    };
-    room.once(this.livekit.RoomEvent.Disconnected, () => {
-      if (this.rooms.get(key) === room) this.rooms.delete(key);
-      this.detach(room);
-      worker?.terminate();
-    });
-    let wanted = new Set();
-    room.on(this.livekit.RoomEvent.TrackPublished, (pub, peer) => {
-      if (wanted.has(peer.identity) && (!request.e2ee || pub.isEncrypted !== false)) pub.setSubscribed(true);
-    });
-    this.registerSink(room, sink, request.e2ee);
-    try {
-      if (worker) await room.setE2EEEnabled(true);
-      await room.connect(request.sfuUrl, request.jwt, {autoSubscribe:false});
-      if (this.closed) throw new Error("Call ended");
-      this.pending.delete(room);
-      this.rooms.set(key, room);
-      if (this.own === key) await this.publish(key);
-    } catch (error) {
-      await close();
-      throw error;
-    }
-    return {close, setWanted: ids => {
-      wanted = new Set(ids);
-      for (const peer of room.remoteParticipants.values()) {
-        for (const pub of peer.trackPublications.values()) {
-          const subscribe = wanted.has(peer.identity) && (!request.e2ee || pub.isEncrypted !== false);
-          if (pub.isDesired !== subscribe) pub.setSubscribed(subscribe);
-        }
-      }
-      this.mix();
-    }};
-  }
-
-  /** The RoomEvent → sink translation table. */
-  registerSink(room, sink, encrypted) {
-    const { RoomEvent } = this.livekit;
-    const kindOf = (publication) =>
-      KNOWN_KINDS.has(publication?.source) ? publication.source : null;
-
-    room.on(RoomEvent.ParticipantConnected, (participant) =>
-      sink.remoteJoined(participant.identity),
-    );
-    room.on(RoomEvent.ParticipantDisconnected, (participant) =>
-      sink.remoteLeft(participant.identity),
-    );
-    // In an encrypted call a track declared unencrypted is refused, whatever
-    // the page's options: its frames would play as they come, and the SFU
-    // relays that declaration (spec 038 R12).
-    const refused = (publication) => Boolean(encrypted) && publication?.isEncrypted === false;
-    room.on(RoomEvent.TrackSubscribed, (_track, publication, participant) => {
-      const kind = kindOf(publication);
-      if (!kind) return;
-      if (refused(publication)) {
-        publication.setSubscribed(false);
-        sink.trackNotEncrypted(participant.identity, kind);
-        return;
-      }
-      sink.trackAdded(participant.identity, kind);
-      this.attach(room, participant, _track, kind);
-    });
-    room.on(RoomEvent.TrackUnsubscribed, (_track, publication, participant) => {
-      const kind = kindOf(publication);
-      if (kind && !refused(publication)) {
-        sink.trackRemoved(participant.identity, kind);
-        this.detach(room, _track);
-      }
-    });
-    // Local publications too, so our own roster entry carries our streams.
-    room.on(RoomEvent.LocalTrackPublished, (publication) => {
-      const kind = kindOf(publication);
-      if (kind) {
-        sink.trackAdded(room.localParticipant.identity, kind);
-        if (publication.track?.kind === "video") this.attach(room, room.localParticipant, publication.track, kind);
-      }
-    });
-    room.on(RoomEvent.LocalTrackUnpublished, (publication) => {
-      const kind = kindOf(publication);
-      if (kind) sink.trackRemoved(room.localParticipant.identity, kind);
-      if (publication.track) this.detach(room, publication.track);
-    });
-    room.on(RoomEvent.TrackMuted, (publication, participant) => {
-      const kind = kindOf(publication);
-      if (kind) sink.trackMuted(participant.identity, kind, true);
-    });
-    room.on(RoomEvent.TrackUnmuted, (publication, participant) => {
-      const kind = kindOf(publication);
-      if (kind) sink.trackMuted(participant.identity, kind, false);
-    });
-    room.on(RoomEvent.ActiveSpeakersChanged, (speakers) =>
-      sink.activeSpeakers(
-        speakers.map((speaker) => ({
-          identity: speaker.identity,
-          level: speaker.audioLevel ?? 0,
-        })),
-      ),
-    );
-    room.on(RoomEvent.Reconnecting, () => sink.reconnecting());
-    room.on(RoomEvent.Reconnected, () => sink.reconnected());
-    room.on(RoomEvent.Disconnected, (reason) => {
-
-      sink.closed(String(reason ?? 'disconnected'));
-      // LiveKit can still report track cleanup after disconnect. The room
-      // keeps the wasm-bindgen sink alive until its last callback is gone.
-    });
-  }
-
-  attach(room, peer, track, source) {
+  attach(track, identity, kind) {
     const element = document.createElement(track.kind);
     element.autoplay = true;
     element.playsInline = true;
     element.muted = true;
+    if (track.kind === "audio" && this.sink) void this.route(element, this.sink).catch(() => {});
     track.attach(element);
-    this.elements.set(track, {room, id:peer.identity, source, element});
+    this.streams.set(track, {identity, kind, element});
     this.mix();
   }
 
-  detach(room, one) {
-    for (const [track, item] of this.elements) {
-      if (item.room !== room || (one && track !== one)) continue;
-      item.element.muted = true;
-      track.detach(item.element);
-      this.elements.delete(track);
-    }
+  detach(track) {
+    const stream = this.streams.get(track);
+    if (!stream) return;
+    this.streams.delete(track);
+    stream.element.muted = true;
+    track.detach(stream.element);
+    stream.element.srcObject = null;
   }
 
   mix() {
-    for (const {id, source, element} of this.elements.values()) {
+    for (const {identity, kind, element} of this.streams.values()) {
       if (element.tagName !== "AUDIO") continue;
-      const member = this.members.get(id);
-      const volume = this.levels.get(member)?.[source === "screen_share_audio" ? 1 : 0] ?? 0;
-      element.volume = Math.min(1, Math.max(0, volume * this.config.volume));
-      element.muted = !member || !volume || this.config.deafened;
+      const level = this.levels[identity]?.[kind === "screen_share_audio" ? 1 : 0] ?? 0;
+      element.volume = Math.min(1, Math.max(0, level * this.volume));
+      element.muted = !element.volume || this.deafened;
     }
   }
 
-  get room() { return this.rooms.get(this.own); }
-
-  async publish(key) {
-    this.own = key;
-    const room = this.room;
-    // MatrixRTC starts connecting in the background. Either this request or
-    // connectRoom can arrive first, including on a later reconnect.
-    if (!room || this.closed) return;
-    if (this.published === room) return;
-    this.published = room;
-    if (this.config.output) await room.switchActiveDevice("audiooutput", this.config.output);
-    if (this.closed || this.room !== room) return;
-    if (!this.context) {
-      this.context = new AudioContext();
-    }
-    if (!this.destination || !this.destination.stream.active) {
-      this.destination = this.context.createMediaStreamDestination();
-      this.mic?.connect(this.destination);
-    }
-    const [track] = this.destination.stream.getAudioTracks();
-    await room.localParticipant.publishTrack(track, {source:"microphone", stopOnMute:false});
-    if (!this.closed && this.room === room) this.configure(this.config);
+  route(element, id) {
+    if (!element.setSinkId) return Promise.reject(new Error("no choice of speakers"));
+    return element.setSinkId(id);
   }
 
-  // Capture is independent of the published track so a muted participant can
-  // play a soundboard clip. A late permission prompt must never undo a mute.
-  configure(next) {
-    if (this.closed) return;
-    if (!next.system && this.config.system) this.stopShareAudio();
-    this.config = next;
-    this.mix();
-    const constraints = {...next.voice};
-    if (next.input) constraints.deviceId = {exact:next.input};
-    const key = next.muted ? null : JSON.stringify(constraints);
-    const local = this.room?.localParticipant;
-    const publication = local?.getTrackPublication("microphone");
-    if (publication) {
-      if (next.muted && !this.clip) void publication.mute();
-      else void publication.unmute();
+  async choose(id) {
+    // Asks one that plays nothing, so that a device that is gone changes nothing.
+    await this.route(document.createElement("audio"), id);
+    this.sink = id;
+    for (const {element} of this.streams.values()) {
+      if (element.tagName === "AUDIO") await this.route(element, id);
     }
-    if (!this.destination || key === this.captureKey) return;
-    this.captureKey = key;
-    this.capture?.getTracks().forEach(track => track.stop());
-    this.mic?.disconnect();
-    this.mic = null;
-    this.capture = null;
-    this.denied = false;
+  }
+
+  // Browsers keep a page quiet until somebody clicks into it.
+  resume() {
+    for (const {element} of this.streams.values()) {
+      if (element.paused) void element.play()?.catch(() => {});
+    }
+  }
+
+  find(identities, kind) {
+    for (const stream of this.streams.values()) {
+      if (stream.kind === kind && identities.includes(stream.identity)) return stream;
+    }
+  }
+}
+
+// The microphone and the soundboard, mixed into one track. Capture is independent of what is
+// published, so a muted participant can play a clip. A late permission prompt must never undo a
+// mute.
+export class Microphone {
+  trouble = null; // Why it does not work, by the name of the browser's error.
+  closed = false;
+
+  constructor(changed) {
+    this.changed = changed;
+    this.context = new AudioContext();
+    this.destination = this.context.createMediaStreamDestination();
+    [this.track] = this.destination.stream.getAudioTracks();
+    // Another one was plugged in, or the one that was chosen is back.
+    this.onDevices = () => {
+      if (this.trouble && this.trouble !== "NotAllowedError") this.reopen();
+    };
+    navigator.mediaDevices.addEventListener?.("devicechange", this.onDevices);
+  }
+
+  // `wanted`: constraints, or null while muted.
+  configure(wanted) {
+    const key = JSON.stringify(wanted);
+    if (this.closed || key === this.key) return;
+    void this.open(wanted, true).catch(() => {});
+  }
+
+  reopen() {
+    clearTimeout(this.timer);
+    if (!this.closed && this.wanted) void this.open(this.wanted, true).catch(() => {});
+  }
+
+  release() {
+    stopAll(this.stream);
+    this.node?.disconnect();
+    this.stream = this.node = null;
+  }
+
+  async open(wanted, fallback) {
+    clearTimeout(this.timer);
     const request = this.request = {};
-    if (!key) return;
-    navigator.mediaDevices.getUserMedia({audio:constraints}).then(stream => {
-      if (this.closed || request !== this.request) {
-        stream.getTracks().forEach(track => track.stop());
-        return;
-      }
-      this.capture = stream;
-      this.mic = this.context.createMediaStreamSource(stream);
-      this.mic.connect(this.destination);
+    // Release the old one first: some systems allow only one.
+    this.release();
+    this.wanted = wanted;
+    this.key = JSON.stringify(wanted);
+    if (!wanted) return this.report(null);
+    try {
+      const stream = await this.ask(wanted, fallback);
+      if (this.closed || request !== this.request) return stopAll(stream);
+      this.stream = stream;
+      stream.getAudioTracks()[0].onended = () => {
+        if (this.stream !== stream) return;
+        this.report("NotReadableError");
+        this.timer = setTimeout(() => this.reopen(), REOPEN_AFTER);
+      };
+      this.node = this.context.createMediaStreamSource(stream);
+      this.node.connect(this.destination);
       void this.context.resume();
-    }).catch(() => {
-      if (request === this.request) this.denied = true;
-    });
+      this.report(null);
+    } catch (error) {
+      if (this.closed || request !== this.request) return;
+      this.report(error?.name ?? "Error");
+      throw error;
+    }
   }
 
+  async ask(wanted, fallback) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({audio:wanted});
+    } catch (error) {
+      const gone = ["OverconstrainedError", "NotFoundError"].includes(error?.name);
+      if (!fallback || !gone || !wanted.deviceId) throw error;
+      const {deviceId, ...rest} = wanted;
+      return navigator.mediaDevices.getUserMedia({audio:rest});
+    }
+  }
+
+  // Nothing is opened while muted: then the choice holds from the next time on.
+  async choose(id) {
+    if (!this.wanted) return;
+    const old = this.wanted;
+    const {deviceId, ...rest} = old;
+    try {
+      await this.open(id ? {...rest, deviceId:{exact:id}} : rest, false);
+    } catch (error) {
+      await this.open(old, true).catch(() => {});
+      throw error;
+    }
+  }
+
+  report(trouble) {
+    if (this.trouble === trouble) return;
+    this.trouble = trouble;
+    this.changed();
+  }
+
+  // Resolves when the clip is over.
   play(samples, gain) {
-    if (!this.context || this.clip || !samples.length) throw "Cannot play another clip yet";
-    const ctx = this.context;
-    const buffer = ctx.createBuffer(1, samples.length, 48000);
+    const {context} = this;
+    const buffer = context.createBuffer(1, samples.length, 48000);
+    // A copy: the samples are in Rust's memory.
     buffer.copyToChannel(samples.slice(), 0);
-    const source = this.clip = ctx.createBufferSource();
+    const source = this.clip = context.createBufferSource();
     source.buffer = buffer;
     source.connect(this.destination);
-    const monitor = ctx.createGain();
+    const monitor = context.createGain();
     monitor.gain.value = gain;
-    source.connect(monitor).connect(ctx.destination);
-    this.configure(this.config);
+    source.connect(monitor).connect(context.destination);
+    void context.resume();
     const ended = new Promise(resolve => {
       source.onended = () => {
         source.disconnect();
         monitor.disconnect();
-        this.clip = null;
-        if (!this.closed) this.configure(this.config);
+        if (this.clip === source) this.clip = null;
         resolve();
       };
     });
@@ -282,149 +205,357 @@ export class BrowserCall {
     return ended;
   }
 
-  frame(member, screen, width, height) {
-    const source = screen ? "screen_share" : "camera";
-    for (const item of this.elements.values()) {
-      if (item.source !== source || this.members.get(item.id) !== member) continue;
-      const video = item.element;
-      if (!video.videoWidth || !video.videoHeight || video.readyState < 2) continue;
-      const scale = Math.min(1, 1280/video.videoWidth, 960/video.videoHeight,
-        Math.max(width/video.videoWidth, height/video.videoHeight));
-      const w = Math.max(1, Math.round(video.videoWidth*scale));
-      const h = Math.max(1, Math.round(video.videoHeight*scale));
-      const canvas = item.canvas ??= document.createElement("canvas");
-      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-      const ctx = canvas.getContext("2d", {willReadFrequently:true});
-      ctx.drawImage(video, 0, 0, w, h);
-      return [w, h, ctx.getImageData(0, 0, w, h).data.buffer];
-    }
-  }
-
-  stopShareAudio() {
-    const local = this.room?.localParticipant;
-    const track = local?.getTrackPublication("screen_share_audio")?.track;
-    if (track) {
-      track.stop();
-      void local.unpublishTrack(track).catch(() => {});
-    }
-  }
-
-  async setVideo(kind, value) {
-    const room = this.room;
-    if (!room || this.closed) throw new Error("The call is not connected");
-    const local = room.localParticipant;
-    const token = {};
-    this[kind] = token;
-    const publication = kind === "cameraRequest"
-      ? await local.setCameraEnabled(Boolean(value), {deviceId:this.config.camera || undefined})
-      : await local.setScreenShareEnabled(Boolean(value), {
-          audio:Boolean(this.config.system), systemAudio:this.config.system ? "include" : "exclude",
-          selfBrowserSurface:"exclude", video:{frameRate:value || 15},
-        });
-    if (kind === "shareRequest" && !this.config.system) this.stopShareAudio();
-    // The device picker may finish after a leave or a second click.
-    if (value && (this.closed || room !== this.room || this[kind] !== token)) {
-      publication?.track?.stop();
-      if (kind === "shareRequest") local.getTrackPublication("screen_share_audio")?.track?.stop();
-    }
-  }
-
-  async stop() {
+  close() {
     this.closed = true;
+    clearTimeout(this.timer);
+    navigator.mediaDevices.removeEventListener?.("devicechange", this.onDevices);
     this.clip?.stop();
-    for (const stream of [this.capture, this.destination?.stream]) {
-      stream?.getTracks().forEach(track => track.stop());
+    this.release();
+    this.track.stop();
+    // A context that is closed never ends its clip.
+    this.clip?.onended?.();
+    return this.context.close().catch(() => {});
+  }
+}
+
+export class BrowserCall {
+  links = new Map();
+  player = new Player();
+  sending = new Sending();
+  own = {}; // Our camera and screen, as they are shown to ourselves.
+  requests = {};
+  closed = false;
+
+  // `report` takes objects. `config` as in `configure`.
+  constructor(sdk, config, report) {
+    this.sdk = sdk;
+    this.report = event => {
+      if (!this.closed) report(event);
+    };
+    this.keys = new Keys(sdk);
+    this.microphone = new Microphone(() => this.changed());
+    this.cameraId = config.camera;
+    this.configure(config);
+    running.add(this);
+    void this.sending.put("microphone", this.microphone.track, {
+      source:"microphone", dtx:true, audioPreset:sdk.AudioPresets.music,
+    }, config.muted);
+  }
+
+  // The state of our own devices.
+  changed() {
+    this.report({
+      type:"own", microphone:this.microphone.trouble, camera:Boolean(this.own.camera),
+      screen:Boolean(this.own.screen_share), sound:this.sending.streams.has("screen_share_audio"),
+    });
+  }
+
+  connect(id, url, jwt, encrypted) {
+    if (this.closed) return;
+    this.disconnect(id);
+    const link = new Link(id, encrypted, this);
+    this.links.set(id, link);
+    void link.connect(url, jwt);
+  }
+
+  disconnect(id) {
+    const link = this.links.get(id);
+    this.links.delete(id);
+    void link?.close();
+  }
+
+  // `wanted`: `enabled` and for pictures `size`, or nothing.
+  receive(id, sid, wanted) {
+    this.links.get(id)?.receive(sid, wanted);
+  }
+
+  // One that we are to publish on may come up only now.
+  linkUp() {
+    if (this.sending.link) void this.sending.sync();
+  }
+
+  setKey(identity, index, bytes) {
+    void this.keys.set(identity, index, bytes);
+  }
+
+  useKey(identity, index) {
+    void this.keys.use(identity, index);
+  }
+
+  async publishOn(id) {
+    await faulty(this.sending.publishOn(this.links.get(id)));
+  }
+
+  configure(config) {
+    if (this.closed) return;
+    this.config = config;
+    if (!config.system) void this.dropSound();
+    this.player.volume = config.volume;
+    this.player.deafened = config.deafened;
+    this.player.mix();
+    const wanted = {...config.voice};
+    if (config.input) wanted.deviceId = {exact:config.input};
+    this.microphone.configure(config.muted ? null : wanted);
+    this.gate();
+  }
+
+  // A clip is heard although the microphone is off.
+  gate() {
+    this.sending.mute("microphone", this.config.muted && !this.microphone.clip);
+  }
+
+  setLevels(levels) {
+    this.player.levels = levels;
+    this.player.mix();
+  }
+
+  input(id) {
+    return faulty(this.microphone.choose(id));
+  }
+
+  async output(id) {
+    await faulty(this.player.choose(id ?? ""));
+    // Our own clips follow where the browser can do that.
+    await this.microphone.context.setSinkId?.(id ?? "").catch(() => {});
+  }
+
+  play(samples, gain) {
+    const ended = this.microphone.play(samples, gain);
+    this.gate();
+    return ended.then(() => this.gate());
+  }
+
+  stopClip() {
+    this.microphone.clip?.stop();
+  }
+
+  openCamera(id) {
+    return navigator.mediaDevices.getUserMedia({video:{
+      width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30},
+      ...(id && {deviceId:{exact:id}}),
+    }});
+  }
+
+  // Opens the camera while the call connects. It is shown and sent once it is turned on.
+  prepareCamera() {
+    this.early = this.openCamera(this.cameraId);
+    this.early.catch(() => {});
+  }
+
+  takeEarly() {
+    const early = this.early;
+    this.early = undefined;
+    return early;
+  }
+
+  dropEarly() {
+    this.takeEarly()?.then(stopAll, () => {});
+  }
+
+  // Whether a request is still the last one of its kind: permission prompts and pickers can
+  // outlast a leave or a second click.
+  request(kind) {
+    const token = this.requests[kind] = {};
+    return () => !this.closed && this.requests[kind] === token;
+  }
+
+  async camera(on) {
+    const current = this.request("camera");
+    if (!on) {
+      this.dropEarly();
+      return this.end("camera");
     }
-    await Promise.allSettled([...this.pending, ...this.rooms.values()].map(room => {
-      this.detach(room);
-      return room.disconnect();
+    if (this.own.camera) return;
+    const stream = await faulty(this.takeEarly() ?? this.openCamera(this.cameraId));
+    if (!current()) return stopAll(stream);
+    await this.show("camera", stream, {
+      source:"camera", videoCodec:"vp8", backupCodec:false, simulcast:true,
+    }, () => this.report({type:"cameraStopped"}));
+  }
+
+  // Goes back to the old one if the new one does not open, and says so by failing.
+  async cameraDevice(id) {
+    const old = this.cameraId;
+    if (old === id) return;
+    this.dropEarly();
+    this.cameraId = id;
+    if (!this.own.camera) return;
+    await this.camera(false);
+    try {
+      await this.camera(true);
+    } catch (error) {
+      this.cameraId = old;
+      await this.camera(true).catch(() => {});
+      throw error;
+    }
+  }
+
+  // `options`: how to share. What is shared the browser asks.
+  async share(options) {
+    const current = this.request("screen_share");
+    if (!options) {
+      await this.dropSound();
+      return this.end("screen_share");
+    }
+    if (this.own.screen_share) return;
+    const {width, height, fps, bitrate} = options;
+    const stream = await faulty(navigator.mediaDevices.getDisplayMedia({
+      video:{frameRate:fps, width:{max:width}, height:{max:height}},
+      audio:this.config.system &&
+        {echoCancellation:false, noiseSuppression:false, autoGainControl:false},
+      systemAudio:this.config.system ? "include" : "exclude", selfBrowserSurface:"exclude",
     }));
-    await this.context?.close();
+    if (!current()) return stopAll(stream);
+    const [picture] = stream.getVideoTracks();
+    const [sound] = stream.getAudioTracks();
+    // Text matters more than motion, unless that was asked for.
+    picture.contentHint = options.smooth ? "motion" : "detail";
+    // The browser has a button of its own to end it.
+    picture.addEventListener("ended", () => {
+      if (this.own.screen_share?.track === picture) void this.share(null);
+    });
+    if (sound && !this.config.system) sound.stop();
+    try {
+      await this.show("screen_share", new MediaStream([picture]), {
+        source:"screen_share", videoCodec:"vp8", backupCodec:false, simulcast:false,
+        screenShareEncoding:{maxBitrate:bitrate, maxFramerate:fps},
+      });
+    } catch (error) {
+      sound?.stop();
+      throw error;
+    }
+    if (!sound || !current() || !this.config.system) return sound?.stop();
+    this.sound = sound;
+    sound.addEventListener("ended", () => {
+      if (this.sound === sound) void this.dropSound();
+    });
+    await this.sending.put("screen_share_audio", sound, {
+      source:"screen_share_audio", dtx:false, forceStereo:true,
+      audioPreset:this.sdk.AudioPresets.musicStereo,
+    }).catch(() => this.dropSound());
+    this.changed();
+  }
+
+  // It cannot be added again: the browser only offers sound when it is asked what to share.
+  async dropSound() {
+    if (!this.sound) return;
+    this.sound.stop();
+    this.sound = undefined;
+    await this.sending.remove("screen_share_audio");
+    this.changed();
+  }
+
+  async show(kind, stream, options, stopped) {
+    const [track] = stream.getVideoTracks();
+    const element = document.createElement("video");
+    element.autoplay = element.playsInline = element.muted = true;
+    element.srcObject = stream;
+    void element.play()?.catch(() => {});
+    this.own[kind] = {track, stream, element};
+    if (stopped) {
+      track.addEventListener("ended", () => {
+        if (this.own[kind]?.track !== track) return;
+        void this.end(kind);
+        stopped();
+      });
+    }
+    try {
+      await this.sending.put(kind, track, options);
+    } catch (error) {
+      if (this.own[kind]?.track === track) await this.end(kind);
+      throw `Publish: ${short(error)}`;
+    }
+    this.changed();
+  }
+
+  async end(kind) {
+    const own = this.own[kind];
+    if (!own) return;
+    delete this.own[kind];
+    stopAll(own.stream);
+    own.element.srcObject = null;
+    this.changed();
+    await this.sending.remove(kind);
+  }
+
+  // `identities` is null for our own.
+  stream(identities, screen) {
+    const kind = screen ? "screen_share" : "camera";
+    return identities ? this.player.find(identities, kind) : this.own[kind];
+  }
+
+  // When the newest picture is from, and its size.
+  look(identities, screen) {
+    const video = this.stream(identities, screen)?.element;
+    if (!video?.videoWidth || !video.videoHeight || video.readyState < 2) return;
+    return [video.currentTime, video.videoWidth, video.videoHeight];
+  }
+
+  // The newest picture in this size, as RGBA.
+  frame(identities, screen, width, height) {
+    const stream = this.stream(identities, screen);
+    if (!stream) return;
+    const canvas = stream.canvas ??= document.createElement("canvas");
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    const context = canvas.getContext("2d", {willReadFrequently:true});
+    context.drawImage(stream.element, 0, 0, width, height);
+    return new Uint8Array(context.getImageData(0, 0, width, height).data.buffer);
+  }
+
+  async ping() {
+    const track = this.sending.sent.get("microphone")?.publication.track;
+    return roundTrip(await track?.getRTCStatsReport().catch(() => undefined));
+  }
+
+  resume() {
+    if (this.microphone.context.state === "suspended") void this.microphone.context.resume();
+    this.player.resume();
+  }
+
+  // Lets go of everything.
+  async stop() {
+    if (this.closed) return;
+    this.closed = true;
+    running.delete(this);
+    this.dropEarly();
+    this.sound?.stop();
+    for (const [kind, own] of Object.entries(this.own)) {
+      delete this.own[kind];
+      stopAll(own.stream);
+      own.element.srcObject = null;
+    }
+    const closing = [this.microphone.close(), this.sending.close()];
+    for (const link of this.links.values()) closing.push(link.close());
+    this.links.clear();
+    await Promise.allSettled(closing);
   }
 }
 
-function makePerParticipantKeyProvider(livekit) {
-
-  class PerParticipantKeyProvider extends livekit.BaseKeyProvider {
-    constructor() {
-      // No ratcheting: MSC4143 rotates by distributing whole new keys at new
-      // indices. failureTolerance -1 keeps the cryptor trying (a key may
-      // simply not have arrived yet). keyringSize 256 makes every index,
-      // 0 to 255, usable (spec 038 R38); the wasm guard assumes the same.
-      super({ sharedKey: false, ratchetWindowSize: 0, failureTolerance: -1, keyringSize: 256 });
-    }
-
-    /** The `FrameKeyRing` shape: raw bytes, participant identity, key index. */
-    async setKey(material, participantIdentity, keyIndex) {
-      const cryptoKey = await livekit.createKeyMaterialFromBuffer(material.buffer);
-      this.onSetEncryptionKey(cryptoKey, participantIdentity, keyIndex);
-      return true;
-    }
+// The call reports in JSON. Fails with words for the log.
+globalThis.diddyStartCall = (config, report) => faulty((async () => {
+  if (!navigator.mediaDevices) {
+    throw Object.assign(new Error("calls need HTTPS or localhost"), {name:"SecurityError"});
   }
-  return new PerParticipantKeyProvider();
-}
+  await import("./livekit.js");
+  const sdk = globalThis.LivekitClient;
+  sdk.setLogLevel("warn");
+  // It warns of every frame that does not decrypt. We report that once.
+  sdk.setLogLevel("error", sdk.LoggerNames.E2EE);
+  return new BrowserCall(sdk, config, event => report(JSON.stringify(event)));
+})());
 
-async function defaultFetchJson(url, body) {
-  const response = await fetch(url, {
-    method: 'POST', credentials:'omit', redirect:'error',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  return { status: response.status, body: await response.text() };
-}
-
-let call;
-globalThis.diddyMedia = async (action, data) => {
-  const value = JSON.parse(data);
-  if (action === "devices") {
-    const devices = await navigator.mediaDevices?.enumerateDevices() ?? [];
-    return devices.filter(d => d.kind === value && d.deviceId)
-      .map(d => [d.deviceId, d.label || d.kind]);
-  }
-  if (action === "start") {
-    if (!navigator.mediaDevices) throw "Calls need HTTPS or localhost";
-    await import("./livekit.js");
-    call = new BrowserCall(globalThis.LivekitClient, value);
-    return call.delegate();
-  }
-  if (!call) return;
-  const room = call.room;
-  switch (action) {
-    case "publish": return call.publish(value);
-    case "config": return call.configure(value);
-    case "roster":
-      call.members = new Map(Object.entries(value).flatMap(([member, ids]) => ids.map(id => [id, member])));
-      return call.mix();
-    case "flags": {
-      const local = room?.localParticipant;
-      return Number(call.denied ?? false) | (call.config.system && local?.getTrackPublication("screen_share_audio")?.track?.mediaStreamTrack?.readyState === "live" ? 2 : 0) |
-        (local?.isCameraEnabled ? 4 : 0) | (local?.isScreenShareEnabled ? 8 : 0);
-    }
-    case "camera": return call.setVideo("cameraRequest", value);
-    case "share": return call.setVideo("shareRequest", value);
-    case "input": return;
-    case "cameraDevice": return room.switchActiveDevice("videoinput", value || "default");
-    case "output": return room.switchActiveDevice("audiooutput", value || "default");
-    case "stopClip": return call.clip?.stop();
-    case "stop": {
-      const current = call;
-      call = undefined;
-      return current.stop();
-    }
-  }
+globalThis.diddyDevices = async kind => {
+  const devices = await navigator.mediaDevices?.enumerateDevices() ?? [];
+  // Without permission they have neither names nor IDs.
+  return devices.filter(device => device.kind === kind && device.deviceId)
+    .map(device => [device.deviceId, device.label || device.kind]);
 };
-globalThis.diddyLevels = data => {
-  if (!call) return;
-  call.levels = new Map(JSON.parse(data).map(([member, voice, share]) => [member, [voice,share]]));
-  call.mix();
-};
-globalThis.diddyFrame = (...args) => call?.frame(...args);
-globalThis.diddyClip = (samples, gain) => call.play(samples, gain);
+
 globalThis.addEventListener?.("pointerdown", () => {
-  if (call?.context?.state === "suspended") void call.context.resume();
-  for (const room of call?.rooms.values() ?? []) {
-    if (!room.canPlaybackAudio) void room.startAudio();
-  }
+  for (const call of running) call.resume();
 });
 
 const recordings = new Map();

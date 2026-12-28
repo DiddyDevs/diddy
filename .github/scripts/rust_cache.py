@@ -29,7 +29,7 @@
     GPUI's Linux platform were compiled in every run. The script only asks pkg-config for the name
     and the place of the library, which another version of it does not change.
 
-A vendored crate may depend on a crate of ours by path (matrix-rtc-matrix-sdk on diddy-to-device).
+A vendored crate may depend on a crate of ours by path (none does at the moment).
 Such a crate, and every one of ours it depends on in turn, is treated like a vendored one all the way:
 part of the key, aged and kept. Or its new sources would have the vendored crate above it compiled
 again, and everything above that.

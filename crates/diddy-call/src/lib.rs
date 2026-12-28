@@ -1,9 +1,8 @@
-//! Diddy's group calls: a thin adapter between Element's MatrixRTC SDK
-//! (`matrix-rust-rtc`) and the UI.
+//! Diddy's group calls, between the rules of `diddy-rtc` and the UI.
 //!
-//! The SDK does the protocol work: MSC4143 membership, media-key exchange over
-//! Olm, the SFU token exchange and the E2EE LiveKit connection. This crate
-//! adds what a desktop app has to bring itself:
+//! `diddy-rtc` knows the protocol: memberships, media keys, tokens and which
+//! media servers to connect to. This crate does what it says over the Matrix
+//! SDK and LiveKit ([`rtc`]) and adds what a desktop app has to bring itself:
 //!
 //! * [`model`] and [`view`]: the roster and session as plain data for the UI;
 //!   [`reactions`]: the emoji on the tiles;
@@ -22,22 +21,20 @@ mod early_camera;
 mod encoder_demand;
 pub mod event_types;
 mod failure;
-#[cfg(any(feature = "livekit", test))]
-mod membership_hold;
 #[cfg(feature = "test-control")]
 pub mod meter;
 pub mod model;
 pub mod pcm;
 pub mod reactions;
 pub mod share_quality;
-#[cfg(any(feature = "livekit", test))]
+#[cfg(any(feature = "livekit", target_family = "wasm", test))]
 mod share_watch;
 #[cfg(any(feature = "livekit", test))]
 mod soundboard;
 #[cfg(feature = "test-control")]
 mod test_wav;
 pub mod video;
-#[cfg(any(feature = "livekit", test))]
+#[cfg(any(feature = "livekit", target_family = "wasm", test))]
 mod video_demand;
 pub mod view;
 
@@ -48,6 +45,8 @@ pub mod audio;
     any(target_os = "ios", feature = "test-control", test)
 ))]
 mod broadcast;
+#[cfg(any(target_family = "wasm", all(test, feature = "livekit")))]
+mod browser_rules;
 #[cfg(feature = "livekit")]
 #[cfg_attr(
     not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
@@ -60,6 +59,8 @@ mod microphone;
 pub mod observe;
 #[cfg(feature = "livekit")]
 mod ping;
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
+mod rtc;
 #[cfg(feature = "livekit")]
 pub mod screen;
 #[cfg(target_family = "wasm")]
