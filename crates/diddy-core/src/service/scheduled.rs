@@ -143,7 +143,7 @@ fn now_ms() -> u64 {
 }
 
 fn new_id() -> String {
-    use rand::Rng as _;
+    use rand::RngExt as _;
     format!("{:x}-{:08x}", now_ms(), rand::rng().random::<u32>())
 }
 

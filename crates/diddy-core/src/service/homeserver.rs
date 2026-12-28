@@ -10,6 +10,7 @@
 use std::fmt;
 use std::io;
 use std::net::IpAddr;
+use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
@@ -31,10 +32,62 @@ const ENCRYPTED_ANSWER_GRACE: Duration = Duration::from_secs(5);
 /// each answer. Nobody watches a spinner for that long.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(60);
 
+pub(super) enum Purpose {
+    SignIn,
+    Register,
+}
+
+/// Open the four stores on separate threads just as when restoring. The SDK
+/// polls all four futures together, but derives their keys on a single thread.
+/// Wait for the opens outside the network timeout so that cleanup cannot
+/// race a still-running blocking task.
+pub(super) async fn new_session(
+    core: &super::Core,
+    homeserver: &str,
+    path: &Path,
+    passphrase: &str,
+    purpose: Purpose,
+) -> Result<Client> {
+    #[cfg(not(target_family = "wasm"))]
+    let address = probe(homeserver).await?;
+    #[cfg(not(target_family = "wasm"))]
+    let builder = {
+        let (builder, lock) = core.builder_and_lock();
+        let stores = super::open_stores(path, passphrase, true, lock).await?;
+        core.with_sender_trust(builder.store_config(stores))
+    };
+    #[cfg(target_family = "wasm")]
+    let builder = core
+        .browser_store(core.client_builder(), path, passphrase)
+        .await?;
+    let builder = builder
+        .server_name_or_homeserver_url(homeserver)
+        .handle_refresh_tokens();
+    let builder = match purpose {
+        Purpose::SignIn => {
+            builder.with_encryption_settings(crate::encryption::encryption_settings())
+        }
+        Purpose::Register => builder,
+    };
+    #[cfg(not(target_family = "wasm"))]
+    {
+        lookup(builder, address).await
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        build(builder, homeserver).await
+    }
+}
+
 /// Builds the client, which looks the homeserver up. `homeserver` is what the
 /// user typed, a server name or a URL.
 #[cfg(not(target_family = "wasm"))]
 pub(super) async fn build(builder: ClientBuilder, homeserver: &str) -> Result<Client> {
+    lookup(builder, probe(homeserver).await?).await
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn probe(homeserver: &str) -> Result<Option<ServerAddress>> {
     let address = ServerAddress::parse(homeserver);
     // Nothing on this machine can be behind a proxy or a slow network, so a
     // refused connection there is final: no store, no lookups, no retries.
@@ -43,6 +96,11 @@ pub(super) async fn build(builder: ClientBuilder, homeserver: &str) -> Result<Cl
     {
         return Err(anyhow!(could_not_connect(Some(address))));
     }
+    Ok(address)
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn lookup(builder: ClientBuilder, address: Option<ServerAddress>) -> Result<Client> {
     let mut lookup = std::pin::pin!(crate::tasks::time::timeout(LOOKUP_TIMEOUT, builder.build()));
     let result = tokio::select! {
         result = &mut lookup => result,
@@ -334,6 +392,23 @@ mod tests {
             format!("Could not connect to 127.0.0.1:{port}.")
         );
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn a_refused_local_login_does_not_open_any_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = crate::Core::new(crate::AppPaths::in_dir(dir.path())).unwrap();
+        let store = dir.path().join("unopened");
+        let port = closed_port().await;
+        let homeserver = format!("http://127.0.0.1:{port}");
+        let err = new_session(&core, &homeserver, &store, "test", Purpose::SignIn)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            format!("Could not connect to 127.0.0.1:{port}.")
+        );
+        assert!(!store.exists());
     }
 
     #[test]

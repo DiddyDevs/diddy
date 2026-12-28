@@ -8,14 +8,16 @@ use chrono::Timelike as _;
 use diddy_core::{InviteSummary, RoomSummary};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton, MouseDownEvent,
-    SharedString, StyleRefinement, WeakEntity, Window, div, px,
+    AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton, MouseDownEvent, Pixels,
+    ScrollHandle, SharedString, StyleRefinement, WeakEntity, Window, div, px,
 };
 
 use super::room_dialogs::RoomDialogs;
 use super::sidebar::Sidebar;
 use super::trust_mark;
-use crate::components::{Avatar, Button, focus, h_flex, icon, skeleton, unread_badge, v_flex};
+use crate::components::{
+    Avatar, Button, focus, h_flex, icon, skeleton, unread_badge, v_flex, virtual_rows,
+};
 use crate::home_model::{self as model, HomeState};
 use crate::icons::Icon;
 use crate::inbox_model::invite_from;
@@ -30,6 +32,8 @@ pub(crate) const REPO_URL: &str = "https://github.com/DiddyDevs/diddy";
 /// The page reads as one column in a wide window.
 const COLUMN: f32 = 760.;
 const AVATAR: f32 = 40.;
+/// Every row of a conversation is this high, as [`virtual_rows`] needs.
+const ROW: f32 = 56.;
 
 /// Where the releases are listed.
 pub(crate) fn releases_url() -> String {
@@ -45,6 +49,7 @@ pub struct HomePage {
     empty_since: Option<(u64, Instant)>,
     /// Every unread conversation is listed, not only the first few.
     all_unread: bool,
+    scroll: ScrollHandle,
     /// Invitations being answered.
     busy: HashSet<String>,
     /// Why answering an invitation failed.
@@ -74,6 +79,7 @@ impl HomePage {
             sidebar,
             empty_since: None,
             all_unread: false,
+            scroll: ScrollHandle::new(),
             busy: HashSet::new(),
             errors: HashMap::new(),
         }
@@ -236,24 +242,25 @@ impl HomePage {
             )
     }
 
+    /// `total` invitations wait, of which `shown` are listed here.
     fn render_invites(
         &self,
-        invites: &[InviteSummary],
+        shown: &[InviteSummary],
+        total: usize,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if invites.is_empty() {
+        if total == 0 {
             return None;
         }
-        let (shown, more) = model::home_invites(invites);
         let rows: Vec<_> = shown
-            .into_iter()
+            .iter()
             .map(|invite| self.render_invite(invite, theme, cx))
             .collect();
-        let link = (more > 0).then(|| {
+        let link = (total > shown.len()).then(|| {
             text_link(
                 "home-more-invites",
-                t!("Show all {{count}}", count = invites.len()),
+                t!("Show all {{count}}", count = total),
                 theme,
             )
             .on_click(cx.listener(|this, _, _, cx| {
@@ -320,6 +327,7 @@ impl HomePage {
     fn render_room(
         &self,
         room: &RoomSummary,
+        row_height: Pixels,
         clock: RowClock,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -377,6 +385,7 @@ impl HomePage {
         let (room_id, menu_id) = (room.id.clone(), room.id.clone());
         let menu_title = title.clone();
         let row = row_shape()
+            .h(row_height)
             .id(ElementId::Name(format!("home-room-{}", room.id).into()))
             .cursor_pointer()
             .hover(move |el| el.bg(hover))
@@ -439,6 +448,38 @@ impl HomePage {
                     })),
             );
         focus::control(row, theme).into_any_element()
+    }
+
+    /// The rows of the rooms at `shown`. All unread rooms can be hundreds, and
+    /// the page is drawn again with every sync and scroll step.
+    fn render_rooms(
+        &self,
+        shown: Vec<usize>,
+        row_height: Pixels,
+        clock: RowClock,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = theme.clone();
+        virtual_rows(
+            shown.len(),
+            row_height,
+            px(0.),
+            &self.scroll,
+            cx,
+            move |this, range, _, cx| {
+                range
+                    .map(|row| {
+                        let room = this.state.read(cx).rooms.get(shown[row]).cloned();
+                        match room {
+                            Some(room) => this.render_room(&room, row_height, clock, &theme, cx),
+                            None => div().into_any_element(),
+                        }
+                    })
+                    .collect()
+            },
+        )
+        .into_any_element()
     }
 
     /// The version, what is new in it and the code, for who looks for them.
@@ -518,7 +559,7 @@ fn section(
 fn row_shape() -> Div {
     h_flex()
         .w_full()
-        .min_h(fs(56.))
+        .min_h(fs(ROW))
         .px(px(10.))
         .py(px(6.))
         .gap(px(12.))
@@ -561,30 +602,30 @@ fn loading_rows(theme: &Theme) -> Vec<AnyElement> {
 }
 
 impl Render for HomePage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.state.read(cx);
         let user_id = state.own_user_id().unwrap_or_default();
         let name = super::sidebar::own_display_name(state, user_id);
         let shown = self.shown(cx);
 
-        let state = self.state.clone();
         // Taken out of the state, which drawing a row may change.
-        let (unread, recent, unread_total, invites) = {
-            let state = state.read(cx);
-            let found = model::conversations(&state.rooms, self.all_unread);
-            let own = |rooms: Vec<&RoomSummary>| rooms.into_iter().cloned().collect::<Vec<_>>();
+        let (found, invites, invited) = {
+            let state = self.state.read(cx);
+            let (invites, _) = model::home_invites(&state.invites);
             (
-                own(found.unread),
-                own(found.recent),
-                found.unread_total,
-                state.invites.clone(),
+                model::conversations(&state.rooms, self.all_unread),
+                invites.into_iter().cloned().collect::<Vec<_>>(),
+                state.invites.len(),
             )
         };
+        let unread_total = found.unread_total;
         let clock = RowClock::now(crate::settings::hour24(cx));
+        // At small text sizes the fixed avatar and padding still have to fit.
+        let row_height = fs(ROW).to_pixels(window.rem_size()).max(px(AVATAR + 12.));
         let mut sections = Vec::new();
-        sections.extend(self.render_invites(&invites, &theme, cx));
-        let show_all = (unread_total > unread.len()).then(|| {
+        sections.extend(self.render_invites(&invites, invited, &theme, cx));
+        let show_all = (unread_total > found.unread.len()).then(|| {
             text_link(
                 "home-all-unread",
                 t!("Show all {{count}}", count = unread_total),
@@ -597,14 +638,11 @@ impl Render for HomePage {
             .into_any_element()
         });
         for (title, end, rooms) in [
-            (t!("Unread"), show_all, unread),
-            (t!("Recent conversations"), None, recent),
+            (t!("Unread"), show_all, found.unread),
+            (t!("Recent conversations"), None, found.recent),
         ] {
             if !rooms.is_empty() {
-                let rows = rooms
-                    .iter()
-                    .map(|room| self.render_room(room, clock, &theme, cx))
-                    .collect();
+                let rows = vec![self.render_rooms(rooms, row_height, clock, &theme, cx)];
                 sections.push(section(title, end, rows, &theme).into_any_element());
             }
         }
@@ -642,22 +680,27 @@ impl Render for HomePage {
             })
             .child(greeting)
             .child(self.render_actions(&theme, cx).w_full().text_left());
-        div().id("home-page").size_full().overflow_y_scroll().child(
-            v_flex()
-                .w_full()
-                .min_h_full()
-                .max_w(px(COLUMN))
-                .mx_auto()
-                .px(px(20.))
-                .pt(px(40.))
-                .pb(px(16.))
-                .gap(px(24.))
-                .when(fresh, |el| el.child(div().flex_1()))
-                .child(head)
-                .children(sections)
-                .child(div().flex_1())
-                .child(self.render_about(&theme)),
-        )
+        div()
+            .id("home-page")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_h_full()
+                    .max_w(px(COLUMN))
+                    .mx_auto()
+                    .px(px(20.))
+                    .pt(px(40.))
+                    .pb(px(16.))
+                    .gap(px(24.))
+                    .when(fresh, |el| el.child(div().flex_1()))
+                    .child(head)
+                    .children(sections)
+                    .child(div().flex_1())
+                    .child(self.render_about(&theme)),
+            )
     }
 }
 
