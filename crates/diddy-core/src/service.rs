@@ -1,5 +1,5 @@
 #[cfg(not(target_family = "wasm"))]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -395,7 +395,7 @@ const BACKGROUND_STORE_CACHE: u32 = 100_000;
 /// would take the machine-wide defaults. The path, the passphrase and the
 /// encryption settings stay as they were.
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
+fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
     matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
         .pool_max_size(STORE_CONNECTIONS)
         .passphrase(Some(passphrase))
@@ -501,17 +501,19 @@ async fn open_stores(
         }
     };
     let (state, crypto, events, media) = (config(), config(), config(), config());
-    let (state, crypto, events, media) = tokio::try_join!(
+    // An error must not leave the other blocking opens running after a
+    // failed login starts removing its temporary directory.
+    let (state, crypto, events, media) = tokio::join!(
         elsewhere(async move { SqliteStateStore::open_with_config(&state).await }),
         elsewhere(async move { SqliteCryptoStore::open_with_config(&crypto).await }),
         elsewhere(async move { SqliteEventCacheStore::open_with_config(&events).await }),
         elsewhere(async move { SqliteMediaStore::open_with_config(&media).await }),
-    )?;
+    );
     Ok(StoreConfig::new(lock)
-        .state_store(state)
-        .crypto_store(crypto)
-        .event_cache_store(events)
-        .media_store(media))
+        .state_store(state?)
+        .crypto_store(crypto?)
+        .event_cache_store(events?)
+        .media_store(media?))
 }
 
 impl Core {
@@ -1117,11 +1119,21 @@ impl Core {
         &self.inner.role_tags
     }
 
-    /// Every client starts here, so that each says how its stores are locked
-    /// (`clippy.toml` refuses `Client::builder`).
-    #[allow(clippy::disallowed_methods)]
+    /// Clients that let the SDK open their stores need only the builder.
     pub(crate) fn client_builder(&self) -> ClientBuilder {
-        Client::builder().cross_process_store_config(self.store_lock())
+        self.builder_and_lock().0
+    }
+
+    /// Every client starts here (`clippy.toml` refuses `Client::builder`).
+    /// The client and its separately opened stores must use the same lock,
+    /// even if another process releases the profile while we open them.
+    #[allow(clippy::disallowed_methods)]
+    fn builder_and_lock(&self) -> (ClientBuilder, CrossProcessLockConfig) {
+        let lock = self.store_lock();
+        (
+            Client::builder().cross_process_store_config(lock.clone()),
+            lock,
+        )
     }
 
     fn store_lock(&self) -> CrossProcessLockConfig {
@@ -1214,22 +1226,14 @@ impl Core {
 
         let result: Result<(Client, StoredSession)> = async {
             let homeserver = request.homeserver.trim();
-            let builder = self
-                .client_builder()
-                .server_name_or_homeserver_url(homeserver);
-            #[cfg(target_family = "wasm")]
-            let builder = self.browser_store(builder, &store_dir, &passphrase).await?;
-            #[cfg(not(target_family = "wasm"))]
-            let builder = builder.sqlite_store_with_config_and_cache_path(
-                store_config(&store_dir, &passphrase),
-                None::<PathBuf>,
-            );
-            #[cfg(not(target_family = "wasm"))]
-            let builder = self.with_sender_trust(builder);
-            let builder = builder
-                .handle_refresh_tokens()
-                .with_encryption_settings(encryption::encryption_settings());
-            let client = homeserver::build(builder, homeserver).await?;
+            let client = homeserver::new_session(
+                self,
+                homeserver,
+                &store_dir,
+                &passphrase,
+                homeserver::Purpose::SignIn,
+            )
+            .await?;
             client
                 .matrix_auth()
                 .login_username(request.username.trim(), &request.password)
@@ -1999,12 +2003,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn stores_open_for_the_builder_and_for_us_with_the_same_passphrase() {
         let dir = tempfile::tempdir().unwrap();
-        // Written by the SDK's builder, as after signing in.
+        // Written by the SDK's builder, as in previous versions.
         Client::builder()
             .homeserver_url("http://127.0.0.1:1")
             .sqlite_store_with_config_and_cache_path(
                 store_config(dir.path(), "right"),
-                None::<PathBuf>,
+                None::<&Path>,
             )
             .build()
             .await
@@ -2016,6 +2020,28 @@ mod tests {
                 .is_ok()
         );
         assert!(open_stores(dir.path(), "wrong", true, lock).await.is_err());
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stores_created_in_parallel_still_open_with_the_sdk_builder() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = CrossProcessLockConfig::SingleProcess;
+        drop(
+            open_stores(dir.path(), "right", true, lock.clone())
+                .await
+                .unwrap(),
+        );
+        Client::builder()
+            .cross_process_store_config(lock)
+            .homeserver_url("http://127.0.0.1:1")
+            .sqlite_store_with_config_and_cache_path(
+                store_config(dir.path(), "right"),
+                None::<&Path>,
+            )
+            .build()
+            .await
+            .unwrap();
     }
 
     #[test]

@@ -20,7 +20,6 @@ use matrix_sdk::utils::UrlOrQuery;
 use tracing::{info, warn};
 
 use super::{Core, CoreFuture};
-use crate::encryption;
 use crate::oauth::{self, ClientIds, LOGIN_TIMEOUT, LoginOptions, LoopbackListener, Redirect};
 use crate::session::{self, StoredAuth, StoredSession};
 
@@ -369,24 +368,14 @@ impl LoginStore {
         let core = core.clone();
         crate::tasks::spawn(async move {
             let passphrase = session::random_string(32);
-            let builder = core
-                .client_builder()
-                .server_name_or_homeserver_url(&homeserver);
-            #[cfg(not(target_family = "wasm"))]
-            let builder = builder.sqlite_store_with_config_and_cache_path(
-                super::store_config(store.path(), &passphrase),
-                None::<PathBuf>,
-            );
-            #[cfg(target_family = "wasm")]
-            let builder = core
-                .browser_store(builder, store.path(), &passphrase)
-                .await?;
-            #[cfg(not(target_family = "wasm"))]
-            let builder = core.with_sender_trust(builder);
-            let builder = builder
-                .handle_refresh_tokens()
-                .with_encryption_settings(encryption::encryption_settings());
-            let client = super::homeserver::build(builder, &homeserver).await?;
+            let client = super::homeserver::new_session(
+                &core,
+                &homeserver,
+                store.path(),
+                &passphrase,
+                super::homeserver::Purpose::SignIn,
+            )
+            .await?;
             Ok((client, store, passphrase))
         })
         .await
