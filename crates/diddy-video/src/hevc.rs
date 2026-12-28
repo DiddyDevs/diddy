@@ -1,7 +1,8 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code))]
 //! H.265 (HEVC) tracks: what their sample entry says, and which pictures a
-//! decoder that starts in the middle leaves out. The `mp4` crate reads
-//! neither the `hvc1` entries phones write nor the parameter sets of `hev1`.
+//! decoder that starts in the middle leaves out.
+
+use crate::moov::child;
 
 /// What the sample entry (`hvc1` or `hev1`) says about the track.
 #[derive(Debug, PartialEq, Eq)]
@@ -17,7 +18,7 @@ pub(crate) struct HevcEntry {
 /// More parameter sets than any encoder writes.
 const MAX_SETS: usize = 64;
 /// The fields of a picture's sample entry before the boxes inside it.
-const VISUAL_ENTRY: usize = 78;
+pub(crate) const VISUAL_ENTRY: usize = 78;
 
 impl HevcEntry {
     /// Reads the sample entry of type `name` with `body` after its header.
@@ -39,19 +40,6 @@ impl HevcEntry {
             length_size: (config.get(21)? & 3) + 1,
             sets: parameter_sets(config.get(22..)?)?,
         })
-    }
-}
-
-/// The contents of the box `name` among `boxes`.
-fn child<'a>(mut boxes: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
-    loop {
-        let size = u32::from_be_bytes(*boxes.first_chunk()?) as usize;
-        let whole = boxes.get(..size)?;
-        let body = whole.get(8..)?;
-        if &whole[4..8] == name {
-            return Some(body);
-        }
-        boxes = &boxes[size..];
     }
 }
 

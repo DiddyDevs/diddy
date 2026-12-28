@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use mp4::{MediaType, Mp4Reader, TrackType};
 #[cfg(not(target_family = "wasm"))]
 use openh264::OpenH264API;
 #[cfg(not(target_family = "wasm"))]
@@ -18,9 +17,9 @@ use openh264::decoder::{Decoder, DecoderConfig, Flush};
 #[cfg(not(target_family = "wasm"))]
 use rust_h265::{Decoder as HevcDecoder, Frame as HevcFrame, PixelData, parse_hvcc, parse_nal};
 
-use crate::boxes;
 use crate::convert::{Converter, Matrix, YuvPlanes, fit_size};
-use crate::hevc::{HevcEntry, Leading, slice_kind};
+use crate::hevc::{HevcEntry, Leading, VISUAL_ENTRY, slice_kind};
+use crate::moov::{self, Kind, Track};
 use crate::nal::{avcc_to_annexb, parameter_sets};
 use crate::present::VideoFrame;
 use crate::ready::{Readiness, media_end, sample_ends};
@@ -68,8 +67,9 @@ enum Samples {
 
 /// An opened video: its picture track, ready to decode.
 pub struct VideoFile {
-    reader: Mp4Reader<Box<dyn VideoSource>>,
-    track_id: u32,
+    source: Box<dyn VideoSource>,
+    /// Where each sample of the picture track is in the file, and its size.
+    places: Vec<(u64, u32)>,
     table: SampleTable,
     samples: Samples,
     turn: Turn,
@@ -90,16 +90,46 @@ impl std::fmt::Display for Unsupported {
 
 impl std::error::Error for Unsupported {}
 
-/// The H.265 track to play, with its number. Files with several have the
-/// main one first.
-fn hevc_track(
-    source: &mut (impl Read + Seek),
-    size: u64,
-) -> std::io::Result<Option<(u32, HevcEntry)>> {
-    let entries = boxes::sample_entries(source, size, &[b"hvc1", b"hev1"])?;
-    Ok(entries
-        .into_iter()
-        .find_map(|(track, name, body)| Some((track, HevcEntry::parse(&name, &body)?))))
+/// Largest sample read: several times an uncompressed 4K picture.
+const MAX_SAMPLE: u32 = 32 * 1024 * 1024;
+
+/// The length of the NAL unit lengths and the parameter sets of an H.264 sample entry. What
+/// may follow the sets says nothing the decoder needs.
+fn avc_entry(body: &[u8]) -> Option<(usize, Vec<&[u8]>)> {
+    let config = moov::child(body.get(VISUAL_ENTRY..)?, b"avcC")?;
+    let length_size = usize::from(config.get(4)? & 3) + 1;
+    let mut rest = config.get(5..)?;
+    let mut sets = Vec::new();
+    // The number of sequence parameter sets, then of picture parameter sets.
+    for mask in [0x1f, 0xff] {
+        let (&count, after) = rest.split_first()?;
+        rest = after;
+        for _ in 0..count & mask {
+            let length = usize::from(u16::from_be_bytes(*rest.first_chunk()?));
+            sets.push(rest.get(2..2 + length)?);
+            rest = &rest[2 + length..];
+        }
+    }
+    Some((length_size, sets))
+}
+
+/// Whether samples of a track may be read from a file of `file` bytes: room is made for a
+/// sample before it is read.
+fn sizes_fit(track: &Track, file: u64) -> bool {
+    std::iter::once(&track.fixed_size)
+        .chain(&track.sizes)
+        .all(|&size| size <= MAX_SAMPLE && u64::from(size) <= file)
+}
+
+/// Where the samples of a track end in the file.
+fn ends_of(track: &Track) -> Vec<u64> {
+    sample_ends(
+        &track.per_chunk,
+        &track.chunks,
+        track.fixed_size,
+        &track.sizes,
+        track.count as usize,
+    )
 }
 
 impl VideoFile {
@@ -158,8 +188,8 @@ impl VideoFile {
         size: u64,
         compute_readiness: bool,
     ) -> Result<Self> {
-        // The MP4 reader parses whatever a sender put in the file; a panic in
-        // it must not take the app down.
+        // The reader parses whatever a sender put in the file; a panic in it
+        // must not take the app down.
         catch_unwind(AssertUnwindSafe(|| {
             Self::read(source, size, compute_readiness)
         }))
@@ -167,112 +197,100 @@ impl VideoFile {
     }
 
     fn read(mut source: Box<dyn VideoSource>, size: u64, compute_readiness: bool) -> Result<Self> {
-        // The MP4 reader allocates what the file says; see `boxes`.
-        if !boxes::check(&mut source, size).context("could not read the video")? {
+        // A failed or stopped download is an error here, which says nothing about the file.
+        let Some(tracks) = moov::tracks(&mut source, size).context("could not read the video")?
+        else {
             bail!(Unsupported);
-        }
-        let hevc = hevc_track(&mut source, size).context("could not read the video")?;
-        source
-            .seek(SeekFrom::Start(0))
-            .context("could not read the video")?;
-        let reader = Mp4Reader::read_header(source, size).map_err(|error| match error {
-            // The download failed or stopped, which says nothing about the file.
-            mp4::Error::IoError(error) => anyhow!(error).context("could not read the video"),
-            _ => anyhow!(Unsupported),
-        })?;
-        let mut videos = reader
-            .tracks()
-            .values()
-            .filter(|track| matches!(track.track_type(), Ok(TrackType::Video)))
-            .collect::<Vec<_>>();
-        videos.sort_by_key(|track| track.track_id());
-        let h264 = videos
+        };
+        let mut videos: Vec<&Track> = tracks
             .iter()
-            .find(|track| matches!(track.media_type(), Ok(MediaType::H264)));
-        let (track, coded, samples) = if let Some(track) = h264
-            && let Some(avc1) = &track.trak.mdia.minf.stbl.stsd.avc1
-        {
-            let avcc = &avc1.avcc;
-            let sets: Vec<&[u8]> = avcc
-                .sequence_parameter_sets
-                .iter()
-                .chain(&avcc.picture_parameter_sets)
-                .map(|set| set.bytes.as_slice())
-                .collect();
+            .filter(|track| track.kind == Kind::Picture)
+            .collect();
+        videos.sort_by_key(|track| track.id);
+        let h264 = videos.iter().find_map(|&track| {
+            let (name, body) = &track.entry;
+            (name == b"avc1").then(|| Some((track, body, avc_entry(body)?)))?
+        });
+        let (track, coded, samples) = if let Some((track, body, (length_size, sets))) = h264 {
+            let side = |at: usize| Some(u16::from_be_bytes(*body.get(at..)?.first_chunk()?));
+            let (Some(width), Some(height)) = (side(24), side(26)) else {
+                bail!(Unsupported);
+            };
             let samples = Samples::H264 {
                 headers: parameter_sets(&sets),
-                length_size: usize::from(avcc.length_size_minus_one & 3) + 1,
+                length_size,
             };
-            (track, (track.width(), track.height()), samples)
-        } else if let Some((id, entry)) = hevc
-            && let Some(track) = videos.iter().find(|track| track.track_id() == id)
-        {
+            (track, (width, height), samples)
+        } else if let Some((track, entry)) = videos.iter().find_map(|&track| {
+            let (name, body) = &track.entry;
+            Some((track, HevcEntry::parse(name, body)?))
+        }) {
             #[cfg(not(target_family = "wasm"))]
             new_hevc_decoder(&entry, 1)?;
             (track, (entry.width, entry.height), Samples::H265(entry))
         } else {
             bail!(Unsupported);
         };
-        let stbl = &track.trak.mdia.minf.stbl;
-        // From the tables, or from the fragments where there are any.
-        let sample_sizes = std::iter::once(stbl.stsz.sample_size)
-            .chain(stbl.stsz.sample_sizes.iter().copied())
-            .chain(
-                track
-                    .trafs
-                    .iter()
-                    .filter_map(|traf| traf.trun.as_ref())
-                    .flat_map(|trun| trun.sample_sizes.iter().copied()),
-            );
-        if !boxes::sample_sizes_fit(sample_sizes, size) {
+        if !sizes_fit(track, size) {
             bail!(Unsupported);
         }
-        let stts: Vec<_> = stbl
-            .stts
-            .entries
-            .iter()
-            .map(|e| (e.sample_count, e.sample_delta))
-            .collect();
-        let ctts: Vec<_> = stbl
-            .ctts
-            .iter()
-            .flat_map(|ctts| ctts.entries.iter())
-            .map(|e| (e.sample_count, e.sample_offset))
-            .collect();
         let table = SampleTable::new(
-            track.timescale(),
-            stbl.stsz.sample_count,
-            &stts,
-            &ctts,
-            stbl.stss.as_ref().map(|stss| stss.entries.as_slice()),
+            track.timescale,
+            track.count,
+            &track.durations,
+            &track.offsets,
+            track.key_frames.as_deref(),
         );
         if table.len() == 0 {
             // Fragmented files keep their samples outside the tables.
             bail!(Unsupported);
         }
-        let matrix = &track.trak.tkhd.matrix;
-        let turn = Turn::from_matrix(matrix.a, matrix.b, matrix.c, matrix.d);
+        let ends = ends_of(track);
+        let places = ends
+            .iter()
+            .enumerate()
+            .map(|(index, &end)| {
+                let size = match track.fixed_size {
+                    0 => track.sizes.get(index).copied().unwrap_or(0),
+                    size => size,
+                };
+                (end.saturating_sub(u64::from(size)), size)
+            })
+            .collect();
+        let [a, b, c, d] = track.matrix;
+        let turn = Turn::from_matrix(a, b, c, d);
         let (width, height) = turn.size(coded);
         let info = VideoInfo {
             width: u32::from(width),
             height: u32::from(height),
-            duration: table.duration(track.duration()),
+            duration: table.duration(track.duration),
         };
-        let track_id = track.track_id();
         let readiness = if compute_readiness {
-            readiness(&reader, track_id, &table)
+            readiness(&tracks, track.id, &table)
         } else {
             Readiness::default()
         };
         Ok(Self {
             readiness,
-            track_id,
             samples,
             turn,
             table,
             info,
-            reader,
+            source,
+            places,
         })
+    }
+
+    /// The bytes of sample `index` (in decode order), `None` for one the tables do not place.
+    #[cfg(not(target_family = "wasm"))]
+    fn sample(&mut self, index: usize) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(&(at, size)) = self.places.get(index) else {
+            return Ok(None);
+        };
+        self.source.seek(SeekFrom::Start(at))?;
+        let mut bytes = vec![0; size as usize];
+        self.source.read_exact(&mut bytes)?;
+        Ok(Some(bytes))
     }
 
     pub fn info(&self) -> VideoInfo {
@@ -290,57 +308,22 @@ impl VideoFile {
 /// Where the samples of the picture and sound tracks end and when they are
 /// shown, for playing while the file downloads. Reuses `video_table` for
 /// `video_track_id` instead of building its `SampleTable` a second time.
-fn readiness<R: Read + Seek>(
-    reader: &Mp4Reader<R>,
-    video_track_id: u32,
-    video_table: &SampleTable,
-) -> Readiness {
+fn readiness(tracks: &[Track], video_track_id: u32, video_table: &SampleTable) -> Readiness {
     let mut readiness = Readiness::default();
-    for track in reader.tracks().values() {
-        if !matches!(track.track_type(), Ok(TrackType::Video | TrackType::Audio)) {
+    for track in tracks {
+        if track.chunks.is_empty() {
             continue;
         }
-        let stbl = &track.trak.mdia.minf.stbl;
-        let stsc: Vec<_> = stbl
-            .stsc
-            .entries
-            .iter()
-            .map(|e| (e.first_chunk, e.samples_per_chunk))
-            .collect();
-        let chunks: Vec<u64> = match (&stbl.stco, &stbl.co64) {
-            (Some(stco), _) => stco.entries.iter().map(|&o| u64::from(o)).collect(),
-            (None, Some(co64)) => co64.entries.clone(),
-            (None, None) => continue,
-        };
-        let count = stbl.stsz.sample_count as usize;
-        let ends = sample_ends(
-            &stsc,
-            &chunks,
-            stbl.stsz.sample_size,
-            &stbl.stsz.sample_sizes,
-            count,
-        );
-        if track.track_id() == video_track_id {
+        let ends = ends_of(track);
+        if track.id == video_track_id {
             readiness.add(&ends, video_table);
             continue;
         }
-        let stts: Vec<_> = stbl
-            .stts
-            .entries
-            .iter()
-            .map(|e| (e.sample_count, e.sample_delta))
-            .collect();
-        let ctts: Vec<_> = stbl
-            .ctts
-            .iter()
-            .flat_map(|ctts| ctts.entries.iter())
-            .map(|e| (e.sample_count, e.sample_offset))
-            .collect();
         let table = SampleTable::new(
-            track.timescale(),
-            stbl.stsz.sample_count,
-            &stts,
-            &ctts,
+            track.timescale,
+            track.count,
+            &track.durations,
+            &track.offsets,
             None,
         );
         readiness.add(&ends, &table);
@@ -739,8 +722,7 @@ impl VideoDecoder {
             self.next += 1;
             let sample = self
                 .file
-                .reader
-                .read_sample(self.file.track_id, index as u32 + 1)
+                .sample(index)
                 .context("could not read the video")?;
             let Some(sample) = sample else {
                 continue;
@@ -758,9 +740,7 @@ impl VideoDecoder {
                     if std::mem::take(&mut engine.needs_headers) {
                         engine.scratch.extend_from_slice(headers);
                     }
-                    if let Err(error) =
-                        avcc_to_annexb(&sample.bytes, *length_size, &mut engine.scratch)
-                    {
+                    if let Err(error) = avcc_to_annexb(&sample, *length_size, &mut engine.scratch) {
                         tracing::debug!(%error, index, "skipping a damaged video sample");
                         continue;
                     }
@@ -779,7 +759,7 @@ impl VideoDecoder {
                     }
                 }
                 (Engine::H265(engine), Samples::H265(entry)) => {
-                    let Some(kind) = slice_kind(&sample.bytes, entry.length_size) else {
+                    let Some(kind) = slice_kind(&sample, entry.length_size) else {
                         tracing::debug!(index, "skipping a video sample without a picture");
                         continue;
                     };
@@ -787,7 +767,7 @@ impl VideoDecoder {
                         continue;
                     }
                     self.schedule.fed(pts);
-                    for unit in parse_hvcc(&sample.bytes, entry.length_size) {
+                    for unit in parse_hvcc(&sample, entry.length_size) {
                         // What is missing of a damaged picture is grey.
                         if let Err(error) = engine.decoder.decode_nal(&unit) {
                             tracing::debug!(%error, index, "damaged video data");
@@ -822,6 +802,7 @@ impl VideoDecoder {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::moov::tests::boxed;
     use crate::nal::split_annexb;
     use openh264::encoder::Encoder;
     use openh264::formats::YUVBuffer;
@@ -860,43 +841,98 @@ pub(crate) mod tests {
             }
             samples.push((sample, key));
         }
-        let config = mp4::Mp4Config {
-            major_brand: str::parse("isom").expect("brand"),
-            minor_version: 512,
-            compatible_brands: vec![str::parse("isom").expect("brand")],
-            timescale: 1000,
+        mp4_of(&samples, size, &sps, &pps)
+    }
+
+    /// An MP4 file of one H.264 track at 25 fps, the header after the samples; each sample
+    /// with whether it is a key frame.
+    fn mp4_of(
+        samples: &[(Vec<u8>, bool)],
+        size: (usize, usize),
+        sps: &[u8],
+        pps: &[u8],
+    ) -> Vec<u8> {
+        let number = |value: usize| u32::try_from(value).expect("small");
+        // A box of 32-bit words.
+        let words = |name: &[u8; 4], words: &[u32]| {
+            let body: Vec<u8> = words.iter().flat_map(|word| word.to_be_bytes()).collect();
+            boxed(name, &body)
         };
-        let mut writer =
-            mp4::Mp4Writer::write_start(Cursor::new(Vec::new()), &config).expect("writer");
-        writer
-            .add_track(&mp4::TrackConfig {
-                track_type: TrackType::Video,
-                timescale: 25,
-                language: "und".into(),
-                media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
-                    width: size.0 as u16,
-                    height: size.1 as u16,
-                    seq_param_set: sps,
-                    pic_param_set: pps,
-                }),
-            })
-            .expect("track");
-        for (index, (bytes, key)) in samples.into_iter().enumerate() {
-            writer
-                .write_sample(
-                    1,
-                    &mp4::Mp4Sample {
-                        start_time: index as u64,
-                        duration: 1,
-                        rendering_offset: 0,
-                        is_sync: key,
-                        bytes: bytes.into(),
-                    },
-                )
-                .expect("sample");
+        let count = number(samples.len());
+        let (width, height) = (number(size.0), number(size.1));
+
+        let mut config = vec![1, sps[1], sps[2], sps[3], 0xFF];
+        for (mask, set) in [(0xE1, sps), (1, pps)] {
+            config.push(mask);
+            config.extend(u16::try_from(set.len()).expect("short").to_be_bytes());
+            config.extend_from_slice(set);
         }
-        writer.write_end().expect("end");
-        writer.into_writer().into_inner()
+        let mut entry = vec![0; VISUAL_ENTRY];
+        entry[7] = 1;
+        entry[24..26].copy_from_slice(&u16::try_from(width).expect("small").to_be_bytes());
+        entry[26..28].copy_from_slice(&u16::try_from(height).expect("small").to_be_bytes());
+        entry.extend(boxed(b"avcC", &config));
+        let entries = [&[0, 0, 0, 0, 0, 0, 0, 1][..], &boxed(b"avc1", &entry)].concat();
+
+        let start = boxed(b"ftyp", b"isom\0\0\x02\0isom");
+        let data: Vec<u8> = samples
+            .iter()
+            .flat_map(|(bytes, _)| bytes.clone())
+            .collect();
+        let keys: Vec<u32> = (1..)
+            .zip(samples)
+            .filter(|(_, (_, key))| *key)
+            .map(|(at, _)| at)
+            .collect();
+        let sizes: Vec<u32> = samples
+            .iter()
+            .map(|(bytes, _)| number(bytes.len()))
+            .collect();
+        let table = [
+            boxed(b"stsd", &entries),
+            words(b"stts", &[0, 1, count, 1]),
+            words(b"stss", &[&[0, number(keys.len())][..], &keys].concat()),
+            words(b"stsc", &[0, 1, 1, count, 1]),
+            words(b"stsz", &[&[0, 0, count][..], &sizes].concat()),
+            words(b"stco", &[0, 1, number(start.len() + 8)]),
+        ]
+        .concat();
+        // Version and flags, two times, the track, a zero, the length, two zeros, layer and
+        // volume, then the matrix that leaves the picture as it is, and its size.
+        let header = words(
+            b"tkhd",
+            &[
+                3,
+                0,
+                0,
+                1,
+                0,
+                count,
+                0,
+                0,
+                0,
+                0,
+                0x1_0000,
+                0,
+                0,
+                0,
+                0x1_0000,
+                0,
+                0,
+                0,
+                0x4000_0000,
+                width << 16,
+                height << 16,
+            ],
+        );
+        let media = [
+            words(b"mdhd", &[0, 0, 0, 25, count, 0x55C4_0000]),
+            boxed(b"hdlr", b"\0\0\0\0\0\0\0\0vide\0\0\0\0\0\0\0\0\0\0\0\0\0"),
+            boxed(b"minf", &boxed(b"stbl", &table)),
+        ]
+        .concat();
+        let track = boxed(b"trak", &[header, boxed(b"mdia", &media)].concat());
+        [start, boxed(b"mdat", &data), boxed(b"moov", &track)].concat()
     }
 
     /// The brightness a frame was encoded with, from its middle pixel.
@@ -1212,8 +1248,8 @@ pub(crate) mod tests {
 
     #[test]
     fn a_file_that_would_make_the_reader_allocate_without_end_is_refused() {
-        // Without the check each of these aborts the test process.
-        for bytes in crate::boxes::tests::hostile_metadata() {
+        // Allocating what these claim would abort the test process.
+        for bytes in crate::moov::tests::hostile_files() {
             let error = VideoFile::open(Arc::new(bytes)).err().expect("refused");
             assert_eq!(error.downcast_ref(), Some(&Unsupported));
         }
@@ -1229,6 +1265,22 @@ pub(crate) mod tests {
             .expect("stsz");
         bytes[at + 8..at + 12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(VideoFile::open(Arc::new(bytes)).is_err());
+    }
+
+    /// An iPhone's recording: the sound description of QuickTime must not matter to the
+    /// picture.
+    #[test]
+    fn a_quicktime_file_with_sound_plays() {
+        let bytes = include_bytes!("fixtures/quicktime.mov").to_vec();
+        let file = VideoFile::open(Arc::new(bytes)).expect("opens");
+        assert_eq!(file.codec(), Codec::H264);
+        assert_eq!((file.info().width, file.info().height), (64, 48));
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 48)).expect("decoder");
+        let mut frames = 0;
+        while decoder.next_frame().expect("decodes").is_some() {
+            frames += 1;
+        }
+        assert_eq!(frames, 8);
     }
 
     #[test]
