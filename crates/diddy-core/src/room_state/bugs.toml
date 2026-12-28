@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "invites-forgotten-rooms-keep-their-invite"
+file = "room_state.rs"
+find = "self.invites.remove(room_id)"
+plant = "None::<InviteSummary>"
+rule = "a kept invite is the stored one or an update is on its way"
+
+[[bug]]
+name = "invites-answered-ones-are-kept"
+file = "room_state.rs"
+find = "invited(room_id)"
+plant = "true"
+rule = "an answered invite is dropped by the next rebuild"
+
+[[bug]]
+name = "invites-pending-ones-are-dropped"
+file = "room_state.rs"
+find = "invited(room_id)"
+plant = "false"
+rule = "a rebuild of a kept invite reads nothing"
+
+[[bug]]
+name = "invites-a-failed-read-is-kept"
+file = "room_state.rs"
+find = "if complete {\n            self.invites.insert(room_id.to_owned(), invite.clone());\n        }"
+plant = "{ self.invites.insert(room_id.to_owned(), invite.clone()); }"
+rule = "a kept invite is the stored one or an update is on its way"
