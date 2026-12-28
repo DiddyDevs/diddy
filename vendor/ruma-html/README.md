@@ -18,6 +18,9 @@ The changes, each marked "Diddy patch", all in `src/html.rs` (#870):
 - `Node` is dropped in a loop: a deep tree overflowed the stack.
 - Tests of both.
 
+`html5ever` is 0.40 instead of upstream's 0.39, with one type spelled out in
+`src/sanitizer_config/clean.rs` that the newer `string_cache` leaves open.
+
 The manifest is rewritten without upstream's lint list and integration tests
 (their files are not copied); `rustfmt.toml` keeps upstream's formatting.
 
