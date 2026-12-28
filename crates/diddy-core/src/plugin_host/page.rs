@@ -42,7 +42,7 @@ use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 #[cfg(not(target_family = "wasm"))]
 use hyper_util::rt::{TokioIo, TokioTimer};
-use rand::Rng as _;
+use rand::RngExt as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 #[cfg(not(target_family = "wasm"))]

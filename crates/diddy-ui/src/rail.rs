@@ -542,6 +542,11 @@ pub fn rooms_of<'a>(
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static INDEXES_BUILT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Rooms and spaces by ID, built once so that every space on the rail finds
 /// its rooms without indexing all of them again.
 pub struct SpaceIndex<'r, 's> {
@@ -551,6 +556,8 @@ pub struct SpaceIndex<'r, 's> {
 
 impl<'r, 's> SpaceIndex<'r, 's> {
     pub fn new(rooms: &'r [RoomSummary], spaces: &'s [SpaceSummary]) -> Self {
+        #[cfg(test)]
+        INDEXES_BUILT.set(INDEXES_BUILT.get() + 1);
         Self {
             rooms: rooms.iter().map(|r| (r.id.as_str(), r)).collect(),
             spaces: spaces_by_id(spaces),
@@ -589,6 +596,19 @@ pub fn unread_for(
     spaces: &[SpaceSummary],
 ) -> Unread {
     Unread::of_listed(&rooms_of(selection, rooms, spaces))
+}
+
+/// The phone rail in display order, with the same badges as [`unread_for`].
+/// Build one index for the entire rail, and none when it has no spaces.
+pub fn top_level_badges<'s>(
+    rooms: &[RoomSummary],
+    spaces: &'s [SpaceSummary],
+) -> impl Iterator<Item = (&'s SpaceSummary, Unread)> {
+    let mut index = None;
+    top_level_spaces(spaces).into_iter().map(move |space| {
+        let index = index.get_or_insert_with(|| SpaceIndex::new(rooms, spaces));
+        (space, Unread::of_listed(&index.rooms_below(&space.id)))
+    })
 }
 
 /// The number on an unread badge: capped at "99+", so a busy room's pill
@@ -1711,6 +1731,30 @@ mod tests {
         ];
         let unread = unread_for(&RailSelection::Space("!top".into()), &rooms, &spaces);
         assert_eq!(unread.notifications, 2);
+    }
+
+    #[test]
+    fn phone_badges_share_one_index_and_count_each_room_once_per_space() {
+        let (mut rooms, mut spaces) = fixture();
+        // Both spaces contain !sub. The second also names !c directly.
+        spaces.push(space("!other", &[], &["!sub", "!c"]));
+        spaces[0].parent_ids.push("!other".into());
+        rooms[2].is_replaced = true; // !a
+        rooms[3].unread_notifications = 1; // !b
+        rooms[4].notification_level = NotificationLevel::Mute; // !c
+
+        let before = INDEXES_BUILT.get();
+        assert_eq!(top_level_badges(&rooms, &[]).count(), 0);
+        assert_eq!(INDEXES_BUILT.get(), before);
+        let badges: Vec<_> = top_level_badges(&rooms, &spaces).collect();
+        assert_eq!(INDEXES_BUILT.get(), before + 1);
+        // Both count the mentions in !c. Only the first also counts !b.
+        let shared = Unread::of(&rooms[4]);
+        let first = Unread {
+            notifications: 3,
+            highlights: 2,
+        };
+        assert_eq!(badges, [(&spaces[1], first), (&spaces[2], shared)]);
     }
 
     #[test]

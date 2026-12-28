@@ -13,7 +13,7 @@ use matrix_sdk::ruma::events::{AnyToDeviceEvent, AnyToDeviceEventContent};
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{DeviceId, RoomId, UserId};
 use matrix_sdk_base::crypto::CollectStrategy;
-use rand::Rng as _;
+use rand::RngExt as _;
 use serde_json::Value;
 use tokio::sync::oneshot;
 use tracing::{debug, warn};

@@ -726,6 +726,26 @@ pub fn room_choices<'a>(
     }
 }
 
+/// The rows of "Select Rooms": where in `rooms` the choices are whose title
+/// contains the [`folded`] query `wanted`.
+pub fn picker_rows(
+    filter: &SearchFilter,
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+    wanted: &str,
+) -> Vec<usize> {
+    let positions: HashMap<&str, usize> = rooms
+        .iter()
+        .enumerate()
+        .map(|(index, room)| (room.id.as_str(), index))
+        .collect();
+    room_choices(filter, rooms, spaces)
+        .into_iter()
+        .filter(|room| wanted.is_empty() || folded(room.title()).contains(wanted))
+        .filter_map(|room| positions.get(room.id.as_str()).copied())
+        .collect()
+}
+
 /// The room IDs to send with the search: the picked rooms that are still
 /// joined, else everything (an empty list) with Global on, else the base's
 /// rooms. `None` when the base has no rooms: an empty list would search every
@@ -1313,6 +1333,15 @@ mod tests {
     }
 
     #[test]
+    fn picker_filters_folded_titles_and_keeps_source_indices() {
+        let rooms = [room("!a", "Alpha"), room("!b", "Café"), room("!c", "Cafe")];
+        let mut filter =
+            SearchFilter::for_scope(&SearchScope::Home, &RailSelection::Home, &rooms, &[]);
+        filter.global = true;
+        assert_eq!(picker_rows(&filter, &rooms, &[], &folded("CAFÉ")), [1, 2]);
+    }
+
+    #[test]
     fn the_rooms_to_search_follow_the_filter() {
         let spaces = [space("!s", "Space", &["!a", "!sub"]), {
             let mut sub = space("!sub", "Sub", &["!b"]);
@@ -1337,10 +1366,15 @@ mod tests {
             Some(vec!["!a".to_owned(), "!b".to_owned()])
         );
         assert_eq!(room_choices(&filter, &rooms, &spaces).len(), 2);
+        assert_eq!(picker_rows(&filter, &rooms, &spaces, ""), [0, 1]);
+        assert!(picker_rows(&filter, &rooms, &spaces, "home").is_empty());
 
         filter.global = true;
         assert_eq!(rooms_to_search(&filter, &rooms, &spaces), Some(Vec::new()));
         assert_eq!(room_choices(&filter, &rooms, &spaces).len(), 4);
+        assert_eq!(picker_rows(&filter, &rooms, &spaces, ""), [0, 1, 2, 3]);
+        assert_eq!(picker_rows(&filter, &rooms, &spaces, "home"), [2]);
+        assert!(picker_rows(&filter, &rooms, &spaces, "zz").is_empty());
 
         // Picked rooms win; rooms left since are dropped.
         filter.toggle_room("!h");

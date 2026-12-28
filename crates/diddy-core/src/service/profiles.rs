@@ -55,9 +55,21 @@ const PROFILE_SCAN_LIMIT: u32 = 20;
 const BADGE_SCAN_PAGES: usize = 5;
 const BADGE_SCAN_LIMIT: u32 = 100;
 const ENCRYPTED: &str = "m.room.encrypted";
-/// A timeline asks for all its visible senders at once; each profile takes
-/// several requests.
-const PARALLEL_LOADS: usize = 4;
+
+/// Slow options-room scans must not block other users' Matrix pictures.
+struct ProfileLoads {
+    matrix: Semaphore,
+    extra: Semaphore,
+}
+
+impl ProfileLoads {
+    fn new(limit: usize) -> Self {
+        Self {
+            matrix: Semaphore::new(limit),
+            extra: Semaphore::new(limit),
+        }
+    }
+}
 
 type BadgeCache = HashMap<String, (Instant, Arc<RoomBadges>)>;
 
@@ -68,9 +80,10 @@ pub(crate) struct Profiles {
     /// Per-room locks held while scanning badges, so parallel loads for the
     /// same options room coalesce without blocking scans of other rooms.
     badge_scans: std::sync::Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
-    // Slow options-room scans must not block other users' Matrix pictures.
-    matrix_loads: Semaphore,
-    extra_loads: Semaphore,
+    // Keep a card or a refresh after an edit out of the queue of rows
+    // scrolled past. Both queues are bounded and serve in arrival order.
+    rows: ProfileLoads,
+    refreshes: ProfileLoads,
     /// Held while the own profile is read, changed and written back.
     writing: AsyncMutex<()>,
     /// Rooms used as options rooms without the marker ("message mode"),
@@ -84,8 +97,8 @@ impl Default for Profiles {
             cache: Default::default(),
             badges: Default::default(),
             badge_scans: Default::default(),
-            matrix_loads: Semaphore::new(PARALLEL_LOADS),
-            extra_loads: Semaphore::new(PARALLEL_LOADS),
+            rows: ProfileLoads::new(4),
+            refreshes: ProfileLoads::new(2),
             writing: Default::default(),
             light_rooms: Default::default(),
         }
@@ -195,7 +208,8 @@ fn now_ms() -> u64 {
 
 impl Core {
     /// Loads a user's profile and sends it as [`CoreEvent::Profile`]. A fresh
-    /// cached copy is re-sent without asking the server; `force` skips it.
+    /// cached copy is re-sent without asking the server. A forced request
+    /// skips both the cache and the queue for list rows.
     /// Failures degrade to what is known (at worst just the user id), so a
     /// server without profile support never blocks the UI.
     pub fn request_profile(&self, user_id: String, force: bool) -> CoreFuture<()> {
@@ -236,7 +250,12 @@ impl Core {
                 ticket,
                 done: false,
             };
-            let result = core.load_profile(&user_id, ticket).await;
+            let loads = if force {
+                &profiles.refreshes
+            } else {
+                &profiles.rows
+            };
+            let result = core.load_profile(&user_id, ticket, loads).await;
             guard.done = true;
             if !profiles.end(&user_id, ticket) {
                 return Ok(());
@@ -526,9 +545,14 @@ impl Core {
         Ok(())
     }
 
-    async fn load_profile(&self, user_id: &str, ticket: u64) -> Result<UserProfile> {
+    async fn load_profile(
+        &self,
+        user_id: &str,
+        ticket: u64,
+        loads: &ProfileLoads,
+    ) -> Result<UserProfile> {
         let profiles = &self.inner.profiles;
-        let matrix_slot = profiles.matrix_loads.acquire().await?;
+        let matrix_slot = loads.matrix.acquire().await?;
         let current = || {
             profiles
                 .cache
@@ -552,7 +576,9 @@ impl Core {
         };
         let mut profile = name_and_picture(&client, &user, preview).await;
         drop(matrix_slot);
-        let _slot = profiles.extra_loads.acquire().await?;
+        // A refresh may have replaced this row while the server answered.
+        anyhow::ensure!(current(), "superseded profile request");
+        let _slot = loads.extra.acquire().await?;
         anyhow::ensure!(current(), "superseded profile request");
         let rooms = options_rooms(&client, &self.inner.profiles.light_rooms());
         let scan_rooms = futures_util::stream::iter(rooms.iter().cloned())

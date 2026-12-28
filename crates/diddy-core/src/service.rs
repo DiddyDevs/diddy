@@ -1,5 +1,5 @@
 #[cfg(not(target_family = "wasm"))]
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -395,7 +395,7 @@ const BACKGROUND_STORE_CACHE: u32 = 100_000;
 /// would take the machine-wide defaults. The path, the passphrase and the
 /// encryption settings stay as they were.
 #[cfg(not(target_family = "wasm"))]
-pub(super) fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
+fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
     matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
         .pool_max_size(STORE_CONNECTIONS)
         .passphrase(Some(passphrase))
@@ -501,17 +501,19 @@ async fn open_stores(
         }
     };
     let (state, crypto, events, media) = (config(), config(), config(), config());
-    let (state, crypto, events, media) = tokio::try_join!(
+    // An error must not leave the other blocking opens running after a
+    // failed login starts removing its temporary directory.
+    let (state, crypto, events, media) = tokio::join!(
         elsewhere(async move { SqliteStateStore::open_with_config(&state).await }),
         elsewhere(async move { SqliteCryptoStore::open_with_config(&crypto).await }),
         elsewhere(async move { SqliteEventCacheStore::open_with_config(&events).await }),
         elsewhere(async move { SqliteMediaStore::open_with_config(&media).await }),
-    )?;
+    );
     Ok(StoreConfig::new(lock)
-        .state_store(state)
-        .crypto_store(crypto)
-        .event_cache_store(events)
-        .media_store(media))
+        .state_store(state?)
+        .crypto_store(crypto?)
+        .event_cache_store(events?)
+        .media_store(media?))
 }
 
 impl Core {
@@ -1117,11 +1119,21 @@ impl Core {
         &self.inner.role_tags
     }
 
-    /// Every client starts here, so that each says how its stores are locked
-    /// (`clippy.toml` refuses `Client::builder`).
-    #[allow(clippy::disallowed_methods)]
+    /// Clients that let the SDK open their stores need only the builder.
     pub(crate) fn client_builder(&self) -> ClientBuilder {
-        Client::builder().cross_process_store_config(self.store_lock())
+        self.builder_and_lock().0
+    }
+
+    /// Every client starts here (`clippy.toml` refuses `Client::builder`).
+    /// The client and its separately opened stores must use the same lock,
+    /// even if another process releases the profile while we open them.
+    #[allow(clippy::disallowed_methods)]
+    fn builder_and_lock(&self) -> (ClientBuilder, CrossProcessLockConfig) {
+        let lock = self.store_lock();
+        (
+            Client::builder().cross_process_store_config(lock.clone()),
+            lock,
+        )
     }
 
     fn store_lock(&self) -> CrossProcessLockConfig {
@@ -1214,22 +1226,14 @@ impl Core {
 
         let result: Result<(Client, StoredSession)> = async {
             let homeserver = request.homeserver.trim();
-            let builder = self
-                .client_builder()
-                .server_name_or_homeserver_url(homeserver);
-            #[cfg(target_family = "wasm")]
-            let builder = self.browser_store(builder, &store_dir, &passphrase).await?;
-            #[cfg(not(target_family = "wasm"))]
-            let builder = builder.sqlite_store_with_config_and_cache_path(
-                store_config(&store_dir, &passphrase),
-                None::<PathBuf>,
-            );
-            #[cfg(not(target_family = "wasm"))]
-            let builder = self.with_sender_trust(builder);
-            let builder = builder
-                .handle_refresh_tokens()
-                .with_encryption_settings(encryption::encryption_settings());
-            let client = homeserver::build(builder, homeserver).await?;
+            let client = homeserver::new_session(
+                self,
+                homeserver,
+                &store_dir,
+                &passphrase,
+                homeserver::Purpose::SignIn,
+            )
+            .await?;
             client
                 .matrix_auth()
                 .login_username(request.username.trim(), &request.password)
@@ -1999,12 +2003,12 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn stores_open_for_the_builder_and_for_us_with_the_same_passphrase() {
         let dir = tempfile::tempdir().unwrap();
-        // Written by the SDK's builder, as after signing in.
+        // Written by the SDK's builder, as in previous versions.
         Client::builder()
             .homeserver_url("http://127.0.0.1:1")
             .sqlite_store_with_config_and_cache_path(
                 store_config(dir.path(), "right"),
-                None::<PathBuf>,
+                None::<&Path>,
             )
             .build()
             .await
@@ -2016,6 +2020,28 @@ mod tests {
                 .is_ok()
         );
         assert!(open_stores(dir.path(), "wrong", true, lock).await.is_err());
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stores_created_in_parallel_still_open_with_the_sdk_builder() {
+        let dir = tempfile::tempdir().unwrap();
+        let lock = CrossProcessLockConfig::SingleProcess;
+        drop(
+            open_stores(dir.path(), "right", true, lock.clone())
+                .await
+                .unwrap(),
+        );
+        Client::builder()
+            .cross_process_store_config(lock)
+            .homeserver_url("http://127.0.0.1:1")
+            .sqlite_store_with_config_and_cache_path(
+                store_config(dir.path(), "right"),
+                None::<&Path>,
+            )
+            .build()
+            .await
+            .unwrap();
     }
 
     #[test]
@@ -2042,6 +2068,137 @@ mod tests {
             assert!(body.starts_with(&open.repeat(2)), "{open}");
             assert!(body.len() < 4 << 10, "{open}: {}", body.len());
         }
+    }
+
+    /// A sync response that brings or changes the invite to `!inv:localhost`.
+    fn invited(sender: &str, name: Option<&str>, display_name: &str) -> serde_json::Value {
+        use serde_json::json;
+        let event = |kind: &str, key: &str, content: serde_json::Value| json!({"type": kind, "state_key": key, "sender": sender, "content": content});
+        let mut events = vec![
+            event(
+                "m.room.member",
+                sender,
+                json!({"membership": "join", "displayname": display_name,
+                    "avatar_url": format!("mxc://localhost/{display_name}")}),
+            ),
+            event(
+                "m.room.member",
+                "@example:localhost",
+                json!({"membership": "invite", "is_direct": name.is_none()}),
+            ),
+        ];
+        if let Some(name) = name {
+            events.push(event("m.room.name", "", json!({"name": name})));
+        }
+        // The SDK skips a response with the token of the last one.
+        let token = format!("{sender} {name:?} {display_name}");
+        json!({"next_batch": token, "rooms": {"invite": {
+            "!inv:localhost": {"invite_state": {"events": events}}
+        }}})
+    }
+
+    async fn sync_once(
+        server: &matrix_sdk::test_utils::mocks::MatrixMockServer,
+        client: &Client,
+        response: serde_json::Value,
+    ) {
+        let _guard = server.mock_sync().ok_json(response).mount_as_scoped().await;
+        client.sync_once(Default::default()).await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_invite_is_read_once_until_an_update_forgets_it() {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        sync_once(
+            &server,
+            &client,
+            invited("@ann:localhost", Some("Tea"), "Ann"),
+        )
+        .await;
+        let stale = room_state::StaleServerCounts::default();
+        let mut reads = room_state::RoomReads::default();
+        let name = async |reads: &mut room_state::RoomReads| {
+            let state = room_state::load(&client, false, &stale, reads).await;
+            state.invites[0].name.clone()
+        };
+        assert_eq!(name(&mut reads).await, "Tea");
+        let mut updates = client.subscribe_to_all_room_updates();
+        sync_once(
+            &server,
+            &client,
+            invited("@ann:localhost", Some("Coffee"), "Ann"),
+        )
+        .await;
+        // Without the update nothing is read again.
+        assert_eq!(name(&mut reads).await, "Tea");
+        forget_rooms(
+            &mut reads,
+            &Default::default(),
+            &Default::default(),
+            &updates.recv().await.unwrap(),
+        );
+        assert_eq!(name(&mut reads).await, "Coffee");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_changed_or_retracted_invite_shows() {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        sync_once(&server, &client, invited("@ann:localhost", None, "Ann")).await;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        let watcher = core.spawn(core.clone().watch_rooms(client.clone()));
+        let next = async || loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+                .await
+                .expect("no new invites")
+                .unwrap();
+            if let CoreEvent::Invites(invites) = event {
+                return invites
+                    .into_iter()
+                    .map(|invite| {
+                        (
+                            invite.inviter_id.unwrap_or_default(),
+                            invite.inviter_name.unwrap_or_default(),
+                            invite.avatar_url.unwrap_or_default(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+            }
+        };
+        let from = |user: &str, name: &str| {
+            vec![(
+                user.to_owned(),
+                name.to_owned(),
+                format!("mxc://localhost/{name}"),
+            )]
+        };
+        assert_eq!(next().await, from("@ann:localhost", "Ann"));
+        // The inviter has another name and avatar.
+        sync_once(&server, &client, invited("@ann:localhost", None, "Anna")).await;
+        assert_eq!(next().await, from("@ann:localhost", "Anna"));
+        // Someone else invites again.
+        sync_once(&server, &client, invited("@bob:localhost", None, "Bob")).await;
+        assert_eq!(next().await, from("@bob:localhost", "Bob"));
+        // Retracted.
+        sync_once(
+            &server,
+            &client,
+            serde_json::json!({"next_batch": "gone", "rooms": {"leave": {
+                "!inv:localhost": {"timeline": {"events": [{
+                    "type": "m.room.member", "state_key": "@example:localhost",
+                    "sender": "@bob:localhost", "event_id": "$gone", "origin_server_ts": 1,
+                    "content": {"membership": "leave"}
+                }]}}
+            }}}),
+        )
+        .await;
+        assert_eq!(next().await, []);
+        // A new invitation to the same room must not reuse the previous sender.
+        sync_once(&server, &client, invited("@cee:localhost", None, "Cee")).await;
+        assert_eq!(next().await, from("@cee:localhost", "Cee"));
+        watcher.abort();
     }
 
     #[test]

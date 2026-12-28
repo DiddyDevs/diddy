@@ -13,9 +13,9 @@ workspace = true
 
 # Everything here also builds for wasm32: no I/O, no clock, no tasks, no random numbers.
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 serde_json.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 
 [dev-dependencies]
 diddy-spec.workspace = true
