@@ -19,7 +19,6 @@ use ashpd::{
         Request,
         inhibit::{InhibitFlags, InhibitOptions, InhibitProxy},
     },
-    enumflags2::BitFlags,
 };
 use calloop::{EventLoop, LoopHandle, LoopSignal, channel::Sender};
 use futures::channel::oneshot;
@@ -1732,7 +1731,7 @@ async fn inhibit_idle_sleep(reason: String, executor: BackgroundExecutor) -> Res
     let request = proxy
         .inhibit(
             None,
-            BitFlags::from(InhibitFlags::Suspend),
+            InhibitFlags::SUSPEND,
             InhibitOptions::default().set_reason(reason.as_str()),
         )
         .await

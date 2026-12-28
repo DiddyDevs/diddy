@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 use crate::icons::{self, icon};
 use crate::release::{Format, Package, REPOSITORY, Release};
@@ -100,7 +100,7 @@ impl Page {
     }
 }
 
-fn document(assets: &Assets, view: View, page: Page, body: Markup) -> String {
+fn document(assets: &Assets, view: View, page: Page, body: Html) -> String {
     let texts = view.language.texts();
     let tag = view.language.tag();
     let url = format!("{SITE}{}", page.path_in(view.language));
@@ -158,7 +158,7 @@ fn document(assets: &Assets, view: View, page: Page, body: Markup) -> String {
     .into_string()
 }
 
-fn brand(view: View, page: Page) -> Markup {
+fn brand(view: View, page: Page) -> Html {
     let home = view.link(Page::Home);
     html! {
         a.brand href=(if page == Page::Home { "#top" } else { &home }) aria-label=(view.language.texts().home_label) {
@@ -168,7 +168,7 @@ fn brand(view: View, page: Page) -> Markup {
     }
 }
 
-fn navigation(view: View, page: Page) -> Markup {
+fn navigation(view: View, page: Page) -> Html {
     let texts = view.language.texts();
     let home = match page {
         Page::Home => String::new(),
@@ -197,7 +197,7 @@ fn navigation(view: View, page: Page) -> Markup {
 const THEMES: [&str; 6] = ["diddy", "daaark", "butter", "easter", "newyear", "green"];
 
 /// The letter in the colours of `themes`.
-fn balloon(assets: &Assets, themes: &[&str]) -> Markup {
+fn balloon(assets: &Assets, themes: &[&str]) -> Html {
     html! {
         div.balloon {
             @for theme in themes {
@@ -209,7 +209,7 @@ fn balloon(assets: &Assets, themes: &[&str]) -> Markup {
 }
 
 /// One of the crew that also chats in the screenshots.
-fn face(assets: &Assets, name: &str) -> Markup {
+fn face(assets: &Assets, name: &str) -> Html {
     html! {
         img.face src=(assets.url(&format!("face-{name}.webp"))) width="96" height="96" alt="" loading="lazy";
     }
@@ -300,7 +300,7 @@ pub fn home(assets: &Assets, view: View) -> String {
     document(assets, view, Page::Home, body)
 }
 
-fn calls(assets: &Assets, language: Language) -> Markup {
+fn calls(assets: &Assets, language: Language) -> Html {
     let texts = language.texts();
     let tag = language.tag();
     let large = assets.url(&format!("call-{tag}-2000.webp"));
@@ -331,7 +331,7 @@ struct System {
     arch: &'static str,
     format: Format,
     label: &'static str,
-    logo: fn() -> Markup,
+    logo: fn() -> Html,
     /// The files the button does not offer, listed under it.
     rows: Vec<Row>,
     /// How to start an installer that is not code-signed.
@@ -423,17 +423,17 @@ fn systems(texts: &Texts) -> [System; 3] {
 
 /// One download on the download page.
 struct Card<'a> {
-    logo: Markup,
+    logo: Html,
     name: &'a str,
     /// What it runs on; the size follows it.
     detail: &'a str,
     file: &'a Package,
     /// The kind of file, on the button.
     label: &'a str,
-    below: Markup,
+    below: Html,
 }
 
-fn card(language: Language, card: Card) -> Markup {
+fn card(language: Language, card: Card) -> Html {
     let download = language.texts().download;
     html! {
         li {

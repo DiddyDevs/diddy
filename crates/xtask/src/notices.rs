@@ -48,7 +48,7 @@ const WEBRTC_TARGETS: [(&str, &str); 4] = [
 /// lines these files hold (AWS-LC's OpenSSL and SSLeay notices) or the code altogether (a crate
 /// is listed under the license of its Rust wrapper). A crate or file that is gone fails the
 /// command: update this list then.
-const VENDORED: [Vendored; 3] = [
+const VENDORED: [Vendored; 4] = [
     Vendored {
         package: "aws-lc-sys",
         title: "AWS-LC",
@@ -65,6 +65,12 @@ const VENDORED: [Vendored; 3] = [
             "LICENSE-other-bits",
             "third_party/fiat/LICENSE",
         ],
+    },
+    Vendored {
+        package: "openh264-sys2",
+        title: "OpenH264",
+        about: "Cisco's H.264 decoder, built from its sources.",
+        files: &["upstream/LICENSE"],
     },
     Vendored {
         package: "zstd-sys",

@@ -28,4 +28,4 @@ crate-type = ["cdylib"]
 diddy-games = { path = "../diddy-games" }
 # The system's secure random numbers, from `wasi:random` in the component.
 getrandom = "0.4"
-wit-bindgen = "0.57"
+wit-bindgen = "0.64"
