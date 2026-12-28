@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 /// When each key was last used, in uses rather than time.
+#[cfg_attr(test, derive(Clone))]
 pub struct Recency<K> {
     clock: u64,
     used: HashMap<K, u64>,
@@ -51,12 +52,20 @@ impl<K: Eq + Hash> Recency<K> {
         self.used.clear();
     }
 
-    /// Forgets the least recently used keys until `limit` are left, sparing
-    /// the `kept` ones (so more may be left), and returns them.
+    /// The keys, the least recently used first.
+    #[cfg(test)]
+    pub fn oldest_first(&self) -> Vec<&K> {
+        let mut keys: Vec<(&K, &u64)> = self.used.iter().collect();
+        keys.sort_unstable_by_key(|(_, at)| **at);
+        keys.into_iter().map(|(key, _)| key).collect()
+    }
+
+    /// Forgets the least recently used keys until `limit` are left beside the
+    /// `kept` ones, and returns them. Those kept do not count: if they alone
+    /// reached the limit, every other key would go at once.
     pub fn evict(&mut self, limit: usize, kept: impl Fn(&K) -> bool) -> Vec<K> {
         let mut evicted = Vec::new();
-        let excess = self.used.len().saturating_sub(limit);
-        if excess == 0 {
+        if self.used.len() <= limit {
             return evicted;
         }
         let mut stamps: Vec<u64> = self
@@ -65,10 +74,11 @@ impl<K: Eq + Hash> Recency<K> {
             .filter(|(key, _)| !kept(key))
             .map(|(_, at)| *at)
             .collect();
-        stamps.sort_unstable();
-        let Some(newest_to_go) = stamps.get(excess.min(stamps.len()).saturating_sub(1)) else {
+        if stamps.len() <= limit {
             return evicted;
-        };
+        }
+        let excess = stamps.len() - limit;
+        let (_, newest_to_go, _) = stamps.select_nth_unstable(excess - 1);
         // Stamps are unique, so this takes exactly the oldest ones.
         evicted.extend(
             self.used
@@ -103,11 +113,13 @@ mod tests {
     }
 
     #[test]
-    fn kept_keys_stay_even_past_the_limit() {
-        let mut recency = filled(&["me", "partner", "stranger"]);
-        assert_eq!(recency.evict(1, |key| key != "stranger"), ["stranger"]);
+    fn kept_keys_stay_and_do_not_count() {
+        let mut recency = filled(&["me", "partner", "stranger", "other"]);
+        let kept = |key: &String| key == "me" || key == "partner";
+        assert!(recency.evict(2, kept).is_empty());
+        assert_eq!(recency.evict(1, kept), ["stranger"]);
         assert!(recency.evict(1, |_| true).is_empty());
-        assert_eq!(recency.len(), 2);
+        assert_eq!(recency.oldest_first(), ["me", "partner", "other"]);
     }
 
     #[test]
