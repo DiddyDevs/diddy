@@ -211,7 +211,7 @@ fn attr(node: &NodeRef, name: &str) -> Option<String> {
         .attrs
         .borrow()
         .iter()
-        .find(|a| a.name.local.as_ref().eq_ignore_ascii_case(name))
+        .find(|a| a.name.local.eq_str_ignore_ascii_case(name))
         .map(|a| a.value.to_string())
 }
 
