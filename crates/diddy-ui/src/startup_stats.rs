@@ -195,7 +195,8 @@ pub(crate) fn resident_memory() -> Option<u64> {
     let mut system = System::new();
     system.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[pid]),
-        ProcessRefreshKind::new().with_memory(),
+        true,
+        ProcessRefreshKind::nothing().with_memory(),
     );
     system.process(pid).map(|process| process.memory())
 }
