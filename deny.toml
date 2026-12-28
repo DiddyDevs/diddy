@@ -1,8 +1,9 @@
 # cargo-deny configuration. Run with:
 #   cargo deny --locked check
 # CI (.github/workflows/ci.yml, job "deny") runs the same checks on every PR.
-# The configuration is checked against the whole workspace; the license policy
-# is what must hold for shipping Diddy under AGPL-3.0-only.
+# The configuration is checked against the whole workspace. No third-party crate
+# may be under the GPL, the LGPL or the AGPL: Diddy moves to Apache-2.0 (#1175),
+# and crates/xtask/tests/workspace_rules.rs keeps them off the lists below.
 #
 # about.toml (the third-party notices, `cargo xtask notices`) accepts the same
 # licenses for the same targets; crates/xtask/tests/workspace_rules.rs checks that.
@@ -20,6 +21,10 @@ targets = [
     { triple = "x86_64-apple-darwin" },
     { triple = "aarch64-apple-darwin" },
     { triple = "x86_64-pc-windows-msvc" },
+    # iPhone and iPad.
+    { triple = "aarch64-apple-ios" },
+    # The plugins that ship with Diddy.
+    { triple = "wasm32-wasip2" },
     # The image of the browser client.
     { triple = "wasm32-unknown-unknown" },
 ]
@@ -54,13 +59,12 @@ ignore = [
 [licenses]
 version = 2
 # Expressions are evaluated per license id: for `A OR B` it is enough that one
-# side is allowed, for `A AND B` every side must be. The list below is what we
-# may ship alongside an AGPL-3.0-only work; anything new must be reviewed here.
+# side is allowed, for `A AND B` every side must be. Anything new must be
+# reviewed here; copyleft that reaches beyond its own files stays out.
 allow = [
     "0BSD",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
-    "AGPL-3.0-only",            # our own crates
     "BlueOak-1.0.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
@@ -70,18 +74,41 @@ allow = [
     "MIT",
     "MIT-0",
     # MPL-2.0: file-level copyleft (symphonia audio decoding, imbl/eyeball,
-    # readlock, ...). Fine to link from an AGPL application; the MPL files keep
-    # their own license, which is why MPL sources should stay attributable.
+    # readlock, ...). Fine to link from a work under another license; the MPL
+    # files keep their own, which is why MPL sources should stay attributable.
     "MPL-2.0",
     "Unlicense",               # ksni
     "Unicode-3.0",
     "Zlib",
-    # GPL-2.0-only appears only as one OR-alternative (self_cell); AGPL-3.0-only
-    # is one way to satisfy it.
-    "GPL-2.0-only",
     # CDLA-Permissive-2.0: permissive license with a compatibility commitment
-    # (webpki-roots). Compatible with AGPL.
+    # (webpki-roots).
     "CDLA-Permissive-2.0",
+]
+# Our own crates, until the license changes; then this list goes. Not
+# `private.ignore`, which would also wave through a crate vendored into vendor/.
+exceptions = [
+    { name = "diddy", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-audio", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-browser", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-browser-server", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-call", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-core", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-games", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-games-plugin", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-i18n", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-idle", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-ios", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-plugins", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-rtc", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-spec", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-spell", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-to-device", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-ui", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-video", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-watch-together", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-watch-together-plugin", allow = ["AGPL-3.0-only"] },
+    { name = "diddy-web", allow = ["AGPL-3.0-only"] },
+    { name = "xtask", allow = ["AGPL-3.0-only"] },
 ]
 confidence-threshold = 0.8
 
