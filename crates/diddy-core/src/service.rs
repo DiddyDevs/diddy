@@ -130,7 +130,7 @@ const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 mod profiles;
 mod retention;
 pub(crate) use membership::wait_for_room;
-pub(crate) use retention::{known_cutoff, known_hide_after, may_change_retention};
+pub(crate) use retention::{known_cutoff, known_hide_after};
 pub(crate) use space_edit::{replace_in_spaces, via_for};
 
 #[derive(Clone, Debug)]
@@ -1438,7 +1438,10 @@ impl Core {
             self.spawn(self.clone().watch_room_calls(client.clone())),
             self.spawn(self.clone().watch_notification_rules(client.clone())),
             self.spawn(self.clone().watch_scheduled(client.clone())),
-            self.spawn(crate::send_retry::watch(client.clone())),
+            self.spawn(crate::send_retry::watch(
+                client.clone(),
+                self.inner.connected.subscribe(),
+            )),
             self.spawn({
                 let core = self.clone();
                 crate::send_refused::watch(client.clone(), move |what, reason| {

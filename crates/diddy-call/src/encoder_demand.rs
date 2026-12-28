@@ -19,9 +19,10 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use diddy_rtc::media::{I420Buffer, SendLayer, VideoFrame};
+
 #[cfg(feature = "livekit")]
-use matrix_rtc_transport::LocalTrackHandle;
-use matrix_rtc_transport::{I420Buffer, SendStats, VideoFrame};
+use crate::rtc::livekit::LocalTrack;
 
 /// The longer side of a [`miniature`]: small enough to cost nothing, large
 /// enough for every encoder and its simulcast layers.
@@ -71,10 +72,8 @@ impl EncoderDemand {
 
 /// Whether somebody receives the track: the server pauses every layer once
 /// nobody does. Without an answer it counts as watched.
-pub fn watched(stats: Option<&SendStats>) -> bool {
-    stats.is_none_or(|stats| {
-        stats.layers.is_empty() || stats.layers.iter().any(|layer| layer.active)
-    })
+pub fn watched(layers: Option<&[SendLayer]>) -> bool {
+    layers.is_none_or(|layers| layers.is_empty() || layers.iter().any(|layer| layer.active))
 }
 
 /// Keeps asking whether somebody receives a published track, until dropped. On
@@ -88,7 +87,7 @@ pub struct Watchers {
 
 #[cfg(feature = "livekit")]
 impl Watchers {
-    pub fn follow(track: Arc<dyn LocalTrackHandle>) -> Self {
+    pub fn follow(track: Arc<dyn LocalTrack>) -> Self {
         let state = Arc::new(AtomicBool::new(true));
         let answer = state.clone();
         let task = tokio::spawn(async move {
@@ -100,7 +99,7 @@ impl Watchers {
                 })
                 .await;
                 answer.store(
-                    watched(track.send_stats().await.as_ref()),
+                    watched(track.send_layers().await.as_deref()),
                     Ordering::Relaxed,
                 );
             }
@@ -173,21 +172,13 @@ mod spec;
 
 #[cfg(test)]
 mod tests {
-    use matrix_rtc_transport::{SendLayerStats, VideoRotation};
+    use diddy_rtc::media::VideoRotation;
 
     use super::*;
 
-    fn stats(active: &[bool]) -> SendStats {
-        SendStats {
-            layers: active
-                .iter()
-                .map(|active| SendLayerStats {
-                    active: *active,
-                    ..Default::default()
-                })
-                .collect(),
-            codec: None,
-        }
+    fn stats(active: &[bool]) -> Vec<SendLayer> {
+        let active = active.iter();
+        active.map(|active| SendLayer { active: *active }).collect()
     }
 
     /// A picture whose left half is black and whose right half is white.

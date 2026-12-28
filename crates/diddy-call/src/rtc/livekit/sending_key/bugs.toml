@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "sending-key-stays-the-first"
+file = "rtc/livekit/sending_key.rs"
+find = "self.0.insert(identity.to_owned(), index);"
+plant = "self.0.entry(identity.to_owned()).or_insert(index);"
+rule = "what is sent has the current key"
+
+[[bug]]
+name = "sending-gate-open-for-any-name"
+file = "rtc/livekit/sending_key.rs"
+find = "self.keyed.as_deref() == Some(track)"
+plant = "self.keyed.is_some() || track.is_empty()"
+rule = "a track published again sends nothing at first"
+
+[[bug]]
+name = "sending-gate-keeps-the-first-name"
+file = "rtc/livekit/sending_key.rs"
+find = "self.keyed = Some(track.to_owned());"
+plant = "self.keyed.get_or_insert_with(|| track.to_owned());"
+rule = "in the end the track is heard, with the current key"

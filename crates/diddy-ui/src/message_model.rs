@@ -2,9 +2,10 @@
 //! from GPUI so it can be unit-tested.
 
 use diddy_core::{
-    EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, ReactionGroup,
-    ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem, TrustWarning, UserRef,
-    can_delete_message, media_summary, parse_matrix_link, strip_reply_fallback, warning_at,
+    EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, PrivateQuote,
+    ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem,
+    TrustWarning, UserRef, can_delete_message, media_summary, parse_matrix_link,
+    strip_reply_fallback, warning_at,
 };
 
 use crate::rich_text::{self, Block, InlineRun, LinkTarget};
@@ -31,6 +32,9 @@ pub enum ComposerMode {
     /// Replace the text of `event_id`; `original` is what it said before, to
     /// skip sending an unchanged edit.
     Edit { event_id: String, original: String },
+    /// Answer a message of another room, the group, in the direct chat with its
+    /// sender ("Reply Privately").
+    ReplyPrivately(PrivateQuote),
 }
 
 impl ComposerMode {
@@ -44,6 +48,27 @@ impl ComposerMode {
                     diddy_core::quote_snippet(&text, diddy_core::message_actions::SNIPPET_CHARS)
                 })
                 .unwrap_or_default(),
+        })
+    }
+
+    /// The quote that a private reply to `event` of `room_id` carries.
+    pub fn private_quote(event: &EventItem, room_id: &str, via: &[String]) -> Option<PrivateQuote> {
+        let Self::Reply {
+            event_id,
+            sender,
+            sender_id,
+            snippet,
+        } = Self::reply_to(event)?
+        else {
+            return None;
+        };
+        Some(PrivateQuote {
+            room_id: room_id.to_owned(),
+            event_id,
+            sender_id,
+            sender,
+            snippet,
+            via: via.to_vec(),
         })
     }
 
@@ -63,7 +88,8 @@ impl ComposerMode {
     pub fn reply_id(&self) -> Option<String> {
         match self {
             Self::Reply { event_id, .. } => Some(event_id.clone()),
-            Self::Send | Self::Edit { .. } => None,
+            // Its message is in another room: nothing here answers it.
+            Self::Send | Self::Edit { .. } | Self::ReplyPrivately(_) => None,
         }
     }
 }
@@ -76,6 +102,9 @@ pub struct Available {
     pub vote: bool,
     pub reply: bool,
     pub thread: bool,
+    /// "Reply Privately", for somebody else's message. The view clears it in a
+    /// direct chat.
+    pub reply_privately: bool,
     pub edit: bool,
     pub delete: bool,
     pub copy: bool,
@@ -120,6 +149,9 @@ impl Available {
             vote: replyable && permissions.can_vote,
             reply,
             thread: reply && !in_thread && event.relations.thread_root.is_none(),
+            // It is written in the direct chat, so this room's power levels
+            // have no say.
+            reply_privately: replyable && !event.is_own,
             // An edit is a message as well.
             edit: present && event.relations.can_edit && permissions.can_send_message,
             delete: present && can_delete_message(event.is_own, permissions),
@@ -140,10 +172,16 @@ impl Available {
         }
     }
 
+    /// Nothing is more private than a direct chat.
+    pub fn in_direct_chat(&mut self, direct: bool) {
+        self.reply_privately &= !direct;
+    }
+
     pub fn any(&self) -> bool {
         self.react
             || self.reply
             || self.thread
+            || self.reply_privately
             || self.edit
             || self.delete
             || self.copy
@@ -379,6 +417,7 @@ pub fn thread_root_quote_from_event(
         (None, _) => ReplyState::Loading,
     };
     ReplyPreview {
+        elsewhere: None,
         event_id: root_event_id.to_owned(),
         state,
     }
@@ -525,6 +564,13 @@ pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
     Some(text.to_owned())
 }
 
+/// Whether the card of a message that was not sent has its buttons below the reason, because
+/// `room` px are too few for both side by side.
+pub fn not_sent_stacks(room: f32) -> bool {
+    // The longest words for them, in German, and a few of the reason.
+    room < 460.
+}
+
 /// What the parsed text of a message was made from, to tell when it has to be
 /// parsed again.
 #[derive(Debug, PartialEq, Eq)]
@@ -636,6 +682,31 @@ pub(crate) mod tests {
     use diddy_core::{
         MessageRelations, SendState, ThreadSummary, TrustReason, TrustSeverity, UserRef,
     };
+
+    #[test]
+    fn a_phone_and_a_thread_have_the_buttons_below_the_reason() {
+        use crate::messenger_model::{shape, widest_bubble};
+        use crate::timeline_model::columns;
+        let own = shape(true, true, true);
+        // An iPhone, and the panel of a thread.
+        for width in [375., 393., 430., 400.] {
+            assert!(not_sent_stacks(widest_bubble(
+                width,
+                own,
+                columns(1., true),
+                true
+            )));
+        }
+        assert!(not_sent_stacks(crate::timeline_model::phone_message_width(
+            430., 1.
+        )));
+        assert!(!not_sent_stacks(widest_bubble(
+            900.,
+            own,
+            columns(1., false),
+            false
+        )));
+    }
 
     #[test]
     fn an_edit_keeps_mentions_and_the_markdown_setting() {
@@ -832,6 +903,7 @@ pub(crate) mod tests {
         assert!(is_for_me(&message, me, false));
         message.mentions_me = false;
         message.relations.in_reply_to = Some(ReplyPreview {
+            elsewhere: None,
             event_id: "$x".into(),
             state: ReplyState::Ready {
                 sender: "Me".into(),
@@ -950,6 +1022,42 @@ pub(crate) mod tests {
         assert_eq!(snippet, "Hallo fett");
         // Copying and editing still start from what was typed.
         assert_eq!(message_text(&message).as_deref(), Some("Hallo **fett**"));
+    }
+
+    #[test]
+    fn only_other_peoples_messages_are_answered_privately() {
+        // Writing in the group is not needed: the answer goes elsewhere.
+        let read_only = RoomPermissions::default();
+        let mut other = event_of(event("a", false, false));
+        other.relations.can_reply = true;
+        let mut actions = Available::for_event(&other, read_only, false);
+        assert!(actions.reply_privately && !actions.reply && actions.any());
+        assert!(Available::for_event(&other, read_only, true).reply_privately);
+        actions.in_direct_chat(false);
+        assert!(actions.reply_privately);
+        actions.in_direct_chat(true);
+        assert!(!actions.reply_privately);
+        let mut own = event_of(event("b", true, true));
+        own.relations.can_reply = true;
+        assert!(!Available::for_event(&own, read_only, false).reply_privately);
+        let mut deleted = other.clone();
+        deleted.content = EventContent::Redacted { reason: None };
+        assert!(!Available::for_event(&deleted, read_only, false).reply_privately);
+        let mut pending = other.clone();
+        pending.send_state = SendState::Sending;
+        assert!(!Available::for_event(&pending, read_only, false).reply_privately);
+    }
+
+    #[test]
+    fn a_private_reply_quotes_the_message_and_answers_nothing_here() {
+        let other = event_of(event("a", false, false));
+        let via = ["x.org".to_owned()];
+        let quote = ComposerMode::private_quote(&other, "!group:x", &via).unwrap();
+        assert_eq!(quote.room_id, "!group:x");
+        assert_eq!(quote.event_id, "$a");
+        assert_eq!(quote.sender_id, other.sender.id);
+        assert_eq!(quote.via, via);
+        assert_eq!(ComposerMode::ReplyPrivately(quote).reply_id(), None);
     }
 
     #[test]
@@ -1248,6 +1356,7 @@ pub(crate) mod tests {
     fn thread_row_quotes_the_loaded_root() {
         let items = vec![event("root", false, false), event("r", false, false)];
         let fallback = ReplyPreview {
+            elsewhere: None,
             event_id: "$other".into(),
             state: ReplyState::Loading,
         };
@@ -1274,6 +1383,7 @@ pub(crate) mod tests {
         };
         let loaded = warning(TrustReason::UnsignedDevice);
         let quote = |state| ReplyPreview {
+            elsewhere: None,
             event_id: "$root".into(),
             state,
         };
@@ -1310,6 +1420,7 @@ pub(crate) mod tests {
     fn thread_row_without_the_root_uses_a_quote_of_it_or_waits() {
         let items = vec![event("r", false, false)];
         let root = ReplyPreview {
+            elsewhere: None,
             event_id: "$root".into(),
             state: ReplyState::Ready {
                 sender: "Bob".into(),
@@ -1324,6 +1435,7 @@ pub(crate) mod tests {
         // The reply fallback of a later reply points at the previous reply,
         // not at the root.
         let previous = ReplyPreview {
+            elsewhere: None,
             event_id: "$r".into(),
             ..root.clone()
         };

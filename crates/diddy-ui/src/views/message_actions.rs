@@ -31,8 +31,8 @@ use crate::emoji::{
 use crate::icons::Icon;
 use crate::images;
 use crate::message_model::{
-    Available, ReactionTooltip, is_custom_reaction, reaction_shortcode, thread_reply_count_label,
-    thread_unread_count_label,
+    Available, ReactionTooltip, is_custom_reaction, not_sent_stacks, reaction_shortcode,
+    thread_reply_count_label, thread_unread_count_label,
 };
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 use crate::timeline_model::{ATTACHMENT_GAP, TEXT_MEASURE, ThreadLine, quote_geometry};
@@ -47,6 +47,13 @@ pub enum MessageAction {
     OpenPicker,
     Reply,
     ReplyInThread,
+    /// Answer it in the direct chat with its sender.
+    ReplyPrivately,
+    /// Show the quoted message of another room (a private reply).
+    OpenElsewhere {
+        room_id: String,
+        event_id: String,
+    },
     Edit,
     Delete,
     Copy,
@@ -82,6 +89,17 @@ pub type ActionHandler = Rc<dyn Fn(MessageAction, &mut Window, &mut App)>;
 #[derive(Clone, Debug)]
 pub enum MessageIntent {
     Reply(Box<EventItem>),
+    /// "Reply Privately" to a message of `room_id`, which `via` knows.
+    ReplyPrivately {
+        event: Box<EventItem>,
+        room_id: String,
+        via: Vec<String>,
+    },
+    /// A quote of a message of another room was clicked.
+    OpenElsewhere {
+        room_id: String,
+        event_id: String,
+    },
     Delete {
         event: Box<EventItem>,
         /// Set if the message is in the thread panel.
@@ -536,77 +554,120 @@ pub fn thread_line(
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
-/// Under a message that could not be sent: why, and what to do about it.
+/// Under a message that could not be sent: why, and what to do about it, in
+/// `room` px at most.
+#[allow(clippy::too_many_arguments)]
 pub fn not_sent(
     row: usize,
     error: &str,
     verify: bool,
     on_retry: Option<Click>,
     on_remove: Option<Click>,
+    room: f32,
     theme: &Theme,
 ) -> AnyElement {
+    let stacked = not_sent_stacks(room);
+    let id = |name: &'static str| ElementId::NamedInteger(name.into(), row as u64);
     let reason = SharedString::from(error.to_owned());
     let tip = reason.clone();
-    h_flex()
+    let title = div()
+        .flex_none()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.danger)
+        .child(diddy_i18n::t!("Not sent"));
+    let why = div()
+        .id(id("not-sent-why"))
+        .min_w_0()
+        .text_size(fs(font_size::CAPTION))
+        .text_color(theme.muted_foreground)
+        .child(reason);
+    let buttons = [
+        verify.then(|| {
+            Button::new(id("verify"), diddy_i18n::t!("Verify"))
+                .primary()
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(VerifySession.boxed_clone(), cx);
+                })
+        }),
+        on_retry.map(|click| {
+            Button::new(id("retry"), diddy_i18n::t!("Retry"))
+                .secondary()
+                .on_click(click)
+        }),
+        on_remove.map(|click| Button::new(id("discard"), diddy_i18n::t!("Remove")).on_click(click)),
+    ]
+    .into_iter()
+    .flatten();
+    let sign = icon(Icon::Warning, px(16.)).color(theme.danger);
+    let card = div()
+        .min_w_0()
+        .max_w(px(room.min(crate::views::file_card::CARD_WIDTH + 80.)))
+        .rounded(radius::CONTROL)
+        .border_1()
+        .border_color(theme.danger.opacity(0.30))
+        .bg(theme.danger.opacity(0.10))
+        .text_size(fs(font_size::BODY))
+        .line_height(fs(18.));
+    let card = if stacked {
+        // The whole reason, as a finger does not hover to read the rest of it.
+        card.flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(10.))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(div().flex_none().pt(px(1.)).child(sign))
+                    .child(v_flex().min_w_0().child(title).child(why)),
+            )
+            .child(h_flex().flex_wrap().gap(px(8.)).children(buttons))
+    } else {
+        card.flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(10.))
+            .pr(px(4.))
+            .py(px(4.))
+            .child(sign)
+            .child(title)
+            .child(
+                why.flex_1()
+                    .truncate()
+                    .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx)),
+            )
+            .children(buttons)
+    };
+    div()
+        .max_w_full()
         .pt(px(ATTACHMENT_GAP))
-        .child(
-            h_flex()
-                .min_w_0()
-                .max_w(px(crate::views::file_card::CARD_WIDTH + 80.))
-                .gap(px(8.))
-                .pl(px(10.))
-                .pr(px(4.))
-                .py(px(4.))
-                .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(theme.danger.opacity(0.30))
-                .bg(theme.danger.opacity(0.10))
-                .text_size(fs(font_size::BODY))
-                .child(icon(Icon::Warning, px(16.)).color(theme.danger))
-                .child(
-                    div()
-                        .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.danger)
-                        .child(diddy_i18n::t!("Not sent")),
-                )
-                .child(
-                    div()
-                        .id(ElementId::NamedInteger("not-sent-why".into(), row as u64))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(fs(font_size::CAPTION))
-                        .text_color(theme.muted_foreground)
-                        .tooltip(move |_, cx| Tooltip::text(tip.clone(), cx))
-                        .child(reason),
-                )
-                .children(verify.then(|| {
-                    Button::new(
-                        ElementId::NamedInteger("verify".into(), row as u64),
-                        diddy_i18n::t!("Verify"),
-                    )
-                    .primary()
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(VerifySession.boxed_clone(), cx);
-                    })
-                }))
-                .children(on_retry.map(|click| {
-                    Button::new(
-                        ElementId::NamedInteger("retry".into(), row as u64),
-                        diddy_i18n::t!("Retry"),
-                    )
-                    .secondary()
-                    .on_click(click)
-                }))
-                .children(on_remove.map(|click| {
-                    Button::new(
-                        ElementId::NamedInteger("discard".into(), row as u64),
-                        diddy_i18n::t!("Remove"),
-                    )
-                    .on_click(click)
-                })),
-        )
+        .child(card)
+        .into_any_element()
+}
+
+/// Under a message that waits for the connection: nothing is wrong and nothing
+/// to do, but one can take it back.
+pub fn waiting(row: usize, on_remove: Option<Click>, theme: &Theme) -> AnyElement {
+    let ink = theme.foreground;
+    h_flex()
+        .max_w_full()
+        .flex_wrap()
+        .gap_x(px(6.))
+        .pt(px(3.))
+        .text_size(fs(font_size::CAPTION))
+        .line_height(fs(18.))
+        .text_color(theme.muted_foreground)
+        .child(diddy_i18n::t!("Not sent yet. Diddy keeps trying."))
+        .children(on_remove.map(|click| {
+            let remove = div()
+                .id(ElementId::NamedInteger("discard".into(), row as u64))
+                .cursor_pointer()
+                .font_weight(FontWeight::MEDIUM)
+                .hover(move |el| el.text_color(ink))
+                .active(|el| el.opacity(0.6))
+                .child(diddy_i18n::t!("Remove"));
+            focus::control(remove, theme).on_click(click)
+        }))
         .into_any_element()
 }
 
@@ -624,6 +685,23 @@ pub(super) struct Quoted {
     pub who_id: String,
     pub who_avatar: Option<String>,
     pub text: String,
+}
+
+/// The name of the room `reply` quotes from, if it is another one that the
+/// user is in.
+pub(super) fn quoted_room(reply: &ReplyPreview, cx: &App) -> Option<String> {
+    let room_id = reply.elsewhere.as_deref()?;
+    let state = crate::state::AppState::global(cx).read(cx);
+    state.mentioned_room(room_id).map(|room| room.name.clone())
+}
+
+/// What a click on the quote of `reply` does.
+pub(super) fn quote_click(reply: &ReplyPreview) -> MessageAction {
+    let event_id = reply.event_id.clone();
+    match reply.elsewhere.clone() {
+        Some(room_id) => MessageAction::OpenElsewhere { room_id, event_id },
+        None => MessageAction::ScrollTo(event_id),
+    }
 }
 
 pub(super) fn quoted(reply: &ReplyPreview) -> Quoted {
@@ -673,7 +751,8 @@ pub fn reply_quote(
         who_avatar,
         text,
     } = quoted(reply);
-    let event_id = reply.event_id.clone();
+    let click = quote_click(reply);
+    let room = quoted_room(reply, cx);
     let handler = handler.clone();
     let color = sender::name_colour(&who_id, senders, cx, theme).unwrap_or(theme.foreground);
     let name_style = crate::views::styled_name::name_style_of(
@@ -738,6 +817,14 @@ pub fn reply_quote(
                     )),
             )
         })
+        .children(room.map(|room| {
+            div()
+                .flex_none()
+                .max_w(px(140.))
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(format!("· {room}"))
+        }))
         .children(trust_mark::sign(
             ElementId::NamedInteger("reply-quote-trust".into(), row as u64),
             trust,
@@ -754,7 +841,7 @@ pub fn reply_quote(
         )
         .on_click(move |_, window, cx| {
             let action = match kind {
-                QuoteKind::Reply => MessageAction::ScrollTo(event_id.clone()),
+                QuoteKind::Reply => click.clone(),
                 QuoteKind::Thread => MessageAction::OpenThread,
             };
             handler(action, window, cx)

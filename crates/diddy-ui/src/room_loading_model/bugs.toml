@@ -38,3 +38,12 @@ file = "room_loading_model.rs"
 find = "self.missed = missed"
 plant = "drop(missed)"
 rule = "a jump that failed is told until the user goes on"
+
+# A room opened at a message it has shows its newest ones: taken for those around an event, nothing
+# in it would be read, and it would go on asking for newer ones.
+[[bug]]
+name = "room-loading-found-message-stays-around"
+file = "room_loading_model.rs"
+find = "self.around = around"
+plant = "()"
+rule = "the room counts as showing its newest messages exactly when it does"

@@ -2,12 +2,15 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::Arc;
 
+#[cfg(not(target_family = "wasm"))]
+use sha2::{Digest as _, Sha256};
+
 pub mod personal;
 pub mod words;
 
 pub const MAX_SUGGESTIONS: usize = 5;
 
-/// A bundled dictionary.
+/// A dictionary the composer checks with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Language {
     English,
@@ -17,8 +20,7 @@ pub enum Language {
 impl Language {
     pub const ALL: [Language; 2] = [Language::English, Language::German];
 
-    /// The language a locale such as `de-DE`, `de_AT.UTF-8` or `en` names, if
-    /// one is bundled.
+    /// The language a locale such as `de-DE`, `de_AT.UTF-8` or `en` names.
     pub fn from_locale(locale: &str) -> Option<Self> {
         let code = locale
             .split(['-', '_', '.', '@'])
@@ -29,19 +31,6 @@ impl Language {
             "en" => Some(Self::English),
             "de" => Some(Self::German),
             _ => None,
-        }
-    }
-
-    fn files(self) -> (&'static str, &'static str) {
-        match self {
-            Self::English => (
-                include_str!("../dictionaries/en_US.aff"),
-                include_str!("../dictionaries/en_US.dic"),
-            ),
-            Self::German => (
-                include_str!("../dictionaries/de_DE.aff"),
-                include_str!("../dictionaries/de_DE.dic"),
-            ),
         }
     }
 }
@@ -65,6 +54,66 @@ pub fn system_locale() -> Option<String> {
     sys_locale::get_locale()
 }
 
+/// The commit the German dictionary first appears in. Its files stay there unchanged;
+/// a new dictionary is a new commit with a new SHA-256 here.
+#[cfg(not(target_family = "wasm"))]
+const GERMAN_COMMIT: &str = "1f24b9f994c41d550d47980d5be51bb4af891480";
+#[cfg(not(target_family = "wasm"))]
+const GERMAN_AFF_SHA256: &str = "57fdd1b16aac2131003c91e0cf2a488becb970382a402a9ce089307301cb3ef0";
+#[cfg(not(target_family = "wasm"))]
+const GERMAN_DIC_SHA256: &str = "b5c781a0cf6f285fb6b9b8ab02fbea104b987104a1efdda8a835837e89e3ec77";
+
+#[cfg(not(target_family = "wasm"))]
+fn german_url(name: &str) -> String {
+    format!(
+        "https://raw.githubusercontent.com/DiddyDevs/diddy/{GERMAN_COMMIT}/dictionaries/de/{name}"
+    )
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn verify_text(bytes: Vec<u8>, expected: &str) -> Result<String, String> {
+    let got = sha256_hex(&bytes);
+    if got != expected {
+        return Err(format!("checksum mismatch: expected {expected}, got {got}"));
+    }
+    String::from_utf8(bytes).map_err(|err| format!("not UTF-8 text: {err}"))
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn fetch_german() -> Result<(String, String), String> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent(concat!("Diddy/", env!("CARGO_PKG_VERSION")))
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|err| format!("downloading the German dictionary: {err}"))?;
+    let fetch = |name: &str, digest: &str| -> Result<String, String> {
+        let response = client
+            .get(german_url(name))
+            .send()
+            .map_err(|err| format!("downloading {name}: {err}"))?;
+        let bytes = response
+            .error_for_status()
+            .map_err(|err| format!("downloading {name}: {err}"))?
+            .bytes()
+            .map_err(|err| format!("reading {name}: {err}"))?;
+        verify_text(bytes.to_vec(), digest).map_err(|err| format!("{name}: {err}"))
+    };
+    Ok((
+        fetch("de_DE.aff", GERMAN_AFF_SHA256)?,
+        fetch("de_DE.dic", GERMAN_DIC_SHA256)?,
+    ))
+}
+
+#[cfg(target_family = "wasm")]
+fn fetch_german() -> Result<(String, String), String> {
+    Err("loading the German dictionary is unavailable in the browser".to_owned())
+}
+
 /// The loaded dictionaries. Loading parses a few megabytes, so do it once and
 /// off the UI thread.
 pub struct Speller {
@@ -72,15 +121,37 @@ pub struct Speller {
 }
 
 impl Speller {
+    /// Loads the dictionaries for `languages`. English is part of the app; the German
+    /// files are fetched from GitHub at a pinned commit and checked against their SHA-256.
+    /// A failure leaves the whole check off, so German text is not underlined with English
+    /// rules.
     pub fn load(languages: &[Language]) -> Result<Self, String> {
-        let dictionaries = languages
-            .iter()
-            .map(|language| {
-                let (aff, dic) = language.files();
-                spellbook::Dictionary::new(aff, dic)
-                    .map_err(|err| format!("loading the {language:?} dictionary: {err}"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let german = if languages.contains(&Language::German) {
+            Some(fetch_german()?)
+        } else {
+            None
+        };
+        Self::load_with(languages, german)
+    }
+
+    fn load_with(languages: &[Language], german: Option<(String, String)>) -> Result<Self, String> {
+        let mut dictionaries = Vec::with_capacity(languages.len());
+        for language in languages {
+            dictionaries.push(match language {
+                Language::English => spellbook::Dictionary::new(
+                    include_str!("../dictionaries/en_US.aff"),
+                    include_str!("../dictionaries/en_US.dic"),
+                )
+                .map_err(|err| format!("loading the {language:?} dictionary: {err}"))?,
+                Language::German => {
+                    let (aff, dic) = german.as_ref().ok_or_else(|| {
+                        "loading the German dictionary: the files are not available".to_owned()
+                    })?;
+                    spellbook::Dictionary::new(aff, dic)
+                        .map_err(|err| format!("loading the {language:?} dictionary: {err}"))?
+                }
+            });
+        }
         Ok(Self { dictionaries })
     }
 
@@ -260,7 +331,13 @@ mod tests {
     fn speller() -> &'static Speller {
         static SPELLER: OnceLock<Speller> = OnceLock::new();
         SPELLER.get_or_init(|| {
-            Speller::load(&[Language::German, Language::English]).expect("dictionaries load")
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let german = (
+                std::fs::read_to_string(root.join("dictionaries/de/de_DE.aff")).expect("de_DE.aff"),
+                std::fs::read_to_string(root.join("dictionaries/de/de_DE.dic")).expect("de_DE.dic"),
+            );
+            Speller::load_with(&[Language::German, Language::English], Some(german))
+                .expect("dictionaries load")
         })
     }
 
@@ -435,5 +512,37 @@ mod tests {
         assert_eq!(word_at(&ranges, 6), Some(2..6));
         assert_eq!(word_at(&ranges, 12), Some(10..14));
         assert_eq!(word_at(&ranges, 8), None);
+    }
+
+    #[test]
+    fn a_missing_german_dictionary_leaves_no_spelling() {
+        assert!(Speller::load_with(&[Language::German], None).is_err());
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    #[ignore = "downloads the German dictionary from GitHub"]
+    fn downloads_the_german_dictionary() {
+        let (aff, dic) = fetch_german().expect("download");
+        assert_eq!(sha256_hex(aff.as_bytes()), GERMAN_AFF_SHA256);
+        assert_eq!(sha256_hex(dic.as_bytes()), GERMAN_DIC_SHA256);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn the_remote_checksum_matches_the_committed_files() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let aff = std::fs::read(root.join("dictionaries/de/de_DE.aff")).expect("de_DE.aff");
+        let dic = std::fs::read(root.join("dictionaries/de/de_DE.dic")).expect("de_DE.dic");
+        assert_eq!(sha256_hex(&aff), GERMAN_AFF_SHA256);
+        assert_eq!(sha256_hex(&dic), GERMAN_DIC_SHA256);
+        assert!(verify_text(aff, GERMAN_AFF_SHA256).is_ok());
+        assert!(verify_text(dic, GERMAN_DIC_SHA256).is_ok());
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_wrong_checksum_is_rejected() {
+        assert!(verify_text(b"not a dictionary".to_vec(), GERMAN_AFF_SHA256).is_err());
     }
 }

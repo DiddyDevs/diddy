@@ -263,7 +263,7 @@ impl Workspace {
         let empty = cards.is_empty().then(|| {
             EmptyState::new(Icon::Pin, diddy_i18n::t!("No Pinned Messages"))
                 .text(diddy_i18n::t!(
-                    "Users with sufficient power level can pin a message from its context menu."
+                    "People with enough rights can pin messages from a message’s menu."
                 ))
                 .compact()
         });
@@ -485,7 +485,7 @@ impl Workspace {
             PinBody::Failed => div()
                 .text_size(fs(font_size::BODY))
                 .text_color(theme.danger)
-                .child(diddy_i18n::t!("Failed to load message!")),
+                .child(diddy_i18n::t!("Could not load this pinned message.")),
         });
         let loading = body.is_none().then(|| skeleton(px(160.), px(12.), theme));
         v_flex()

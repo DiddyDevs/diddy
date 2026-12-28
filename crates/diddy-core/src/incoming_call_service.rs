@@ -11,11 +11,11 @@ use web_time::{Duration, UNIX_EPOCH};
 use crate::tasks::task::AbortHandle;
 use anyhow::Context as _;
 use diddy_call::CallMember;
-use matrix_rtc_call::MAX_RING_LIFETIME_MS;
+use diddy_rtc::ring::{self, MAX_LIFETIME_MS, Notification, Signal, decline_event};
+use diddy_rtc::view::Intent;
 use matrix_sdk::ruma::events::AnySyncTimelineEvent;
-use matrix_sdk::ruma::events::rtc::decline::RtcDeclineEventContent;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, RoomId};
+use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
 use serde::Deserialize;
 use serde_json::Value;
@@ -24,7 +24,7 @@ use tracing::info;
 use crate::call::is_one_to_one;
 use crate::events::CoreEvent;
 use crate::incoming_call::{
-    self, EndReason, IncomingCall, IncomingCallKind, Invite, Pending, PendingCalls, Signal,
+    self, EndReason, IncomingCall, IncomingCallKind, Pending, PendingCalls,
 };
 use crate::notifications::{NAME_LIMIT, single_line};
 use crate::service::{Core, CoreFuture};
@@ -47,6 +47,9 @@ struct State {
     pending: PendingCalls,
     /// Each pending call's expiry timer and membership watcher.
     watchers: HashMap<String, AbortHandle>,
+    /// Who is in the calls on offer in the current format, by room.
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
+    current_members: HashMap<String, Vec<CallMember>>,
     /// The room this device is joining; invitations to it are moot.
     #[cfg(any(feature = "livekit", target_family = "wasm"))]
     joining: Option<String>,
@@ -90,8 +93,9 @@ impl Core {
             // and what they listen for is a decline of the one they track.
             let mut sent = Ok(());
             for event_id in pending.event_ids() {
-                let event_id = EventId::parse(event_id)?;
-                if let Err(err) = room.send(RtcDeclineEventContent::new(event_id)).await {
+                let decline = decline_event(event_id);
+                let send = room.send_raw(&decline.event_type, decline.content);
+                if let Err(err) = send.await {
                     sent = Err(err);
                 }
             }
@@ -120,7 +124,7 @@ impl Core {
                     return;
                 }
                 match event.get_field::<String>("type") {
-                    Ok(Some(kind)) if incoming_call::is_call_signal(&kind) => {
+                    Ok(Some(kind)) if ring::is_signal(&kind) => {
                         core.on_call_event(&room, &event).await;
                     }
                     Ok(Some(kind)) if kind == ENCRYPTED_EVENT_TYPE => {
@@ -136,23 +140,23 @@ impl Core {
         let Ok(event) = raw.deserialize_as_unchecked::<CallEvent>() else {
             return;
         };
-        let Some(signal) = incoming_call::parse(&event.event_type, &event.content) else {
+        let Some(signal) = ring::read(&event.event_type, &event.content) else {
             return;
         };
         let room_id = room.room_id().as_str();
         match signal {
-            Signal::Invite(invite) => self.on_invite(room, &event, invite).await,
+            Signal::Notification(invite) => self.on_invite(room, &event, invite).await,
             Signal::Withdrawn => self.update_incoming_call(room_id, |pending| {
                 pending
                     .withdrawn(room_id, event.sender.as_str(), event.origin_server_ts)
                     .map(|_| EndReason::CallEnded)
             }),
-            // The caller's SDK handles the other side's declines; here only our
+            // The caller's call handles the other side's declines; here only our
             // own matter.
-            Signal::Declined { invite_event_id } if event.sender == room.own_user_id() => {
+            Signal::Declined { event_id } if event.sender == room.own_user_id() => {
                 self.update_incoming_call(room_id, |pending| {
                     pending
-                        .declined_elsewhere(room_id, &invite_event_id)
+                        .declined_elsewhere(room_id, &event_id)
                         .map(|_| EndReason::AnsweredElsewhere)
                 });
             }
@@ -160,7 +164,7 @@ impl Core {
         }
     }
 
-    async fn on_invite(&self, room: &Room, event: &CallEvent, invite: Invite) {
+    async fn on_invite(&self, room: &Room, event: &CallEvent, invite: Notification) {
         let now = now_ms();
         let Some(expires_at) = incoming_call::live_invite_for_us(
             &invite,
@@ -179,7 +183,7 @@ impl Core {
         let room_id = room.room_id().as_str();
         let is_direct = room.is_direct().await.unwrap_or(false);
         let members = room.active_members_count();
-        let kind = incoming_call::incoming_kind(invite.notification_type, is_direct, members);
+        let kind = incoming_call::incoming_kind(invite.kind, is_direct, members);
         let member = room.get_member_no_sync(&event.sender).await.ok().flatten();
         let caller_name = crate::visible_text::clean_name(
             member.as_ref().and_then(|member| member.display_name()),
@@ -201,7 +205,7 @@ impl Core {
                 .and_then(|member| member.avatar_url())
                 .map(ToString::to_string),
             room_name,
-            video: invite.video,
+            video: invite.intent == Some(Intent::Video),
             expires_at: UNIX_EPOCH + Duration::from_millis(expires_at),
         };
         let pending = Pending {
@@ -210,7 +214,7 @@ impl Core {
             also: Vec::new(),
             caller_id: event.sender.to_string(),
             kind,
-            legacy_format: invite.is_legacy_format(),
+            legacy_format: invite.kind.is_some(),
             others_seen: false,
         };
 
@@ -246,11 +250,10 @@ impl Core {
     /// Ends a pending call when it lapses and, meanwhile, follows who is in it.
     async fn watch_incoming_call(self, room: Room, pending: Pending, remaining: Duration) {
         let members = async {
-            // Calls in the legacy format are followed by `watch_room_calls`.
+            // Those in the legacy format are followed by `watch_room_calls`. The invitation does
+            // not say in which one the call is.
             #[cfg(any(feature = "livekit", target_family = "wasm"))]
-            if !pending.legacy_format {
-                self.follow_call_members(&room).await;
-            }
+            self.follow_call_members(&room).await;
             std::future::pending::<()>().await
         };
         tokio::select! {
@@ -270,7 +273,11 @@ impl Core {
         let watch = diddy_call::observe::watch_call_members(room.clone(), sender);
         let apply = async {
             while let Ok(members) = receiver.recv().await {
-                self.on_call_members(room, &members);
+                let room_id = room.room_id().to_string();
+                let mut state = self.calls().incoming.lock();
+                state.current_members.insert(room_id, members);
+                drop(state);
+                self.on_call_members(room);
             }
         };
         let (watched, ()) = tokio::join!(watch, apply);
@@ -281,21 +288,31 @@ impl Core {
     }
 
     /// Applies the legacy-format membership of `room`, which matrix-sdk tracks,
-    /// to a pending call in that format.
+    /// to a pending call.
     pub(crate) fn follow_legacy_call_members(&self, room: &Room) {
-        let legacy = self
-            .calls()
-            .incoming
-            .lock()
-            .pending
-            .get(room.room_id().as_str())
-            .is_some_and(|pending| pending.legacy_format);
-        if legacy {
-            self.on_call_members(room, &legacy_call_members(room));
+        let calls = self.calls();
+        let is_pending = {
+            let state = calls.incoming.lock();
+            state.pending.get(room.room_id().as_str()).is_some()
+        };
+        if is_pending {
+            self.on_call_members(room);
         }
     }
 
-    fn on_call_members(&self, room: &Room, members: &[CallMember]) {
+    /// Who is in the call changed, in one format or the other.
+    fn on_call_members(&self, room: &Room) {
+        #[cfg_attr(
+            not(any(feature = "livekit", target_family = "wasm")),
+            allow(unused_mut)
+        )]
+        let mut members = legacy_call_members(room);
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
+        {
+            let state = self.calls().incoming.lock();
+            let current = state.current_members.get(room.room_id().as_str());
+            members.extend(current.into_iter().flatten().cloned());
+        }
         let client = room.client();
         let Some(device_id) = client.device_id() else {
             return;
@@ -304,7 +321,7 @@ impl Core {
         self.update_incoming_call(room_id, |pending| {
             pending.members_changed(
                 room_id,
-                members,
+                &members,
                 room.own_user_id().as_str(),
                 device_id.as_str(),
             )
@@ -319,7 +336,7 @@ impl Core {
             return;
         };
         // Anything older cannot be ringing any more.
-        if now_ms().saturating_sub(sent_at) > MAX_RING_LIFETIME_MS {
+        if now_ms().saturating_sub(sent_at) > MAX_LIFETIME_MS {
             return;
         }
         let core = self.clone();
@@ -331,7 +348,7 @@ impl Core {
                 };
                 match event.raw().get_field::<String>("type") {
                     Ok(Some(kind)) if kind == ENCRYPTED_EVENT_TYPE => continue,
-                    Ok(Some(kind)) if incoming_call::is_call_signal(&kind) => {
+                    Ok(Some(kind)) if ring::is_signal(&kind) => {
                         core.on_call_event(&room, event.raw()).await;
                     }
                     _ => {}
@@ -360,6 +377,8 @@ impl Core {
             watcher.abort();
         }
         state.pending.clear();
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
+        state.current_members.clear();
     }
 
     fn end_incoming_call(
@@ -391,6 +410,8 @@ impl Core {
             // May be the task running this; it has nothing left to await.
             watcher.abort();
         }
+        #[cfg(any(feature = "livekit", target_family = "wasm"))]
+        state.current_members.remove(room_id);
         info!(room = room_id, ?reason, "incoming call over");
         self.emit(CoreEvent::IncomingCallEnded {
             room_id: room_id.to_owned(),

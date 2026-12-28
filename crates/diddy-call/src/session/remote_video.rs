@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use diddy_rtc::media::{I420Buffer, VideoFrame};
 use futures_util::{Stream, StreamExt as _};
-use matrix_rtc_transport::{I420Buffer, VideoFrame};
 use tokio::sync::{Notify, watch};
 
 use crate::video::{self, I420};
@@ -127,7 +127,7 @@ pub(super) fn convert(buffer: &I420Buffer, size: (u32, u32)) -> Option<view::Vid
 mod tests {
     use std::time::Duration;
 
-    use matrix_rtc_transport::VideoRotation;
+    use diddy_rtc::media::VideoRotation;
 
     use super::*;
     use crate::view::Drawn;

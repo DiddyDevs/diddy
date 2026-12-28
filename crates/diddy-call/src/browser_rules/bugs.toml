@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "browser-receives-what-is-not-encrypted"
+file = "browser_rules.rs"
+find = "may_receive(self.encrypted, offer.encrypted)"
+plant = "true"
+rule = "nothing is received that is not encrypted"
+
+[[bug]]
+name = "browser-goes-on-with-a-stream-nobody-wants"
+file = "browser_rules.rs"
+find = "!wanted.contains_key(*it)"
+plant = "false"
+rule = "the page receives what is wanted"
+
+[[bug]]
+name = "browser-keeps-the-first-size"
+file = "browser_rules.rs"
+find = "self.asked.get(track) != Some(quality)"
+plant = "!self.asked.contains_key(track)"
+rule = "the page receives what is wanted"

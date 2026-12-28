@@ -30,45 +30,224 @@ const MAX_AGE: Duration = Duration::from_secs(10 * 60);
 /// How long to wait after the server could not be asked.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+/// An answer or a request this young is as good as a new one for what asks
+/// anew when it opens.
+const JUST_NOW: Duration = REQUEST_TIMEOUT;
 
 /// Upper bound on cached room retention entries to prevent unbounded growth.
 const RETENTION_CACHE_LIMIT: usize = 128;
 
-/// What the server said last, per room.
+/// What the server said last about a room.
+#[derive(Clone, Debug)]
+struct Answer {
+    ticket: u64,
+    at: Instant,
+    content: Value,
+}
+
+/// The newest request about a room, while it has no answer.
+#[derive(Clone, Debug)]
+struct Open<W> {
+    ticket: u64,
+    at: Instant,
+    /// For who waits for the same answer.
+    waiter: W,
+}
+
+/// What is known of the rooms and what the server is being asked. Requests
+/// have a ticket, numbered in the order they are sent: answers can arrive in
+/// another one.
+#[derive(Clone, Debug)]
+struct Rooms<W> {
+    answers: HashMap<OwnedRoomId, Answer>,
+    open: HashMap<OwnedRoomId, Open<W>>,
+    tickets: u64,
+}
+
+impl<W> Default for Rooms<W> {
+    fn default() -> Self {
+        Self {
+            answers: HashMap::new(),
+            open: HashMap::new(),
+            tickets: 0,
+        }
+    }
+}
+
+impl<W> Rooms<W> {
+    /// The content, if it is younger than `max_age`.
+    fn fresh(&self, room_id: &RoomId, max_age: Duration, now: Instant) -> Option<&Value> {
+        let answer = self.answers.get(room_id)?;
+        (now.saturating_duration_since(answer.at) < max_age).then_some(&answer.content)
+    }
+
+    fn next_ticket(&mut self) -> u64 {
+        self.tickets += 1;
+        self.tickets
+    }
+
+    /// The request to wait for instead of sending another one, if it is
+    /// younger than `max_age`: the answer to an older one may be from before
+    /// what the caller has heard.
+    fn join(&self, room_id: &RoomId, max_age: Duration, now: Instant) -> Option<&W> {
+        let open = self.open.get(room_id)?;
+        (now.saturating_duration_since(open.at) < max_age).then_some(&open.waiter)
+    }
+
+    /// Notes that a request is sent, and returns its ticket.
+    fn ask(&mut self, room_id: &RoomId, waiter: W, now: Instant) -> u64 {
+        let ticket = self.next_ticket();
+        let at = now;
+        self.open
+            .insert(room_id.to_owned(), Open { ticket, at, waiter });
+        ticket
+    }
+
+    /// The request is over, with an answer or without.
+    fn close(&mut self, room_id: &RoomId, ticket: u64) {
+        let is_newest = |open: &Open<W>| open.ticket == ticket;
+        if self.open.get(room_id).is_some_and(is_newest) {
+            self.open.remove(room_id);
+        }
+    }
+
+    /// Takes over what a request brought, unless a later one was faster.
+    fn answer(&mut self, room_id: &RoomId, ticket: u64, content: Value, now: Instant) -> bool {
+        let known = self.answers.get(room_id);
+        if known.is_some_and(|known| known.ticket > ticket) {
+            return false;
+        }
+        if known.is_none() && self.answers.len() >= RETENTION_CACHE_LIMIT {
+            self.answers
+                .retain(|_, answer| now.saturating_duration_since(answer.at) < MAX_AGE);
+            if self.answers.len() >= RETENTION_CACHE_LIMIT
+                && let Some(oldest) = self
+                    .answers
+                    .iter()
+                    .min_by_key(|(_, answer)| answer.at)
+                    .map(|(id, _)| id.clone())
+            {
+                self.answers.remove(&oldest);
+            }
+        }
+        let at = now;
+        let answer = Answer {
+            ticket,
+            at,
+            content,
+        };
+        self.answers.insert(room_id.to_owned(), answer);
+        true
+    }
+
+    /// Whoever waits for a request still hears of its end.
+    fn clear(&mut self) {
+        self.answers.clear();
+        self.open.clear();
+    }
+}
+
+/// How far a request is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Progress {
+    Open,
+    Answered,
+    Failed,
+}
+
+/// What the server said last, per room, and the requests on their way.
 #[derive(Clone, Default)]
-pub(crate) struct RetentionCache(Arc<StdMutex<HashMap<OwnedRoomId, (Instant, Value)>>>);
+pub(crate) struct RetentionCache(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    rooms: StdMutex<Rooms<watch::Receiver<Progress>>>,
+    /// Held while an answer is kept, so that the store ends with the same one
+    /// as the memory.
+    keeping: tokio::sync::Mutex<()>,
+}
 
 impl RetentionCache {
-    fn lock(&self) -> MutexGuard<'_, HashMap<OwnedRoomId, (Instant, Value)>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> MutexGuard<'_, Rooms<watch::Receiver<Progress>>> {
+        self.0.rooms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The content, if it is younger than `max_age`.
     fn fresh(&self, room_id: &RoomId, max_age: Duration) -> Option<Value> {
-        let cache = self.lock();
-        let (at, content) = cache.get(room_id)?;
-        (at.elapsed() < max_age).then(|| content.clone())
+        let rooms = self.lock();
+        rooms.fresh(room_id, max_age, Instant::now()).cloned()
     }
 
-    fn insert(&self, room_id: OwnedRoomId, content: Value) {
-        let mut cache = self.lock();
-        if !cache.contains_key(&room_id) && cache.len() >= RETENTION_CACHE_LIMIT {
-            cache.retain(|_, (at, _)| at.elapsed() < MAX_AGE);
-            if cache.len() >= RETENTION_CACHE_LIMIT
-                && let Some(oldest) = cache
-                    .iter()
-                    .min_by_key(|(_, (at, _))| *at)
-                    .map(|(id, _)| id.clone())
-            {
-                cache.remove(&oldest);
-            }
-        }
-        cache.insert(room_id, (Instant::now(), content));
+    fn next_ticket(&self) -> u64 {
+        self.lock().next_ticket()
     }
 
     pub(crate) fn clear(&self) {
         self.lock().clear();
     }
+
+    /// What the server said last, however long ago, without asking it.
+    async fn known(&self, room: &Room) -> Option<Value> {
+        match self.fresh(room.room_id(), Duration::MAX) {
+            Some(content) => Some(content),
+            None => stored(room).await,
+        }
+    }
+
+    /// Asks the server, unless a request younger than `max_age` is on its way.
+    /// It goes on when nobody waits for it, for the next time.
+    fn ask(&self, room: &Room, max_age: Duration) -> watch::Receiver<Progress> {
+        let (tx, rx) = watch::channel(Progress::Open);
+        let ticket = {
+            let mut rooms = self.lock();
+            let now = Instant::now();
+            if let Some(request) = rooms.join(room.room_id(), max_age, now) {
+                return request.clone();
+            }
+            rooms.ask(room.room_id(), rx.clone(), now)
+        };
+        let (cache, room) = (self.clone(), room.clone());
+        crate::tasks::spawn(async move {
+            let progress = match fetch(&cache, &room, ticket).await {
+                Ok(_) => Progress::Answered,
+                Err(err) => {
+                    warn!("reading the room's message retention failed: {err:#}");
+                    Progress::Failed
+                }
+            };
+            cache.lock().close(room.room_id(), ticket);
+            // Nobody may wait for it.
+            let _ = tx.send(progress);
+        });
+        rx
+    }
+
+    /// Asks the server if what it said is older than `max_age`. Returns
+    /// whether it is young enough now.
+    async fn refresh(&self, room: &Room, max_age: Duration) -> bool {
+        self.fresh(room.room_id(), max_age).is_some()
+            || answered(&mut self.ask(room, max_age)).await
+    }
+
+    /// What is known already, while the server is asked for the next time. Of
+    /// a room nothing is known about its answer, if there is one.
+    async fn known_while_asking(&self, room: &Room, max_age: Duration) -> Option<Value> {
+        let mut request = self.ask(room, max_age);
+        if let Some(content) = self.known(room).await {
+            return Some(content);
+        }
+        // Or the list would show expired messages, and nothing would take them away.
+        answered(&mut request).await;
+        self.known(room).await
+    }
+}
+
+/// Waits for the end of a request. Returns whether the server answered it.
+async fn answered(request: &mut watch::Receiver<Progress>) -> bool {
+    let end = request
+        .wait_for(|progress| *progress != Progress::Open)
+        .await;
+    end.is_ok_and(|progress| *progress == Progress::Answered)
 }
 
 /// Where the room's event is read and written.
@@ -153,8 +332,16 @@ async fn stored(room: &Room) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-async fn remember(cache: &RetentionCache, room: &Room, content: &Value) {
-    cache.insert(room.room_id().to_owned(), content.clone());
+/// Keeps what the request `ticket` brought, unless a later one was faster.
+async fn remember(cache: &RetentionCache, room: &Room, ticket: u64, content: &Value) {
+    let _keeping = cache.0.keeping.lock().await;
+    let is_news = {
+        let mut rooms = cache.lock();
+        rooms.answer(room.room_id(), ticket, content.clone(), Instant::now())
+    };
+    if !is_news {
+        return;
+    }
     if let Ok(bytes) = serde_json::to_vec(content)
         && let Err(err) = room
             .client()
@@ -180,10 +367,10 @@ pub(crate) async fn known_hide_after(room: &Room) -> Option<u64> {
 }
 
 /// Asks the server.
-async fn fetch(cache: &RetentionCache, room: &Room) -> Result<Value> {
+async fn fetch(cache: &RetentionCache, room: &Room, ticket: u64) -> Result<Value> {
     let (status, body) = send(&room.client(), Method::GET, room.room_id(), None).await?;
     let content = read_answer(status, body)?;
-    remember(cache, room, &content).await;
+    remember(cache, room, ticket, &content).await;
     Ok(content)
 }
 
@@ -193,7 +380,7 @@ fn hide_after(content: &Value) -> Option<u64> {
 
 /// Whether what arrived about a room may have changed its retention event: it
 /// is in there, or something was left out.
-pub(crate) fn may_change_retention(update: &Result<RoomUpdate, RecvError>) -> bool {
+fn may_change_retention(update: &Result<RoomUpdate, RecvError>) -> bool {
     match update {
         Ok(RoomUpdate::Joined { updates, .. }) => {
             updates.timeline.limited
@@ -207,31 +394,26 @@ pub(crate) fn may_change_retention(update: &Result<RoomUpdate, RecvError>) -> bo
 }
 
 impl Core {
-    /// The content of the room's retention event as the server has it, at most
-    /// `max_age` old, or as it last said if it cannot be asked. `None` if it
-    /// never did.
-    pub(crate) async fn retention_content(&self, room: &Room, max_age: Duration) -> Option<Value> {
+    /// Messages of the room sent before this are not shown, for the lists that
+    /// are loaded on demand. See [`retention::is_expired`]. What is known of
+    /// the room is there at once; only a room that was never asked about waits
+    /// for the server.
+    pub(crate) async fn retention_cutoff(&self, room: &Room) -> Option<u64> {
         let cache = self.retention_cache();
-        if let Some(content) = cache.fresh(room.room_id(), max_age) {
-            return Some(content);
-        }
-        match fetch(cache, room).await {
-            Ok(content) => Some(content),
-            Err(err) => {
-                warn!("reading the room's message retention failed: {err:#}");
-                match cache.fresh(room.room_id(), Duration::MAX) {
-                    Some(content) => Some(content),
-                    None => stored(room).await,
-                }
-            }
-        }
+        let content = match cache.fresh(room.room_id(), MAX_AGE) {
+            Some(content) => content,
+            None => cache.known_while_asking(room, MAX_AGE).await?,
+        };
+        retention::cutoff(retention::now_ms(), hide_after(&content))
     }
 
-    /// Messages of the room sent before this are not shown, for the lists that
-    /// are loaded on demand. See [`retention::is_expired`].
-    pub(crate) async fn retention_cutoff(&self, room: &Room) -> Option<u64> {
-        let content = self.retention_content(room, MAX_AGE).await?;
-        retention::cutoff(retention::now_ms(), hide_after(&content))
+    /// Has the server asked while the caller does something else before
+    /// [`Core::retention_cutoff`].
+    pub(crate) fn prepare_retention(&self, room: &Room) {
+        let cache = self.retention_cache();
+        if cache.fresh(room.room_id(), MAX_AGE).is_none() {
+            cache.ask(room, MAX_AGE);
+        }
     }
 
     /// [`Core::retention_cutoff`] of each of these rooms, by room id. Rooms
@@ -251,13 +433,18 @@ impl Core {
     /// Sends a new limit, or none, keeping what else the event holds.
     pub(crate) async fn set_retention(&self, room: &Room, max: Option<u64>) -> Result<()> {
         let failed = diddy_i18n::t!("The change was not saved.");
+        let cache = self.retention_cache();
         // From the server, so a change that has not arrived is not overwritten.
-        let current = fetch(self.retention_cache(), room).await.context(failed)?;
+        let current = fetch(cache, room, cache.next_ticket())
+            .await
+            .context(failed)?;
         let next = retention::content_with_max_lifetime(&current, max);
         // A room without the event stays without one.
         if next == current || (current.is_null() && max.is_none()) {
             return Ok(());
         }
+        // The answer to what was asked before this does not know of it.
+        let ticket = cache.next_ticket();
         let (status, answer) = send(&room.client(), Method::PUT, room.room_id(), Some(&next))
             .await
             .context(failed)?;
@@ -265,18 +452,18 @@ impl Core {
             let why = answer["error"].as_str().unwrap_or(status.as_str());
             bail!("{failed} {why}");
         }
-        remember(self.retention_cache(), room, &next).await;
+        remember(cache, room, ticket, &next).await;
         Ok(())
     }
 
     /// The age at which the room's messages are hidden, as far as it is known.
     /// Of a room nothing is known about the server is asked, for the next time.
     pub(crate) async fn expected_retention(&self, room: &Room) -> Option<u64> {
-        if let Some(content) = stored(room).await {
+        let cache = self.retention_cache();
+        if let Some(content) = cache.known(room).await {
             return hide_after(&content);
         }
-        let (core, room) = (self.clone(), room.clone());
-        self.spawn(async move { core.retention_content(&room, MAX_AGE).await });
+        cache.ask(room, MAX_AGE);
         None
     }
 
@@ -285,18 +472,45 @@ impl Core {
     /// for the first time does not wait for the server: its messages would
     /// wait with it, for a limit that hardly any room has.
     pub(crate) async fn watch_retention(&self, room: Room) -> watch::Receiver<Option<u64>> {
+        self.follow_retention(room, MAX_AGE, hide_after).await
+    }
+
+    /// How long the room says its messages are kept, for its settings: what is
+    /// known at once, then what the server says now. `None` says that it did
+    /// not answer, so a room nothing is known about waits a moment for it.
+    pub(crate) async fn watch_retention_setting(
+        &self,
+        room: Room,
+    ) -> watch::Receiver<Option<Retention>> {
+        let cache = self.retention_cache();
+        cache.known_while_asking(&room, JUST_NOW).await;
+        let read = |content: &Value| Some(Retention::from_content(content));
+        self.follow_retention(room, JUST_NOW, read).await
+    }
+
+    /// What `read` finds in the room's event, as it is known and from then on
+    /// while the receiver lives. The server is asked at once if what it said
+    /// is older than `max_age`.
+    async fn follow_retention<T>(
+        &self,
+        room: Room,
+        max_age: Duration,
+        read: fn(&Value) -> Option<T>,
+    ) -> watch::Receiver<Option<T>>
+    where
+        T: Copy + PartialEq + Send + Sync + 'static,
+    {
         // Subscribed before the first read, so no change falls in between.
         let mut updates = room.client().subscribe_to_room_updates(room.room_id());
         let cache = self.retention_cache().clone();
-        let mut known = cache.fresh(room.room_id(), MAX_AGE);
-        let ask = known.is_none();
-        if known.is_none() {
-            known = stored(&room).await;
-        }
-        let (tx, rx) = watch::channel(known.as_ref().and_then(hide_after));
+        let ask = cache.fresh(room.room_id(), max_age).is_none();
+        let known = cache.known(&room).await;
+        let (tx, rx) = watch::channel(known.as_ref().and_then(read));
         self.spawn(async move {
             let refresh = async {
                 let mut wait = if ask { Duration::ZERO } else { MAX_AGE };
+                // Only what the first look needs may come from an earlier request.
+                let mut max_age = max_age;
                 loop {
                     let next = Instant::now() + wait;
                     // Until the event may have changed, or it is time to ask.
@@ -308,22 +522,18 @@ impl Core {
                                     return;
                                 }
                                 if may_change_retention(&update) {
+                                    max_age = Duration::ZERO;
                                     break;
                                 }
                             }
                         }
                     }
-                    wait = match fetch(&cache, &room).await {
-                        Ok(content) => {
-                            let next = hide_after(&content);
-                            tx.send_if_modified(|age| std::mem::replace(age, next) != next);
-                            MAX_AGE
-                        }
-                        Err(err) => {
-                            warn!("reading the room's message retention failed: {err:#}");
-                            RETRY_AFTER
-                        }
-                    };
+                    let answered = cache.refresh(&room, max_age).await;
+                    let known = cache.known(&room).await;
+                    let next = known.as_ref().and_then(read);
+                    tx.send_if_modified(|shown| std::mem::replace(shown, next) != next);
+                    wait = if answered { MAX_AGE } else { RETRY_AFTER };
+                    max_age = Duration::ZERO;
                 }
             };
             tokio::select! {
@@ -337,8 +547,12 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_homeserver::{Homeserver, sign_in, until};
     use super::*;
+    use crate::events::CoreEvent;
     use matrix_sdk::ruma::room_id;
+    use matrix_sdk::test_utils::wiremock::matchers::{method, path_regex};
+    use matrix_sdk::test_utils::wiremock::{Mock, MockServer, Request, ResponseTemplate};
     use serde_json::json;
 
     #[test]
@@ -377,13 +591,127 @@ mod tests {
 
     #[test]
     fn retention_cache_is_bounded_and_clears() {
-        let cache = RetentionCache::default();
+        let mut rooms = Rooms::<()>::default();
+        let now = Instant::now();
         for i in 0..(RETENTION_CACHE_LIMIT + 32) {
-            let id = matrix_sdk::ruma::OwnedRoomId::try_from(format!("!r{i}:example.org")).unwrap();
-            cache.insert(id, json!({"max_lifetime": i}));
+            let id = OwnedRoomId::try_from(format!("!r{i}:example.org")).unwrap();
+            let ticket = rooms.ask(&id, (), now);
+            assert!(rooms.answer(&id, ticket, json!({"max_lifetime": i}), now));
         }
-        assert!(cache.lock().len() <= RETENTION_CACHE_LIMIT);
-        cache.clear();
-        assert!(cache.lock().is_empty());
+        assert!(rooms.answers.len() <= RETENTION_CACHE_LIMIT);
+        rooms.clear();
+        assert!(rooms.answers.is_empty() && rooms.open.is_empty());
+    }
+
+    #[test]
+    fn a_young_request_is_shared_until_it_ends() {
+        let room = room_id!("!a:example.org");
+        let mut rooms = Rooms::default();
+        let start = Instant::now();
+        let first = rooms.ask(room, "first", start);
+        let later = start + Duration::from_secs(2);
+        assert_eq!(rooms.join(room, MAX_AGE, later), Some(&"first"));
+        assert_eq!(rooms.join(room, Duration::from_secs(1), later), None);
+        assert_eq!(rooms.join(room, Duration::ZERO, start), None);
+        assert_eq!(rooms.join(room_id!("!b:example.org"), MAX_AGE, later), None);
+
+        // The end of a request that was replaced is not the end of its successor.
+        let second = rooms.ask(room, "second", later);
+        rooms.close(room, first);
+        assert_eq!(rooms.join(room, MAX_AGE, later), Some(&"second"));
+        rooms.close(room, second);
+        assert_eq!(rooms.join(room, MAX_AGE, later), None);
+    }
+
+    #[test]
+    fn a_late_answer_does_not_replace_a_newer_one() {
+        let room = room_id!("!a:example.org");
+        let mut rooms = Rooms::default();
+        let now = Instant::now();
+        let first = rooms.ask(room, (), now);
+        let second = rooms.ask(room, (), now);
+        assert!(rooms.answer(room, second, json!({"max_lifetime": 2}), now));
+        assert!(!rooms.answer(room, first, Value::Null, now));
+        let known = rooms.fresh(room, MAX_AGE, now);
+        assert_eq!(known, Some(&json!({"max_lifetime": 2})));
+    }
+
+    const ROOM: &str = "!room:x.org";
+    const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+    /// Has the server say `content` about the room's event, until something else is put in there.
+    /// It takes a moment, so that requests can overlap.
+    async fn says(server: &MockServer, content: Value) -> Arc<StdMutex<Value>> {
+        let said = Arc::new(StdMutex::new(content));
+        let now = said.clone();
+        let answer = move |_: &Request| {
+            ResponseTemplate::new(200)
+                .set_body_json(&*now.lock().unwrap())
+                .set_delay(Duration::from_millis(500))
+        };
+        Mock::given(method("GET"))
+            .and(path_regex(r"/state/m\.room\.retention/$"))
+            .respond_with(answer)
+            .with_priority(1)
+            .mount(server)
+            .await;
+        said
+    }
+
+    async fn requests(server: &MockServer) -> usize {
+        let requests = server.received_requests().await.unwrap();
+        let is_about_retention = |request: &&Request| request.url.path().contains(RETENTION_EVENT);
+        requests.iter().filter(is_about_retention).count()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn lists_ask_once_and_then_answer_from_the_store() {
+        let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;
+        let said = says(&server, json!({"max_lifetime": DAY_MS})).await;
+        let client = sign_in(&homeserver, &core, &server, &events).await;
+        let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
+
+        // Nobody knows the room yet, so all of them wait for the one answer.
+        let lists = (0..5).map(|_| core.retention_cutoff(&room));
+        let cutoffs = futures_util::future::join_all(lists).await;
+        assert!(cutoffs.iter().all(Option::is_some), "{cutoffs:?}");
+        assert_eq!(requests(&server).await, 1);
+
+        // As after a restart, and the limit was lifted meanwhile.
+        core.retention_cache().clear();
+        *said.lock().unwrap() = json!({});
+        assert!(core.retention_cutoff(&room).await.is_some());
+        until("the new answer counts", async || {
+            core.retention_cutoff(&room).await.is_none()
+        })
+        .await;
+        assert_eq!(requests(&server).await, 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn room_settings_show_what_is_known_and_then_what_the_server_says() {
+        let (homeserver, server, _dir, core, events) = Homeserver::start(ROOM).await;
+        let said = says(&server, json!({"max_lifetime": DAY_MS})).await;
+        let client = sign_in(&homeserver, &core, &server, &events).await;
+        let room = client.get_room(&RoomId::parse(ROOM).unwrap()).unwrap();
+        assert!(core.retention_cutoff(&room).await.is_some());
+        core.retention_cache().clear();
+        *said.lock().unwrap() = json!({});
+
+        let _watch = core.watch_room_settings(ROOM.to_owned());
+        let shown = |event: CoreEvent| match event {
+            CoreEvent::RoomSettings(settings) => Some(settings.retention),
+            _ => None,
+        };
+        let first = events.wait("the settings", shown).await;
+        assert_eq!(first, Some(Retention::Lifetime(DAY_MS)));
+        events
+            .wait("the server's answer", |event| {
+                shown(event).filter(|retention| *retention == Some(Retention::Unlimited))
+            })
+            .await;
     }
 }
+
+#[cfg(test)]
+mod spec;

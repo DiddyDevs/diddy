@@ -867,7 +867,6 @@ pub fn failure_text(failure: &CallFailure) -> String {
         }
         F::ReactBeforeJoining => diddy_i18n::t!("You can react once you are in the call."),
         F::ReactionsDisabled => diddy_i18n::t!("Reactions are turned off in this call."),
-        F::ReactionNotSent => diddy_i18n::t!("Your reaction could not be sent."),
         F::SendReaction(reason) => {
             return diddy_i18n::t!("Could not send your reaction: {{reason}}", reason = reason);
         }

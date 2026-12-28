@@ -238,7 +238,9 @@ pub(super) fn quote(
     );
     let thread = kind == QuoteKind::Thread;
     let handler = handler.clone();
-    let event_id = reply.event_id.clone();
+    let click = super::message_actions::quote_click(reply);
+    let room = super::message_actions::quoted_room(reply, cx);
+    let muted = theme.muted_foreground;
     let hover = theme.foreground.opacity(0.12);
     h_flex()
         .id(ElementId::NamedInteger("reply-quote".into(), row as u64))
@@ -278,6 +280,14 @@ pub(super) fn quote(
                                     super::styled_name::styled_name(said.who, &name_style, None),
                                 ))
                             })
+                            .children(room.map(|room| {
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(muted)
+                                    .child(format!("· {room}"))
+                            }))
                             .children(trust_mark::sign(
                                 ElementId::NamedInteger("reply-quote-trust".into(), row as u64),
                                 trust,
@@ -298,7 +308,7 @@ pub(super) fn quote(
             let action = if thread {
                 MessageAction::OpenThread
             } else {
-                MessageAction::ScrollTo(event_id.clone())
+                click.clone()
             };
             handler(action, window, cx)
         })

@@ -2,12 +2,6 @@
 /// Where [`CallEvent`]s go.
 pub type EventSink = async_channel::Sender<CallEvent>;
 
-/// The slot of the room-wide call. MSC4143 slot ids are lowercase and the SDK
-/// refuses anything else; in the pre-2026 format it sends this slot as Element
-/// Call's `m.call#ROOM` by itself.
-pub(crate) const SLOT_ID: &str = "m.call#room";
-const APPLICATION: &str = "m.call";
-
 #[derive(Clone, Debug, Default)]
 pub struct JoinOptions {
     /// Join in the pre-2026 Element Call format (membership as room state):
@@ -17,7 +11,7 @@ pub struct JoinOptions {
     /// ends when it is declined, unanswered or the other person leaves.
     pub direct: bool,
     /// We are starting the call, so tell the room (MSC4075). Off when joining
-    /// or answering one. The SDK stays quiet anyway if somebody is already in.
+    /// or answering one. Nothing is said anyway if somebody is already in.
     pub announce: bool,
     /// We join with video: what we start is a video call, and the camera is opened while the
     /// call connects. Nothing of it is sent until [`CallHandle::set_camera`] turns it on, which
@@ -244,7 +238,7 @@ impl CallHandle {
         self.send(Command::StopClip)
     }
 
-    /// Raises or lowers our hand. The roster shows it once the SDK took it.
+    /// Raises or lowers our hand. The roster shows it at once.
     pub async fn set_hand_raised(&self, raised: bool) -> Result<()> {
         self.request(|reply| Command::Hand { raised, reply }).await
     }
@@ -303,52 +297,6 @@ fn connecting_view(room_id: &str, direct: bool, audio: CallAudio) -> CallSession
         unverified_device: false,
         ping_ms: None,
     }
-}
-
-/// MSC4143 counts nobody as in the call until a slot is open, so open it when
-/// we are the first. Starting a call needs the power level to write
-/// `m.rtc.slot` state, which only admins have by default.
-#[cfg_attr(target_family = "wasm", allow(clippy::arc_with_non_send_sync))]
-async fn ensure_slot(room: &matrix_sdk::Room, format: MembershipFormat) -> Result<()> {
-    if format != MembershipFormat::Msc {
-        return Ok(());
-    }
-    let client =
-        matrix_rtc_call::RtcClient::new(Arc::new(SdkMatrixBackend::new(room.client().clone())));
-    let rtc_room = client
-        .room(room.room_id().to_string(), RoomOptions { format })
-        .await
-        .map_err(|err| CallFailure::RoomStateUnreadable(err.to_string()))?;
-    rtc_room.seeded().await;
-    let result = if slot_needs_opening(rtc_room.slot_state(SLOT_ID).await.as_ref()) {
-        let encrypted = room
-            .latest_encryption_state()
-            .await
-            .is_ok_and(|state| state.is_encrypted());
-        let encryption = encrypted.then(|| SlotEncryption {
-            encryption_type: "m.per_member".to_owned(),
-            extra: Default::default(),
-        });
-        rtc_room
-            .open_slot(SLOT_ID, APPLICATION, encryption)
-            .await
-            .map_err(|err| {
-                debug!("opening the call slot failed: {err}");
-                anyhow::Error::new(CallFailure::Denied(CallBlock::Start))
-            })
-    } else {
-        Ok(())
-    };
-    // Detach this temporary view of the room; the call opens its own.
-    rtc_room.close().await;
-    result
-}
-
-/// Whether the slot has to be opened before joining. The SDK reports a slot
-/// nobody ever opened as `Closed`, not as unknown, so only an open one can be
-/// left alone.
-fn slot_needs_opening(state: Option<&SlotState>) -> bool {
-    !state.is_some_and(|state| state.open().is_some())
 }
 
 // Keep requested audio separate so an intervening push-to-talk release or

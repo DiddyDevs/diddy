@@ -25,6 +25,7 @@ impl MenuItem {
             Self::ViewReactions => MessageAction::ViewReactions(None),
             Self::Reply => MessageAction::Reply,
             Self::ReplyInThread => MessageAction::ReplyInThread,
+            Self::ReplyPrivately => MessageAction::ReplyPrivately,
             Self::EndPoll => MessageAction::EndPoll,
             Self::Edit => MessageAction::Edit,
             Self::ReadReceipts => MessageAction::ViewReaders,

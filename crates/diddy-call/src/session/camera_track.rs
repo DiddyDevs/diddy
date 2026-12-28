@@ -2,10 +2,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use matrix_rtc_call_sdk::LiveKitCall;
-use matrix_rtc_transport::{
-    LocalTrackHandle, MediaStreamKind, PublishOptions, VideoFrame, VideoSourceConfig,
-};
+use diddy_rtc::media::{PublishOptions, StreamKind, VideoFrame};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
@@ -13,6 +10,8 @@ use super::{convert, retract};
 use crate::camera::{self, CameraInput};
 use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::failure::CallFailure;
+use crate::rtc::livekit::LocalTrack;
+use crate::rtc::native::Call;
 use crate::video::{FRAME_INTERVAL_MS, picture_size};
 use crate::view::FrameSlot;
 
@@ -55,7 +54,7 @@ pub(super) struct CameraTrack {
 }
 
 impl CameraTrack {
-    pub async fn start(call: &LiveKitCall, mut input: CameraInput) -> Result<Self> {
+    pub async fn start(call: &Call, mut input: CameraInput) -> Result<Self> {
         let (track, first_frame) = match publish(call, &mut input).await {
             Ok(published) => published,
             Err(error) => {
@@ -75,29 +74,30 @@ impl CameraTrack {
         Ok(Self { stop, task, slot })
     }
 
-    pub async fn stop(self, call: Option<&LiveKitCall>) {
+    pub async fn stop(self, call: Option<&Call>) {
         let _ = self.stop.send(());
         let _ = self.task.await;
-        retract(call, MediaStreamKind::Camera, "the camera").await;
+        retract(call, StreamKind::Camera).await;
     }
 
     /// The actor has already joined the capture task in this path.
-    pub async fn finish(self, call: Option<&LiveKitCall>) {
-        retract(call, MediaStreamKind::Camera, "the camera").await;
+    pub async fn finish(self, call: Option<&Call>) {
+        retract(call, StreamKind::Camera).await;
     }
 }
 
 async fn publish(
-    call: &LiveKitCall,
+    call: &Call,
     input: &mut CameraInput,
-) -> Result<(Arc<dyn LocalTrackHandle>, VideoFrame)> {
+) -> Result<(Arc<dyn LocalTrack>, VideoFrame)> {
     // Use the converted frame's actual dimensions for the simulcast layers.
     let first = input.next_frame().await?;
     let track = call
-        .publish(PublishOptions::camera(VideoSourceConfig {
-            width: first.buffer.width,
-            height: first.buffer.height,
-        }))
+        .publish(PublishOptions::video(
+            StreamKind::Camera,
+            (first.buffer.width, first.buffer.height),
+            true,
+        ))
         .await
         .context(CallFailure::CameraPublish)?;
     Ok((track, first))
@@ -106,7 +106,7 @@ async fn publish(
 async fn pump(
     input: &mut CameraInput,
     mut frame: VideoFrame,
-    track: Arc<dyn LocalTrackHandle>,
+    track: Arc<dyn LocalTrack>,
     preview: FrameSlot,
     mut cancelled: oneshot::Receiver<()>,
 ) -> Result<()> {
@@ -151,7 +151,7 @@ async fn pump(
 }
 
 /// Makes the encoder let go of its buffers (see [`encoder_demand`]).
-async fn send_miniature(track: &dyn LocalTrackHandle, last: Option<VideoFrame>) {
+async fn send_miniature(track: &dyn LocalTrack, last: Option<VideoFrame>) {
     if let Some(mut frame) = last {
         let wait = CAMERA_FRAME_TIME + encoder_demand::PAUSE;
         tokio::time::sleep(wait).await;

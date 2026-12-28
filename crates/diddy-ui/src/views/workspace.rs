@@ -321,6 +321,8 @@ impl Workspace {
                 let room = this.state.read(cx).selected_room();
                 room.is_some_and(|room| room.dm_user_id.as_ref() == Some(user_id))
             }
+            // The badges of a phone's tabs.
+            StateChange::RoomActivity => this.state.read(cx).phone,
             StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
 
@@ -1131,10 +1133,7 @@ impl Workspace {
         let members_fit = header::members_fit(width);
         let thread = self
             .thread_panel()
-            .map(|panel| {
-                super::thread_panel::cached(&panel, super::thread_list::PANEL_WIDTH)
-                    .into_any_element()
-            })
+            .map(|panel| super::thread_panel::drawer(&panel, cx).into_any_element())
             .or_else(|| {
                 self.thread_list().map(|list| {
                     super::thread_list::cached(&list, super::thread_list::PANEL_WIDTH)
@@ -1176,7 +1175,7 @@ impl Workspace {
         let thread_at_edge = edge == header::RightEdge::Thread;
         let room_at_edge = edge == header::RightEdge::Content && page.is_none();
         if let Some(panel) = self.thread_panel() {
-            panel.update(cx, |panel, cx| panel.set_at_edge(thread_at_edge, cx));
+            panel.update(cx, |panel, _| panel.set_at_edge(thread_at_edge));
         }
         if let Some(list) = self.thread_list() {
             list.update(cx, |list, cx| list.set_at_edge(thread_at_edge, cx));
@@ -1340,11 +1339,17 @@ impl Workspace {
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return false;
         };
-        let written = self.written(cx);
+        let mut written = self.written(cx);
         let text = emoji::replace_shortcodes(written.text.trim(), &written.mentions);
         let caption = (!text.is_empty()).then_some(text);
+        // A file cannot carry the quote of a private reply: it stays for the
+        // next text.
+        if matches!(written.mode, ComposerMode::ReplyPrivately(_)) {
+            written.mode = ComposerMode::Send;
+        } else {
+            self.message_ui.mode = ComposerMode::Send;
+        }
         self.notice = None;
-        self.message_ui.mode = ComposerMode::Send;
         self.clear_mentions();
         self.attachments.update(cx, |attachments, cx| {
             attachments.send(room_id, caption, written, window, cx)

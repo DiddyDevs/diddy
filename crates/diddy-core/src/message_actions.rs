@@ -83,6 +83,8 @@ pub fn aggregate_reactions(
 pub struct ReplyPreview {
     pub event_id: String,
     pub state: ReplyState,
+    /// The room of the original, if it is not this one (a private reply).
+    pub elsewhere: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,7 +296,14 @@ pub fn quote_snippet(body: &str, max_chars: usize) -> String {
 /// The text that stands for a text message where it is quoted: the plain text
 /// of its HTML when the sender sent some, so `Hallo **fett**` typed as
 /// Markdown reads "Hallo fett", otherwise its body without a reply fallback.
+///
+/// Of a private reply only the answer itself counts, not the quote it carries.
 pub fn quote_text(body: &str, formatted_html: Option<&str>) -> String {
+    let own = crate::private_reply::take_quote(body, formatted_html);
+    let (body, formatted_html) = match &own {
+        Some((_, body, html)) => (body.as_str(), html.as_deref()),
+        None => (body, formatted_html),
+    };
     formatted_html
         .map(html_plain_text)
         .filter(|text| !text.trim().is_empty())
@@ -535,6 +544,7 @@ fn map_reply(
     ReplyPreview {
         event_id: details.event_id.to_string(),
         state,
+        elsewhere: None,
     }
 }
 
@@ -805,6 +815,22 @@ mod tests {
         assert_eq!(quote_text("> <@a:b> x\n\nanswer", None), "answer");
         // HTML with no text, such as an image without alt text.
         assert_eq!(quote_text("pic", Some("<img src=\"mxc://a/b\">")), "pic");
+    }
+
+    #[test]
+    fn quote_text_leaves_out_the_quote_of_a_private_reply() {
+        let quote = crate::private_reply::PrivateQuote {
+            room_id: "!r:x".into(),
+            event_id: "$e".into(),
+            sender_id: "@a:x".into(),
+            sender: "Anna".into(),
+            snippet: "their words".into(),
+            via: Vec::new(),
+        };
+        for html in [None, Some("<em>mine</em>".to_owned())] {
+            let (body, html) = crate::private_reply::with_quote(&quote, "mine", html);
+            assert_eq!(quote_text(&body, Some(&html)), "mine");
+        }
     }
 
     #[test]

@@ -1,26 +1,22 @@
-//! Emoji reactions in a call (#87), as Element Call sends and shows them.
+//! Emoji reactions in a call (#87).
 //!
-//! The SDK does the protocol: an `io.element.call.reaction` event that relates
-//! (`m.reference`) to the sender's call membership, with `emoji` and `name`.
-//! On the way in it only hands over a reaction whose membership event belongs
-//! to its sender, that is recent (not replayed history) and whose sender has
-//! none showing yet. What is left to us is here: which emoji each tile shows
-//! and for how long.
+//! `diddy_rtc::hands` does the protocol, and only hands over a reaction whose
+//! membership event belongs to its sender and that is recent. What is left is
+//! here: which emoji each tile shows and for how long.
 
 use std::collections::BTreeMap;
-use std::fmt::Display;
 use web_time::{Duration, Instant};
 
-use matrix_rtc_call::{DEFAULT_REACTION_ACTIVE_MS, ReactionError};
+use diddy_rtc::port::{Denied, Failure};
 use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::failure::CallFailure;
 
-/// Element Call's reactions, in the order its picker shows them.
-pub use matrix_rtc_call::KNOWN_REACTIONS;
+/// The reactions we offer, each with the name it is sent by.
+pub use diddy_rtc::hands::REACTIONS;
 
-/// How long a reaction stays on its sender's tile, as in Element Call.
-pub const SHOWN_FOR: Duration = Duration::from_millis(DEFAULT_REACTION_ACTIVE_MS);
+/// How long a reaction stays on its sender's tile.
+pub const SHOWN_FOR: Duration = diddy_rtc::session::REACTION_SHOWS;
 
 /// The most code points one emoji may have. The longest of Unicode's own have
 /// ten; a single grapheme can be far longer, a letter under a pile of
@@ -37,27 +33,18 @@ pub fn reaction_emoji(sent: &str) -> Option<&str> {
 
 /// The `name` to send with `emoji`, which peers pick a sound by.
 pub fn reaction_name(emoji: &str) -> &'static str {
-    KNOWN_REACTIONS
-        .iter()
-        .find(|reaction| reaction.emoji == emoji)
-        .map_or("generic", |reaction| reaction.name)
+    let known = REACTIONS.iter().find(|(known, _)| *known == emoji);
+    known.map_or("generic", |(_, name)| *name)
 }
 
 /// What to tell the user when our reaction was not sent, if anything.
-/// `reaction` is the SDK's reason when it is one of its reaction errors.
-pub fn reaction_failure(
-    reaction: Option<&ReactionError>,
-    error: &dyn Display,
-) -> Option<CallFailure> {
-    Some(match reaction {
-        // Our last one still shows: Element Call ignores the click as well.
-        Some(ReactionError::Cooldown { .. }) => return None,
-        Some(ReactionError::NotJoined | ReactionError::NoSession) => {
-            CallFailure::ReactBeforeJoining
-        }
-        Some(ReactionError::Disabled) => CallFailure::ReactionsDisabled,
-        Some(ReactionError::NotSent) => CallFailure::ReactionNotSent,
-        _ => CallFailure::SendReaction(error.to_string()),
+pub fn reaction_failure(why: &Denied) -> Option<CallFailure> {
+    Some(match why {
+        // Our last one still shows, which is answer enough.
+        Denied::TooSoon => return None,
+        Denied::NotInCall => CallFailure::ReactBeforeJoining,
+        Denied::Failed(Failure::Forbidden(_)) => CallFailure::ReactionsDisabled,
+        Denied::Failed(why) => CallFailure::SendReaction(why.to_string()),
     })
 }
 
@@ -130,9 +117,9 @@ mod tests {
 
     #[test]
     fn every_offered_reaction_is_sent_by_its_name() {
-        for reaction in KNOWN_REACTIONS {
-            assert_eq!(reaction_emoji(reaction.emoji), Some(reaction.emoji));
-            assert_eq!(reaction_name(reaction.emoji), reaction.name);
+        for (emoji, name) in REACTIONS {
+            assert_eq!(reaction_emoji(emoji), Some(*emoji));
+            assert_eq!(reaction_name(emoji), *name);
         }
         assert_eq!(reaction_name("🦄"), "generic");
     }
@@ -170,25 +157,19 @@ mod tests {
 
     #[test]
     fn send_failures_are_told_apart() {
-        let cooldown = ReactionError::Cooldown { remaining_ms: 900 };
-        assert_eq!(reaction_failure(Some(&cooldown), &cooldown), None);
-        let failure = |error: ReactionError| reaction_failure(Some(&error), &error);
+        assert_eq!(reaction_failure(&Denied::TooSoon), None);
         assert_eq!(
-            failure(ReactionError::NotJoined),
+            reaction_failure(&Denied::NotInCall),
             Some(CallFailure::ReactBeforeJoining)
         );
+        let failed = |why| reaction_failure(&Denied::Failed(why)).expect("a failure");
         assert_eq!(
-            failure(ReactionError::Disabled),
-            Some(CallFailure::ReactionsDisabled)
+            failed(Failure::Forbidden("no".to_owned())),
+            CallFailure::ReactionsDisabled
         );
         assert_eq!(
-            failure(ReactionError::NotSent),
-            Some(CallFailure::ReactionNotSent)
-        );
-        let other = reaction_failure(None, &"signalling failed").expect("a failure");
-        assert_eq!(
-            other.to_string(),
-            "Could not send your reaction: signalling failed"
+            failed(Failure::Unreachable("no answer".to_owned())).to_string(),
+            "Could not send your reaction: no answer"
         );
     }
 }

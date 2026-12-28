@@ -4,8 +4,7 @@
 //! - `diddy-core` stays platform-neutral so mobile clients can reuse it: no desktop crates and
 //!   no `target_os` branches. The self-updater predates the rule and is the one exception.
 //! - `diddy-audio` and `diddy-call` know nothing of GPUI.
-//! - One copy each of `matrix-sdk` (or the `Client`/`Room` types of matrix-rust-rtc and ours
-//!   differ) and `gpui`.
+//! - One copy each of `matrix-sdk` (the `Client`/`Room` types of two copies differ) and `gpui`.
 //! - One license policy: what CI checks (`deny.toml`) is what the release can attribute
 //!   (`about.toml`).
 
@@ -116,7 +115,59 @@ fn audio_and_call_know_nothing_of_the_ui() {
         &["gpui*", "matrix-*", "diddy-*"],
         "UI-agnostic",
     );
-    assert_no_dependency("diddy-call", &["gpui*", "diddy-*"], "UI-agnostic");
+    // The call crate joins calls through diddy-rtc and shares data with diddy-to-device; no
+    // view or app crate may reach it.
+    assert_no_dependency(
+        "diddy-call",
+        &[
+            "gpui*",
+            "diddy-ui*",
+            "diddy-web*",
+            "diddy-browser*",
+            "diddy-ios",
+            "diddy",
+        ],
+        "UI-agnostic",
+    );
+}
+
+#[test]
+fn the_german_dictionary_is_not_compiled_in() {
+    // The GPL German dictionary is not part of the app: the composer downloads it from GitHub
+    // and checks the SHA-256. Keep it out of the crate, and keep its files out of the build.
+    let crate_dir = workspace_root().join("crates/diddy-spell");
+    let dictionaries = crate_dir.join("dictionaries");
+    for entry in std::fs::read_dir(&dictionaries).expect("dictionaries") {
+        let name = entry.expect("entry").file_name();
+        let name = name.to_string_lossy();
+        assert!(
+            !name.starts_with("de_DE") && name != "LICENSE-de_DE",
+            "the German dictionary is bundled again: {name}"
+        );
+    }
+    let mut pending = vec![crate_dir];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("crate source") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name == "dictionaries") {
+                    continue;
+                }
+                pending.push(path);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                let source = std::fs::read_to_string(&path).expect("source is UTF-8");
+                for line in source.lines() {
+                    if line.contains("include_str!") || line.contains("include_bytes!") {
+                        assert!(
+                            !line.contains("de_DE") && !line.contains("dictionaries/de"),
+                            "the German dictionary is embedded in {}: {line}",
+                            path.display()
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -15,7 +15,7 @@ use crate::icons::Icon;
 use crate::rail::{self, RailSelection};
 use crate::rail_tiles::{self, SpaceTile};
 use crate::space_order::{Dragged, DropTarget, Zone};
-use crate::state::{AppState, Page};
+use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::VerifySession;
 use crate::views::settings::OpenDevicesSettings;
@@ -340,8 +340,12 @@ impl SpaceRail {
     pub fn new(sidebar: Entity<Sidebar>, cx: &mut Context<Self>) -> Self {
         // Not whenever the sidebar redraws: that is for every row the pointer
         // crosses and every frame of a moving picture in it.
-        cx.observe(&AppState::global(cx), |_, _, cx| cx.notify())
-            .detach();
+        let state = AppState::global(cx);
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        // The badges.
+        redraw_on(&state, cx, |_, change, _| {
+            *change == StateChange::RoomActivity
+        });
         let mut tiles = sidebar.read(cx).rail_tiles.clone();
         cx.observe(&sidebar, move |_, sidebar, cx| {
             let now = &sidebar.read(cx).rail_tiles;

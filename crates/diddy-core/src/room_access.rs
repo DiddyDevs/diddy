@@ -6,9 +6,9 @@ use matrix_sdk::ruma::events::MessageLikeEventType;
 use crate::service::{Core, CoreFuture};
 
 /// Shown when the tombstone event brings no message of its own.
-pub const REPLACED_MESSAGE: &str = t_mark!("This room has been replaced and is no longer active.");
+pub const REPLACED_MESSAGE: &str = t_mark!("This room was upgraded and is now closed.");
 /// Shown in place of the composer for someone who may not write.
-pub const NO_PERMISSION_MESSAGE: &str = t_mark!("You do not have permission to post in this room");
+pub const NO_PERMISSION_MESSAGE: &str = t_mark!("You are not allowed to write in this room.");
 /// "Failed to join replacement room!"
 pub const JOIN_FAILED_MESSAGE: &str = t_mark!("Failed to join replacement room!");
 
@@ -164,11 +164,11 @@ mod tests {
         assert_eq!(tombstone(Some("   ")).message(), REPLACED_MESSAGE);
         assert_eq!(
             REPLACED_MESSAGE,
-            "This room has been replaced and is no longer active."
+            "This room was upgraded and is now closed."
         );
         assert_eq!(
             NO_PERMISSION_MESSAGE,
-            "You do not have permission to post in this room"
+            "You are not allowed to write in this room."
         );
     }
 

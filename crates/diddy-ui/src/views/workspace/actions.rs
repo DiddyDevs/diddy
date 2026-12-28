@@ -9,8 +9,10 @@ use super::Workspace;
 use super::autocomplete::{Completes, Completion};
 use crate::components::{Alert, Button, InputEvent, TextInput, any_menu_open, focus, v_flex};
 use crate::emoji;
+use crate::failed_action::FailedAction;
 use crate::message_model::{ComposerMode, edit_failed_text, edit_outgoing, outgoing_text};
 use crate::native::FieldKind;
+use crate::rail::RailSelection;
 use crate::theme::ActiveTheme as _;
 use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
@@ -133,6 +135,22 @@ impl Workspace {
     ) {
         match intent {
             MessageIntent::Reply(event) => self.begin_reply(event, window, cx),
+            MessageIntent::ReplyPrivately {
+                event,
+                room_id,
+                via,
+            } => self.reply_privately(event, room_id, via, window, cx),
+            MessageIntent::OpenElsewhere { room_id, event_id } => {
+                let listed = (self.state.read(cx).rooms.iter()).any(|room| &room.id == room_id);
+                if listed {
+                    self.state.update(cx, |state, cx| {
+                        state.open_event(room_id.clone(), event_id.clone(), cx)
+                    });
+                } else {
+                    let text = diddy_i18n::t!("Original message not available");
+                    self.set_notice(text.to_owned(), false, cx);
+                }
+            }
             MessageIntent::Delete { event, thread_root } => {
                 self.ask_delete(event, thread_root.clone(), window, cx)
             }
@@ -188,6 +206,41 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Opens the direct chat with the sender of `event`, creating it if need
+    /// be, with the message quoted above its composer.
+    fn reply_privately(
+        &mut self,
+        event: &EventItem,
+        room_id: &str,
+        via: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(quote) = ComposerMode::private_quote(event, room_id, via) else {
+            return;
+        };
+        let ticket = self.state.update(cx, |state, _| state.ask_for_room());
+        let start = self.state.read(cx).core().start_dm(quote.sender_id.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let dm = start.await;
+            this.update_in(cx, |this, window, cx| match dm {
+                Ok(dm) => {
+                    if !this.state.read(cx).is_still_asked(ticket) {
+                        return;
+                    }
+                    this.quote_in_draft(&dm, quote, window, cx);
+                    this.state.update(cx, |state, cx| {
+                        state.show_asked_room(ticket, RailSelection::Home, dm, cx)
+                    });
+                    this.composer.focus_handle(cx).focus(window, cx);
+                }
+                Err(err) => FailedAction::OpenChat.tell(&err, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(super) fn cancel_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mode = std::mem::take(&mut self.message_ui.mode);
         if mode.is_send() {
@@ -226,7 +279,7 @@ impl Workspace {
         let original = match &mode {
             ComposerMode::Send => return false,
             ComposerMode::Edit { original, .. } => Some(original.as_str()),
-            ComposerMode::Reply { .. } => None,
+            ComposerMode::Reply { .. } | ComposerMode::ReplyPrivately(_) => None,
         };
         let written = self.written(cx);
         let Some(text) = outgoing_text(&written.text, original) else {
@@ -247,6 +300,12 @@ impl Workspace {
                     event_id,
                     super::autocomplete::outgoing(body, mentions, markdown),
                 );
+                self.send_written(&room_id, written, request, window, cx);
+            }
+            ComposerMode::ReplyPrivately(quote) => {
+                let mut message = super::autocomplete::outgoing(body, mentions, markdown);
+                message.quote = Some(quote);
+                let request = core.send_message(room_id.clone(), message);
                 self.send_written(&room_id, written, request, window, cx);
             }
             // No slash commands: an edit does not change what kind of message it is.
@@ -480,6 +539,20 @@ impl Workspace {
                 text: snippet.clone(),
                 in_thread: false,
             },
+            ComposerMode::ReplyPrivately(quote) => {
+                let room = (self.state.read(cx).mentioned_room(&quote.room_id))
+                    .map(|room| room.name.clone());
+                bars::ComposerChip::Reply {
+                    name: match room {
+                        Some(room) => format!("{} · {room}", quote.sender),
+                        None => quote.sender.clone(),
+                    },
+                    color: sender::name_colour(&quote.sender_id, &senders, cx, &theme)
+                        .unwrap_or(theme.foreground),
+                    text: quote.snippet.clone(),
+                    in_thread: false,
+                }
+            }
             ComposerMode::Edit { .. } => bars::ComposerChip::Edit,
         };
         let view = cx.weak_entity();

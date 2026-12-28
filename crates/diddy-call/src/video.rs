@@ -67,7 +67,7 @@ fn drawn_scale(width: u32, height: u32, drawn: Drawn) -> f64 {
 
 /// How large a `width` x `height` picture is on the screen, what is cut off
 /// included.
-#[cfg(any(feature = "livekit", test))]
+#[cfg(any(feature = "livekit", target_family = "wasm", test))]
 pub(crate) fn size_on_screen(width: u32, height: u32, drawn: Drawn) -> (u32, u32) {
     let scale = drawn_scale(width, height, drawn);
     let side = |side: u32| (f64::from(side) * scale).round() as u32;

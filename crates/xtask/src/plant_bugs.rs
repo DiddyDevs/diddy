@@ -491,10 +491,16 @@ fn remove_stale(original: &Path, copy: &Path) -> Result<()> {
     for entry in fs::read_dir(copy)? {
         let entry = entry?;
         let (from, to) = (original.join(entry.file_name()), entry.path());
-        if to.is_dir() {
+        if !to.is_dir() {
+            if !from.exists() {
+                fs::remove_file(to)?;
+            }
+        } else if from.is_dir() {
             remove_stale(&from, &to)?;
-        } else if !from.exists() {
-            fs::remove_file(to)?;
+        } else {
+            // An empty directory would still be a member of the workspace (`vendor/*`), one
+            // without a manifest.
+            fs::remove_dir_all(to)?;
         }
     }
     Ok(())
@@ -655,6 +661,20 @@ mod tests {
         assert!(read("other.rs").contains(r#""b""#));
         assert_eq!(read("plain.rs"), "z");
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_crate_that_is_gone_leaves_no_directory_in_the_copy() {
+        let directory = std::env::temp_dir().join(format!("diddy-stale-{}", std::process::id()));
+        let (original, copy) = (directory.join("vendor"), directory.join("copy"));
+        for file in ["kept/Cargo.toml", "gone/Cargo.toml", "gone/src/lib.rs"] {
+            write_if_changed(&copy.join(file), b"").unwrap();
+        }
+        write_if_changed(&original.join("kept/Cargo.toml"), b"").unwrap();
+        remove_stale(&original, &copy).unwrap();
+        assert!(copy.join("kept/Cargo.toml").is_file());
+        assert!(!copy.join("gone").exists());
+        fs::remove_dir_all(&directory).unwrap();
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Camera interface for targets without a native capture backend.
 
 use anyhow::{Result, bail};
-use matrix_rtc_transport::VideoFrame;
+use diddy_rtc::media::VideoFrame;
 
 use crate::failure::CallFailure;
 use crate::view::MediaDevice;
