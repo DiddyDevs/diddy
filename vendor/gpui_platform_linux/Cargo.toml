@@ -124,7 +124,6 @@ package = "gpui"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.gpui_renderer_wgpu]
 version = "=0.3.0"
-features = ["font-kit"]
 optional = true
 package = "gpui_renderer_wgpu"
 
