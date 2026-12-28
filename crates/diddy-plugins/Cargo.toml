@@ -31,10 +31,10 @@ tokio.workspace = true
 # implementation is built on it. `pulley` is the interpreter used on macOS (see
 # `runtime.rs`), and the cache of compiled plugins on disk: compiling the built-in ones takes
 # seconds and 17 MB of memory. No profiling, threads or GC.
-wasmtime = { version = "51", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std", "pulley", "cache"] }
+wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std", "pulley", "cache"] }
 # Preview 2 only, so that components built for `wasm32-wasip2` find the WASI
 # imports Rust's standard library emits. The context grants nothing.
-wasmtime-wasi = { version = "51", default-features = false, features = ["p2"] }
+wasmtime-wasi = { version = "48", default-features = false, features = ["p2"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
