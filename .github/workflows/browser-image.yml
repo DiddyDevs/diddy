@@ -76,9 +76,31 @@ jobs:
           echo "/config.json: $config"
           [ "$config" = '{"homeserver":"example.org"}' ]
           docker stop diddy-browser
-      # Its build runs its tests.
-      - name: Push gateway
-        run: docker build crates/diddy-browser-server/push
+      # The same image, started as the gateway for notifications without a tab.
+      - name: Serves as the push gateway
+        run: |
+          docker run --rm diddy-browser --vapid-keys > keys.env
+          docker run -d --name diddy-push --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --health-interval 2s \
+            --env-file keys.env -e VAPID_CONTACT=https://example.org -e PORT=8081 \
+            -p 127.0.0.1:8081:8081 diddy-browser --push-gateway
+          for attempt in $(seq 30); do
+            status="$(docker inspect --format '{{.State.Health.Status}}' diddy-push)"
+            [ "$status" = healthy ] && break
+            if [ "$attempt" = 30 ]; then
+              echo "::error::The gateway is $status, not healthy."
+              docker logs diddy-push
+              exit 1
+            fi
+            sleep 2
+          done
+          url=http://127.0.0.1:8081
+          config="$(curl -fsS "$url/push/config")"
+          echo "/push/config: $config"
+          [ "$config" = "{\"publicKey\":\"$(sed -n 's/^VAPID_PUBLIC_KEY=//p' keys.env)\"}" ]
+          answer="$(curl -fsS -d '{"notification":{"devices":[]}}' "$url/_matrix/push/v1/notify")"
+          [ "$answer" = '{"rejected":[]}' ]
+          docker stop diddy-push
       - name: Save the image
         run: docker save diddy-browser | gzip > diddy-browser.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
