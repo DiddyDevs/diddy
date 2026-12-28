@@ -107,6 +107,7 @@ mod people_search_model;
 mod picture_retry;
 mod picture_retry_model;
 mod presence_watch;
+mod profile_cache_model;
 mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;

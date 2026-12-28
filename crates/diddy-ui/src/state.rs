@@ -4,7 +4,6 @@ use std::sync::Arc;
 use web_time::{Duration, Instant};
 
 use diddy_core::accounts::keep_in_background;
-use diddy_core::profile::PROFILE_TTL;
 use diddy_core::{
     ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
     IncomingCallKind, InviteSummary, LeftRoomSummary, MatrixLink, NotificationDefaults, Presence,
@@ -24,6 +23,7 @@ use crate::membership_model::{Standing, standing};
 use crate::outside_link_model::OutsideLink;
 use crate::phone_alerts;
 use crate::presence_watch::{self, PresenceWatch};
+use crate::profile_cache_model::ProfileCache;
 use crate::rail::{self, RailSelection, RailView, Unread};
 use crate::recency::Recency;
 use crate::room_activity_model::only_activity;
@@ -72,7 +72,8 @@ pub struct EventTarget {
 }
 
 /// Upper bounds for session-wide presence and profile maps so large Matrix
-/// communities cannot grow UI heap memory without limit.
+/// communities cannot grow UI heap memory without limit. Direct-chat partners
+/// are kept beside these, and profiles on screen (see [`ProfileCache`]).
 const MAX_CACHED_PROFILES: usize = 512;
 const MAX_CACHED_PRESENCES: usize = 2048;
 
@@ -91,9 +92,7 @@ pub struct AppState {
     pub(crate) presence_generation: u64,
     /// Profiles loaded so far, by user id.
     pub profiles: HashMap<String, Arc<UserProfile>>,
-    profile_recency: Recency<String>,
-    /// When each profile was last asked for, so rendering does not ask again.
-    profile_requests: HashMap<String, Instant>,
+    profile_cache: ProfileCache,
     presence_watch: PresenceWatch,
     /// People whose presence open panels and cards show, while those live.
     watched_people: Vec<Weak<[String]>>,
@@ -338,7 +337,8 @@ fn accept_profile(known: bool, preview: bool) -> bool {
 
 /// Whether a profile answer repeats the one already known. Each visible
 /// sender, member and room-list partner is asked for again every
-/// [`PROFILE_TTL`], and the answer is mostly the same.
+/// [`PROFILE_TTL`](diddy_core::profile::PROFILE_TTL), and the answer is mostly
+/// the same.
 fn profile_repeats(known: Option<&UserProfile>, reported: &UserProfile) -> bool {
     known.is_some_and(|known| known == reported)
 }
@@ -424,8 +424,7 @@ impl AppState {
             presence_generation: 0,
             own_presence: PresenceSettings::default(),
             profiles: HashMap::new(),
-            profile_recency: Recency::default(),
-            profile_requests: HashMap::new(),
+            profile_cache: ProfileCache::new(MAX_CACHED_PROFILES),
             presence_watch: PresenceWatch::default(),
             watched_people: Vec::new(),
             started: Instant::now(),
@@ -1045,21 +1044,9 @@ impl AppState {
     /// Asks for a profile unless that happened recently. Cheap enough to call
     /// while rendering; the answer arrives as `CoreEvent::Profile`.
     pub fn ensure_profile(&mut self, user_id: &str, cx: &mut Context<Self>) {
-        self.profile_recency.touch(user_id);
-        let now = Instant::now();
-        if self
-            .profile_requests
-            .get(user_id)
-            .is_some_and(|at| now.duration_since(*at) < PROFILE_TTL)
-        {
-            return;
+        if self.profile_cache.wants(user_id, Instant::now()) {
+            self.request_profile(user_id.to_owned(), false, cx);
         }
-        if self.profile_requests.len() >= MAX_CACHED_PROFILES * 2 {
-            self.profile_requests
-                .retain(|_, at| now.duration_since(*at) < PROFILE_TTL);
-        }
-        self.profile_requests.insert(user_id.to_owned(), now);
-        self.request_profile(user_id.to_owned(), false, cx);
     }
 
     /// Loads a profile; `force` skips the core's cache.
@@ -1962,8 +1949,7 @@ impl AppState {
                     self.presence_recency.clear();
                     self.own_presence = PresenceSettings::default();
                     self.profiles.clear();
-                    self.profile_recency.clear();
-                    self.profile_requests.clear();
+                    self.profile_cache.clear();
                     self.presence_watch.restart();
                     self.own_avatar_url = None;
                     self.calls = CallUiState::default();
@@ -2277,10 +2263,10 @@ impl AppState {
                 self.presences.insert(user_id.clone(), presence);
                 self.presence_recency.insert(user_id.clone());
                 if self.presence_recency.len() > MAX_CACHED_PRESENCES {
-                    let protected = self.protected_users(&user_id);
+                    let kept = kept_users(&self.rooms, &self.session);
                     for victim in self
                         .presence_recency
-                        .evict(MAX_CACHED_PRESENCES, |id| protected.contains(id))
+                        .evict(MAX_CACHED_PRESENCES, |id| kept.contains(id.as_str()))
                     {
                         self.presences.remove(&victim);
                         self.presence_watch.forget(&victim);
@@ -2316,16 +2302,13 @@ impl AppState {
                     self.own_avatar_url = profile.avatar_url.clone();
                 }
                 self.profiles.insert(user_id.clone(), profile);
-                self.profile_recency.insert(user_id.clone());
-                if self.profile_recency.len() > MAX_CACHED_PROFILES {
-                    let protected = self.protected_users(&user_id);
-                    for victim in self
-                        .profile_recency
-                        .evict(MAX_CACHED_PROFILES, |id| protected.contains(id))
-                    {
-                        self.profiles.remove(&victim);
-                        self.profile_requests.remove(&victim);
-                    }
+                // Do not scan the room list until the cache fills.
+                let kept = std::cell::LazyCell::new(|| kept_users(&self.rooms, &self.session));
+                for victim in self
+                    .profile_cache
+                    .answered(&user_id, Instant::now(), |id| kept.contains(id))
+                {
+                    self.profiles.remove(&victim);
                 }
                 if unchanged {
                     return;
@@ -2362,23 +2345,20 @@ impl AppState {
             .iter()
             .any(|room| room.is_direct && room.dm_user_id.as_deref() == Some(user_id))
     }
+}
 
-    fn protected_users(&self, newest: &str) -> HashSet<String> {
-        let mut protected = HashSet::new();
-        protected.insert(newest.to_owned());
-        if let Some(own) = self.own_user_id() {
-            protected.insert(own.to_owned());
-        }
-        for room in &self.rooms {
-            if room.is_direct
-                && !room.is_closed
-                && let Some(dm_user) = &room.dm_user_id
-            {
-                protected.insert(dm_user.clone());
-            }
-        }
-        protected
+/// Keep the signed-in user and the partners of open direct chats, as in
+/// [`presence_watch::direct_partners`].
+fn kept_users<'a>(rooms: &'a [RoomSummary], session: &'a SessionState) -> HashSet<&'a str> {
+    let mut kept: HashSet<_> = rooms
+        .iter()
+        .filter(|room| room.is_direct && !room.is_closed)
+        .filter_map(|room| room.dm_user_id.as_deref())
+        .collect();
+    if let SessionState::LoggedIn { user_id, .. } = session {
+        kept.insert(user_id.as_str());
     }
+    kept
 }
 
 /// Tells about an incoming call; `account` names an account in the
@@ -2609,6 +2589,29 @@ mod tests {
             &known,
             &presence(Presence::Online, None, Some(1_000))
         ));
+    }
+
+    #[test]
+    fn only_our_account_and_open_chat_partners_are_always_kept() {
+        let session = SessionState::LoggedIn {
+            user_id: "@me:x".into(),
+            device_id: "phone".into(),
+        };
+        let room = |id: &str, is_direct, is_closed| RoomSummary {
+            dm_user_id: Some(id.to_owned()),
+            is_direct,
+            is_closed,
+            ..Default::default()
+        };
+        let rooms = [
+            room("@open:x", true, false),
+            room("@closed:x", true, true),
+            room("@other:x", false, false),
+        ];
+        assert_eq!(
+            kept_users(&rooms, &session),
+            HashSet::from(["@me:x", "@open:x"])
+        );
     }
 
     #[test]
