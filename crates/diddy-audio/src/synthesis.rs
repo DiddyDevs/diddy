@@ -49,7 +49,8 @@ pub(crate) fn clip(sound: AppSound) -> PcmClip {
 }
 
 pub(crate) fn buffer(sound: AppSound) -> SamplesBuffer {
-    SamplesBuffer::new(1, SAMPLE_RATE, synthesize(sound))
+    let (channels, rate) = crate::rodio_format(1, SAMPLE_RATE);
+    SamplesBuffer::new(channels, rate, synthesize(sound))
 }
 
 fn synthesize(sound: AppSound) -> Vec<f32> {

@@ -5,6 +5,7 @@
 mod browser_storage;
 mod custom_sounds;
 mod decode;
+pub mod devices;
 mod failure;
 mod feed;
 #[cfg(test)]
@@ -25,6 +26,16 @@ mod voice_encode;
 mod window;
 
 use std::collections::HashSet;
+use std::num::{NonZeroU16, NonZeroU32};
+
+/// A channel count and a sample rate as rodio takes them. Sound has at least
+/// one of each, so a zero counts as one.
+pub(crate) fn rodio_format(channels: u16, rate: u32) -> (rodio::ChannelCount, rodio::SampleRate) {
+    (
+        NonZeroU16::new(channels).unwrap_or(NonZeroU16::MIN),
+        NonZeroU32::new(rate).unwrap_or(NonZeroU32::MIN),
+    )
+}
 
 pub use custom_sounds::{CustomSounds, MAX_CUSTOM_SOUND_BYTES};
 pub use decode::PcmClip;

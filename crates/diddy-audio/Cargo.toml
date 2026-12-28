@@ -17,7 +17,7 @@ anyhow.workspace = true
 # Voice messages: pure-Rust Opus encoder and Ogg writer. No C and no second
 # libopus beside the one inside libwebrtc.
 opus-pure = "0.2.6"
-rodio = { version = "0.21.1", default-features = false, features = ["playback"] }
+rodio = { version = "0.23", default-features = false, features = ["playback"] }
 serde.workspace = true
 serde_json.workspace = true
 symphonia = { version = "0.6.1", default-features = false, features = ["aac", "flac", "id3v1", "id3v2", "isomp4", "mp3", "ogg", "pcm", "vorbis", "wav"] }
@@ -35,7 +35,7 @@ wasm-bindgen-futures = "0.4"
 async-channel.workspace = true
 futures-util.workspace = true
 gloo-timers = { version = "0.4", features = ["futures"] }
-rodio = { version = "0.21.1", default-features = false, features = ["wasm-bindgen"] }
+rodio = { version = "0.23", default-features = false, features = ["wasm-bindgen"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 futures-executor = "0.3"
