@@ -15,8 +15,8 @@ workspace = true
 web-time = "1"
 anyhow.workspace = true
 tracing.workspace = true
-# Pure-Rust MP4 / QuickTime reader for the sample tables and the samples.
-mp4 = "0.14"
+# The boxes of MP4 / QuickTime files that playing needs: sample tables and track headers.
+mp4-atom = "0.18"
 # Cisco's OpenH264, built from its bundled C sources by `cc` on Linux, macOS
 # and Windows: no system library, and no NASM needed (without it the decoder
 # runs without its assembly).
