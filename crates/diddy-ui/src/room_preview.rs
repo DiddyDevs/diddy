@@ -1,10 +1,13 @@
 //! What a conversation's row says besides its name: who wrote what last, and
 //! when. Kept free of GPUI so the wording can be tested.
 
-use chrono::{DateTime, Datelike as _, Local, NaiveDate, TimeZone};
 use diddy_core::{LatestMessage, PreviewText, dates};
+use jiff::ZonedDateTime;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
-use crate::timeline_model::{clock_label_with, time_in};
+use crate::send_later_model::days_between;
+use crate::timeline_model::{clock_label_with, parts, time_in, today, weekday};
 
 /// The last message on one line: "You: see you there", "Mia: Photo". A direct
 /// chat does not repeat the name its row already shows.
@@ -29,14 +32,14 @@ pub fn preview_line(message: &LatestMessage) -> String {
 /// Today's date and the clock's format, read once for all rows of a draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowClock {
-    today: NaiveDate,
+    today: Date,
     hour24: bool,
 }
 
 impl RowClock {
     pub fn now(hour24: bool) -> Self {
         Self {
-            today: Local::now().date_naive(),
+            today: today(),
             hour24,
         }
     }
@@ -45,39 +48,35 @@ impl RowClock {
     /// then "Yesterday", the weekday for a week, the day and month for this
     /// year and the whole date before that.
     pub fn label(&self, at_ms: u64) -> String {
-        self.label_in(at_ms, &Local)
+        self.label_in(at_ms, &TimeZone::system())
     }
 
-    fn label_in<Tz: TimeZone>(&self, at_ms: u64, tz: &Tz) -> String
-    where
-        Tz::Offset: std::fmt::Display,
-    {
+    fn label_in(&self, at_ms: u64, tz: &TimeZone) -> String {
         time_in(at_ms, tz).map_or_else(String::new, |time| self.label_of(&time))
     }
 
-    fn label_of<Tz: TimeZone>(&self, time: &DateTime<Tz>) -> String
-    where
-        Tz::Offset: std::fmt::Display,
-    {
-        let date = time.date_naive();
-        match self.today.signed_duration_since(date).num_days() {
+    fn label_of(&self, time: &ZonedDateTime) -> String {
+        let date = time.date();
+        let (year, month, day) = parts(date);
+        match days_between(date, self.today) {
             // The sender's clock may be ahead.
             ..=0 => clock_label_with(time, self.hour24),
             1 => diddy_i18n::t!("Yesterday").to_owned(),
-            2..=6 => dates::short_weekday_name(date.weekday().num_days_from_sunday()).to_owned(),
+            2..=6 => dates::short_weekday_name(weekday(date)).to_owned(),
             _ if date.year() == self.today.year() => diddy_i18n::t!(
                 "{{day}} {{month}}",
-                day = date.day(),
-                month = dates::short_month_name(date.month())
+                day = day,
+                month = dates::short_month_name(month)
             ),
-            _ => dates::short_date(date.year(), date.month(), date.day()),
+            _ => dates::short_date(year, month, day),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::Utc;
+    use jiff::civil::date;
+    use jiff::tz::Offset;
 
     use super::*;
 
@@ -121,10 +120,13 @@ mod tests {
     #[test]
     fn the_time_gets_shorter_words_the_older_it_is() {
         let clock = |hour24| RowClock {
-            today: NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+            today: date(2026, 12, 23),
             hour24,
         };
-        let at = |y, m, d| Utc.with_ymd_and_hms(y, m, d, 14, 5, 0).unwrap();
+        let at = |y, m, d| {
+            let time = date(y, m, d).at(14, 5, 0, 0);
+            time.to_zoned_datetime(TimeZone::UTC).unwrap()
+        };
         assert_eq!(clock(true).label_of(&at(2026, 12, 23)), "14:05");
         assert_eq!(clock(false).label_of(&at(2026, 12, 23)), "2:05 PM");
         assert_eq!(clock(true).label_of(&at(2026, 12, 24)), "14:05");
@@ -138,16 +140,16 @@ mod tests {
     #[test]
     fn a_time_past_the_year_9999_has_no_label() {
         let clock = RowClock {
-            today: NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+            today: date(2026, 12, 23),
             hour24: true,
         };
         for hours in [14, -12, 0] {
-            let tz = chrono::FixedOffset::east_opt(hours * 3600).unwrap();
-            for ms in [0, 1, 253_402_300_799_999] {
+            let tz = TimeZone::fixed(Offset::constant(hours));
+            for ms in [0, 1, 253_402_207_200_999] {
                 assert!(!clock.label_in(ms, &tz).is_empty());
             }
             for ms in [
-                253_402_300_800_000,
+                253_402_207_201_000,
                 8_210_266_876_740_000,
                 8_210_266_876_799_999,
                 8_210_266_876_800_000,

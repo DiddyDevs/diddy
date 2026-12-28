@@ -6,12 +6,13 @@
 
 use std::ops::Range;
 
-use chrono::{DateTime, Datelike, Local, TimeZone};
 use diddy_core::state_text::{StateContent, StateKind, StateSpan};
 use diddy_core::{EventContent, ItemKind, TimelineDiff, TimelineFilter, TimelineItem};
+use jiff::ZonedDateTime;
+use jiff::tz::TimeZone;
 
 use crate::icons::Icon;
-use crate::timeline_model::{clock_label, time_in};
+use crate::timeline_model::{clock_label, parts, time_in};
 use diddy_i18n::t;
 
 /// Fewer updates in a row are shown as they are.
@@ -215,16 +216,18 @@ pub fn run_at(runs: &[UpdateRun], ix: usize) -> Option<&UpdateRun> {
 }
 
 /// "Created by @ava on 9 December 2026 9:43 AM".
-pub fn created_by_line<Tz: TimeZone>(creator: &str, time: &DateTime<Tz>) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn created_by_line(creator: &str, time: &ZonedDateTime) -> String {
     diddy_i18n::t!(
         "Created by @{{creator}} on {{date}} {{clock}}",
         creator = creator,
-        date = diddy_core::dates::long_date(time.year(), time.month(), time.day()),
+        date = long_date(time),
         clock = clock_label(time)
     )
+}
+
+fn long_date(time: &ZonedDateTime) -> String {
+    let (year, month, day) = parts(time.date());
+    diddy_core::dates::long_date(year, month, day)
 }
 
 pub fn created_by_name_range(line: &str, creator: &str) -> std::ops::Range<usize> {
@@ -235,7 +238,7 @@ pub fn created_by_name_range(line: &str, creator: &str) -> std::ops::Range<usize
 
 /// [`created_by_line`] for a millisecond timestamp in local time.
 pub fn created_by_text(creator: &str, timestamp_ms: u64) -> Option<String> {
-    let time = time_in(timestamp_ms, &Local)?;
+    let time = time_in(timestamp_ms, &TimeZone::system())?;
     Some(created_by_line(creator, &time))
 }
 
@@ -536,7 +539,10 @@ mod tests {
 
     #[test]
     fn created_by_reads_like_the_previous_client() {
-        let time = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 9, 43, 0).unwrap();
+        let time = jiff::civil::date(2026, 12, 9)
+            .at(9, 43, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
         assert_eq!(
             created_by_line("ava", &time),
             "Created by @ava on 9 December 2026 9:43 AM"
@@ -545,7 +551,10 @@ mod tests {
 
     #[test]
     fn created_by_bolds_the_creator() {
-        let time = chrono::Utc.with_ymd_and_hms(2026, 12, 9, 9, 43, 0).unwrap();
+        let time = jiff::civil::date(2026, 12, 9)
+            .at(9, 43, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
         for creator in ["ava", "Zoë Müller"] {
             let line = created_by_line(creator, &time);
             assert_eq!(

@@ -5,13 +5,13 @@
 use std::collections::HashSet;
 
 use crate::membership_model::compact_count;
-use crate::timeline_model::time_in;
-use chrono::Datelike;
+use crate::timeline_model::{parts, time_in};
 use diddy_core::link_preview::extract_urls;
 use diddy_core::{
     EventContent, LinkCard, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostContent,
     XPostMedia, link_preview, strip_reply_fallback,
 };
+use jiff::tz::TimeZone;
 
 pub const CARD_WIDTH: f32 = 400.;
 /// The picture of a card is never taller than this.
@@ -197,15 +197,13 @@ pub fn post_media_sources(
 }
 
 /// "3:48 PM · Dec 14, 2026" for a post's Unix time, in the zone `tz`; "15:48" with `hour24`.
-pub fn post_date_label<Tz: chrono::TimeZone>(tz: &Tz, seconds: i64, hour24: bool) -> Option<String>
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn post_date_label(tz: &TimeZone, seconds: i64, hour24: bool) -> Option<String> {
     let ms = u64::try_from(seconds).ok()?.checked_mul(1000)?;
     let time = time_in(ms, tz)?;
-    let date = diddy_core::dates::month_first_date(time.year(), time.month(), time.day());
+    let (year, month, day) = parts(time.date());
+    let date = diddy_core::dates::month_first_date(year, month, day);
     let clock = if hour24 { "%H:%M" } else { "%-I:%M %p" };
-    Some(format!("{} · {date}", time.format(clock)))
+    Some(format!("{} · {date}", time.strftime(clock)))
 }
 
 /// The counts under a post ("1.3K replies", "1 repost"), in the order of X's
@@ -333,19 +331,19 @@ mod tests {
     #[test]
     fn post_time_is_written_like_on_x() {
         assert_eq!(
-            post_date_label(&chrono::Utc, 1_797_270_519, false).as_deref(),
+            post_date_label(&TimeZone::UTC, 1_797_270_519, false).as_deref(),
             Some("5:48 PM · Dec 14, 2026")
         );
-        let plus_two = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        let plus_two = TimeZone::fixed(jiff::tz::Offset::constant(2));
         assert_eq!(
             post_date_label(&plus_two, 1_797_270_519, false).as_deref(),
             Some("7:48 PM · Dec 14, 2026")
         );
         assert!(
-            post_date_label(&chrono::Utc, 1_797_270_519, true)
+            post_date_label(&TimeZone::UTC, 1_797_270_519, true)
                 .is_some_and(|label| !label.contains("AM") && !label.contains("PM"))
         );
-        assert_eq!(post_date_label(&chrono::Utc, i64::MAX, false), None);
+        assert_eq!(post_date_label(&TimeZone::UTC, i64::MAX, false), None);
     }
 
     fn text(body: &str) -> EventContent {

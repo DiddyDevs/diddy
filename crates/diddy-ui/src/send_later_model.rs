@@ -1,4 +1,6 @@
-use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveDateTime, TimeZone, Timelike};
+use jiff::civil::{Date, DateTime, date};
+use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::{ToSpan as _, ZonedDateTime};
 
 use crate::timeline_model::{clock_label_with, time_in};
 
@@ -33,18 +35,22 @@ pub struct QuickPick {
     pub at_ms: u64,
 }
 
-pub(crate) fn local<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<NaiveDateTime> {
-    Some(datetime_of(ms, tz)?.naive_local())
+pub(crate) fn local(ms: u64, tz: &TimeZone) -> Option<DateTime> {
+    Some(datetime_of(ms, tz)?.datetime())
 }
 
-pub(crate) fn to_ms<Tz: TimeZone>(local: NaiveDateTime, tz: &Tz) -> Option<u64> {
+pub(crate) fn to_ms(local: DateTime, tz: &TimeZone) -> Option<u64> {
     // A time that does not exist (the hour skipped by daylight saving) is
     // taken an hour later; an ambiguous one is the earlier of the two.
-    let time = tz.from_local_datetime(&local).earliest().or_else(|| {
-        tz.from_local_datetime(&(local + Duration::hours(1)))
-            .earliest()
-    })?;
-    u64::try_from(time.timestamp_millis()).ok()
+    let found = tz.to_ambiguous_zoned_datetime(local);
+    let found = match found.offset() {
+        AmbiguousOffset::Gap { .. } => {
+            tz.to_ambiguous_zoned_datetime(local.checked_add(1.hour()).ok()?)
+        }
+        _ => found,
+    };
+    let time = found.earlier().ok()?;
+    u64::try_from(time.timestamp().as_millisecond()).ok()
 }
 
 fn start_of_minute(ms: u64) -> u64 {
@@ -52,14 +58,14 @@ fn start_of_minute(ms: u64) -> u64 {
 }
 
 /// The time at `hour:00` local time, `days_ahead` days after the day of `now`.
-fn at_local_hour<Tz: TimeZone>(now: u64, days_ahead: i64, hour: u32, tz: &Tz) -> Option<u64> {
-    let day = local(now, tz)?.date() + Duration::days(days_ahead);
-    to_ms(day.and_hms_opt(hour, 0, 0)?, tz)
+fn at_local_hour(now: u64, days_ahead: i64, hour: u32, tz: &TimeZone) -> Option<u64> {
+    let day = local(now, tz)?.date().checked_add(days_ahead.days()).ok()?;
+    to_ms(day.at(i8::try_from(hour).ok()?, 0, 0, 0), tz)
 }
 
 /// The quick picks of the menu: in one hour, today at 18:00 (only while that
 /// is at least half an hour away) and tomorrow at 9:00.
-pub fn quick_picks<Tz: TimeZone>(now: u64, tz: &Tz) -> Vec<QuickPick> {
+pub fn quick_picks(now: u64, tz: &TimeZone) -> Vec<QuickPick> {
     let mut picks = vec![QuickPick {
         id: QuickPickId::Hour,
         at_ms: start_of_minute(now + HOUR_MS),
@@ -84,36 +90,35 @@ pub fn quick_picks<Tz: TimeZone>(now: u64, tz: &Tz) -> Vec<QuickPick> {
 
 /// The default of the free date and time choice: the next full hour that is at
 /// least an hour away.
-pub fn default_custom_time<Tz: TimeZone>(now: u64, tz: &Tz) -> u64 {
+pub fn default_custom_time(now: u64, tz: &TimeZone) -> u64 {
     let soonest = now + HOUR_MS;
     let Some(at) = local(soonest, tz) else {
         return soonest;
     };
-    let on_the_hour = at.minute() == 0 && at.second() == 0 && at.nanosecond() == 0;
+    let on_the_hour = at.minute() == 0 && at.second() == 0 && at.subsec_nanosecond() == 0;
     if on_the_hour {
         return soonest;
     }
-    let truncated = at
-        .date()
-        .and_hms_opt(at.hour(), 0, 0)
-        .map(|hour| hour + Duration::hours(1));
+    let truncated = at.date().at(at.hour(), 0, 0, 0).checked_add(1.hour()).ok();
     truncated
         .and_then(|next| to_ms(next, tz))
         .unwrap_or(soonest)
 }
 
-fn day_index<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<i64> {
-    let date: NaiveDate = local(ms, tz)?.date();
-    let epoch = NaiveDate::from_ymd_opt(1970, 1, 1)?;
-    Some(date.signed_duration_since(epoch).num_days())
+fn day_index(ms: u64, tz: &TimeZone) -> Option<i64> {
+    let day: Date = local(ms, tz)?.date();
+    Some(days_between(date(1970, 1, 1), day))
+}
+
+/// The days from `from` to `to`.
+pub(crate) fn days_between(from: Date, to: Date) -> i64 {
+    // Days are the largest unit of the difference of two dates.
+    from.until(to).map_or(0, |span| i64::from(span.get_days()))
 }
 
 /// The day and the time of a send time: (`Today`, `6:00 PM`) or
 /// (`Mon 17 Nov`, `09:00`), with the year when it is not this one.
-pub fn send_at_parts<Tz: TimeZone>(at: u64, now: u64, hour24: bool, tz: &Tz) -> (String, String)
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn send_at_parts(at: u64, now: u64, hour24: bool, tz: &TimeZone) -> (String, String) {
     let (Some(when), Some(today), Some(day), Some(now_day)) = (
         datetime_of(at, tz),
         local(now, tz),
@@ -128,20 +133,17 @@ where
         1 => diddy_i18n::t!("Tomorrow").to_owned(),
         -1 => diddy_i18n::t!("Yesterday").to_owned(),
         _ => diddy_core::dates::weekday_date(
-            when.weekday().num_days_from_sunday(),
-            when.day(),
-            when.month(),
-            (when.year() != today.year()).then(|| when.year()),
+            u32::from(when.weekday().to_sunday_zero_offset().unsigned_abs()),
+            u32::from(when.day().unsigned_abs()),
+            u32::from(when.month().unsigned_abs()),
+            (when.year() != today.year()).then(|| i32::from(when.year())),
         ),
     };
     (label, clock)
 }
 
 /// "Today, 18:00", "Tomorrow, 09:00", "Mon 17 Nov, 09:00".
-pub fn format_send_at<Tz: TimeZone>(at: u64, now: u64, hour24: bool, tz: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn format_send_at(at: u64, now: u64, hour24: bool, tz: &TimeZone) -> String {
     let (day, clock) = send_at_parts(at, now, hour24, tz);
     format!("{day}, {clock}")
 }
@@ -160,29 +162,42 @@ pub fn hour_12(hour24: u32) -> u32 {
 }
 
 pub fn days_in_month(year: i32, month: u32) -> u32 {
-    let (next_year, next_month) = if month == 12 {
-        (year + 1, 1)
-    } else {
-        (year, month + 1)
-    };
-    NaiveDate::from_ymd_opt(year, month, 1)
-        .zip(NaiveDate::from_ymd_opt(next_year, next_month, 1))
-        .map_or(30, |(first, next)| {
-            u32::try_from(next.signed_duration_since(first).num_days()).unwrap_or(30)
-        })
+    first_of(year, month).map_or(30, |first| u32::from(first.days_in_month().unsigned_abs()))
+}
+
+/// The first day of a month, `None` for one that no calendar has.
+fn first_of(year: i32, month: u32) -> Option<Date> {
+    Date::new(i16::try_from(year).ok()?, i8::try_from(month).ok()?, 1).ok()
+}
+
+/// The year, month and day of a date as the picker counts them.
+pub fn day_of(time: DateTime) -> (i32, u32, u32) {
+    (
+        i32::from(time.year()),
+        u32::from(time.month().unsigned_abs()),
+        u32::from(time.day().unsigned_abs()),
+    )
+}
+
+/// The hour (of 24) and the minute of a time as the picker counts them.
+pub fn clock_of(time: DateTime) -> (u32, u32) {
+    (
+        u32::from(time.hour().unsigned_abs()),
+        u32::from(time.minute().unsigned_abs()),
+    )
 }
 
 /// The range the picker lets the user choose from, and the choice, as local
 /// date and time.
 #[derive(Clone, Copy, Debug)]
 pub struct PickerRange {
-    pub min: NaiveDateTime,
-    pub max: NaiveDateTime,
-    pub value: NaiveDateTime,
+    pub min: DateTime,
+    pub max: DateTime,
+    pub value: DateTime,
 }
 
 impl PickerRange {
-    pub fn new<Tz: TimeZone>(min: u64, max: u64, value: u64, tz: &Tz) -> Option<Self> {
+    pub fn new(min: u64, max: u64, value: u64, tz: &TimeZone) -> Option<Self> {
         Some(Self {
             min: local(min, tz)?,
             max: local(max, tz)?,
@@ -190,85 +205,99 @@ impl PickerRange {
         })
     }
 
-    fn clamped(&self, candidate: NaiveDateTime) -> NaiveDateTime {
+    fn clamped(&self, candidate: DateTime) -> DateTime {
         candidate.clamp(self.min, self.max)
     }
 
     pub fn year_range(&self) -> std::ops::RangeInclusive<i32> {
-        self.min.year()..=self.max.year()
+        i32::from(self.min.year())..=i32::from(self.max.year())
     }
 
     pub fn day_disabled(&self, day: u32) -> bool {
-        let (y, m) = (self.value.year(), self.value.month());
-        let before = (y, m) == (self.min.year(), self.min.month()) && day < self.min.day();
-        let after = (y, m) == (self.max.year(), self.max.month()) && day > self.max.day();
+        let (y, m, _) = day_of(self.value);
+        let (min, max) = (day_of(self.min), day_of(self.max));
+        let before = (y, m) == (min.0, min.1) && day < min.2;
+        let after = (y, m) == (max.0, max.1) && day > max.2;
         before || after
     }
 
     pub fn month_disabled(&self, month: u32) -> bool {
-        let y = self.value.year();
-        let before = y == self.min.year() && month < self.min.month();
-        let after = y == self.max.year() && month > self.max.month();
+        let y = day_of(self.value).0;
+        let (min, max) = (day_of(self.min), day_of(self.max));
+        let before = y == min.0 && month < min.1;
+        let after = y == max.0 && month > max.1;
         before || after
     }
 
     /// An hour on the 24 hour clock.
     pub fn hour_disabled(&self, hour: u32) -> bool {
         let day = self.value.date();
-        (day == self.min.date() && hour < self.min.hour())
-            || (day == self.max.date() && hour > self.max.hour())
+        (day == self.min.date() && hour < clock_of(self.min).0)
+            || (day == self.max.date() && hour > clock_of(self.max).0)
     }
 
     pub fn minute_disabled(&self, minute: u32) -> bool {
-        let (day, hour) = (self.value.date(), self.value.hour());
-        (day == self.min.date() && hour == self.min.hour() && minute < self.min.minute())
-            || (day == self.max.date() && hour == self.max.hour() && minute > self.max.minute())
+        let (day, hour) = (self.value.date(), clock_of(self.value).0);
+        let (min, max) = (clock_of(self.min), clock_of(self.max));
+        (day == self.min.date() && hour == min.0 && minute < min.1)
+            || (day == self.max.date() && hour == max.0 && minute > max.1)
     }
 
     pub fn period_disabled(&self, pm: bool) -> bool {
         let day = self.value.date();
-        (day == self.min.date() && !pm && self.min.hour() >= 12)
-            || (day == self.max.date() && pm && self.max.hour() < 12)
+        (day == self.min.date() && !pm && clock_of(self.min).0 >= 12)
+            || (day == self.max.date() && pm && clock_of(self.max).0 < 12)
     }
 
-    pub fn with_day(&self, day: u32) -> NaiveDateTime {
-        let date = self.value.date().with_day(day).unwrap_or(self.value.date());
-        self.clamped(date.and_time(self.value.time()))
+    pub fn with_day(&self, day: u32) -> DateTime {
+        let (year, month, _) = day_of(self.value);
+        let date = first_of(year, month)
+            .zip(i8::try_from(day).ok())
+            .and_then(|(first, day)| Date::new(first.year(), first.month(), day).ok())
+            .unwrap_or(self.value.date());
+        self.clamped(date.to_datetime(self.value.time()))
     }
 
-    pub fn with_month_and_year(&self, month: u32, year: i32) -> NaiveDateTime {
-        let day = self.value.day().min(days_in_month(year, month));
-        let date = NaiveDate::from_ymd_opt(year, month, day).unwrap_or(self.value.date());
-        self.clamped(date.and_time(self.value.time()))
+    pub fn with_month_and_year(&self, month: u32, year: i32) -> DateTime {
+        let day = day_of(self.value).2.min(days_in_month(year, month));
+        let date = first_of(year, month)
+            .zip(i8::try_from(day).ok())
+            .and_then(|(first, day)| Date::new(first.year(), first.month(), day).ok())
+            .unwrap_or(self.value.date());
+        self.clamped(date.to_datetime(self.value.time()))
     }
 
-    pub fn with_hour(&self, hour24: u32) -> NaiveDateTime {
-        let time = self.value.time().with_hour(hour24.min(23));
-        self.clamped(time.map_or(self.value, |time| self.value.date().and_time(time)))
+    pub fn with_hour(&self, hour24: u32) -> DateTime {
+        let time = i8::try_from(hour24.min(23))
+            .ok()
+            .and_then(|hour| self.value.time().with().hour(hour).build().ok());
+        self.clamped(time.map_or(self.value, |time| self.value.date().to_datetime(time)))
     }
 
     /// An hour of the 12 hour clock keeps the period of the choice.
-    pub fn with_hour_12(&self, hour: u32) -> NaiveDateTime {
-        self.with_hour(hour24_from_12(hour, self.value.hour() >= 12))
+    pub fn with_hour_12(&self, hour: u32) -> DateTime {
+        self.with_hour(hour24_from_12(hour, clock_of(self.value).0 >= 12))
     }
 
-    pub fn with_minute(&self, minute: u32) -> NaiveDateTime {
-        let time = self.value.time().with_minute(minute.min(59));
-        self.clamped(time.map_or(self.value, |time| self.value.date().and_time(time)))
+    pub fn with_minute(&self, minute: u32) -> DateTime {
+        let time = i8::try_from(minute.min(59))
+            .ok()
+            .and_then(|minute| self.value.time().with().minute(minute).build().ok());
+        self.clamped(time.map_or(self.value, |time| self.value.date().to_datetime(time)))
     }
 
-    pub fn with_period(&self, pm: bool) -> NaiveDateTime {
-        self.with_hour(hour24_from_12(hour_12(self.value.hour()), pm))
+    pub fn with_period(&self, pm: bool) -> DateTime {
+        self.with_hour(hour24_from_12(hour_12(clock_of(self.value).0), pm))
     }
 }
 
 /// The picked local date and time as milliseconds since the epoch.
-pub fn picked_ms<Tz: TimeZone>(picked: NaiveDateTime, tz: &Tz) -> Option<u64> {
+pub fn picked_ms(picked: DateTime, tz: &TimeZone) -> Option<u64> {
     to_ms(picked, tz)
 }
 
 /// For the views: see [`time_in`].
-pub fn datetime_of<Tz: TimeZone>(ms: u64, tz: &Tz) -> Option<DateTime<Tz>> {
+pub fn datetime_of(ms: u64, tz: &TimeZone) -> Option<ZonedDateTime> {
     time_in(ms, tz)
 }
 
@@ -338,7 +367,7 @@ pub fn queue_detail(time: &str, route: &str, encrypted: bool, own: bool) -> Stri
 
 #[cfg(test)]
 mod tests {
-    use chrono::{FixedOffset, Utc};
+    use jiff::tz::Offset;
 
     use super::*;
 
@@ -376,12 +405,25 @@ mod tests {
     }
 
     /// 2026-12-10 at the given time in UTC, as milliseconds.
-    fn at(day: u32, hour: u32, minute: u32) -> u64 {
-        let time = Utc
-            .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
-            .single()
-            .unwrap();
-        u64::try_from(time.timestamp_millis()).unwrap()
+    fn at(day: i8, hour: i8, minute: i8) -> u64 {
+        in_utc(
+            date(2026, 12, 1)
+                .at(0, 0, 0, 0)
+                .with()
+                .day(day)
+                .hour(hour)
+                .minute(minute)
+                .build(),
+        )
+    }
+
+    fn in_utc(time: Result<DateTime, jiff::Error>) -> u64 {
+        to_ms(time.unwrap(), &TimeZone::UTC).unwrap()
+    }
+
+    /// The zone `seconds` east of UTC.
+    fn east(seconds: i32) -> TimeZone {
+        TimeZone::fixed(Offset::from_seconds(seconds).unwrap())
     }
 
     fn range(value: u64) -> PickerRange {
@@ -390,18 +432,18 @@ mod tests {
             at(10, 14, 30),
             at(10, 14, 30) + 365 * 24 * HOUR_MS,
             value,
-            &Utc,
+            &TimeZone::UTC,
         )
         .unwrap()
     }
 
-    fn ms(naive: NaiveDateTime) -> u64 {
-        picked_ms(naive, &Utc).unwrap()
+    fn ms(naive: DateTime) -> u64 {
+        picked_ms(naive, &TimeZone::UTC).unwrap()
     }
 
     #[test]
     fn the_menu_offers_an_hour_the_evening_and_the_morning() {
-        let picks = quick_picks(at(10, 12, 20) + 31_000, &Utc);
+        let picks = quick_picks(at(10, 12, 20) + 31_000, &TimeZone::UTC);
         assert_eq!(
             picks,
             [
@@ -425,7 +467,7 @@ mod tests {
     #[test]
     fn the_evening_is_offered_only_while_it_is_half_an_hour_away() {
         let ids = |now| {
-            quick_picks(now, &Utc)
+            quick_picks(now, &TimeZone::UTC)
                 .iter()
                 .map(|pick| pick.id)
                 .collect::<Vec<_>>()
@@ -438,7 +480,7 @@ mod tests {
     #[test]
     fn the_picks_follow_the_local_day() {
         // 23:00 in UTC is already the next day at +02:00.
-        let plus_two = FixedOffset::east_opt(2 * 3600).unwrap();
+        let plus_two = east(2 * 3600);
         let now = at(10, 23, 0);
         let tomorrow = quick_picks(now, &plus_two)
             .into_iter()
@@ -450,33 +492,36 @@ mod tests {
 
     #[test]
     fn the_free_choice_starts_at_the_next_full_hour_at_least_an_hour_away() {
-        assert_eq!(default_custom_time(at(10, 12, 0), &Utc), at(10, 13, 0));
-        assert_eq!(default_custom_time(at(10, 12, 1), &Utc), at(10, 14, 0));
-        assert_eq!(default_custom_time(at(10, 12, 59), &Utc), at(10, 14, 0));
+        assert_eq!(
+            default_custom_time(at(10, 12, 0), &TimeZone::UTC),
+            at(10, 13, 0)
+        );
+        assert_eq!(
+            default_custom_time(at(10, 12, 1), &TimeZone::UTC),
+            at(10, 14, 0)
+        );
+        assert_eq!(
+            default_custom_time(at(10, 12, 59), &TimeZone::UTC),
+            at(10, 14, 0)
+        );
         // A half-hour offset keeps to the local hour.
-        let india = FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        let india = east(5 * 3600 + 1800);
         assert_eq!(default_custom_time(at(10, 12, 0), &india), at(10, 13, 30));
     }
 
     #[test]
     fn times_are_worded_like_the_previous_client() {
         let now = at(10, 12, 0);
-        let word = |at_ms, hour24| format_send_at(at_ms, now, hour24, &Utc);
+        let word = |at_ms, hour24| format_send_at(at_ms, now, hour24, &TimeZone::UTC);
         assert_eq!(word(at(10, 18, 0), true), "Today, 18:00");
         assert_eq!(word(at(10, 18, 0), false), "Today, 6:00 PM");
         assert_eq!(word(at(11, 9, 0), true), "Tomorrow, 09:00");
         assert_eq!(word(at(9, 9, 0), false), "Yesterday, 9:00 AM");
         assert_eq!(word(at(17, 9, 5), true), "Thu 17 Dec, 09:05");
-        let next_year = u64::try_from(
-            Utc.with_ymd_and_hms(2027, 11, 17, 9, 0, 0)
-                .single()
-                .unwrap()
-                .timestamp_millis(),
-        )
-        .unwrap();
+        let next_year = ms(date(2027, 11, 17).at(9, 0, 0, 0));
         assert_eq!(word(next_year, true), "Wed 17 Nov 2027, 09:00");
         assert_eq!(
-            send_at_parts(at(11, 21, 15), now, false, &Utc),
+            send_at_parts(at(11, 21, 15), now, false, &TimeZone::UTC),
             ("Tomorrow".to_owned(), "9:15 PM".to_owned())
         );
     }
@@ -516,15 +561,12 @@ mod tests {
         let jan = PickerRange::new(
             at(10, 0, 0),
             at(10, 0, 0) + 400 * 24 * HOUR_MS,
-            ms(NaiveDate::from_ymd_opt(2027, 1, 31)
-                .unwrap()
-                .and_hms_opt(8, 0, 0)
-                .unwrap()),
-            &Utc,
+            ms(date(2027, 1, 31).at(8, 0, 0, 0)),
+            &TimeZone::UTC,
         )
         .unwrap();
         let feb = jan.with_month_and_year(2, 2027);
-        assert_eq!(feb.date(), NaiveDate::from_ymd_opt(2027, 2, 28).unwrap());
+        assert_eq!(feb.date(), date(2027, 2, 28));
         assert_eq!(feb.hour(), 8);
     }
 
@@ -536,12 +578,7 @@ mod tests {
         assert!(!picker.month_disabled(12));
         assert_eq!(picker.year_range(), 2026..=2027);
         // Next year the months run to December, and its days to the 10th.
-        let day = |month, day| {
-            range(ms(NaiveDate::from_ymd_opt(2027, month, day)
-                .unwrap()
-                .and_hms_opt(9, 0, 0)
-                .unwrap()))
-        };
+        let day = |month, day| range(ms(date(2027, month, day).at(9, 0, 0, 0)));
         assert!(!day(6, 1).month_disabled(1));
         assert!(!day(6, 1).month_disabled(12));
         assert!(!day(12, 10).day_disabled(10));
@@ -594,5 +631,16 @@ mod tests {
         assert_eq!(ms(picker.with_minute(0)), at(10, 20, 0));
         let on_first_hour = range(at(10, 14, 45));
         assert_eq!(ms(on_first_hour.with_minute(5)), at(10, 14, 30));
+    }
+
+    #[test]
+    fn a_time_the_clocks_skip_or_repeat_is_still_a_time() {
+        // Central Europe: at 2:00 on 28 March 2027 the clocks jump to 3:00, at 3:00 on
+        // 31 October they go back to 2:00.
+        let berlin = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        let skipped = to_ms(date(2027, 3, 28).at(2, 30, 0, 0), &berlin);
+        assert_eq!(skipped, Some(ms(date(2027, 3, 28).at(1, 30, 0, 0))));
+        let twice = to_ms(date(2027, 10, 31).at(2, 30, 0, 0), &berlin);
+        assert_eq!(twice, Some(ms(date(2027, 10, 31).at(0, 30, 0, 0))));
     }
 }
