@@ -4,7 +4,6 @@
 
 use std::ops::Range;
 
-use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, Context, Element, ElementId, GlobalElementId,
     InspectorElementId, LayoutId, Pixels, ScrollHandle, Style, Window, point, px, relative, size,
@@ -78,14 +77,6 @@ fn reveal(top: f32, bottom: f32, viewport: f32) -> f32 {
         -top
     } else {
         (viewport - bottom).min(0.)
-    }
-}
-
-impl IntoElement for VirtualRows {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
     }
 }
 
