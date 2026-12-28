@@ -8,7 +8,7 @@
 //! - Touch-based input instead of mouse
 //! - System keyboard handling differs significantly
 
-use super::{CallbackSlot, application::IosApplicationState};
+use super::{CallbackSlot, application::IosApplicationState, rules};
 use super::{IosDisplay, IosWindow};
 use anyhow::anyhow;
 use block2::RcBlock;
@@ -311,6 +311,12 @@ impl Platform for IosPlatform {
                 log::error!("GPUI iOS: Could not parse URL: {url}");
                 return;
             };
+
+            // Diddy patch: Universal Links reach the X app only through the system.
+            if rules::x_link_goes_to_system(url) {
+                Self::open_url_with_system(&native_url);
+                return;
+            }
 
             if url.starts_with("https://") || url.starts_with("http://") {
                 if let Some(view_controller) = self.presented_view_controller() {
