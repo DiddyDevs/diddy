@@ -1178,9 +1178,7 @@ mod tests {
             .await
             .expect("the new device is not noticed");
         let queue = Arc::new(Mutex::new(PendingToDeviceMessages::default()));
-        let _traffic = server
-            .capture_put_to_device_traffic(user, queue.clone())
-            .await;
+        let _traffic = server.capture_put_to_device_traffic(queue.clone()).await;
 
         let device = diddy
             .encryption()

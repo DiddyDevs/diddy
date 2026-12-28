@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "preload-starts-while-a-client-has-the-stores"
+file = "service/preload.rs"
+find = "matches!(self, Self::Unused)"
+plant = "!matches!(self, Self::Running(_))"
+rule = "the stores of a session are open once"
+
+[[bug]]
+name = "preload-is-not-taken"
+file = "service/preload.rs"
+find = "Some(preload)"
+plant = "None"
+rule = "the stores of a session are open once"

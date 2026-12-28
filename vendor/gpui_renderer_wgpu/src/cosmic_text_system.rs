@@ -13,16 +13,116 @@ use gpui::{
 use crate::recent::Recent;
 use gpui_util::collections::{FxBuildHasher, FxHashMap};
 use itertools::Itertools;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use smallvec::SmallVec;
-use std::{borrow::Cow, hash::BuildHasher as _, ops::Range, sync::Arc};
+use std::{
+    borrow::Cow,
+    hash::BuildHasher as _,
+    ops::{Deref, Range},
+    sync::{Arc, OnceLock},
+};
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
     zeno::{Format, Vector},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
+pub struct CosmicTextSystem(LazyState);
+
+/// Diddy patch: the installed fonts, while [`prewarm`] reads them.
+#[cfg(not(target_family = "wasm"))]
+static PREWARMED: Mutex<Option<std::thread::JoinHandle<FontSystem>>> = Mutex::new(None);
+
+/// Diddy patch: starts reading the installed fonts on a thread of its own, for the
+/// [`CosmicTextSystem::new`] that follows. That opens and parses every font file, which would
+/// otherwise hold up everything before the first window.
+#[cfg(not(target_family = "wasm"))]
+pub fn prewarm() {
+    let mut prewarmed = PREWARMED.lock();
+    if prewarmed.is_some() {
+        return;
+    }
+    match std::thread::Builder::new()
+        .name("installed-fonts".to_owned())
+        .spawn(FontSystem::new)
+    {
+        std::result::Result::Ok(fonts) => *prewarmed = Some(fonts),
+        Err(error) => log::warn!("reading the installed fonts early failed: {error}"),
+    }
+}
+
+/// Diddy patch: the state of a text system, which waits for the installed fonts only when
+/// something needs a font. Everything goes through `deref`.
+struct LazyState {
+    state: OnceLock<RwLock<CosmicTextSystemState>>,
+    /// `None` once `state` is made, or about to be.
+    waiting: Mutex<Option<WaitingState>>,
+}
+
+/// Diddy patch: what makes the state once the fonts are there.
+struct WaitingState {
+    font_system: Box<dyn FnOnce() -> FontSystem + Send>,
+    system_font_fallback: String,
+    /// Fonts added meanwhile, in their order.
+    added: Vec<Cow<'static, [u8]>>,
+}
+
+impl LazyState {
+    fn ready(state: CosmicTextSystemState) -> Self {
+        Self {
+            state: OnceLock::from(RwLock::new(state)),
+            waiting: Mutex::new(None),
+        }
+    }
+
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    fn waiting(
+        system_font_fallback: &str,
+        font_system: impl FnOnce() -> FontSystem + Send + 'static,
+    ) -> Self {
+        Self {
+            state: OnceLock::new(),
+            waiting: Mutex::new(Some(WaitingState {
+                font_system: Box::new(font_system),
+                system_font_fallback: system_font_fallback.to_owned(),
+                added: Vec::new(),
+            })),
+        }
+    }
+
+    fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
+        if let Some(waiting) = self.waiting.lock().as_mut() {
+            waiting.added.extend(fonts);
+            return Ok(());
+        }
+        self.write().add_fonts(fonts)
+    }
+}
+
+impl Deref for LazyState {
+    type Target = RwLock<CosmicTextSystemState>;
+
+    fn deref(&self) -> &Self::Target {
+        self.state.get_or_init(|| {
+            let waiting = self.waiting.lock().take();
+            let waiting = waiting.expect("a text system without a state waits for its fonts");
+            let mut font_system = (waiting.font_system)();
+            load_fonts(&mut font_system, waiting.added);
+            RwLock::new(CosmicTextSystemState::new(
+                font_system,
+                &waiting.system_font_fallback,
+                false,
+            ))
+        })
+    }
+}
+
+fn load_fonts(font_system: &mut FontSystem, fonts: Vec<Cow<'static, [u8]>>) {
+    let db = font_system.db_mut();
+    for bytes in fonts {
+        db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FontKey {
@@ -180,21 +280,18 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
-
-        Self(RwLock::new(CosmicTextSystemState {
-            font_system,
-            scratch: ShapeBuffer::default(),
-            swash_scale_context: ScaleContext::new(),
-            pending_glyph_images: FxHashMap::default(),
-            loaded_fonts: Vec::new(),
-            loaded_font_ids_by_key: FxHashMap::default(),
-            font_ids_by_family_cache: FxHashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
-            bundled_only: false,
-            missing_glyph_sink: None,
-            kept_lines: Recent::new(KEPT_LINES / 2),
-        }))
+        // Diddy patch: see `prewarm`.
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(fonts) = PREWARMED.lock().take() {
+            return Self(LazyState::waiting(system_font_fallback, move || {
+                fonts.join().unwrap_or_else(|_| FontSystem::new())
+            }));
+        }
+        Self(LazyState::ready(CosmicTextSystemState::new(
+            FontSystem::new(),
+            system_font_fallback,
+            false,
+        )))
     }
 
     pub fn new_without_system_fonts(system_font_fallback: &str) -> Self {
@@ -202,26 +299,17 @@ impl CosmicTextSystem {
             "en-US".to_string(),
             cosmic_text::fontdb::Database::new(),
         );
-
-        Self(RwLock::new(CosmicTextSystemState {
+        Self(LazyState::ready(CosmicTextSystemState::new(
             font_system,
-            scratch: ShapeBuffer::default(),
-            swash_scale_context: ScaleContext::new(),
-            pending_glyph_images: FxHashMap::default(),
-            loaded_fonts: Vec::new(),
-            loaded_font_ids_by_key: FxHashMap::default(),
-            font_ids_by_family_cache: FxHashMap::default(),
-            system_font_fallback: system_font_fallback.to_string(),
-            bundled_only: true,
-            missing_glyph_sink: None,
-            kept_lines: Recent::new(KEPT_LINES / 2),
-        }))
+            system_font_fallback,
+            true,
+        )))
     }
 }
 
 impl PlatformTextSystem for CosmicTextSystem {
     fn add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
-        self.0.write().add_fonts(fonts)
+        self.0.add_fonts(fonts)
     }
 
     fn set_missing_glyph_sink(&self, sink: Option<Arc<dyn MissingGlyphSink>>) {
@@ -343,6 +431,22 @@ impl PlatformTextSystem for CosmicTextSystem {
 }
 
 impl CosmicTextSystemState {
+    fn new(font_system: FontSystem, system_font_fallback: &str, bundled_only: bool) -> Self {
+        Self {
+            font_system,
+            scratch: ShapeBuffer::default(),
+            swash_scale_context: ScaleContext::new(),
+            pending_glyph_images: FxHashMap::default(),
+            loaded_fonts: Vec::new(),
+            loaded_font_ids_by_key: FxHashMap::default(),
+            font_ids_by_family_cache: FxHashMap::default(),
+            system_font_fallback: system_font_fallback.to_string(),
+            bundled_only,
+            missing_glyph_sink: None,
+            kept_lines: Recent::new(KEPT_LINES / 2),
+        }
+    }
+
     fn loaded_font(&self, font_id: FontId) -> &LoadedFont {
         &self.loaded_fonts[font_id.0]
     }
@@ -388,10 +492,7 @@ impl CosmicTextSystemState {
     fn add_fonts(&mut self, fonts: Vec<Cow<'static, [u8]>>) -> Result<()> {
         self.font_ids_by_family_cache.clear();
         self.kept_lines.clear();
-        let db = self.font_system.db_mut();
-        for bytes in fonts {
-            db.load_font_source(cosmic_text::fontdb::Source::Binary(Arc::new(bytes)));
-        }
+        load_fonts(&mut self.font_system, fonts);
         Ok(())
     }
 

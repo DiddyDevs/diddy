@@ -27,6 +27,12 @@ The changes, each marked "Diddy patch":
   primary font has a plain sign for it. Upstream asks the primary font first, so
   ❤️, ☀️, ⚠️, 1️⃣ and ⬜ were Inter's. The test is in
   `crates/diddy/tests/emoji_font.rs`.
+- `src/cosmic_text_system.rs`, `prewarm`: reads the installed fonts on a thread
+  of its own. `CosmicTextSystem::new` then takes them over and waits for them
+  only when something needs a font (`LazyState`); fonts added before that are
+  kept and added after them, as always. Upstream opens and parses every font
+  file on the main thread before anything else. Without `prewarm` nothing
+  changes. The test is in `crates/diddy/tests/installed_fonts.rs`.
 - `src/wgpu_context.rs`, `WgpuContext::for_window`: the OpenGL driver is only
   loaded when it could win. Upstream starts Vulkan and OpenGL together, and an
   OpenGL context that is never used costs about 30 MB of Mesa's heap and its
@@ -56,6 +62,13 @@ The changes, each marked "Diddy patch":
   draws. The graphics context goes with the last window (`impl Drop for
   WgpuRenderer`), so an app in the tray keeps no driver memory; the next
   window creates it again.
+- `src/wgpu_renderer.rs`: the pipelines are made for the first frame
+  (`ensure_pipelines`) and not with the renderer. A window on Wayland starts
+  transparent and learns that it is opaque before that frame, and upstream made
+  all of them twice. They are made side by side, a thread each
+  (`src/side_by_side.rs`), except with OpenGL, whose one context the threads
+  would only wait for, and in the browser. The test is in
+  `crates/diddy/tests/side_by_side.rs`.
 
 When GPUI is upgraded, check for each change whether upstream has it; re-apply
 the others to the new version. When none is left, delete this directory and the

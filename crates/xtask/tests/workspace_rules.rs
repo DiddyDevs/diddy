@@ -7,6 +7,7 @@
 //! - One copy each of `matrix-sdk` (the `Client`/`Room` types of two copies differ) and `gpui`.
 //! - One license policy: what CI checks (`deny.toml`) is what the release can attribute
 //!   (`about.toml`).
+//! - No GPL, LGPL or AGPL in what others wrote, from crates.io or from npm.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -258,8 +259,12 @@ fn strings(value: &toml::Value, key: &str) -> Vec<String> {
 fn deny_and_about_agree_on_licenses_and_targets() {
     let deny = read_toml("deny.toml");
     let about = read_toml("about.toml");
+    let mut allowed = strings(&deny["licenses"]["allow"], "license");
+    // For our own crates, which cargo-about has no other way to hear of.
+    allowed.push(OURS.to_owned());
+    allowed.sort();
     assert_eq!(
-        strings(&deny["licenses"]["allow"], "license"),
+        allowed,
         strings(&about["accepted"], "license"),
         "deny.toml (CI) and about.toml (release notices) must accept the same licenses"
     );
@@ -268,4 +273,98 @@ fn deny_and_about_agree_on_licenses_and_targets() {
         strings(&about["targets"], "triple"),
         "deny.toml and about.toml must look at the same targets"
     );
+}
+
+/// The license of our own crates.
+const OURS: &str = "AGPL-3.0-only";
+
+/// Whether a license expression can be had without the GPL, the LGPL and the AGPL: one side of
+/// an `OR` is free of them.
+fn without_gpl(expression: &str) -> bool {
+    expression
+        .split(" OR ")
+        .any(|choice| !choice.contains("GPL"))
+}
+
+#[test]
+fn a_license_is_free_of_the_gpl_if_one_choice_is() {
+    assert!(without_gpl("MIT"));
+    assert!(without_gpl("Apache-2.0 OR GPL-2.0-only"));
+    assert!(without_gpl("(Apache-2.0 AND BSD-3-Clause)"));
+    assert!(!without_gpl("AGPL-3.0-only"));
+    assert!(!without_gpl("LGPL-2.1-or-later"));
+    assert!(!without_gpl("MIT AND GPL-3.0-only"));
+    assert!(!without_gpl("GPL-2.0-only OR LGPL-3.0-only"));
+}
+
+#[test]
+fn nothing_under_the_gpl_is_allowed_but_our_own_crates() {
+    let licenses = &read_toml("deny.toml")["licenses"];
+    for license in strings(&licenses["allow"], "license") {
+        assert!(without_gpl(&license), "deny.toml allows {license}");
+    }
+    assert!(
+        licenses.get("private").is_none(),
+        "deny.toml must not skip crates: a vendored one would pass under any license"
+    );
+    let ours: Vec<String> = std::fs::read_dir(workspace_root().join("crates"))
+        .expect("crates")
+        .map(|entry| entry.expect("a directory").path().join("Cargo.toml"))
+        .filter(|manifest| manifest.is_file())
+        .map(|manifest| {
+            let manifest = manifest.strip_prefix(workspace_root()).unwrap();
+            let manifest = read_toml(manifest.to_str().expect("a plain path"));
+            manifest["package"]["name"]
+                .as_str()
+                .expect("a name")
+                .to_owned()
+        })
+        .collect();
+    let mut excepted = Vec::new();
+    for exception in licenses["exceptions"].as_array().expect("exceptions") {
+        let name = exception["name"].as_str().expect("a name").to_owned();
+        assert_eq!(strings(&exception["allow"], "license"), [OURS], "{name}");
+        excepted.push(name);
+    }
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+    assert_eq!(
+        sorted(excepted),
+        sorted(ours),
+        "the exceptions of deny.toml are the crates in crates/, and nothing else"
+    );
+}
+
+#[test]
+fn no_npm_package_is_under_the_gpl() {
+    // Build tools whose package says no license here; theirs is Apache-2.0.
+    const UNSTATED: [&str; 2] = [
+        "node_modules/@bytecodealliance/componentize-js",
+        "node_modules/@bytecodealliance/componentize-js-0-19-3",
+    ];
+    let output = Command::new("git")
+        .args(["ls-files", "*package-lock.json"])
+        .current_dir(workspace_root())
+        .output()
+        .expect("git runs");
+    assert!(output.status.success(), "git ls-files failed");
+    let locks = String::from_utf8(output.stdout).expect("paths");
+    assert!(locks.lines().count() >= 2, "no lock files found");
+    for lock in locks.lines() {
+        let text = std::fs::read_to_string(workspace_root().join(lock)).expect("readable");
+        let lock_file: Value = serde_json::from_str(&text).expect("JSON");
+        let packages = lock_file["packages"].as_object().expect("packages");
+        // The first, without a name, is our own.
+        for (name, package) in packages.iter().filter(|(name, _)| !name.is_empty()) {
+            match package["license"].as_str() {
+                Some(license) => assert!(without_gpl(license), "{lock}: {name} is {license}"),
+                None => assert!(
+                    UNSTATED.contains(&name.as_str()),
+                    "{lock}: {name} says no license: look it up"
+                ),
+            }
+        }
+    }
 }

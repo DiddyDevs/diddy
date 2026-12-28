@@ -221,7 +221,7 @@ impl Talk {
         server.mock_crypto_endpoints_preset().await;
         let to_device = Arc::default();
         let traffic = server
-            .capture_put_to_device_traffic(alice(), Arc::clone(&to_device))
+            .capture_put_to_device_traffic(Arc::clone(&to_device))
             .await;
         let bob_id = user_id!("@bob:example.org");
         let members = [alice(), bob_id].map(|user| {
