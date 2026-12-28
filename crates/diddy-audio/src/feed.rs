@@ -1467,6 +1467,35 @@ mod tests {
         assert_eq!(take(&mut source), None);
     }
 
+    /// x265 writes a video configuration of over 2 KiB, which symphonia refused with the
+    /// whole file (#1215). The header of one file comes first, as a download is played; the
+    /// other's after the samples.
+    #[test]
+    fn a_video_from_x265_has_its_sound() {
+        for video in [
+            include_bytes!("fixtures/x265-header-first.mp4").as_slice(),
+            include_bytes!("fixtures/x265.mp4"),
+        ] {
+            let whole = crate::decode_track(Arc::new(video.to_vec()), "mp4").expect("whole file");
+            assert!(
+                whole
+                    .samples
+                    .iter()
+                    .any(|&sample| sample.unsigned_abs() > 1000)
+            );
+            let clip = crate::decode::decode(video.to_vec(), "mp4").expect("clip");
+            assert!(!clip.samples.is_empty());
+            let len = video.len() as u64;
+            let feed = PcmFeed::decode(Cursor::new(video.to_vec()), Some(len), "mp4");
+            wait_until(|| feed.format().is_some());
+            let mut source = feed.source(Duration::ZERO).expect("source");
+            let played: Vec<i16> = (0..1000)
+                .map(|_| take(&mut source).expect("sound"))
+                .collect();
+            crate::track::assert_aligned(&played, &whole.samples[..1000]);
+        }
+    }
+
     #[test]
     fn opus_longer_than_the_window_plays_completely_and_seeks() {
         let file = crate::track::rising_tone(6);
