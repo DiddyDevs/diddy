@@ -9,6 +9,7 @@ use rodio::cpal::{self, FromSample, Sample as _, SizedSample};
 use tracing::warn;
 
 use crate::AudioFailure;
+use crate::devices;
 use crate::in_use::{Device, Using};
 use crate::voice_encode::{LevelMeter, MIME_TYPE, OggOpusStream, Resampler, SAMPLE_RATE, downmix};
 
@@ -232,8 +233,9 @@ fn record<M>(
 
 fn find_device(host: &cpal::Host, wanted: Option<&str>) -> Option<cpal::Device> {
     if let Some(wanted) = wanted {
-        let found = host.input_devices().ok().and_then(|mut devices| {
-            devices.find(|device| device.name().ok().as_deref() == Some(wanted))
+        let found = devices::inputs(host).ok().and_then(|devices| {
+            let mut devices = devices.into_iter();
+            devices.find_map(|(name, device)| (name == wanted).then_some(device))
         });
         if found.is_some() {
             return found;
@@ -252,7 +254,7 @@ fn open_input(wanted: Option<&str>, messages: Sender<Message>) -> Result<(cpal::
         .context("the microphone has no usable format")?;
     let config: cpal::StreamConfig = supported.config();
     let channels = usize::from(config.channels);
-    let rate = config.sample_rate.0;
+    let rate = config.sample_rate;
 
     let errors = messages.clone();
     let sink = move |samples: &[f32]| {
@@ -260,14 +262,20 @@ fn open_input(wanted: Option<&str>, messages: Sender<Message>) -> Result<(cpal::
         downmix(samples, channels, &mut mono);
         let _ = messages.send(Message::Samples(mono));
     };
-    let on_error = move |err: cpal::StreamError| {
-        let _ = errors.send(Message::Failed(err.to_string()));
+    let on_error = move |err: cpal::Error| {
+        if devices::stream_still_runs(err.kind()) {
+            tracing::debug!("microphone: {err}");
+        } else {
+            let _ = errors.send(Message::Failed(err.to_string()));
+        }
     };
     let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => input_stream::<f32>(&device, &config, sink, on_error),
-        cpal::SampleFormat::I16 => input_stream::<i16>(&device, &config, sink, on_error),
-        cpal::SampleFormat::U16 => input_stream::<u16>(&device, &config, sink, on_error),
-        cpal::SampleFormat::I32 => input_stream::<i32>(&device, &config, sink, on_error),
+        cpal::SampleFormat::F32 => input_stream::<f32>(&device, config, sink, on_error),
+        cpal::SampleFormat::I16 => input_stream::<i16>(&device, config, sink, on_error),
+        cpal::SampleFormat::U16 => input_stream::<u16>(&device, config, sink, on_error),
+        cpal::SampleFormat::I32 => input_stream::<i32>(&device, config, sink, on_error),
+        cpal::SampleFormat::I24 => input_stream::<cpal::I24>(&device, config, sink, on_error),
+        cpal::SampleFormat::F64 => input_stream::<f64>(&device, config, sink, on_error),
         other => bail!("unsupported microphone sample format {other:?}"),
     }?;
     stream.play().context("could not start the microphone")?;
@@ -276,9 +284,9 @@ fn open_input(wanted: Option<&str>, messages: Sender<Message>) -> Result<(cpal::
 
 fn input_stream<T>(
     device: &cpal::Device,
-    config: &cpal::StreamConfig,
+    config: cpal::StreamConfig,
     mut sink: impl FnMut(&[f32]) + Send + 'static,
-    on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + Send + 'static,

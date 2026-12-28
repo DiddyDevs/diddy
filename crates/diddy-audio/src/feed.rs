@@ -809,11 +809,11 @@ impl rodio::Source for FeedSource {
     }
 
     fn channels(&self) -> rodio::ChannelCount {
-        self.channels
+        crate::rodio_format(self.channels, self.rate).0
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
-        self.rate
+        crate::rodio_format(self.channels, self.rate).1
     }
 
     fn total_duration(&self) -> Option<Duration> {

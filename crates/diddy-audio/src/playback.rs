@@ -45,10 +45,12 @@ use std::time::Duration;
 
 use rodio::buffer::SamplesBuffer;
 use rodio::mixer::{Mixer, MixerSource, mixer};
-use rodio::{ChannelCount, OutputStream, OutputStreamBuilder, Sample, SampleRate, Sink, Source};
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, Sample, SampleRate, Source};
 use web_time::Instant;
 
+use crate::devices;
 use crate::in_use::{Device, Using};
+use crate::rodio_format;
 use crate::synthesis;
 use crate::track::{TrackSource, WeakTrack};
 use crate::{
@@ -171,7 +173,7 @@ enum Command {
 
 struct Output {
     /// Dropping it closes the device. `None` only while it is replaced.
-    stream: Option<OutputStream>,
+    stream: Option<MixerDeviceSink>,
     sounds: Mixer,
     playing: Arc<Playing>,
     watch: Watch,
@@ -194,8 +196,8 @@ impl Output {
         })
     }
 
-    fn sink(&self, volume: f32) -> Sink {
-        let sink = Sink::connect_new(&self.sounds);
+    fn sink(&self, volume: f32) -> Player {
+        let sink = Player::connect_new(&self.sounds);
         sink.set_volume(volume);
         sink
     }
@@ -216,10 +218,19 @@ impl Output {
     }
 }
 
-fn open_stream() -> Option<OutputStream> {
-    let mut stream = match OutputStreamBuilder::from_default_device()
-        .and_then(|builder| builder.open_stream_or_fallback())
-    {
+fn open_stream() -> Option<MixerDeviceSink> {
+    let on_error = |error: rodio::cpal::Error| {
+        if devices::stream_still_runs(error.kind()) {
+            tracing::debug!(%error, "audio output");
+        } else {
+            tracing::warn!(%error, "audio output");
+        }
+    };
+    let mut stream = match DeviceSinkBuilder::from_default_device().and_then(|builder| {
+        builder
+            .with_error_callback(on_error)
+            .open_sink_or_fallback()
+    }) {
         Ok(stream) => stream,
         Err(error) => {
             tracing::warn!(%error, "audio output unavailable");
@@ -286,7 +297,7 @@ impl PlayingSource {
             .source
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let samples = PIECE * usize::from(self.channels);
+        let samples = PIECE * usize::from(self.channels.get());
         self.piece.clear();
         self.piece
             .extend((0..samples).map(|_| source.next().unwrap_or(0.0)));
@@ -425,10 +436,10 @@ impl OutputSlot {
 async fn run(commands: Receiver<Command>) {
     let mut output = OutputSlot::new();
     let mut config = AudioConfig::default();
-    let mut app_sounds = HashMap::<AppSound, Sink>::new();
-    let mut preview: Option<(Sink, u8)> = None;
+    let mut app_sounds = HashMap::<AppSound, Player>::new();
+    let mut preview: Option<(Player, u8)> = None;
     // Dropping it stops the previous one.
-    let mut audition: Option<Sink> = None;
+    let mut audition: Option<Player> = None;
     let mut custom: Option<CustomSounds> = None;
     // Built-in and custom app sounds are synthesized / loaded lazily on first
     // use instead of eagerly at startup.
@@ -472,7 +483,7 @@ async fn run(commands: Receiver<Command>) {
                 if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
                     preview = None;
                 }
-                if audition.as_ref().is_some_and(Sink::empty) {
+                if audition.as_ref().is_some_and(Player::empty) {
                     audition = None;
                 }
                 if track.as_ref().is_some_and(TrackHandle::finished) {
@@ -504,7 +515,7 @@ async fn run(commands: Receiver<Command>) {
         if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
             preview = None;
         }
-        if audition.as_ref().is_some_and(Sink::empty) {
+        if audition.as_ref().is_some_and(Player::empty) {
             audition = None;
         }
         if track.as_ref().is_some_and(TrackHandle::finished) {
@@ -566,11 +577,8 @@ async fn run(commands: Receiver<Command>) {
                 match soundboard.load_clip(id) {
                     Ok((clip, pcm)) => {
                         let sink = output.sink(gain(config.volume) * gain(clip.volume));
-                        sink.append(SamplesBuffer::new(
-                            pcm.channels,
-                            pcm.sample_rate,
-                            pcm.samples,
-                        ));
+                        let (channels, rate) = rodio_format(pcm.channels, pcm.sample_rate);
+                        sink.append(SamplesBuffer::new(channels, rate, pcm.samples));
                         preview = Some((sink, clip.volume));
                     }
                     Err(error) => tracing::warn!(%error, %id, "could not play soundboard clip"),
@@ -638,7 +646,10 @@ async fn run(commands: Receiver<Command>) {
 /// The own file of `sound` when there is a readable one, else the built-in sound.
 fn sound_buffer(custom: Option<&CustomSounds>, sound: AppSound) -> SamplesBuffer {
     match custom.and_then(|custom| custom.load(sound)) {
-        Some(pcm) => SamplesBuffer::new(pcm.channels, pcm.sample_rate, pcm.samples),
+        Some(pcm) => {
+            let (channels, rate) = rodio_format(pcm.channels, pcm.sample_rate);
+            SamplesBuffer::new(channels, rate, pcm.samples)
+        }
         None => synthesis::buffer(sound),
     }
 }
@@ -659,13 +670,14 @@ mod tests {
     /// The headset is unplugged during a voice message.
     #[test]
     fn sound_goes_on_where_it_was_on_the_next_device() {
-        let (sounds, playing) = Playing::new(1, 48_000);
+        let (channels, rate) = rodio_format(1, 48_000);
+        let (sounds, playing) = Playing::new(channels, rate);
         let mut headset = PlayingSource::new(playing.clone());
         assert_eq!(take(&mut headset, PIECE), [0.0; PIECE], "nothing plays yet");
 
         let rising: Vec<Sample> = (0..PIECE * 4).map(|i| i as Sample / 1000.0).collect();
-        let sink = Sink::connect_new(&sounds);
-        sink.append(SamplesBuffer::new(1, 48_000, rising.clone()));
+        let sink = Player::connect_new(&sounds);
+        sink.append(SamplesBuffer::new(channels, rate, rising.clone()));
         let mut heard = take(&mut headset, PIECE * 2);
         drop(headset);
         assert!(!sink.empty());

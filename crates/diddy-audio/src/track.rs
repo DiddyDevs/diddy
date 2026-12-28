@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use opus_pure::{MAX_PACKET_SAMPLES, OggOpusReader, OggPacket, OpusDecoder, Trim};
-use rodio::Sink;
+use rodio::Player;
 use rodio::source::SeekError;
 use symphonia::core::codecs::audio::{AudioDecoder as SymphoniaDecoder, CODEC_ID_NULL_AUDIO};
 use symphonia::core::errors::Error as SymphoniaError;
@@ -661,11 +661,11 @@ impl rodio::Source for TrackSource {
     }
 
     fn channels(&self) -> rodio::ChannelCount {
-        self.pcm.channels
+        crate::rodio_format(self.pcm.channels, self.pcm.sample_rate).0
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
-        self.pcm.sample_rate
+        crate::rodio_format(self.pcm.channels, self.pcm.sample_rate).1
     }
 
     fn total_duration(&self) -> Option<Duration> {
@@ -707,7 +707,7 @@ impl Wanted {
 
 #[derive(Default)]
 struct Shared {
-    sink: OnceLock<Sink>,
+    sink: OnceLock<Player>,
     /// Held while a command reaches the sink and while the sink is attached,
     /// so that the two cannot pass each other.
     wanted: Mutex<Wanted>,
@@ -754,7 +754,7 @@ impl TrackHandle {
     /// Gives the track its sink and sound. What was asked until now is set
     /// on the sink before the sound is appended, so it holds from the first
     /// sample on.
-    pub(crate) fn attach<S>(&self, sink: Sink, source: S)
+    pub(crate) fn attach<S>(&self, sink: Player, source: S)
     where
         S: rodio::Source + Send + 'static,
     {
@@ -779,7 +779,7 @@ impl TrackHandle {
     }
 
     /// Records a command and passes it on to the sink, if there is one yet.
-    fn command(&self, record: impl FnOnce(&mut Wanted), apply: impl FnOnce(&Sink)) {
+    fn command(&self, record: impl FnOnce(&mut Wanted), apply: impl FnOnce(&Player)) {
         let mut wanted = self.wanted();
         record(&mut wanted);
         if let Some(sink) = self.0.sink.get() {
@@ -803,7 +803,7 @@ impl TrackHandle {
 
     /// Played to the end, stopped or replaced by another track.
     pub fn finished(&self) -> bool {
-        self.unavailable() || self.wanted().stopped || self.0.sink.get().is_some_and(Sink::empty)
+        self.unavailable() || self.wanted().stopped || self.0.sink.get().is_some_and(Player::empty)
     }
 
     /// Paused, or to start paused.
@@ -815,17 +815,17 @@ impl TrackHandle {
     /// into account).
     pub fn position(&self) -> Duration {
         let wanted = self.wanted();
-        let reported = self.0.sink.get().map_or(Duration::ZERO, Sink::get_pos);
+        let reported = self.0.sink.get().map_or(Duration::ZERO, Player::get_pos);
         let played = reported.saturating_sub(wanted.anchor.sink);
         wanted.anchor.track + played.mul_f64(wanted.speed_factor())
     }
 
     pub fn pause(&self) {
-        self.command(|wanted| wanted.paused = true, Sink::pause);
+        self.command(|wanted| wanted.paused = true, Player::pause);
     }
 
     pub fn resume(&self) {
-        self.command(|wanted| wanted.paused = false, Sink::play);
+        self.command(|wanted| wanted.paused = false, Player::play);
     }
 
     /// Jumps to `position`. Returns whether the track could do it: a track
@@ -873,7 +873,7 @@ impl TrackHandle {
     }
 
     pub fn stop(&self) {
-        self.command(|wanted| wanted.stopped = true, Sink::stop);
+        self.command(|wanted| wanted.stopped = true, Player::stop);
     }
 }
 
@@ -986,7 +986,7 @@ mod tests {
             handle.pause();
             assert!(handle.starting() && handle.paused());
 
-            let (sink, mut output) = Sink::new();
+            let (sink, mut output) = Player::new();
             handle.attach(sink, source);
             assert!(handle.paused());
             assert_eq!(heard(&mut output), 0.0);
@@ -1007,7 +1007,7 @@ mod tests {
             handle.resume();
             handle.set_volume(0.5);
 
-            let (sink, mut output) = Sink::new();
+            let (sink, mut output) = Player::new();
             handle.attach(sink, source);
             assert!(!handle.paused());
             let loudest = heard(&mut output);
@@ -1019,7 +1019,7 @@ mod tests {
     fn the_same_commands_work_once_the_sink_is_attached() {
         for source in sources() {
             let handle = TrackHandle::default();
-            let (sink, mut output) = Sink::new();
+            let (sink, mut output) = Player::new();
             handle.attach(sink, source);
             assert!(heard(&mut output) > 0.9);
             // The sink looks for new commands every 5 ms of sound.
@@ -1040,7 +1040,7 @@ mod tests {
             handle.stop();
             assert!(handle.finished() && !handle.starting());
 
-            let (sink, mut output) = Sink::new();
+            let (sink, mut output) = Player::new();
             handle.attach(sink, source);
             assert!(handle.finished());
             assert_eq!(heard(&mut output), 0.0);
@@ -1091,7 +1091,7 @@ mod tests {
         for source in ramps(start) {
             let handle = TrackHandle::starting_at(start);
             assert_near(handle.position(), 3000);
-            let (sink, mut output) = Sink::new();
+            let (sink, mut output) = Player::new();
             handle.attach(sink, source);
             play(&mut output, 1000);
             assert_near(handle.position(), 4000);
@@ -1102,7 +1102,7 @@ mod tests {
     fn position_and_seeking_are_in_track_time_at_any_speed() {
         for source in ramps(Duration::ZERO) {
             let handle = TrackHandle::default();
-            let (sink, mut output) = Sink::new();
+            let (sink, mut output) = Player::new();
             handle.attach(sink, source);
             play(&mut output, 1000);
             assert_near(handle.position(), 1000);

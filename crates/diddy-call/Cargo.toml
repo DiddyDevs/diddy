@@ -30,6 +30,7 @@ test-control = ["livekit"]
 livekit = [
     "dep:matrix-sdk",
     "dep:rodio",
+    "dep:diddy-audio",
     "dep:livekit",
     "dep:nnnoiseless",
     "dep:futures-util",
@@ -54,6 +55,8 @@ livekit = [
 
 [dependencies]
 diddy-rtc.workspace = true
+# The names of the sound devices, and what their errors mean.
+diddy-audio = { workspace = true, optional = true }
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -61,7 +64,7 @@ unicode-segmentation.workspace = true
 futures-util = { workspace = true, optional = true, features = ["std"] }
 # Microphone capture and playback of the other participants (LiveKit hands over
 # PCM and leaves the devices to us). `rodio` re-exports the `cpal` it uses.
-rodio = { version = "0.21.1", default-features = false, features = ["playback"], optional = true }
+rodio = { version = "0.23", default-features = false, features = ["playback"], optional = true }
 # RNNoise in pure Rust (no C build, so it is the same on Linux, macOS and Windows): the
 # "Strong" noise suppression. Without default features: those only add its command line tool.
 nnnoiseless = { version = "0.5.2", default-features = false, optional = true }
