@@ -228,6 +228,23 @@ fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSessio
     }))
 }
 
+/// Whether the file at `path` still names the session that [`load`] gave. The keychain is not
+/// asked again: only a client of that session changes its secrets.
+#[cfg(not(target_family = "wasm"))]
+pub fn is_current(path: &Path, loaded: Option<&StoredSession>) -> bool {
+    match (read_file(path), loaded) {
+        (Ok(None), None) => true,
+        (Ok(Some(file)), Some(loaded)) => {
+            let meta = loaded.session.meta();
+            file.session.user_id == meta.user_id
+                && file.session.device_id == meta.device_id
+                && file.homeserver == loaded.homeserver
+                && moved_store(path, file.store_dir) == loaded.store_dir
+        }
+        _ => false,
+    }
+}
+
 /// Writes the session: the secrets go to the OS keychain when it is
 /// available and into the 0600 file otherwise, so a session is never lost.
 /// Saving also migrates files that still carry secrets.
@@ -780,6 +797,30 @@ mod tests {
         save_refreshed_with(&keychain, &path, &stored, tokens).unwrap();
         let loaded = load_with(&keychain, &path).unwrap().expect("saved");
         assert_eq!(loaded.session, other.session);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_session_is_current_until_the_file_names_another() {
+        let dir = temp_dir();
+        let path = dir.join("session.json");
+        let keychain = MemoryKeychain::default();
+        assert!(is_current(&path, None));
+
+        let stored = sample(&dir);
+        assert!(!is_current(&path, Some(&stored)));
+        save_with(&keychain, &path, &stored).unwrap();
+        assert!(is_current(&path, Some(&stored)));
+        assert!(!is_current(&path, None));
+
+        let mut other = stored.clone();
+        other.store_dir = dir.join("stores/other");
+        save_with(&keychain, &path, &other).unwrap();
+        assert!(!is_current(&path, Some(&stored)));
+        assert!(is_current(&path, Some(&other)));
+
+        fs::write(&path, "damaged").unwrap();
+        assert!(!is_current(&path, Some(&other)));
         let _ = fs::remove_dir_all(dir);
     }
 
