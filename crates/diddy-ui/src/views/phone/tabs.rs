@@ -311,12 +311,10 @@ pub fn server_rail(upright: bool, cx: &mut Context<Sidebar>) -> AnyElement {
     let theme = cx.theme().clone();
     let state = AppState::global(cx);
     let app = state.read(cx);
-    let tiles: Vec<_> = rail::top_level_spaces(&app.spaces)
-        .into_iter()
-        .map(|space| {
+    let tiles: Vec<_> = rail::top_level_badges(&app.rooms, &app.spaces)
+        .map(|(space, unread)| {
             let target = RailSelection::Space(space.id.clone());
             let selected = app.rail == target;
-            let unread = rail::unread_for(&target, &app.rooms, &app.spaces);
             let mark = if unread.highlights > 0 {
                 let count = unread.highlights as usize;
                 Some(
