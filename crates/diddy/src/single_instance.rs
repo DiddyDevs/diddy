@@ -308,13 +308,15 @@ mod tests {
             port,
             token: "old".into(),
         };
-        std::fs::write(dir.path().join("instance"), stale.format()).unwrap();
+        // Windows would try to reach it for two seconds. Only the attempt is timed: the rest
+        // of a claim writes files, which a busy machine may take long for.
         let began = Instant::now();
+        assert!(hand_over(&stale, &[]).is_err());
+        assert!(began.elapsed() < Duration::from_secs(1), "a slow start");
+        std::fs::write(dir.path().join("instance"), stale.format()).unwrap();
         let Start::First(_, token) = claim(dir.path(), &[]).unwrap() else {
             panic!("a stale file must not stop the start");
         };
-        // Windows would try to reach it for two seconds.
-        assert!(began.elapsed() < Duration::from_secs(1), "a slow start");
         let written =
             Endpoint::parse(&std::fs::read_to_string(dir.path().join("instance")).unwrap())
                 .unwrap();

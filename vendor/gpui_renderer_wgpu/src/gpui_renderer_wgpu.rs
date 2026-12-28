@@ -1,3 +1,4 @@
+mod best_face;
 mod cosmic_text_system;
 mod recent;
 mod side_by_side;
