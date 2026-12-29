@@ -272,7 +272,6 @@ impl SettingsView {
         let mut sections = Vec::new();
         if prefs::get(cx).developer_tools {
             let read = button(
-                cx,
                 "read-account-data",
                 diddy_i18n::t!("Open"),
                 Tone::Secondary,
@@ -301,7 +300,6 @@ impl SettingsView {
             }
             if let Some(open) = &self.developer.open {
                 let save = button(
-                    cx,
                     "save-account-data",
                     diddy_i18n::t!("Save"),
                     Tone::Primary,
@@ -342,7 +340,6 @@ impl SettingsView {
             ));
 
             let list = button(
-                cx,
                 "list-account-data",
                 if self.developer.types.is_some() {
                     diddy_i18n::t!("Refresh")
@@ -375,7 +372,6 @@ impl SettingsView {
                             None,
                             Some(
                                 button(
-                                    cx,
                                     ("open-account-data", index),
                                     diddy_i18n::t!("Open"),
                                     Tone::Secondary,

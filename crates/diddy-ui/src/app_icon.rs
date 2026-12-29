@@ -177,11 +177,6 @@ mod tests {
 
     #[test]
     fn five_colours_then_five_occasions_with_unique_ids() {
-        let colours = ALL
-            .iter()
-            .filter(|icon| icon.group == IconGroup::Colour)
-            .count();
-        assert_eq!(colours, 5);
         assert!(ALL[..5].iter().all(|icon| icon.group == IconGroup::Colour));
         assert!(
             ALL[5..]

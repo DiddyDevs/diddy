@@ -194,7 +194,6 @@ impl RoomSettingsDialog {
     pub(super) fn packs_page(
         &mut self,
         settings: &RoomSettings,
-        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let Some(list) = &self.packs.loaded else {
@@ -212,7 +211,6 @@ impl RoomSettingsDialog {
             sections.push(hint(cx, diddy_i18n::t!("Updating packs…")));
         } else if list.can_edit {
             let create = button(
-                cx,
                 "pack-create",
                 diddy_i18n::t!("Create Pack"),
                 Tone::Primary,
@@ -256,7 +254,6 @@ impl RoomSettingsDialog {
             let attribution = pack.attribution.clone();
             let open = self.packs.selected.as_ref() == Some(&key);
             let view = button(
-                cx,
                 ("room-pack", index),
                 if open {
                     diddy_i18n::t!("Hide")
@@ -316,7 +313,6 @@ impl RoomSettingsDialog {
             rows.push(self.attribution_row(pack, cx));
             let key = pack.key.clone();
             let upload = button(
-                cx,
                 "room-pack-upload",
                 diddy_i18n::t!("Upload"),
                 Tone::Primary,
@@ -361,7 +357,6 @@ impl RoomSettingsDialog {
             if editing && edit {
                 let view = cx.weak_entity();
                 let usage = kit::segmented(
-                    cx,
                     "room-pack-usage",
                     &PackUsage::LABELS.map(diddy_i18n::text),
                     self.packs.usage.index(),
@@ -376,7 +371,6 @@ impl RoomSettingsDialog {
                 let key = pack.key.clone();
                 let old = image.shortcode.clone();
                 let save = button(
-                    cx,
                     "room-pack-save",
                     diddy_i18n::t!("Save"),
                     Tone::Primary,
@@ -413,7 +407,6 @@ impl RoomSettingsDialog {
     fn rename_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {
         let key = pack.key.clone();
         let rename = button(
-            cx,
             "room-pack-rename",
             diddy_i18n::t!("Rename"),
             Tone::Secondary,
@@ -433,7 +426,6 @@ impl RoomSettingsDialog {
     fn pack_picture_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {
         let key = pack.key.clone();
         let upload = button(
-            cx,
             "room-pack-picture",
             diddy_i18n::t!("Upload"),
             Tone::Secondary,
@@ -445,7 +437,6 @@ impl RoomSettingsDialog {
         let remove = pack.avatar_url.is_some().then(|| {
             let key = pack.key.clone();
             button(
-                cx,
                 "room-pack-picture-remove",
                 diddy_i18n::t!("Remove"),
                 Tone::CriticalSoft,
@@ -476,7 +467,6 @@ impl RoomSettingsDialog {
     fn attribution_row(&self, pack: &RoomPack, cx: &mut Context<Self>) -> AnyElement {
         let key = pack.key.clone();
         let save = button(
-            cx,
             "room-pack-attribution",
             diddy_i18n::t!("Save"),
             Tone::Secondary,
@@ -502,7 +492,6 @@ impl RoomSettingsDialog {
             (diddy_i18n::t!("Delete"), Tone::CriticalSoft)
         };
         let delete = button(
-            cx,
             "room-pack-delete",
             label,
             tone,
@@ -536,7 +525,6 @@ impl RoomSettingsDialog {
         let code = image.shortcode.clone();
         let usage = image.usage;
         let edit = button(
-            cx,
             ("room-pack-edit", index),
             if editing {
                 diddy_i18n::t!("Cancel")
@@ -561,7 +549,6 @@ impl RoomSettingsDialog {
             (diddy_i18n::t!("Remove"), Tone::CriticalSoft)
         };
         let remove = button(
-            cx,
             ("room-pack-remove", index),
             label,
             tone,

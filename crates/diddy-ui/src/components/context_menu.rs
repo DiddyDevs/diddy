@@ -203,27 +203,13 @@ impl ContextMenu {
     }
 
     pub fn item_with_icon(
-        mut self,
+        self,
         label: impl Into<SharedString>,
         icon: Icon,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.entries.push(Entry::Item(Item {
-            label: label.into(),
-            shortcut: None,
-            icon: Some(icon),
-            checked: false,
-            tone: Tone::Default,
-            disabled: false,
-            keeps_open: false,
-            pressed: false,
-            filled: false,
-            presence: None,
-            submenu: None,
-            nested: false,
-            handler: Rc::new(handler),
-        }));
-        self
+        self.item(label, None, false, handler)
+            .with_last(|item| item.icon = Some(icon))
     }
 
     /// A trailing symbol for a phone action that is text-only in the desktop menu.

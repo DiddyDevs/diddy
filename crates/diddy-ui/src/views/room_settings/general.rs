@@ -249,7 +249,6 @@ impl RoomSettingsDialog {
             .unwrap_or_default();
         let control = if self.general.changing_notifications {
             disabled_button(
-                cx,
                 "room-notifications",
                 diddy_i18n::t!("Saving…"),
                 Tone::Secondary,
@@ -298,11 +297,11 @@ impl RoomSettingsDialog {
                 Some(if locked {
                     div()
                         .opacity(0.45)
-                        .child(kit::switch(cx, "room-directory", listed, |_, _, _| {}))
+                        .child(kit::switch("room-directory", listed, |_, _, _| {}))
                         .into_any_element()
                 } else {
                     let view = cx.weak_entity();
-                    kit::switch(cx, "room-directory", listed, move |list, _, cx| {
+                    kit::switch("room-directory", listed, move |list, _, cx| {
                         view.update(cx, |this, cx| {
                             this.change_then(
                                 RoomChange::Directory(list),
@@ -320,7 +319,6 @@ impl RoomSettingsDialog {
                 failure = Some(error.clone());
                 Some(
                     button(
-                        cx,
                         "room-directory-retry",
                         diddy_i18n::t!("Retry"),
                         Tone::Secondary,
@@ -412,10 +410,9 @@ impl RoomSettingsDialog {
             diddy_i18n::t!("Upload")
         };
         let upload = if locked {
-            disabled_button(cx, "room-avatar-change", upload_label, Tone::Secondary)
+            disabled_button("room-avatar-change", upload_label, Tone::Secondary)
         } else {
             button(
-                cx,
                 "room-avatar-change",
                 upload_label,
                 Tone::Secondary,
@@ -425,14 +422,12 @@ impl RoomSettingsDialog {
         let remove = settings.avatar_url.is_some().then(|| {
             if locked {
                 disabled_button(
-                    cx,
                     "room-avatar-remove",
                     diddy_i18n::t!("Remove"),
                     Tone::CriticalSoft,
                 )
             } else {
                 button(
-                    cx,
                     "room-avatar-remove",
                     diddy_i18n::t!("Remove"),
                     Tone::CriticalSoft,
@@ -483,14 +478,13 @@ impl RoomSettingsDialog {
                 };
                 let save = if changed && self.busy.is_none() {
                     button(
-                        cx,
                         id,
                         label,
                         Tone::Primary,
                         cx.listener(move |this, _, _, cx| this.save_text(setting, cx)),
                     )
                 } else {
-                    disabled_button(cx, id, label, Tone::Secondary)
+                    disabled_button(id, label, Tone::Secondary)
                 };
                 h_flex()
                     .gap(px(8.))
@@ -549,7 +543,7 @@ impl RoomSettingsDialog {
             .collect();
         let denial = settings.access.denial(RoomSetting::JoinRule);
         let control = if denial.is_some() || self.busy.is_some() {
-            disabled_button(cx, "room-join-rule", join_label(current), Tone::Secondary)
+            disabled_button("room-join-rule", join_label(current), Tone::Secondary)
                 .into_any_element()
         } else {
             let handler = Self::index_handler(cx, move |this, index, cx| {
@@ -589,7 +583,7 @@ impl RoomSettingsDialog {
             .collect();
         let denial = settings.access.denial(RoomSetting::HistoryVisibility);
         let control = if denial.is_some() || self.busy.is_some() {
-            disabled_button(cx, "room-history", history_label(current), Tone::Secondary)
+            disabled_button("room-history", history_label(current), Tone::Secondary)
                 .into_any_element()
         } else {
             let handler = Self::index_handler(cx, move |this, index, cx| {
@@ -635,13 +629,8 @@ impl RoomSettingsDialog {
             .collect();
         let denial = settings.access.denial(RoomSetting::Retention);
         let control = if denial.is_some() || self.busy.is_some() {
-            disabled_button(
-                cx,
-                "room-retention",
-                retention_label(current),
-                Tone::Secondary,
-            )
-            .into_any_element()
+            disabled_button("room-retention", retention_label(current), Tone::Secondary)
+                .into_any_element()
         } else {
             let handler = Self::index_handler(cx, move |this, index, cx| {
                 let max = match options[index] {
@@ -684,7 +673,6 @@ impl RoomSettingsDialog {
         }
         let theme = cx.theme().clone();
         let cancel = button(
-            cx,
             "room-retention-cancel",
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
@@ -694,7 +682,6 @@ impl RoomSettingsDialog {
             }),
         );
         let confirm = button(
-            cx,
             "room-retention-confirm",
             diddy_i18n::t!("Set Limit"),
             Tone::Primary,
@@ -753,10 +740,9 @@ impl RoomSettingsDialog {
                     diddy_i18n::t!("Enable")
                 };
                 Some(if denial.is_some() || self.busy.is_some() {
-                    disabled_button(cx, "room-encrypt", label, Tone::Secondary).into_any_element()
+                    disabled_button("room-encrypt", label, Tone::Secondary).into_any_element()
                 } else {
                     button(
-                        cx,
                         "room-encrypt",
                         label,
                         Tone::Secondary,
@@ -791,7 +777,6 @@ impl RoomSettingsDialog {
         }
         let theme = cx.theme().clone();
         let cancel = button(
-            cx,
             "room-encrypt-cancel",
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
@@ -801,7 +786,6 @@ impl RoomSettingsDialog {
             }),
         );
         let confirm = button(
-            cx,
             "room-encrypt-confirm",
             diddy_i18n::t!("Enable E2E Encryption"),
             Tone::Primary,
@@ -842,11 +826,11 @@ impl RoomSettingsDialog {
         let control = if denial.is_some() || self.busy.is_some() {
             div()
                 .opacity(0.45)
-                .child(kit::switch(cx, "room-calls", on, |_, _, _| {}))
+                .child(kit::switch("room-calls", on, |_, _, _| {}))
                 .into_any_element()
         } else {
             let view = cx.weak_entity();
-            kit::switch(cx, "room-calls", on, move |allow, _, cx| {
+            kit::switch("room-calls", on, move |allow, _, cx| {
                 view.update(cx, |this, cx| {
                     this.change(RoomChange::EverybodyMayCall(allow), cx)
                 })
@@ -864,7 +848,6 @@ impl RoomSettingsDialog {
     fn id_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
         let room_id = settings.room_id.clone();
         let copy = button(
-            cx,
             "room-id-copy",
             if self.general.copied {
                 diddy_i18n::t!("Copied")

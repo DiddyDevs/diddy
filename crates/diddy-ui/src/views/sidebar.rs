@@ -95,7 +95,7 @@ pub struct Sidebar {
     /// The rows of the room list as of the last draw.
     list_rows: Vec<Row>,
     /// What stands in the place of the rows, if there are none to show.
-    list_empty: Option<rail::EmptyList>,
+    list_empty: bool,
     /// The rooms, what is selected or the settings changed since the rows
     /// were built. Hovering a row, scrolling and moving pictures draw the
     /// sidebar again too, and must not sort and copy every room for it.
@@ -178,7 +178,7 @@ impl Sidebar {
             list_keys: Vec::new(),
             list_selection: None,
             list_rows: Vec::new(),
-            list_empty: None,
+            list_empty: false,
             list_stale: true,
             list_scale: 0,
             clock: RowClock::now(false),
@@ -219,7 +219,7 @@ impl Sidebar {
         };
         let in_inbox = selection == RailSelection::Inbox;
         let empty_state = rail::empty_list(&selection, rooms, spaces);
-        let in_home = selection == RailSelection::Home && empty_state.is_none();
+        let in_home = selection == RailSelection::Home && !empty_state;
         let rooms_folded = rail::is_folded(&toggled, rail::HOME_ROOMS);
         let favourites_folded = rail::is_folded(&toggled, rail::HOME_FAVOURITES);
         let shows_favourites = in_home && rail::shows_home_favourites(rooms);
@@ -258,7 +258,7 @@ impl Sidebar {
         let empty = entries.is_empty()
             && space_direct.is_none()
             && !in_inbox
-            && empty_state.is_none()
+            && !empty_state
             && (!in_home || (shows_rooms && !rooms_folded));
         let root = match &selection {
             RailSelection::Space(id) => id.as_str(),
@@ -440,7 +440,7 @@ impl Sidebar {
                         diddy_i18n::t!("Mentions and new messages that notify you show up here."),
                     ),
                 ),
-            Some(kind) => {
+            true => {
                 // The only way to a first room may be an invite.
                 let invites = self.state.read(cx).invites.len();
                 let theme = cx.theme().clone();
@@ -453,10 +453,10 @@ impl Sidebar {
                     .children(
                         (invites > 0).then(|| self.render_invites_row(invites, false, &theme, cx)),
                     )
-                    .child(self.render_empty_state(kind, cx))
+                    .child(self.render_empty_state(cx))
                     .children(self.render_left_rooms(cx))
             }
-            None => {
+            false => {
                 // Room to scroll the last row out from under the tab bar.
                 let below = if phone {
                     crate::views::phone::tab_bar_room(cx)
@@ -530,8 +530,7 @@ impl Sidebar {
     }
 
     /// Home without rooms. The page next to it offers the ways to get some.
-    fn render_empty_state(&self, kind: rail::EmptyList, cx: &mut Context<Self>) -> AnyElement {
-        let rail::EmptyList::Home = kind;
+    fn render_empty_state(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.home.update(cx, |home, cx| home.shown(cx)) == HomeState::Loading {
             let theme = cx.theme();
             let row = |width| {

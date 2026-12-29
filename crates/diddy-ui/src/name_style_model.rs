@@ -97,16 +97,8 @@ impl ResolvedNameStyle {
 /// `buildNameStyleCss`: everything is checked, as other users write it.
 /// Colours are made readable on the theme like single name colours.
 pub fn resolve_name_style(style: Option<&NameStyle>, theme: &Theme) -> ResolvedNameStyle {
-    let Some(style) = style else {
-        return ResolvedNameStyle {
-            fonts: &[],
-            bold: false,
-            italic: false,
-            fill: NameFill::Default,
-            effect: NameEffect::None,
-            effect_color: None,
-        };
-    };
+    let default = NameStyle::default();
+    let style = style.unwrap_or(&default);
     let color = |value: &str| parse_color(value).map(|c| readable(c, theme));
     let gradient = style.gradient.as_ref().and_then(|g| {
         let from = color(&g.from)?;

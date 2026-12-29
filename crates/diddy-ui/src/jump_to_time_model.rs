@@ -2,7 +2,7 @@ use jiff::ToSpan as _;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 
-use crate::send_later_model::{datetime_of, day_of, local, picked_ms, to_ms};
+use crate::send_later_model::{day_of, local, to_ms};
 use crate::timeline_model::clock_label_with;
 
 /// 2014-01-01 UTC: no Matrix room is older. The earliest moment offered
@@ -42,7 +42,7 @@ pub fn clamp_choice(value: u64, created_ms: Option<u64>, now: u64) -> u64 {
 /// skipped otherwise.
 pub fn picked_minute(picked: DateTime, tz: &TimeZone) -> Option<u64> {
     let minute = picked.with().second(0).subsec_nanosecond(0).build().ok()?;
-    picked_ms(minute, tz)
+    to_ms(minute, tz)
 }
 
 /// The presets and the moments they choose: the start of today and of
@@ -64,7 +64,7 @@ pub fn presets(now: u64, created_ms: Option<u64>, tz: &TimeZone) -> Vec<(JumpPre
 }
 
 pub fn date_label(at: u64, tz: &TimeZone) -> String {
-    datetime_of(at, tz).map_or_else(String::new, |time| {
+    crate::timeline_model::time_in(at, tz).map_or_else(String::new, |time| {
         let (year, month, day) = day_of(time.datetime());
         diddy_core::dates::long_date(year, month, day)
     })
@@ -72,7 +72,8 @@ pub fn date_label(at: u64, tz: &TimeZone) -> String {
 
 /// The time chip's wording: "18:05" or "6:05 PM".
 pub fn time_label(at: u64, hour24: bool, tz: &TimeZone) -> String {
-    datetime_of(at, tz).map_or_else(String::new, |time| clock_label_with(&time, hour24))
+    crate::timeline_model::time_in(at, tz)
+        .map_or_else(String::new, |time| clock_label_with(&time, hour24))
 }
 
 #[cfg(test)]

@@ -1171,7 +1171,6 @@ mod tests {
         let bytes = gif(&[50, 50]);
         let size = bytes.len();
         let film = first(bytes).expect("a film");
-        assert!(film.moves.is_some());
         assert_eq!(film.extra, size + 2 * 4 * 4 * 4);
         assert!(matches!(
             film.moves,

@@ -9,7 +9,7 @@ use gpui::{
 
 use super::kit::fs;
 use crate::audio_model::seek_fraction;
-use crate::components::{focus, h_flex, v_flex};
+use crate::components::{focus, h_flex};
 use crate::custom_theme_model::{from_hsl, slider_fraction, slider_value};
 use crate::theme::ActiveTheme as _;
 
@@ -241,11 +241,6 @@ pub fn picker_row(cx: &App, label: &'static str, slider: AnyElement) -> AnyEleme
         )
         .child(slider)
         .into_any_element()
-}
-
-/// The picker's column: its rows one under the other.
-pub fn picker_column(rows: Vec<AnyElement>) -> AnyElement {
-    v_flex().gap(px(10.)).children(rows).into_any_element()
 }
 
 #[cfg(test)]

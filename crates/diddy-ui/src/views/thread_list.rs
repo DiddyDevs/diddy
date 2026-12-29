@@ -19,7 +19,6 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, should_load_more};
 use crate::message_model::thread_reply_count_label;
-use crate::phone_model::drawer_width;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
@@ -409,10 +408,7 @@ impl Render for ThreadList {
         };
 
         v_flex()
-            .w(drawer_width(
-                crate::views::phone::screen_width(window, cx),
-                PANEL_WIDTH,
-            ))
+            .w(crate::views::phone::screen_width(window, cx).unwrap_or(PANEL_WIDTH))
             .h_full()
             .flex_none()
             .when(theme.cell.is_none(), |el| {

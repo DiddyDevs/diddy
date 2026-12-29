@@ -1043,7 +1043,6 @@ impl SettingsView {
                  on_click: fn(&mut Self, &mut Window, &mut Context<Self>)| {
                     if enabled {
                         button(
-                            cx,
                             id,
                             label,
                             Tone::Quiet,
@@ -1051,7 +1050,7 @@ impl SettingsView {
                         )
                         .into_any_element()
                     } else {
-                        disabled_button(cx, id, label, Tone::Quiet).into_any_element()
+                        disabled_button(id, label, Tone::Quiet).into_any_element()
                     }
                 };
             let can_reset = !busy && !self.profile.form(cx).is_default();
@@ -1085,7 +1084,6 @@ impl SettingsView {
     fn share_setup(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
         let create = if self.profile.creating {
             disabled_button(
-                cx,
                 "profile-create-room",
                 diddy_i18n::t!("Creating…"),
                 Tone::Primary,
@@ -1093,7 +1091,6 @@ impl SettingsView {
             .into_any_element()
         } else {
             button(
-                cx,
                 "profile-create-room",
                 diddy_i18n::t!("Create Diddy Options room"),
                 Tone::Primary,
@@ -1306,7 +1303,6 @@ impl SettingsView {
             CardTheme::Dark => 2,
         };
         let card_theme = kit::segmented(
-            cx,
             "card-theme",
             &[
                 diddy_i18n::t!("Match app"),
@@ -1320,7 +1316,6 @@ impl SettingsView {
             }),
         );
         let glass = kit::switch(
-            cx,
             "card-glass",
             settings.glass,
             flip(&view, |settings, on| CardLayoutSettings {
@@ -1329,7 +1324,6 @@ impl SettingsView {
             }),
         );
         let calm = kit::switch(
-            cx,
             "card-calm",
             settings.calm,
             flip(&view, |settings, on| CardLayoutSettings {
@@ -1372,7 +1366,6 @@ impl SettingsView {
             .into_any_element();
 
         let big_layout = kit::segmented(
-            cx,
             "big-layout",
             &[diddy_i18n::t!("Expanded"), diddy_i18n::t!("Tabs")],
             usize::from(settings.big.layout == CardLayout::Tabs),
@@ -1388,7 +1381,6 @@ impl SettingsView {
             BigBanner::Hero => 2,
         };
         let big_banner = kit::segmented(
-            cx,
             "big-banner",
             &[
                 diddy_i18n::t!("Normal"),
@@ -1403,7 +1395,6 @@ impl SettingsView {
             }),
         );
         let big_avatar = kit::segmented(
-            cx,
             "big-avatar",
             &[diddy_i18n::t!("Normal"), diddy_i18n::t!("Large")],
             usize::from(settings.big.large_avatar),
@@ -1465,7 +1456,6 @@ impl SettingsView {
                 let toggle = {
                     let view = view.clone();
                     kit::switch(
-                        cx,
                         ElementId::named_usize("module-shown", index),
                         shown,
                         move |on, _, cx| {
@@ -1644,10 +1634,10 @@ impl SettingsView {
             this.profile.error = None;
             cx.notify();
         });
-        let effects = kit::segmented(cx, "name-effect", &effect_labels, effect_ix, pick_effect);
+        let effects = kit::segmented("name-effect", &effect_labels, effect_ix, pick_effect);
         let toggle = |cx: &mut Context<Self>, id: &'static str, on: bool, bold: bool| {
             let view = cx.weak_entity();
-            kit::switch(cx, id, on, move |value, _, cx| {
+            kit::switch(id, on, move |value, _, cx| {
                 view.update(cx, |this, cx| {
                     if bold {
                         this.profile.style.bold = value;
@@ -1704,7 +1694,6 @@ impl SettingsView {
             }
         };
         let fill = kit::segmented(
-            cx,
             "name-fill",
             &[diddy_i18n::t!("Solid"), diddy_i18n::t!("Gradient")],
             usize::from(style.gradient),
@@ -1797,7 +1786,6 @@ impl SettingsView {
             })
             .collect();
         let automatic = button(
-            cx,
             "color-auto",
             diddy_i18n::t!("Automatic"),
             if chosen.is_empty() {
@@ -1941,7 +1929,6 @@ impl SettingsView {
                 ),
             ))
             .child(h_flex().child(button(
-                cx,
                 "profile-reload-rooms",
                 diddy_i18n::t!("Refresh"),
                 Tone::Secondary,
@@ -1994,7 +1981,6 @@ impl SettingsView {
                 .into_any_element(),
         };
         let choose = button(
-            cx,
             "pick-banner",
             if has_banner {
                 diddy_i18n::t!("Change picture…")
@@ -2006,7 +1992,6 @@ impl SettingsView {
         );
         let remove = has_banner.then(|| {
             button(
-                cx,
                 "remove-banner",
                 diddy_i18n::t!("Remove"),
                 Tone::Quiet,
@@ -2112,7 +2097,6 @@ impl SettingsView {
     ) -> Vec<AnyElement> {
         let (avatar, has_avatar) = self.avatar_picture(stored, 96.);
         let choose = button(
-            cx,
             "pick-avatar",
             if has_avatar {
                 diddy_i18n::t!("Change picture…")
@@ -2124,7 +2108,6 @@ impl SettingsView {
         );
         let remove = has_avatar.then(|| {
             button(
-                cx,
                 "remove-avatar",
                 diddy_i18n::t!("Remove"),
                 Tone::Quiet,
@@ -2438,7 +2421,7 @@ impl SettingsView {
             this.profile.preview = PreviewTarget::ALL[index];
             cx.notify();
         });
-        let switch = kit::segmented(cx, "profile-preview-target", &labels, selected, pick);
+        let switch = kit::segmented("profile-preview-target", &labels, selected, pick);
         let diddy = preview.diddy.as_ref();
         let frame = profile_frame(diddy);
         let effect = profile_effect(diddy);
@@ -2666,7 +2649,6 @@ impl SettingsView {
         };
         let discard = if saving {
             disabled_button(
-                cx,
                 "profile-discard",
                 diddy_i18n::t!("Discard"),
                 Tone::Secondary,
@@ -2674,7 +2656,6 @@ impl SettingsView {
             .into_any_element()
         } else {
             button(
-                cx,
                 "profile-discard",
                 diddy_i18n::t!("Discard"),
                 Tone::Secondary,
@@ -2683,11 +2664,10 @@ impl SettingsView {
             .into_any_element()
         };
         let save = if saving {
-            disabled_button(cx, "profile-save", diddy_i18n::t!("Saving…"), Tone::Primary)
+            disabled_button("profile-save", diddy_i18n::t!("Saving…"), Tone::Primary)
                 .into_any_element()
         } else {
             button(
-                cx,
                 "profile-save",
                 diddy_i18n::t!("Save changes"),
                 Tone::Primary,
@@ -2701,7 +2681,7 @@ impl SettingsView {
                 cx.notify();
             });
             let label = diddy_i18n::t!("Dismiss");
-            vec![button(cx, "profile-dismiss", label, Tone::Secondary, dismiss).into_any_element()]
+            vec![button("profile-dismiss", label, Tone::Secondary, dismiss).into_any_element()]
         } else {
             vec![discard, save]
         };
@@ -2760,7 +2740,6 @@ impl SettingsView {
             Some(Err(error)) => {
                 let error = error.clone();
                 let retry = button(
-                    cx,
                     "profile-retry",
                     diddy_i18n::t!("Retry"),
                     Tone::Secondary,

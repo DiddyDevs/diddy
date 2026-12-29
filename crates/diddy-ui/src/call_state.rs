@@ -2149,7 +2149,6 @@ pub(crate) mod tests {
     fn hiding_the_preview_leaves_remote_subscriptions_alone() {
         use diddy_core::{FrameSlot, VideoSource, VideoStream};
         let mut call = session("!r:x", CallStatus::Connected);
-        call.watching.insert("amy".into());
         for (member, source) in [
             ("amy", VideoSource::ScreenShare),
             ("me", VideoSource::Camera),
@@ -2170,7 +2169,6 @@ pub(crate) mod tests {
                 .same_as(&call.video[2].slot)
         );
         assert!(local_preview(&call, true).is_none());
-        assert!(call.watching.contains("amy"));
         let preview = call.video.pop().unwrap();
         assert!(local_preview(&call, false).is_none());
         let mut state = CallUiState {

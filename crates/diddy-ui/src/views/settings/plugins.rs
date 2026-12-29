@@ -227,7 +227,6 @@ impl SettingsView {
                 let id = manifest.id;
                 choices.push(
                     button(
-                        cx,
                         SharedString::from(format!("catalog-{id}")),
                         manifest.name,
                         Tone::Secondary,
@@ -243,10 +242,9 @@ impl SettingsView {
             let busy = self.plugins.busy;
             let choose = |cx: &mut Context<Self>, id: &'static str, label: &'static str, folder| {
                 if busy {
-                    kit::disabled_button(cx, id, label, Tone::Secondary).into_any_element()
+                    kit::disabled_button(id, label, Tone::Secondary).into_any_element()
                 } else {
                     button(
-                        cx,
                         id,
                         label,
                         Tone::Secondary,
@@ -314,7 +312,7 @@ impl SettingsView {
         let this = cx.entity();
         let id = plugin.id.clone();
         let broken = matches!(plugin.status, PluginStatus::Broken { .. });
-        let toggle = switch(cx, ("plugin-enabled", index), plugin.enabled, {
+        let toggle = switch(("plugin-enabled", index), plugin.enabled, {
             move |enabled, _, cx| {
                 let id = id.clone();
                 this.update(cx, |this, cx| {
@@ -338,14 +336,12 @@ impl SettingsView {
         } else if self.plugins.removing.as_deref() == Some(plugin.id.as_str()) {
             let remove = if self.plugins.busy {
                 kit::disabled_button(
-                    cx,
                     ("plugin-remove", index),
                     diddy_i18n::t!("Remove"),
                     Tone::Critical,
                 )
             } else {
                 button(
-                    cx,
                     ("plugin-remove", index),
                     diddy_i18n::t!("Remove"),
                     Tone::Critical,
@@ -369,7 +365,6 @@ impl SettingsView {
                         .child(diddy_i18n::t!("Remove the plugin and its data?")),
                 )
                 .child(button(
-                    cx,
                     ("plugin-keep", index),
                     diddy_i18n::t!("Cancel"),
                     Tone::Secondary,
@@ -381,7 +376,6 @@ impl SettingsView {
                 .child(remove)
         } else {
             h_flex().child(button(
-                cx,
                 ("plugin-uninstall", index),
                 diddy_i18n::t!("Uninstall"),
                 Tone::CriticalSoft,
@@ -473,10 +467,9 @@ impl SettingsView {
             )
         };
         let confirm_button = if self.plugins.busy {
-            kit::disabled_button(cx, "plugin-confirm", confirm, Tone::Primary)
+            kit::disabled_button("plugin-confirm", confirm, Tone::Primary)
         } else {
             button(
-                cx,
                 "plugin-confirm",
                 confirm,
                 Tone::Primary,
@@ -487,7 +480,6 @@ impl SettingsView {
             .justify_end()
             .gap(px(8.))
             .child(button(
-                cx,
                 "plugin-cancel",
                 diddy_i18n::t!("Cancel"),
                 Tone::Secondary,
@@ -860,7 +852,7 @@ fn setting_row(
     };
     let control = match (&spec.kind, &setting.value) {
         (SettingKind::Toggle { .. }, SettingValue::Toggle(on)) => {
-            switch(cx, id, *on, move |on, _, cx| {
+            switch(id, *on, move |on, _, cx| {
                 change(SettingValue::Toggle(on), cx)
             })
         }

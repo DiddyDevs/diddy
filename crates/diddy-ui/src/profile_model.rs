@@ -34,13 +34,7 @@ pub fn parse_color(value: &str) -> Option<Hsla> {
 
 fn luminance(color: Hsla) -> f32 {
     let color = Rgba::from(color);
-    let linear = |v: f32| {
-        if v <= 0.04045 {
-            v / 12.92
-        } else {
-            ((v + 0.055) / 1.055).powf(2.4)
-        }
-    };
+    use crate::sender_model::to_linear as linear;
     0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
 }
 

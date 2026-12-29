@@ -7,7 +7,6 @@ use gpui::{BoxShadow, EventEmitter, FontWeight, SharedString, div, point, px};
 use super::Sidebar;
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::state::AppState;
 use crate::theme::{Theme, font_size, fs, radius};
 
 /// What the room list asks of the views around it.
@@ -112,7 +111,7 @@ impl Sidebar {
             state.calls.participants_in(room_id),
             state.calls.session.as_ref(),
             room_id,
-            &own_user_id(state),
+            state.own_user_id().unwrap_or_default(),
         )
     }
 
@@ -224,13 +223,6 @@ impl Sidebar {
                 cx.stop_propagation();
                 cx.emit(SidebarEvent::OpenProfile(user.clone()));
             }))
-    }
-}
-
-fn own_user_id(state: &AppState) -> String {
-    match &state.session {
-        diddy_core::SessionState::LoggedIn { user_id, .. } => user_id.clone(),
-        _ => String::new(),
     }
 }
 

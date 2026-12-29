@@ -36,7 +36,7 @@ use crate::sender_model::sender_color;
 use crate::settings;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
-use crate::timeline_model::local_message_time_label;
+use crate::timeline_model::local_header_time_label;
 
 /// Height of a row of "Select Rooms".
 const PICK_ROW: f32 = 36.;
@@ -595,7 +595,7 @@ impl MessageSearchView {
                                         .flex_none()
                                         .text_size(fs(font_size::CAPTION))
                                         .text_color(theme.muted_foreground)
-                                        .child(local_message_time_label(hit.timestamp_ms)),
+                                        .child(local_header_time_label(hit.timestamp_ms)),
                                 )
                                 .children(trust_mark::sign(
                                     ElementId::NamedInteger(

@@ -8,7 +8,6 @@ use gpui::{AnyElement, ClickEvent, Div, ElementId, FontWeight, div, px};
 use super::LobbyView;
 use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
 use crate::icons::Icon;
-use crate::load_more_model::{Paging, should_load_more};
 use crate::lobby_model::{Dragged, DropTarget, add_buttons};
 use crate::space_model::{ChildAction, Section, Tail, child_action, members_line};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -92,17 +91,6 @@ impl Foot {
                 Some(Tail::NoRooms) => FootKind::NoRooms,
             },
             top: section.rooms.is_empty(),
-        }
-    }
-}
-
-impl FootKind {
-    /// Where the section stands, for loading its next page.
-    fn paging(&self) -> Paging {
-        Paging {
-            has_more: matches!(self, Self::More),
-            loading: matches!(self, Self::Loading),
-            failed: matches!(self, Self::Failed(_)),
         }
     }
 }
@@ -441,7 +429,7 @@ impl LobbyView {
         } = foot;
         // The list lays a row out once it comes near the screen, so the end
         // of this section is near.
-        if should_load_more(0., kind.paging()) {
+        if matches!(kind, FootKind::More) {
             // The list is laid out right now; loading waits until it is done.
             let view = cx.weak_entity();
             let space_id = space_id.clone();
@@ -500,22 +488,5 @@ impl LobbyView {
             .w_full()
             .child(card(&theme, top, true).child(content))
             .into_any_element()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_section_with_more_rooms_loads_on() {
-        assert!(should_load_more(0., FootKind::More.paging()));
-        for kind in [
-            FootKind::Loading,
-            FootKind::Failed("offline".into()),
-            FootKind::NoRooms,
-        ] {
-            assert!(!should_load_more(0., kind.paging()));
-        }
     }
 }

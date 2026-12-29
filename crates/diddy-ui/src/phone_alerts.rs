@@ -76,7 +76,6 @@ fn asks_now(cx: &mut App) -> bool {
         signed_in: matches!(state.session, SessionState::LoggedIn { .. }) && !state.session_expired,
         chats_listed: !state.rooms.is_empty(),
         in_front: state.window_focused(),
-        dialog_open: false,
     };
     model::asks_now(Access::NotAsked, prefs::get(cx).show_notifications, moment)
 }

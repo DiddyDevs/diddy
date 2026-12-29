@@ -15,7 +15,7 @@ use gpui::{
 
 use crate::background_model::AppBackground;
 use crate::settings;
-use crate::theme::{ActiveTheme as _, app_background};
+use crate::theme::ActiveTheme as _;
 use crate::theme_data::{Backdrop, Glow, Motion, Shape, ShapeLayer, backdrop};
 
 /// Edge of the square every shape layer repeats in.
@@ -355,8 +355,10 @@ fn user_background(
 impl Render for BackdropView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
-        let chosen = app_background(settings::store(cx).read(cx).settings())
-            .located(&settings::data_folder(cx));
+        let chosen = crate::background_model::AppBackground::from_settings(
+            settings::store(cx).read(cx).settings(),
+        )
+        .located(&settings::data_folder(cx));
         self.volume = chosen.volume;
         let frame = self.video_frame(&chosen, window, cx);
         let picture = self.wallpaper(chosen.image.as_ref(), window, cx).or(frame);

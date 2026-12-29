@@ -992,12 +992,6 @@ pub fn local_header_time_label(timestamp_ms: u64) -> String {
     })
 }
 
-/// The time of a state line or a thread message: the same words as a
-/// message header.
-pub fn local_message_time_label(timestamp_ms: u64) -> String {
-    local_header_time_label(timestamp_ms)
-}
-
 /// The tooltip of a header time: see [`full_time_label`].
 pub fn local_full_time_label(timestamp_ms: u64) -> String {
     local_time(timestamp_ms).map_or_else(String::new, |time| {
@@ -2168,7 +2162,6 @@ mod tests {
         assert_eq!(typing_pill_rise(0.5), (0.5, 6.));
         assert_eq!(typing_pill_rise(1.), (1., 0.));
         assert_eq!(typing_pill_rise(3.), (1., 0.));
-        assert_eq!(TYPING_PILL_RISE, Duration::from_millis(160));
     }
 
     #[test]
@@ -2422,7 +2415,7 @@ mod tests {
     fn no_timestamp_panics_a_label() {
         use crate::jump_to_time_model::{date_label, time_label};
         use crate::link_card_model::post_date_label;
-        use crate::send_later_model::{PickerRange, datetime_of, format_send_at};
+        use crate::send_later_model::{PickerRange, format_send_at};
         use jiff::tz::Offset;
 
         let zones = [14, -12, 0].map(|hours| TimeZone::fixed(Offset::constant(hours)));
@@ -2452,7 +2445,6 @@ mod tests {
                     day_label(time.date(), today);
                     crate::state_rows_model::created_by_line("ava", &time);
                 }
-                assert_eq!(datetime_of(ms, &tz).is_some(), known);
                 assert_eq!(date_label(ms, &tz).is_empty(), !known);
                 assert_eq!(time_label(ms, true, &tz).is_empty(), !known);
                 assert_eq!(format_send_at(ms, now, true, &tz) == ", ", !known);
@@ -2472,7 +2464,6 @@ mod tests {
                 local_clock_label(ms),
                 local_date_label(ms),
                 local_header_time_label(ms),
-                local_message_time_label(ms),
                 local_full_time_label(ms),
                 local_day_label(ms),
                 cache.header_label(ms),

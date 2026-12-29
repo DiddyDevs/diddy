@@ -533,19 +533,16 @@ impl ExploreView {
                             ),
                     ),
             )
-            // The cards of a phone are under each other and need no room for a missing topic.
-            .when(theme.cell.is_none() || !data.topic.is_empty(), |card| {
-                card.child(
-                    // Grows, so the buttons of a row of cards line up.
-                    div()
-                        .flex_grow_1()
-                        .text_size(fs(font_size::CAPTION))
-                        .line_height(fs(line))
-                        .line_clamp(2)
-                        .text_ellipsis()
-                        .child(data.topic.clone()),
-                )
-            })
+            .child(
+                // Grows, so the buttons of a row of cards line up.
+                div()
+                    .flex_grow_1()
+                    .text_size(fs(font_size::CAPTION))
+                    .line_height(fs(line))
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(data.topic.clone()),
+            )
             .child(
                 h_flex()
                     .gap(px(8.))
@@ -737,7 +734,6 @@ impl ExploreView {
                 .unwrap_or_default();
             let this = cx.weak_entity();
             let types = super::settings::kit::segmented(
-                cx,
                 "explore-types",
                 &ROOM_TYPES.map(room_type_label),
                 selected,

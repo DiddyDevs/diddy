@@ -15,7 +15,7 @@ use crate::views::send_later::{ScheduledBar, ScheduledBarEvent, SendLaterDialog,
 pub(super) struct SendLaterUi {
     /// Where the menu on the send button is open.
     menu: Option<Point<Pixels>>,
-    dialog: Option<Entity<SendLaterDialog>>,
+    pub(super) dialog: Option<Entity<SendLaterDialog>>,
     /// "1 scheduled message", above the composer.
     pub(super) bar: Entity<ScheduledBar>,
 }
@@ -305,11 +305,6 @@ impl Workspace {
             .ok();
         })
         .detach();
-    }
-
-    /// The dialog, which fills the whole workspace.
-    pub(super) fn send_later_dialog(&self) -> Option<Entity<SendLaterDialog>> {
-        self.send_later.dialog.clone()
     }
 }
 

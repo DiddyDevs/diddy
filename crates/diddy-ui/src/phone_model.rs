@@ -2,8 +2,6 @@
 //! the room list and the room side by side. Which column shows needs no state of its own: it is
 //! the room or page if one is open, else the lists. Going back closes what is open.
 
-use gpui::Pixels;
-
 pub mod bounce;
 pub mod flick;
 pub mod glide;
@@ -32,15 +30,6 @@ pub fn is_phone(width: f32, height: f32) -> bool {
 /// Whether it is a phone lying on its side, wide but with hardly any height.
 pub fn is_on_its_side(width: f32, height: f32) -> bool {
     height < SHORT && width > height && width < SHORT_UNTIL
-}
-
-/// A drawer (threads, members, the chat of a call) covers the room on a phone.
-pub fn drawer_width(phone: Option<Pixels>, beside_room: Pixels) -> Pixels {
-    if let Some(screen) = phone {
-        screen
-    } else {
-        beside_room
-    }
 }
 
 /// The smallest thing a finger hits reliably, by Apple's Human Interface Guidelines.
@@ -136,7 +125,6 @@ pub fn back(open: Open) -> Option<Back> {
 
 #[cfg(test)]
 mod tests {
-    use gpui::px;
 
     use super::*;
 
@@ -177,12 +165,6 @@ mod tests {
         // A spring or a finger can go too far.
         assert_eq!(slide(1.2), slide(1.));
         assert_eq!(slide(-0.1), slide(0.));
-    }
-
-    #[test]
-    fn a_drawer_fills_a_phone_and_keeps_its_width_beside_a_room() {
-        assert_eq!(drawer_width(Some(px(390.)), px(280.)), px(390.));
-        assert_eq!(drawer_width(None, px(280.)), px(280.));
     }
 
     #[test]

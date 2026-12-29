@@ -307,7 +307,6 @@ impl SettingsView {
         let page = item.page;
         let muted = cx.theme().muted_foreground;
         let open = button(
-            cx,
             item.id,
             diddy_i18n::t!("Open {{name}}", name = page.name()),
             Tone::Secondary,

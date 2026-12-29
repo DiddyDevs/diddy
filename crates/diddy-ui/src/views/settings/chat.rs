@@ -205,19 +205,13 @@ impl SettingsView {
             .child(inner_button);
         let save = if changed {
             kit::button(
-                cx,
                 "date-format-save",
                 diddy_i18n::t!("Save"),
                 Tone::Primary,
                 cx.listener(|this, _, _, cx| this.save_custom_date(cx)),
             )
         } else {
-            kit::disabled_button(
-                cx,
-                "date-format-save",
-                diddy_i18n::t!("Save"),
-                Tone::Secondary,
-            )
+            kit::disabled_button("date-format-save", diddy_i18n::t!("Save"), Tone::Secondary)
         };
         v_flex()
             .w_full()

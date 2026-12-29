@@ -519,14 +519,6 @@ mod tests {
         // WebView2 missing: the browser takes over.
         assert_eq!(presentation(true, true), Presentation::Browser);
         assert_eq!(presentation(false, true), Presentation::Browser);
-        assert_eq!(
-            embedding_available(),
-            cfg!(any(
-                target_os = "macos",
-                target_os = "windows",
-                target_family = "wasm"
-            ))
-        );
     }
 
     #[test]

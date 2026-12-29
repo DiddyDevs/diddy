@@ -250,7 +250,6 @@ impl SettingsView {
             Email::Loading => row(cx, title, Some(diddy_i18n::t!("Checking…").into()), None),
             Email::None => {
                 let open = button(
-                    cx,
                     "email-open-account",
                     diddy_i18n::t!("Open Account"),
                     Tone::Secondary,
@@ -265,7 +264,6 @@ impl SettingsView {
             }
             Email::Unavailable(error) => {
                 let retry = button(
-                    cx,
                     "email-retry",
                     diddy_i18n::t!("Retry"),
                     Tone::Secondary,
@@ -296,7 +294,6 @@ impl SettingsView {
     ) -> AnyElement {
         let view = cx.weak_entity();
         segmented(
-            cx,
             id,
             &MODES,
             selected.unwrap_or(usize::MAX),
@@ -513,7 +510,6 @@ impl SettingsView {
 
         // Keywords.
         let add = button(
-            cx,
             "add-keyword",
             diddy_i18n::t!("Add"),
             Tone::Secondary,
@@ -586,7 +582,6 @@ impl SettingsView {
         let keywords = section_with(diddy_i18n::t!("Keywords"), badge_legend(cx, true), keywords);
 
         let open = button(
-            cx,
             "block-open-account",
             diddy_i18n::t!("Open Account"),
             Tone::Secondary,

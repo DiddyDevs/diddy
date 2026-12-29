@@ -367,7 +367,6 @@ mod tests {
         assert_eq!(flow_step(&VerificationStage::Confirming), Some(1));
         assert_eq!(flow_step(&VerificationStage::Done), Some(2));
         assert_eq!(flow_step(&flow(true, CancelKind::Timeout).stage), None);
-        assert_eq!(STEPS.len(), 3);
     }
 
     #[test]

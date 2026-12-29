@@ -396,7 +396,7 @@ impl RoomSettingsDialog {
             Page::Permissions => self.permissions_page(settings, is_space, window, cx),
             Page::Members => self.members_page(settings, window, cx),
             Page::Developer => self.developer_page(cx),
-            Page::Packs => self.packs_page(settings, window, cx),
+            Page::Packs => self.packs_page(settings, cx),
         }
     }
 

@@ -459,10 +459,9 @@ impl SettingsView {
         let is_default =
             repository_valid && typed.trim().eq_ignore_ascii_case(DEFAULT_UPDATE_REPOSITORY);
         let default = if is_default {
-            disabled_button(cx, "update-repository-default", t!("Default"), Tone::Quiet)
+            disabled_button("update-repository-default", t!("Default"), Tone::Quiet)
         } else {
             button(
-                cx,
                 "update-repository-default",
                 t!("Default"),
                 Tone::Quiet,
@@ -482,10 +481,9 @@ impl SettingsView {
             .child(default)
             .into_any_element();
         let check = if self.about.update_check == UpdateCheck::Checking {
-            disabled_button(cx, "update-check-now", t!("Check Now"), Tone::Secondary)
+            disabled_button("update-check-now", t!("Check Now"), Tone::Secondary)
         } else {
             button(
-                cx,
                 "update-check-now",
                 t!("Check Now"),
                 Tone::Secondary,
@@ -537,7 +535,6 @@ impl SettingsView {
                                     .into(),
                             ),
                             Some(kit::segmented(
-                                cx,
                                 "update-channel",
                                 &CHANNELS.map(channel_label),
                                 CHANNELS
@@ -775,7 +772,6 @@ impl SettingsView {
             |path| path.display().to_string().into(),
         );
         let open = button(
-            cx,
             "log-open-folder",
             t!("Open Folder"),
             Tone::Secondary,
@@ -794,7 +790,6 @@ impl SettingsView {
         };
         let copy = match path {
             Some(path) => button(
-                cx,
                 "log-copy-path",
                 copy_label,
                 Tone::Secondary,
@@ -811,7 +806,7 @@ impl SettingsView {
                     cx.notify();
                 }),
             ),
-            None => disabled_button(cx, "log-copy-path", copy_label, Tone::Secondary),
+            None => disabled_button("log-copy-path", copy_label, Tone::Secondary),
         };
         let log = row(
             cx,

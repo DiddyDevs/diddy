@@ -209,7 +209,7 @@ impl Row {
                     Look::Segments => {
                         let options: Vec<_> = choice.options.iter().map(AsRef::as_ref).collect();
                         let selected = choice.selected.unwrap_or(usize::MAX);
-                        kit::segmented(cx, choice.id, &options, selected, change)
+                        kit::segmented(choice.id, &options, selected, change)
                     }
                     Look::Menu => {
                         let selected = choice.selected.unwrap_or_default();
@@ -225,7 +225,7 @@ impl Row {
                 press,
                 ..
             } => Some(
-                kit::button(cx, id, label, tone, move |event, window, cx| {
+                kit::button(id, label, tone, move |event, window, cx| {
                     press(event, window, cx)
                 })
                 .disabled(busy)

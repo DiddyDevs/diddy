@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, DispatchPhase, ElementId, Entity, HitboxBehavior, ListState, Pixels,
     ScrollEvent, ScrollHandle, ScrollSource, TouchPhase, UniformListScrollHandle, Window, canvas,
-    div, point, px,
+    div, px,
 };
 use web_time::Instant;
 
@@ -140,9 +140,7 @@ impl RenderOnce for BounceBox {
             window.request_animation_frame();
         }
         frame
-            .child(Shifted::by(self.content, move |bounds| {
-                point(px(0.), bounds.size.height * at)
-            }))
+            .child(Shifted::down(self.content, at))
             .child(fingers(state, self.scrolls))
     }
 }

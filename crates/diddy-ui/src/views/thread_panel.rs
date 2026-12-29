@@ -55,7 +55,6 @@ use crate::message_model::{
 };
 use crate::messenger_model;
 use crate::native::FieldKind;
-use crate::phone_model::drawer_width;
 use crate::phone_model::swipe::Swipe;
 use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
@@ -1433,17 +1432,13 @@ impl ThreadPanel {
                 }
             }
             MessageAction::ViewSource => {
-                if let Some(event_id) = event.event_id.clone() {
-                    cx.emit(MessageIntent::ViewSource {
-                        event_id,
-                        thread_root: Some(self.root_event_id.clone()),
-                    });
-                }
+                cx.emit(MessageIntent::ViewSource {
+                    event_id,
+                    thread_root: Some(self.root_event_id.clone()),
+                });
             }
             MessageAction::Report => {
-                if let Some(event_id) = event.event_id.clone() {
-                    cx.emit(MessageIntent::Report { event_id });
-                }
+                cx.emit(MessageIntent::Report { event_id });
             }
             MessageAction::ToggleSaved => {
                 cx.emit(MessageIntent::ToggleSaved {
@@ -1985,7 +1980,7 @@ impl Render for ThreadPanel {
             .mentioned_room(&self.room_id)
             .is_some_and(|room| room.is_direct);
         let screen = crate::views::phone::screen_width(window, cx);
-        let width = f32::from(drawer_width(screen, PANEL_WIDTH));
+        let width = f32::from(screen.unwrap_or(PANEL_WIDTH));
         let messenger = messenger_model::is_on(self.layout);
         if messenger && (direct, width) != (self.direct, self.width) {
             self.list.remeasure();
@@ -2216,10 +2211,7 @@ impl ThreadPanel {
             }))
             .track_focus(&self.focus_handle)
             .relative()
-            .w(drawer_width(
-                crate::views::phone::screen_width(window, cx),
-                PANEL_WIDTH,
-            ))
+            .w(crate::views::phone::screen_width(window, cx).unwrap_or(PANEL_WIDTH))
             .flex_none()
             .h_full()
             .when(!phone, |el| el.border_l_1().border_color(theme.border))

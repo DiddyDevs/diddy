@@ -389,9 +389,8 @@ impl RoomSettingsDialog {
         );
         let muted = cx.theme().muted_foreground;
         let note = |text: &'static str| div().text_size(fs(13.)).text_color(muted).child(text);
-        let retry = footer.retry.then(|| {
+        let retry = footer.error.then(|| {
             button(
-                cx,
                 "room-media-retry",
                 diddy_i18n::t!("Retry"),
                 Tone::Secondary,
@@ -427,8 +426,6 @@ struct Footer {
     error: bool,
     /// A page is on its way, or will be once the end is scrolled near.
     spinner: bool,
-    /// Shows "Retry", which loads the page that failed.
-    retry: bool,
     /// The whole history has been looked through.
     end: bool,
 }
@@ -452,7 +449,6 @@ fn footer(
         empty: (started && shown == 0 && !has_more).then(|| empty_text(kind)),
         error: failed,
         spinner: has_more && !failed,
-        retry: failed,
         end: started && !failed && !has_more && shown > 0,
     }
 }
@@ -523,14 +519,14 @@ mod tests {
     #[test]
     fn older_messages_load_until_the_start_of_the_room() {
         let more = footer(PICTURES, 4, true, false, false, true);
-        assert!(more.spinner && !more.retry);
+        assert!(more.spinner);
         assert!(!more.end && more.empty.is_none() && !more.error);
         // Nothing of this kind so far, but older pages may have some.
         let none_yet = footer(PICTURES, 0, true, false, false, true);
         assert!(none_yet.spinner && none_yet.empty.is_none());
 
         let done = footer(PICTURES, 4, true, false, false, false);
-        assert!(!done.spinner && !done.retry);
+        assert!(!done.spinner && !done.error);
         assert!(done.end);
 
         let none = footer(PICTURES, 0, true, false, false, false);
@@ -543,11 +539,11 @@ mod tests {
         // The first page: nothing is known to be empty.
         let first = footer(PICTURES, 0, false, false, true, false);
         assert!(first.error && first.empty.is_none());
-        assert!(first.retry && !first.spinner);
+        assert!(!first.spinner);
         // A later page waits for "Retry" too, instead of loading on.
         let later = footer(PICTURES, 4, true, false, true, true);
         assert!(later.error && !later.end);
-        assert!(later.retry && !later.spinner);
+        assert!(!later.spinner);
     }
 
     #[test]

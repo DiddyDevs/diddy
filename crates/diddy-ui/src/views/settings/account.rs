@@ -360,7 +360,6 @@ impl SettingsView {
                 .to_owned(),
         };
         let upload = button(
-            cx,
             "profile-upload",
             diddy_i18n::t!("Upload…"),
             Tone::Secondary,
@@ -368,7 +367,6 @@ impl SettingsView {
         );
         let remove = avatar_url.is_some().then(|| {
             button(
-                cx,
                 "profile-remove",
                 diddy_i18n::t!("Remove"),
                 Tone::Quiet,
@@ -401,15 +399,9 @@ impl SettingsView {
         let unchanged = matches!(&self.account.profile, Some(Ok(OwnProfile { display_name: Some(name), .. })) if *name == typed)
             || typed.is_empty();
         let save = if unchanged {
-            kit::disabled_button(
-                cx,
-                "display-name-save",
-                diddy_i18n::t!("Save"),
-                Tone::Secondary,
-            )
+            kit::disabled_button("display-name-save", diddy_i18n::t!("Save"), Tone::Secondary)
         } else {
             button(
-                cx,
                 "display-name-save",
                 diddy_i18n::t!("Save"),
                 Tone::Primary,
@@ -433,7 +425,6 @@ impl SettingsView {
         );
         let id_for_copy = user_id.to_owned();
         let copy = button(
-            cx,
             "copy-matrix-id",
             if self.account.copied {
                 diddy_i18n::t!("Copied")
@@ -478,7 +469,6 @@ impl SettingsView {
                 }
                 let id = account.id.clone();
                 let open = button(
-                    cx,
                     SharedString::from(format!("open-account-{}", account.id)),
                     diddy_i18n::t!("Open"),
                     Tone::Secondary,
@@ -489,7 +479,6 @@ impl SettingsView {
                     let is_armed = armed.as_deref() == Some(account.id.as_str());
                     let id = account.id.clone();
                     actions = actions.child(button(
-                        cx,
                         SharedString::from(format!("remove-account-{}", account.id)),
                         if is_armed {
                             diddy_i18n::t!("Really remove?")
@@ -516,7 +505,6 @@ impl SettingsView {
             ));
         }
         let add_account = button(
-            cx,
             "add-account",
             diddy_i18n::t!("Add"),
             Tone::Secondary,
@@ -571,7 +559,6 @@ impl SettingsView {
 
     fn blocked_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let block_button = button(
-            cx,
             "block-user",
             diddy_i18n::t!("Block"),
             Tone::Secondary,
@@ -602,7 +589,6 @@ impl SettingsView {
                 for (index, user) in users.iter().enumerate() {
                     let unblocked = user.clone();
                     let unblock = button(
-                        cx,
                         ("unblock", index),
                         diddy_i18n::t!("Unblock"),
                         Tone::Secondary,

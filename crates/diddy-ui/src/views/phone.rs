@@ -195,14 +195,9 @@ pub(super) fn keyboard_shown(window: &Window) -> bool {
     window.insets().ime.bottom > px(0.)
 }
 
-/// How many sheets and menus wait for an answer.
-pub fn sheets_open() -> usize {
-    crate::components::sheet::open()
-}
-
-/// Whether any does.
+/// Whether a sheet or menu is open.
 pub fn is_covered() -> bool {
-    sheets_open() > 0
+    crate::components::sheet::open() > 0
 }
 
 /// A screen `left` of its place, as a share of the width.

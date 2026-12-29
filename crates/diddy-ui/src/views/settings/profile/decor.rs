@@ -165,14 +165,12 @@ impl SettingsView {
         let importing = self.profile.importing == Some(slot);
         let import = if importing {
             disabled_button(
-                cx,
                 (slot_id(slot, "import"), 0usize),
                 diddy_i18n::t!("Importing…"),
                 Tone::Secondary,
             )
         } else {
             button(
-                cx,
                 (slot_id(slot, "import"), 0usize),
                 diddy_i18n::t!("Import…"),
                 Tone::Secondary,
@@ -181,7 +179,6 @@ impl SettingsView {
         };
         let clear = can_clear(&self.profile.decor, slot).then(|| {
             button(
-                cx,
                 (slot_id(slot, "clear"), 0usize),
                 diddy_i18n::t!("Remove"),
                 Tone::Quiet,
@@ -236,7 +233,6 @@ impl SettingsView {
         let view = cx.weak_entity();
         let fit = self.profile.decor.nameplate_fit();
         let control = kit::segmented(
-            cx,
             "nameplate-fit",
             &[diddy_i18n::t!("Fade in"), diddy_i18n::t!("Whole row")],
             usize::from(fit == NameplateFit::Full),
@@ -259,7 +255,7 @@ impl SettingsView {
         let plate = self.profile.decor.nameplate();
         let view = cx.weak_entity();
         if let Some(plate) = plate.as_ref().filter(|plate| plate.preset.is_some()) {
-            let control = kit::switch(cx, "nameplate-flow", plate.flow, move |on, _, cx| {
+            let control = kit::switch("nameplate-flow", plate.flow, move |on, _, cx| {
                 view.update(cx, |this, cx| {
                     this.edit_nameplate(NameplateEdit::Flow(on), cx)
                 })
@@ -278,7 +274,6 @@ impl SettingsView {
         let has_color = plate.as_ref().is_some_and(|plate| plate.color.is_some());
         let clear = has_color.then(|| {
             button(
-                cx,
                 ("nameplate-color-clear", 0usize),
                 diddy_i18n::t!("Clear"),
                 Tone::Quiet,
@@ -419,7 +414,6 @@ impl SettingsView {
             );
         let zoom = |steps: f64, label: &'static str, id: usize, cx: &mut Context<Self>| {
             button(
-                cx,
                 (SharedString::from(format!("{}-zoom", crop.id())), id),
                 label,
                 Tone::Secondary,
@@ -432,14 +426,13 @@ impl SettingsView {
         let reset_id = SharedString::from(format!("{}-position-reset", crop.id()));
         let reset = if pos.is_some() {
             button(
-                cx,
                 reset_id.clone(),
                 diddy_i18n::t!("Reset"),
                 Tone::Quiet,
                 cx.listener(move |this, _, _, cx| this.set_crop(crop, None, cx)),
             )
         } else {
-            disabled_button(cx, reset_id.clone(), diddy_i18n::t!("Reset"), Tone::Quiet)
+            disabled_button(reset_id.clone(), diddy_i18n::t!("Reset"), Tone::Quiet)
         };
         let controls = h_flex()
             .flex_wrap()

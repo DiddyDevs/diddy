@@ -518,7 +518,7 @@ impl Workspace {
 
         let data_dir = state.read(cx).core().data_dir();
         emoji::prepare_recents(data_dir.join("emoji-recents.json"), cx);
-        let drafts = Self::load_drafts(&state.read(cx).core().drafts_file());
+        let drafts = drafts::Drafts::load(&state.read(cx).core().drafts_file());
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let send_later = send_later::SendLaterUi::new(state.clone(), cx);
@@ -1090,14 +1090,14 @@ impl Render for Workspace {
             .children(self.render_command_dialog(cx))
             .children(self.render_report_dialog(cx))
             .children(self.render_source_dialog(cx))
-            .children(self.send_later_dialog())
+            .children(self.send_later.dialog.clone())
             .children(self.render_topic_viewer(cx))
             .children(self.render_pin_menu(window, cx))
             .children(self.profile_card.clone())
             .children(self.viewer.clone())
             .children(self.text_viewer.clone())
             .children(self.pdf_viewer.clone())
-            .children(self.quick_search_view())
+            .children(self.quick_search.clone())
             // Over everything of the room: the question of the computer, and working for it.
             .child(self.phone_role.clone())
             .when(!self.settings_open, |el| el.child(self.onboarding.clone()))

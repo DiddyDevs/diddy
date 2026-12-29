@@ -293,14 +293,12 @@ impl SettingsView {
             .update(cx, |security, cx| security.inline_recovery(cx));
         let refresh = if self.devices_page.refreshing {
             disabled_button(
-                cx,
                 "security-refresh",
                 diddy_i18n::t!("Refreshing…"),
                 Tone::Secondary,
             )
         } else {
             button(
-                cx,
                 "security-refresh",
                 diddy_i18n::t!("Refresh"),
                 Tone::Secondary,
@@ -316,7 +314,6 @@ impl SettingsView {
         for (i, (name, description, action)) in security_rows(status).into_iter().enumerate() {
             let after = action.filter(|_| inline.is_none()).map(|action| {
                 button(
-                    cx,
                     ("security-action", i),
                     action.label(),
                     if action == SecurityAction::Verify {
@@ -524,7 +521,6 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let page = &self.devices_page;
         let cancel = button(
-            cx,
             "devices-sign-out-cancel",
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
@@ -541,14 +537,12 @@ impl SettingsView {
             .is_some_and(|input| input.read(cx).value().is_empty());
         let logout = if page.deleting || needs_password {
             disabled_button(
-                cx,
                 "devices-sign-out",
                 diddy_i18n::t!("Log Out"),
                 Tone::Critical,
             )
         } else {
             button(
-                cx,
                 "devices-sign-out",
                 diddy_i18n::t!("Log Out"),
                 Tone::Critical,
@@ -590,15 +584,9 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let page = &self.devices_page;
         let save = if page.rename_busy {
-            disabled_button(
-                cx,
-                "device-rename-save",
-                diddy_i18n::t!("Save"),
-                Tone::Primary,
-            )
+            disabled_button("device-rename-save", diddy_i18n::t!("Save"), Tone::Primary)
         } else {
             button(
-                cx,
                 "device-rename-save",
                 diddy_i18n::t!("Save"),
                 Tone::Primary,
@@ -607,14 +595,12 @@ impl SettingsView {
         };
         let cancel = if page.rename_busy {
             disabled_button(
-                cx,
                 "device-rename-cancel",
                 diddy_i18n::t!("Cancel"),
                 Tone::Secondary,
             )
         } else {
             button(
-                cx,
                 "device-rename-cancel",
                 diddy_i18n::t!("Cancel"),
                 Tone::Secondary,
@@ -659,10 +645,7 @@ impl SettingsView {
 
     fn device_row(&self, cx: &mut Context<Self>, index: usize, device: &DeviceInfo) -> AnyElement {
         let theme = cx.theme().clone();
-        let name = device
-            .display_name
-            .clone()
-            .unwrap_or_else(|| device.device_id.clone());
+        let name = device_name(device).to_owned();
         let open = self.devices_page.expanded.as_deref() == Some(device.device_id.as_str());
         let id = device.device_id.clone();
         let toggle = IconButton::new(
@@ -699,7 +682,6 @@ impl SettingsView {
             .map(|(_, input)| input.clone());
         let edit = (!selected).then(|| {
             button(
-                cx,
                 ("device-edit", index),
                 diddy_i18n::t!("Edit"),
                 Tone::Secondary,
@@ -711,7 +693,6 @@ impl SettingsView {
         });
         let after: AnyElement = if device.is_current {
             let logout = button(
-                cx,
                 ("device-logout", index),
                 diddy_i18n::t!("Log Out"),
                 Tone::CriticalSoft,
@@ -731,7 +712,6 @@ impl SettingsView {
                 && self.state.read(cx).encryption.can_verify_another_device())
             .then(|| {
                 button(
-                    cx,
                     ("device-verify", index),
                     diddy_i18n::t!("Verify"),
                     Tone::Secondary,
@@ -754,7 +734,6 @@ impl SettingsView {
             });
             let delete = if selected {
                 button(
-                    cx,
                     ("device-delete", index),
                     diddy_i18n::t!("Undo"),
                     Tone::CriticalSoft,
@@ -910,7 +889,6 @@ impl SettingsView {
         let mut other_cards = Vec::new();
         if let Some(url) = self.devices_page.dashboard.clone() {
             let open = button(
-                cx,
                 "devices-dashboard",
                 diddy_i18n::t!("Open"),
                 Tone::Secondary,

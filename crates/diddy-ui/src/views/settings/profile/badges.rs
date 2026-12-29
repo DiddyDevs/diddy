@@ -252,7 +252,6 @@ impl SettingsView {
                 }
             };
             let own_button = button(
-                cx,
                 "badge-own",
                 if owned {
                     diddy_i18n::t!("Remove from mine")
@@ -263,10 +262,9 @@ impl SettingsView {
                 cx.listener(move |this, _, window, cx| this.edit_badge(mine.clone(), window, cx)),
             );
             let award = if editor.working || editor.recipient.read(cx).value().trim().is_empty() {
-                disabled_button(cx, "badge-award", diddy_i18n::t!("Award"), Tone::Primary)
+                disabled_button("badge-award", diddy_i18n::t!("Award"), Tone::Primary)
             } else {
                 button(
-                    cx,
                     "badge-award",
                     diddy_i18n::t!("Award"),
                     Tone::Primary,
@@ -305,14 +303,12 @@ impl SettingsView {
         }
         let create = if editor.working || editor.name.read(cx).value().trim().is_empty() {
             disabled_button(
-                cx,
                 "badge-create",
                 diddy_i18n::t!("Create badge"),
                 Tone::Primary,
             )
         } else {
             button(
-                cx,
                 "badge-create",
                 diddy_i18n::t!("Create badge"),
                 Tone::Primary,

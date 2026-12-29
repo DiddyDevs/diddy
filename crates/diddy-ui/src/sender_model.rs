@@ -6,7 +6,7 @@ use crate::theme::Theme;
 
 const WHITE: (f32, f32, f32) = (0.950_47, 1.0, 1.088_83);
 
-fn to_linear(v: f32) -> f32 {
+pub(crate) fn to_linear(v: f32) -> f32 {
     if v <= 0.040_45 {
         v / 12.92
     } else {

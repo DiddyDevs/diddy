@@ -10,9 +10,6 @@ use diddy_core::{
 
 use crate::rich_text::{self, Block, InlineRun, LinkTarget};
 
-/// Offered in the hover bar of every message.
-pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
-
 /// Names listed in a reaction tooltip before "and n others".
 const TOOLTIP_NAMES: usize = 3;
 
@@ -477,7 +474,7 @@ pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
         .collect()
 }
 
-/// Compact inputs for [`reaction_tooltip`], so chips defer shortcode lookup
+/// Compact inputs for [`ReactionTooltip::format`], so chips defer shortcode lookup
 /// and text formatting until hovered.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionTooltip {
@@ -498,10 +495,6 @@ impl ReactionTooltip {
     pub fn format(&self) -> String {
         reaction_tooltip_parts(&self.key, &self.senders, self.total)
     }
-}
-
-pub fn reaction_tooltip(group: &ReactionGroup) -> String {
-    reaction_tooltip_parts(&group.key, &group.senders, group.count)
 }
 
 fn reaction_tooltip_parts(key: &str, senders: &[String], count: usize) -> String {
@@ -527,8 +520,7 @@ pub fn reactors_label(senders: &[String], count: usize) -> String {
         ([], 0) => diddy_i18n::t!("Someone").to_owned(),
         ([], n) => diddy_i18n::tn!("{{count}} person", "{{count}} people", n),
         ([one], 0) => one.clone(),
-        (names, 0) => {
-            let (last, rest) = names.split_last().unwrap_or((&names[0], &[]));
+        ([rest @ .., last], 0) => {
             diddy_i18n::t!(
                 "{{names}} and {{last}}",
                 names = rest.join(", "),
@@ -929,7 +921,7 @@ pub(crate) mod tests {
         let mut custom = group(2, &["Ava", "Leo"]);
         custom.key = "mxc://example.org/abc".into();
         assert_eq!(
-            reaction_tooltip(&custom),
+            ReactionTooltip::from_group(&custom).format(),
             "Ava and Leo reacted with a custom emoji"
         );
     }
@@ -1146,6 +1138,7 @@ pub(crate) mod tests {
 
     #[test]
     fn reaction_tooltips_name_the_senders() {
+        let reaction_tooltip = |group: &ReactionGroup| ReactionTooltip::from_group(group).format();
         let thumbs = reaction_shortcode("👍");
         assert_eq!(
             reaction_tooltip(&group(1, &["Ava"])),
@@ -1493,38 +1486,5 @@ pub(crate) mod tests {
         assert!(!Available::for_event(&event, moderator, true).pin);
         event.content = EventContent::Redacted { reason: None };
         assert!(!Available::for_event(&event, moderator, false).pin);
-    }
-
-    #[test]
-    fn lazy_reaction_tooltip_matches_eager_output() {
-        for (key, senders, count) in [
-            ("👍", vec![], 0usize),
-            ("👍", vec![], 2),
-            ("👍", vec!["Alice".into()], 1),
-            ("👍", vec!["Alice".into(), "Bob".into()], 2),
-            (
-                "👍",
-                vec!["A".into(), "B".into(), "C".into(), "D".into()],
-                5,
-            ),
-            (
-                "mxc://example.org/emo",
-                vec!["Alice".into(), "Bob".into()],
-                4,
-            ),
-        ] {
-            let group = ReactionGroup {
-                key: key.into(),
-                count,
-                own: false,
-                senders,
-                sender_ids: Vec::new(),
-                sender_avatars: Vec::new(),
-            };
-            assert_eq!(
-                ReactionTooltip::from_group(&group).format(),
-                reaction_tooltip(&group)
-            );
-        }
     }
 }
