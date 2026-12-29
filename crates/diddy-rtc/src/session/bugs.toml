@@ -27,3 +27,10 @@ file = "session.rs"
 find = "session.link_steps(first, &mut out)"
 plant = "drop(first)"
 rule = "whoever stays ends up publishing"
+
+[[bug]]
+name = "call-keeps-old-media-names"
+file = "session.rs"
+find = "self.identities = crate::identity::by_member(&members)"
+plant = "self.identities.clear()"
+rule = "media names follow current memberships"

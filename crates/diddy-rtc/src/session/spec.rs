@@ -287,6 +287,11 @@ impl Model for Call {
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
             Rule::always(
+                "media names follow current memberships",
+                "□ (names = candidates of the current members)",
+                |_, s: &State| s.call.identities == crate::identity::by_member(&s.call.members),
+            ),
+            Rule::always(
                 "we never join without a leave that outlives us",
                 "□ (join sent ⇒ leave scheduled)",
                 |_, s: &State| !s.join_unguarded,

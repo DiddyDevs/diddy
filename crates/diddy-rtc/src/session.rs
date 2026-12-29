@@ -96,6 +96,7 @@ pub struct Session {
     look_again: Option<Duration>,
 
     members: Vec<Member>,
+    identities: BTreeMap<String, Vec<String>>,
     sending: BTreeSet<MemberName>,
     /// Users who can read an encrypted leave that was scheduled so far.
     readers: BTreeSet<String>,
@@ -184,6 +185,7 @@ impl Session {
             hold: Hold::default(),
             look_again: None,
             members: Vec::new(),
+            identities: BTreeMap::new(),
             sending: BTreeSet::new(),
             readers: BTreeSet::new(),
             waiting_join: None,
@@ -342,9 +344,8 @@ impl Session {
     }
 
     /// The names a member may have on media servers.
-    pub fn identities_of(&self, member_id: &str) -> Vec<String> {
-        let members = self.members.iter().filter(|member| member.id == member_id);
-        members.flat_map(crate::identity::candidates).collect()
+    pub fn identities_of(&self, member_id: &str) -> &[String] {
+        self.identities.get(member_id).map_or(&[], Vec::as_slice)
     }
 
     /// Our membership, or one that a crash of this device left behind.
@@ -388,6 +389,7 @@ impl Session {
         self.own_membership(&members, now, out);
         self.hands.members(&members);
         if members != self.members {
+            self.identities = crate::identity::by_member(&members);
             self.members = members;
             let new = self.our_keys.members(&self.members, now);
             self.key_steps(new, out);
