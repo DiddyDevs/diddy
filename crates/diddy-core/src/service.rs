@@ -415,26 +415,28 @@ enum SqliteStoreKind {
 
 /// `PRAGMA synchronous` mode for each native SQLite store.
 ///
-/// Every store runs in WAL mode (`PRAGMA journal_mode = wal`), where
-/// [`Synchronous::Normal`] cannot corrupt the database on crash or power loss;
-/// only transactions committed since the last WAL checkpoint may roll back on
-/// sudden OS power loss (application crashes still flush through the OS page
-/// cache).
+/// Every store runs in WAL mode (`PRAGMA journal_mode = wal`). Only
+/// [`Synchronous::Normal`] for the event cache relies on the fact that its
+/// entries are resyncable from the server and that rollback of transactions
+/// committed since the last WAL checkpoint is safe after sudden power loss.
 ///
-/// - `State`, `EventCache`, and `Media` hold resyncable server data and local
-///   caches (the same set [`Core::clear_cache`] deletes and resyncs). Using
-///   [`Synchronous::Normal`] avoids an `fsync` per commit during catch-up sync
-///   and on every cached media read (`get_media_content` updates `last_access`
-///   inside a write transaction).
-/// - `Crypto` explicitly stays at [`Synchronous::Full`] so committed E2EE
-///   Olm/Megolm ratchets, device keys, and session state are never lost on
-///   sudden OS power loss.
+/// - `EventCache` uses [`Synchronous::Normal`] to avoid an `fsync` per commit
+///   during catch-up sync and while storing linked chunks.
+/// - `State` keeps [`Synchronous::Full`] because `SqliteStateStore` also holds
+///   local-only durable data, such as unsent send-queue requests and local
+///   echoes, which a power loss could roll back in WAL mode.
+/// - `Media` keeps [`Synchronous::Full`] because `SqliteMediaStore` can hold
+///   queued upload attachment bytes (`IgnoreMediaRetentionPolicy::No`), which
+///   have no server-side copy to refetch from.
+/// - `Crypto` keeps [`Synchronous::Full`] so committed E2EE Olm/Megolm
+///   ratchets, device keys, and session state are never lost on sudden OS
+///   power loss.
 #[cfg(not(target_family = "wasm"))]
 const fn store_synchronous(kind: SqliteStoreKind) -> Synchronous {
     match kind {
-        SqliteStoreKind::Crypto => Synchronous::Full,
-        SqliteStoreKind::State | SqliteStoreKind::EventCache | SqliteStoreKind::Media => {
-            Synchronous::Normal
+        SqliteStoreKind::EventCache => Synchronous::Normal,
+        SqliteStoreKind::State | SqliteStoreKind::Media | SqliteStoreKind::Crypto => {
+            Synchronous::Full
         }
     }
 }
@@ -2108,19 +2110,13 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
-    fn resyncable_stores_use_normal_synchronous_and_crypto_stays_full() {
-        assert_eq!(
-            store_synchronous(SqliteStoreKind::State),
-            Synchronous::Normal
-        );
+    fn only_event_cache_uses_normal_synchronous() {
         assert_eq!(
             store_synchronous(SqliteStoreKind::EventCache),
             Synchronous::Normal
         );
-        assert_eq!(
-            store_synchronous(SqliteStoreKind::Media),
-            Synchronous::Normal
-        );
+        assert_eq!(store_synchronous(SqliteStoreKind::State), Synchronous::Full);
+        assert_eq!(store_synchronous(SqliteStoreKind::Media), Synchronous::Full);
         assert_eq!(
             store_synchronous(SqliteStoreKind::Crypto),
             Synchronous::Full
@@ -2132,9 +2128,9 @@ mod tests {
         ] {
             let configs = session_store_configs(Path::new("store"), "pass", on_screen);
             for (name, config, expected_sync) in [
-                ("state", &configs.state, "synchronous: Normal"),
+                ("state", &configs.state, "synchronous: Full"),
                 ("events", &configs.events, "synchronous: Normal"),
-                ("media", &configs.media, "synchronous: Normal"),
+                ("media", &configs.media, "synchronous: Full"),
                 ("crypto", &configs.crypto, "synchronous: Full"),
             ] {
                 let debug = format!("{config:?}");
@@ -2157,7 +2153,7 @@ mod tests {
     #[cfg(not(target_family = "wasm"))]
     #[allow(clippy::disallowed_methods)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn stores_persist_across_close_and_reopen_with_normal_synchronous() {
+    async fn stores_persist_across_close_and_reopen() {
         use matrix_sdk::deserialized_responses::TimelineEvent;
         use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
         use matrix_sdk::ruma::events::AnySyncTimelineEvent;
@@ -2188,8 +2184,9 @@ mod tests {
             .unwrap(),
         );
 
-        // Write through all three Synchronous::Normal stores, exercise a cached
-        // media read (which commits a `last_access` update), then close cleanly.
+        // Write through the event cache (Synchronous::Normal) and the state and
+        // media stores (Synchronous::Full), exercise a cached media read (which
+        // commits a `last_access` update), then close cleanly.
         {
             let stores = open_stores(dir.path(), "pass", true, lock.clone())
                 .await
