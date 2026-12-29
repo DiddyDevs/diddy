@@ -22,7 +22,9 @@ use matrix_sdk::ruma::{
 };
 use matrix_sdk::{Client, ClientBuilder, HttpError, Room, SessionChange};
 #[cfg(not(target_family = "wasm"))]
-use matrix_sdk::{SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore, SqliteStateStore};
+use matrix_sdk::{
+    SqliteCryptoStore, SqliteEventCacheStore, SqliteMediaStore, SqliteStateStore, Synchronous,
+};
 use matrix_sdk_ui::sync_service::SyncService;
 #[cfg(not(target_family = "wasm"))]
 use tokio::runtime::Runtime;
@@ -401,6 +403,71 @@ fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig 
         .passphrase(Some(passphrase))
 }
 
+/// Which of an account's four SQLite stores is being configured.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SqliteStoreKind {
+    State,
+    Crypto,
+    EventCache,
+    Media,
+}
+
+/// `PRAGMA synchronous` mode for each native SQLite store.
+///
+/// Every store runs in WAL mode (`PRAGMA journal_mode = wal`), where
+/// [`Synchronous::Normal`] cannot corrupt the database on crash or power loss;
+/// only transactions committed since the last WAL checkpoint may roll back on
+/// sudden OS power loss (application crashes still flush through the OS page
+/// cache).
+///
+/// - `State`, `EventCache`, and `Media` hold resyncable server data and local
+///   caches (the same set [`Core::clear_cache`] deletes and resyncs). Using
+///   [`Synchronous::Normal`] avoids an `fsync` per commit during catch-up sync
+///   and on every cached media read (`get_media_content` updates `last_access`
+///   inside a write transaction).
+/// - `Crypto` explicitly stays at [`Synchronous::Full`] so committed E2EE
+///   Olm/Megolm ratchets, device keys, and session state are never lost on
+///   sudden OS power loss.
+#[cfg(not(target_family = "wasm"))]
+const fn store_synchronous(kind: SqliteStoreKind) -> Synchronous {
+    match kind {
+        SqliteStoreKind::Crypto => Synchronous::Full,
+        SqliteStoreKind::State | SqliteStoreKind::EventCache | SqliteStoreKind::Media => {
+            Synchronous::Normal
+        }
+    }
+}
+
+/// The SQLite store configurations for the four databases of a session.
+#[cfg(not(target_family = "wasm"))]
+struct SessionStoreConfigs {
+    state: matrix_sdk::SqliteStoreConfig,
+    crypto: matrix_sdk::SqliteStoreConfig,
+    events: matrix_sdk::SqliteStoreConfig,
+    media: matrix_sdk::SqliteStoreConfig,
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn session_store_configs(path: &Path, passphrase: &str, on_screen: bool) -> SessionStoreConfigs {
+    let for_store = |kind| {
+        let config = store_config(path, passphrase).synchronous(store_synchronous(kind));
+        if on_screen {
+            config
+        } else {
+            config
+                .pool_max_size(BACKGROUND_STORE_CONNECTIONS)
+                .cache_size(BACKGROUND_STORE_CACHE)
+        }
+    };
+    SessionStoreConfigs {
+        state: for_store(SqliteStoreKind::State),
+        crypto: for_store(SqliteStoreKind::Crypto),
+        events: for_store(SqliteStoreKind::EventCache),
+        media: for_store(SqliteStoreKind::Media),
+    }
+}
+
 /// The stores of a client in the browser.
 ///
 /// The SDK expects others to use them as well and renews a lease every 50 ms,
@@ -490,17 +557,12 @@ async fn open_stores(
             .await?
             .map_err(Into::into)
     }
-    let config = || {
-        let config = store_config(path, passphrase);
-        if on_screen {
-            config
-        } else {
-            config
-                .pool_max_size(BACKGROUND_STORE_CONNECTIONS)
-                .cache_size(BACKGROUND_STORE_CACHE)
-        }
-    };
-    let (state, crypto, events, media) = (config(), config(), config(), config());
+    let SessionStoreConfigs {
+        state,
+        crypto,
+        events,
+        media,
+    } = session_store_configs(path, passphrase, on_screen);
     // An error must not leave the other blocking opens running after a
     // failed login starts removing its temporary directory.
     let (state, crypto, events, media) = tokio::join!(
@@ -2042,6 +2104,195 @@ mod tests {
             .build()
             .await
             .unwrap();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn resyncable_stores_use_normal_synchronous_and_crypto_stays_full() {
+        assert_eq!(
+            store_synchronous(SqliteStoreKind::State),
+            Synchronous::Normal
+        );
+        assert_eq!(
+            store_synchronous(SqliteStoreKind::EventCache),
+            Synchronous::Normal
+        );
+        assert_eq!(
+            store_synchronous(SqliteStoreKind::Media),
+            Synchronous::Normal
+        );
+        assert_eq!(
+            store_synchronous(SqliteStoreKind::Crypto),
+            Synchronous::Full
+        );
+
+        for (on_screen, expected_pool, expected_cache) in [
+            (true, STORE_CONNECTIONS, 500_000u32),
+            (false, BACKGROUND_STORE_CONNECTIONS, BACKGROUND_STORE_CACHE),
+        ] {
+            let configs = session_store_configs(Path::new("store"), "pass", on_screen);
+            for (name, config, expected_sync) in [
+                ("state", &configs.state, "synchronous: Normal"),
+                ("events", &configs.events, "synchronous: Normal"),
+                ("media", &configs.media, "synchronous: Normal"),
+                ("crypto", &configs.crypto, "synchronous: Full"),
+            ] {
+                let debug = format!("{config:?}");
+                assert!(
+                    debug.contains(expected_sync),
+                    "{name} (on_screen={on_screen}): {debug}"
+                );
+                assert!(
+                    debug.contains(&format!("max_size: {expected_pool}")),
+                    "{name} (on_screen={on_screen}): {debug}"
+                );
+                assert!(
+                    debug.contains(&format!("cache_size: {expected_cache}")),
+                    "{name} (on_screen={on_screen}): {debug}"
+                );
+            }
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[allow(clippy::disallowed_methods)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stores_persist_across_close_and_reopen_with_normal_synchronous() {
+        use matrix_sdk::deserialized_responses::TimelineEvent;
+        use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
+        use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+        use matrix_sdk::ruma::events::room::MediaSource;
+        use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
+        use matrix_sdk::ruma::{mxc_uri, room_id};
+        use matrix_sdk_base::linked_chunk::{ChunkIdentifier, LinkedChunkId, Position, Update};
+        use matrix_sdk_base::media::store::IgnoreMediaRetentionPolicy;
+        use matrix_sdk_base::store::{RoomLoadSettings, StateChanges};
+        use matrix_sdk_base::{RoomInfo, RoomState};
+
+        let dir = tempfile::tempdir().unwrap();
+        let lock = CrossProcessLockConfig::SingleProcess;
+        let room = room_id!("!persisted:example.org");
+        let media_request = MediaRequestParameters {
+            source: MediaSource::Plain(mxc_uri!("mxc://example.org/avatar").to_owned()),
+            format: MediaFormat::File,
+        };
+        let media_bytes = b"cached-avatar-bytes".to_vec();
+        let raw_event: Raw<AnySyncTimelineEvent> = Raw::from_json(
+            serde_json::value::to_raw_value(&serde_json::json!({
+                "type": "m.room.message",
+                "event_id": "$persisted_ev:example.org",
+                "sender": "@alice:example.org",
+                "origin_server_ts": 1_700_000_000_000u64,
+                "content": RoomMessageEventContent::text_plain("hello after reopen"),
+            }))
+            .unwrap(),
+        );
+
+        // Write through all three Synchronous::Normal stores, exercise a cached
+        // media read (which commits a `last_access` update), then close cleanly.
+        {
+            let stores = open_stores(dir.path(), "pass", true, lock.clone())
+                .await
+                .unwrap();
+            let client = Client::builder()
+                .cross_process_store_config(lock.clone())
+                .homeserver_url("http://127.0.0.1:1")
+                .store_config(stores)
+                .build()
+                .await
+                .unwrap();
+
+            let mut changes = StateChanges::default();
+            changes.add_room(RoomInfo::new(room, RoomState::Joined));
+            client.state_store().save_changes(&changes).await.unwrap();
+
+            {
+                let events = client.event_cache_store().lock().await.unwrap();
+                events
+                    .as_clean()
+                    .unwrap()
+                    .handle_linked_chunk_updates(
+                        LinkedChunkId::Room(room),
+                        vec![
+                            Update::NewItemsChunk {
+                                previous: None,
+                                new: ChunkIdentifier::new(0),
+                                next: None,
+                            },
+                            Update::PushItems {
+                                at: Position::new(ChunkIdentifier::new(0), 0),
+                                items: vec![TimelineEvent::from_plaintext(raw_event)],
+                            },
+                        ],
+                    )
+                    .await
+                    .unwrap();
+            }
+
+            {
+                let media = client.media_store().lock().await.unwrap();
+                media
+                    .add_media_content(
+                        &media_request,
+                        media_bytes.clone(),
+                        IgnoreMediaRetentionPolicy::No,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    media
+                        .get_media_content(&media_request)
+                        .await
+                        .unwrap()
+                        .as_deref(),
+                    Some(media_bytes.as_slice())
+                );
+            }
+
+            client.pause().await.unwrap();
+        }
+
+        // Reopen all stores (including background configuration) and verify all
+        // committed state, events, and media remain intact.
+        {
+            let stores = open_stores(dir.path(), "pass", false, lock.clone())
+                .await
+                .unwrap();
+            let client = Client::builder()
+                .cross_process_store_config(lock)
+                .homeserver_url("http://127.0.0.1:1")
+                .store_config(stores)
+                .build()
+                .await
+                .unwrap();
+
+            let infos = client
+                .state_store()
+                .get_room_infos(&RoomLoadSettings::All)
+                .await
+                .unwrap();
+            assert_eq!(infos.len(), 1);
+            assert_eq!(infos[0].room_id(), room);
+
+            let events = client.event_cache_store().lock().await.unwrap();
+            let chunks = events
+                .as_clean()
+                .unwrap()
+                .load_all_chunks(LinkedChunkId::Room(room))
+                .await
+                .unwrap();
+            assert_eq!(chunks.len(), 1);
+
+            let got_media = client
+                .media_store()
+                .lock()
+                .await
+                .unwrap()
+                .get_media_content(&media_request)
+                .await
+                .unwrap();
+            assert_eq!(got_media.as_deref(), Some(media_bytes.as_slice()));
+        }
     }
 
     #[test]
