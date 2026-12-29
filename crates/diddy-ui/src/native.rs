@@ -116,8 +116,30 @@ pub struct Notice {
     pub in_front: bool,
 }
 
+#[derive(Clone, PartialEq)]
+pub enum AudioChoice {
+    Discover,
+    Input(Option<String>),
+    Automatic,
+    Receiver,
+    Speaker,
+    External,
+}
+
+#[derive(PartialEq)]
+pub struct AudioRow {
+    pub label: String,
+    pub choice: AudioChoice,
+    pub active: bool,
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, Copy)]
 pub struct Native {
+    pub finish_audio_selection: fn(),
+    pub audio_rows: fn() -> Vec<AudioRow>,
+    pub choose_audio: fn(AudioChoice) -> Result<(), String>,
+    pub route_picker: fn(&mut Window, &mut App) -> Option<NativeView>,
     pub haptic: fn(Haptic),
     /// The focused field takes `kind` of text, secret if it shows bullets.
     pub field: fn(kind: FieldKind, secret: bool),

@@ -42,6 +42,7 @@ impl Devices {
 
 #[derive(Default)]
 pub(super) struct DevicePicker {
+    routes: Option<gpui::Entity<super::call::devices::Routes>>,
     devices: Option<Devices>,
     loading: bool,
     switching: bool,
@@ -54,7 +55,10 @@ impl DevicePicker {
     pub fn for_settings(cx: &mut Context<Self>) -> Self {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
-        Self::default()
+        Self {
+            routes: super::call::devices::routes(cx),
+            ..Self::default()
+        }
     }
 
     pub fn for_menu(kind: CallDeviceKind, cx: &mut Context<Self>) -> Self {
@@ -74,12 +78,15 @@ impl DevicePicker {
         self.error = None;
         let app = AppState::global(cx);
         let core = app.read(cx).core();
-        let audio = core.call_audio_devices();
+        let audio = self.routes.is_none().then(|| core.call_audio_devices());
         let cameras = core.call_camera_devices();
         cx.spawn(async move |this, cx| {
-            let audio = audio
-                .await
-                .map_err(|error| crate::call_state::error_text(&error));
+            let audio = match audio {
+                Some(list) => list
+                    .await
+                    .map_err(|error| crate::call_state::error_text(&error)),
+                None => Ok(AudioDevices::default()),
+            };
             let cameras = cameras
                 .await
                 .map_err(|error| crate::call_state::error_text(&error));
@@ -173,7 +180,7 @@ impl DevicePicker {
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected_of = |kind| prefs::get(cx).call_devices.device(kind).map(str::to_owned);
-        let blocks = KINDS.into_iter().enumerate().map(|(group, kind)| {
+        let blocks = KINDS.into_iter().filter(|kind| self.routes.is_none() || *kind == CallDeviceKind::Camera).enumerate().map(|(group, kind)| {
             let selected = selected_of(kind);
             let DeviceList { title, options, error } = self.list(kind);
             let description = match kind {
@@ -260,6 +267,11 @@ impl DevicePicker {
         });
         v_flex()
             .w_full()
+            .children(
+                self.routes
+                    .clone()
+                    .map(|routes| div().p(px(12.)).child(routes)),
+            )
             .children(blocks)
             .children(self.error.as_ref().map(|error| {
                 div()
@@ -369,6 +381,19 @@ pub(super) fn menu_title(kind: CallDeviceKind) -> Option<&'static str> {
 impl Render for DevicePicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(kind) = self.menu {
+            if kind != CallDeviceKind::Camera
+                && let Some(routes) = &self.routes
+            {
+                return v_flex()
+                    .w(px(300.))
+                    .max_h(px(420.))
+                    .id("audio-routes")
+                    .overflow_y_scroll()
+                    .bg(cx.theme().menu)
+                    .p(px(8.))
+                    .child(routes.clone())
+                    .into_any_element();
+            }
             return self.render_menu(kind, cx);
         }
         self.render_settings(cx)

@@ -23,9 +23,9 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{UIApplication, UIBackgroundTaskIdentifier, UIBackgroundTaskInvalid};
 
+use crate::audio;
 use crate::keep_alive::{Event, KeepAlive, Order};
 use crate::sound::Sound;
-use crate::system;
 
 // Only used through the runtime: the bindings have no crate for it here.
 #[link(name = "BackgroundTasks", kind = "framework")]
@@ -100,7 +100,7 @@ pub fn init(cx: &mut App) {
 
 fn needed(needs: phone_alerts::Background) {
     if let Some(sound) = Sound::for_alerts(needs.sound_in_use)
-        && let Err(err) = system::prepare_sound(sound)
+        && let Err(err) = audio::prepare(sound)
     {
         tracing::warn!("cannot restore playback: {err}");
     }
@@ -140,7 +140,7 @@ fn feed(event: Event) {
 /// category, headphones would play the music of other apps like a phone call.
 fn play() -> Result<(), String> {
     let told = |err: Retained<objc2_foundation::NSError>| err.localizedDescription().to_string();
-    system::prepare_sound(Sound::Playback)?;
+    audio::prepare(Sound::Playback)?;
     // SAFETY: audio session and player calls allowed on the main thread.
     unsafe {
         AVAudioSession::sharedInstance()
@@ -208,6 +208,17 @@ fn wait(seconds: u32, timer: u32) {
     .detach();
 }
 
+fn sound_changed(reset: bool) {
+    // Defer until UIKit has returned from a possible change made by the sheet.
+    if let Some(app) = APP.with_borrow(Clone::clone) {
+        app.spawn(async move |cx| {
+            audio::changed(reset);
+            cx.update(App::refresh_windows);
+        })
+        .detach();
+    }
+}
+
 /// Hears of everything that may have stopped the silence: a phone call, headphones, a restart of
 /// the system's sound.
 fn follow_sound() {
@@ -221,13 +232,23 @@ fn follow_sound() {
         });
         // 1 when it begins, 0 when it ends.
         let begins = kind.is_some_and(|kind| kind.as_usize() == 1);
+        if !begins {
+            sound_changed(true);
+        }
         feed(if begins {
             Event::Interrupted
         } else {
             Event::Changed
         });
     });
-    let changed = RcBlock::new(|_: NonNull<NSNotification>| feed(Event::Changed));
+    let changed = RcBlock::new(|_: NonNull<NSNotification>| {
+        sound_changed(false);
+        feed(Event::Changed);
+    });
+    let reset = RcBlock::new(|_: NonNull<NSNotification>| {
+        sound_changed(true);
+        feed(Event::Changed);
+    });
     // SAFETY: constants of AVFAudio, and blocks that run on the main queue, where they were made.
     // The observers stay as long as the app.
     unsafe {
@@ -236,7 +257,7 @@ fn follow_sound() {
         for (name, block) in [
             (AVAudioSessionInterruptionNotification, &interrupted),
             (AVAudioSessionRouteChangeNotification, &changed),
-            (AVAudioSessionMediaServicesWereResetNotification, &changed),
+            (AVAudioSessionMediaServicesWereResetNotification, &reset),
         ] {
             center.addObserverForName_object_queue_usingBlock(name, None, Some(&main), block);
         }

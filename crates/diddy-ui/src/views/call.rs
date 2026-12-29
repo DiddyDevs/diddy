@@ -27,7 +27,7 @@ use crate::theme::ActiveTheme as _;
 mod clock;
 mod companion_dialog;
 mod controls;
-mod devices;
+pub(super) mod devices;
 mod header;
 mod layout;
 mod mic_check;

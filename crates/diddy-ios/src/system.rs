@@ -3,7 +3,6 @@
 
 use std::cell::Cell;
 
-use crate::sound::Sound;
 use block2::RcBlock;
 use diddy_ui::native::{FieldKind, Haptic, IconAnswer, Native, Notice};
 use diddy_ui::phone_alerts::Access;
@@ -11,10 +10,6 @@ use gpui_platform_ios::ios::{self, TextFieldKind};
 use objc2::rc::{Allocated, Retained};
 use objc2::runtime::AnyClass;
 use objc2::{MainThreadMarker, msg_send, sel};
-use objc2_avf_audio::{
-    AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
-    AVAudioSessionCategoryPlayback, AVAudioSessionModeDefault,
-};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
     NSBundle, NSDateFormatter, NSError, NSLocale, NSObjectProtocol, NSRunLoop, NSString,
@@ -51,6 +46,14 @@ pub fn native() -> Native {
         set_app_icon,
         tab_bar: crate::tab_bar::show,
         glass: crate::glass::show,
+        finish_audio_selection: || {
+            if let Err(err) = crate::audio::prepare(crate::sound::Sound::Playback) {
+                tracing::warn!("cannot restore playback: {err}");
+            }
+        },
+        audio_rows: crate::audio::rows,
+        choose_audio: crate::audio::choose,
+        route_picker: crate::audio::picker,
     }
 }
 
@@ -152,36 +155,6 @@ fn hour24() -> bool {
         Some(&locale),
     );
     pattern.is_some_and(|pattern| !pattern.to_string().contains('a'))
-}
-
-/// Keep other apps' music in stereo unless we need the microphone.
-pub fn prepare_sound(sound: Sound) -> Result<(), String> {
-    // SAFETY: constants of AVFAudio and calls that are allowed on every thread.
-    unsafe {
-        let mut options = AVAudioSessionCategoryOptions::MixWithOthers;
-        let category = match sound {
-            Sound::Playback => AVAudioSessionCategoryPlayback,
-            Sound::Microphone => {
-                options |= AVAudioSessionCategoryOptions::DefaultToSpeaker
-                    | AVAudioSessionCategoryOptions::AllowBluetoothHFP;
-                AVAudioSessionCategoryPlayAndRecord
-            }
-        };
-        let (Some(category), Some(mode)) = (category, AVAudioSessionModeDefault) else {
-            return Err("this system has no audio session".into());
-        };
-        AVAudioSession::sharedInstance()
-            .setCategory_mode_options_error(category, mode, options)
-            .map_err(|err| err.localizedDescription().to_string())
-    }
-}
-
-/// Background playback may have switched the session to playback only.
-pub fn activate_microphone() -> Result<(), String> {
-    prepare_sound(Sound::Microphone)?;
-    // SAFETY: the shared session can be activated on the capture thread.
-    unsafe { AVAudioSession::sharedInstance().setActive_error(true) }
-        .map_err(|err| err.localizedDescription().to_string())
 }
 
 /// Opens the system's dialog for recording the screen with Diddy's extension chosen. Only its own

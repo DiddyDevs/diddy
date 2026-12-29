@@ -15,6 +15,7 @@ use crate::views::settings::controls::slider;
 
 pub struct DeviceMenu {
     kind: CallDeviceKind,
+    routes: Option<gpui::Entity<Routes>>,
     devices: Option<Result<Vec<MediaDevice>, String>>,
     switching: bool,
     error: Option<String>,
@@ -26,11 +27,16 @@ impl DeviceMenu {
             .detach();
         let mut menu = Self {
             kind,
+            routes: (kind != CallDeviceKind::Camera)
+                .then(|| routes(cx))
+                .flatten(),
             devices: None,
             switching: false,
             error: None,
         };
-        menu.load(cx);
+        if menu.routes.is_none() {
+            menu.load(cx);
+        }
         menu
     }
 
@@ -135,6 +141,9 @@ fn volume_row(window: &mut gpui::Window, cx: &mut gpui::App) -> gpui::Div {
 
 impl Render for DeviceMenu {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(routes) = &self.routes {
+            return v_flex().child(routes.clone()).child(volume_row(window, cx));
+        }
         let theme = cx.theme().clone();
         let selected = prefs::get(cx)
             .call_devices
@@ -201,5 +210,116 @@ impl Render for DeviceMenu {
                     .text_color(theme.danger)
                     .child(error)
             }))
+    }
+}
+
+/// Both chevrons share the same controls because a change on one side
+/// may also change the other. Keep the system picker alive between frames.
+pub(in crate::views) struct Routes {
+    native: crate::native::Native,
+    picker: Option<gpui::NativeView>,
+    error: Option<String>,
+}
+
+pub(in crate::views) fn routes(cx: &mut gpui::App) -> Option<gpui::Entity<Routes>> {
+    let native = crate::native::native(cx)?;
+    Some(cx.new(|cx| {
+        cx.on_release(move |_, cx| {
+            if !crate::phone_alerts::background(cx).sound_in_use {
+                (native.finish_audio_selection)();
+            }
+        })
+        .detach();
+        Routes {
+            native,
+            picker: None,
+            error: None,
+        }
+    }))
+}
+
+impl Render for Routes {
+    fn render(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let note = |text: String| {
+            div()
+                .px(px(8.))
+                .text_size(fs(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        // On older iOS releases a new input can appear without changing
+        // the route. Refresh only while this control is on screen.
+        let rows = self.native.audio_rows;
+        window.use_keyed_state("available-audio-inputs", cx, |_, cx| {
+            cx.spawn(async move |this, cx| {
+                let mut last = rows();
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    if this
+                        .update(cx, |_: &mut (), cx| {
+                            let current = rows();
+                            if last != current {
+                                last = current;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        });
+        if self.picker.is_none() {
+            self.picker = (self.native.route_picker)(window, cx);
+        }
+        let mut panel = v_flex()
+            .gap(px(4.))
+            .child(popover_title(diddy_i18n::t!("Microphone")));
+        for (index, row) in (self.native.audio_rows)().into_iter().enumerate() {
+            if matches!(row.choice, crate::native::AudioChoice::Automatic) {
+                panel = panel.child(popover_title(diddy_i18n::t!("Speakers")));
+            }
+            if matches!(row.choice, crate::native::AudioChoice::External) {
+                let output = h_flex()
+                    .px(px(8.))
+                    .gap(px(8.))
+                    .min_h(px(44.))
+                    .child(div().flex_1().min_w_0().truncate().child(row.label))
+                    .children(row.active.then(|| {
+                        crate::components::icon(crate::icons::Icon::Check, px(16.))
+                            .color(theme.primary)
+                    }))
+                    .children(
+                        self.picker
+                            .clone()
+                            .map(|picker| div().size(px(44.)).child(picker)),
+                    );
+                panel = panel.child(output).children(row.detail.map(note));
+                if self.picker.is_none() {
+                    panel = panel.child(note("Choose an output in Control Center.".into()));
+                }
+                continue;
+            }
+            panel = panel
+                .child(
+                    choice_row(("audio-route", index), row.label, row.active, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
+                            this.error = (this.native.choose_audio)(row.choice.clone()).err();
+                            cx.notify();
+                        }),
+                    ),
+                )
+                .children(row.detail.map(note));
+        }
+        panel.children(
+            self.error
+                .clone()
+                .map(|error| note(error).text_color(theme.danger)),
+        )
     }
 }
