@@ -327,13 +327,6 @@ pub struct MediaReader {
 }
 
 impl MediaReader {
-    /// Blocks until the length of the file is known.
-    pub fn length(&self) -> io::Result<u64> {
-        self.shared.wait_length()
-    }
-}
-
-impl MediaReader {
     /// Reads what has arrived at `pos`, up to a window, waiting if nothing
     /// has. Leaves the window empty at the end of the file.
     fn fill(&mut self) -> io::Result<()> {

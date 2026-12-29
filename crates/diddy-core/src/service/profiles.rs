@@ -341,11 +341,6 @@ impl Core {
         }
     }
 
-    /// Forgets a cached profile, e.g. when something shows it changed.
-    pub fn invalidate_profile(&self, user_id: &str) {
-        self.inner.profiles.invalidate(user_id);
-    }
-
     /// The own profile for editing. Unlike [`Core::request_profile`] this
     /// fails when something cannot be read: saving an edit of a half-read
     /// profile would delete the missing parts. Badges are not included.
@@ -437,18 +432,6 @@ impl Core {
                     }
                 })
                 .collect())
-        })
-    }
-
-    /// The name of the room that carries profile cards, badges and name
-    /// styles to other people; `None` while the user is in none.
-    pub fn profile_data_room(&self) -> CoreFuture<Option<String>> {
-        let core = self.clone();
-        self.run(async move {
-            let client = core.client().await?;
-            Ok(options_rooms(&client, &core.inner.profiles.light_rooms())
-                .first()
-                .map(|room| room.name().unwrap_or_else(|| room.room_id().to_string())))
         })
     }
 

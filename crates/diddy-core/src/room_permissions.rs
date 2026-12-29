@@ -498,7 +498,7 @@ impl RoomRoles {
     /// Whether the user may rename the role of `level`: like for a new one,
     /// not above their own.
     pub fn may_edit(&self, level: i64) -> bool {
-        self.max_new_level().is_none_or(|max| level <= max)
+        self.own_level.is_none_or(|max| level <= max)
     }
 
     /// Whether the name of `level` can be taken away; `None` if the room gave
@@ -544,11 +544,6 @@ impl RoomRoles {
         if let Ok(levels) = with_permissions(&self.levels, changes, None) {
             self.levels = levels;
         }
-    }
-
-    /// The highest level a new role may have, if there is a limit.
-    pub fn max_new_level(&self) -> Option<i64> {
-        self.own_level
     }
 }
 
@@ -656,7 +651,7 @@ pub fn check_new_role(
             role = room.tag(level).label()
         ));
     }
-    if let Some(max) = room.max_new_level()
+    if let Some(max) = room.own_level
         && level > max
     {
         return Err(diddy_i18n::t!(

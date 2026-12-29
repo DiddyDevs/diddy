@@ -115,21 +115,12 @@ impl RotatingLog {
         self.reopen()
     }
 }
-
-impl RotatingLog {
-    fn rotate_or_reopen(&mut self, incoming: usize) -> io::Result<()> {
-        if self.file.is_some() && needs_rotation(self.len, incoming, self.max) {
-            self.rotate()
-        } else {
-            self.reopen()
-        }
-    }
-}
-
 impl Write for RotatingLog {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.file.is_none() || needs_rotation(self.len, bytes.len(), self.max) {
-            self.rotate_or_reopen(bytes.len())?;
+        if self.file.is_none() {
+            self.reopen()?;
+        } else if needs_rotation(self.len, bytes.len(), self.max) {
+            self.rotate()?;
         }
         let Some(file) = self.file.as_mut() else {
             return Err(io::Error::other("the log file is not open"));

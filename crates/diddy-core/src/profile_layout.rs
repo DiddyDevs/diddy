@@ -217,20 +217,9 @@ pub fn layout_modules(layout: CardLayout) -> &'static [CardModule] {
 /// The modules to draw in `layout`, in order: the owner's order first, the
 /// rest in the layout's order, the hidden ones left out.
 pub fn visible_modules(settings: &CardLayoutSettings, layout: CardLayout) -> Vec<CardModule> {
-    let allowed = layout_modules(layout);
-    settings
-        .order
-        .iter()
-        .copied()
-        .filter(|module| allowed.contains(module))
-        .chain(
-            allowed
-                .iter()
-                .copied()
-                .filter(|module| !settings.order.contains(module)),
-        )
-        .filter(|module| !settings.hidden.contains(module))
-        .collect()
+    let mut modules = ordered_modules(settings, layout);
+    modules.retain(|module| !settings.hidden.contains(module));
+    modules
 }
 
 /// The modules of `layout` in the order they show, hidden ones included: the

@@ -447,10 +447,6 @@ fn html_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
     None
 }
 
-fn embedded_snippet(event: &EmbeddedEvent) -> String {
-    content_snippet(&event.content)
-}
-
 /// One-line preview of a message, for quotes and threads.
 pub(crate) fn content_snippet(content: &TimelineItemContent) -> String {
     match content {
@@ -525,7 +521,7 @@ pub(crate) fn quoted(
         sender: embedded_sender(event, name_of),
         sender_id: event.sender.to_string(),
         sender_avatar: embedded_avatar(event, avatar_of),
-        snippet: embedded_snippet(event),
+        snippet: content_snippet(&event.content),
         sent_ms: u64::from(event.timestamp.0),
         trust,
     }
@@ -626,7 +622,7 @@ pub(crate) fn map_relations(
                     sender_id: latest.sender.to_string(),
                     sender_avatar: embedded_avatar(latest, avatar_of),
                     sent_ms: u64::from(latest.timestamp.0),
-                    snippet: embedded_snippet(latest),
+                    snippet: content_snippet(&latest.content),
                 }),
                 _ => None,
             },

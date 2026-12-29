@@ -754,7 +754,6 @@ fn deserialize_panel_opacity<'de, D: Deserializer<'de>>(deserializer: D) -> Resu
     ))
 }
 
-// Likewise a volume over 100 %.
 /// A value of the right type, or nothing.
 fn lenient<'de, D: Deserializer<'de>, T: serde::de::DeserializeOwned>(
     deserializer: D,

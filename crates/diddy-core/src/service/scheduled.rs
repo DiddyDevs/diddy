@@ -241,6 +241,20 @@ impl Core {
         Ok(())
     }
 
+    /// The caller holds the scheduled IO lock until both copies agree.
+    async fn save_scheduled(&self, user_id: &str, candidate: Vec<ScheduledMessage>) -> Result<()> {
+        if let Err(err) = self.write_scheduled_file(user_id, &candidate).await {
+            warn!("saving the scheduled messages failed: {err:#}");
+            return Err(err.context(diddy_i18n::t!(
+                "The scheduled messages could not be saved, so nothing was changed"
+            )));
+        }
+        let mut data = self.inner.scheduled.data();
+        data.records = candidate;
+        data.told_save_failed = false;
+        Ok(())
+    }
+
     /// Changes the records, on disk first: when the file cannot be written,
     /// nothing changes in memory either and the caller reports a failure.
     async fn commit_scheduled(
@@ -255,15 +269,7 @@ impl Core {
             change(&mut candidate);
             (user_id, candidate)
         };
-        if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
-            warn!("saving the scheduled messages failed: {err:#}");
-            return Err(err.context(diddy_i18n::t!(
-                "The scheduled messages could not be saved, so nothing was changed"
-            )));
-        }
-        let mut data = self.inner.scheduled.data();
-        data.records = candidate;
-        data.told_save_failed = false;
+        self.save_scheduled(&user_id, candidate).await?;
         Ok(())
     }
 
@@ -284,15 +290,7 @@ impl Core {
             candidate.retain(|record| record.id != key);
             (user_id, record, candidate)
         };
-        if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
-            warn!("saving the scheduled messages failed: {err:#}");
-            return Err(err.context(diddy_i18n::t!(
-                "The scheduled messages could not be saved, so nothing was changed"
-            )));
-        }
-        let mut data = self.inner.scheduled.data();
-        data.records = candidate;
-        data.told_save_failed = false;
+        self.save_scheduled(&user_id, candidate).await?;
         Ok(Some(record))
     }
 
@@ -315,15 +313,7 @@ impl Core {
             set_delivery(&mut candidate, key, Delivery::Sending);
             (user_id, record, candidate)
         };
-        if let Err(err) = self.write_scheduled_file(&user_id, &candidate).await {
-            warn!("saving the scheduled messages failed: {err:#}");
-            return Err(err.context(diddy_i18n::t!(
-                "The scheduled messages could not be saved, so nothing was changed"
-            )));
-        }
-        let mut data = self.inner.scheduled.data();
-        data.records = candidate;
-        data.told_save_failed = false;
+        self.save_scheduled(&user_id, candidate).await?;
         Ok(Some(record))
     }
 
@@ -782,9 +772,6 @@ impl Core {
             })
             .cloned()
             .collect();
-        if due.is_empty() {
-            return Ok(());
-        }
         for record in due {
             let Some(record) = self.start_due(&record).await? else {
                 continue;

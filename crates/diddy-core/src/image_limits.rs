@@ -256,8 +256,7 @@ fn skip_sub_blocks(bytes: &[u8], mut pos: usize) -> Option<usize> {
     }
 }
 
-/// Counts the chunks of `kind` in a RIFF (WebP) file, including those
-/// nested in `ANIM`-less layouts; animation frames sit at the top level.
+/// Counts top-level chunks of `kind` in a RIFF (WebP) file.
 fn riff_chunks(bytes: &[u8], kind: &[u8; 4]) -> u64 {
     let mut pos = 12;
     let mut count = 0;

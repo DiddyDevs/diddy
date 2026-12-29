@@ -99,9 +99,8 @@ fn writes(content: &Value) -> Vec<String> {
 }
 
 impl Journal {
-    /// The writes of ours that whoever wrote `content` did not know of.
-    fn lost(&self, content: &Value) -> Vec<&Written> {
-        let ids = writes(content);
+    /// The writes of ours that whoever wrote the given IDs did not know of.
+    fn lost(&self, ids: &[String]) -> Vec<&Written> {
         let lost = |written: &&Written| {
             let from_before = written.base.iter().any(|id| ids.contains(id));
             from_before && !ids.contains(&written.id)
@@ -118,7 +117,8 @@ impl Journal {
         id: String,
         now: u64,
     ) -> Result<Option<Write>> {
-        let lost = self.lost(content);
+        let base = writes(content);
+        let lost = self.lost(&base);
         let again = lost.iter().map(|written| written.id.clone()).collect();
         let mut next = content.clone();
         let mut changes = Vec::new();
@@ -138,7 +138,6 @@ impl Journal {
         if changes.is_empty() {
             return Ok(None);
         }
-        let base = writes(content);
         let mut ids = base.clone();
         ids.push(id.clone());
         ids.drain(..ids.len().saturating_sub(WRITES_KEPT));
@@ -228,16 +227,6 @@ impl Core {
         let mut journals = self.account_lists().0.lock().await;
         let key = (user.to_owned(), event_type.to_owned());
         let now = now_ms();
-        if change.is_none() {
-            let Some(journal) = journals.get_mut(&key) else {
-                return Ok(None);
-            };
-            journal.forget_old(now);
-            if journal.0.is_empty() {
-                journals.remove(&key);
-                return Ok(None);
-            }
-        }
         let journal = journals.entry(key.clone()).or_default();
         journal.forget_old(now);
         if change.is_none() && journal.0.is_empty() {

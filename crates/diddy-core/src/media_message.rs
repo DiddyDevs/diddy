@@ -507,7 +507,7 @@ pub(crate) fn map_media_message(msgtype: &MessageType) -> Option<EventContent> {
 
 /// Maps an `m.sticker`. The sticker's `body` is its description, never a caption.
 pub(crate) fn map_sticker(body: &str, info: &ImageInfo, source: &MediaSource) -> EventContent {
-    let mut content = build(Parts {
+    let content = build(Parts {
         kind: MediaKind::Sticker,
         body,
         filename: None,
@@ -521,7 +521,6 @@ pub(crate) fn map_sticker(body: &str, info: &ImageInfo, source: &MediaSource) ->
         duration: None,
         thumbnail: None,
     });
-    content.animated = content.mimetype.as_deref().is_some_and(may_animate);
     EventContent::Media(Box::new(content))
 }
 
@@ -688,12 +687,6 @@ pub struct ImagePlan {
     pub thumbnail: Option<Thumbnail>,
 }
 
-/// Decodes a picture with its EXIF rotation applied, as viewers show it,
-/// within [`crate::image_limits`].
-fn decode_oriented(bytes: &[u8]) -> Option<(PictureFormat, image::DynamicImage)> {
-    crate::image_limits::decode(bytes)
-}
-
 fn blurhash_of(picture: &image::DynamicImage) -> Option<String> {
     let small = picture.thumbnail(32, 32).to_rgba8();
     blurhash::encode(4, 3, small.width(), small.height(), small.as_raw()).ok()
@@ -703,7 +696,7 @@ fn blurhash_of(picture: &image::DynamicImage) -> Option<String> {
 /// while it is marked as a spoiler. `None` if it cannot be decoded. Slow for
 /// big pictures: call it off the UI thread.
 pub fn image_blurhash(bytes: &[u8]) -> Option<String> {
-    blurhash_of(&decode_oriented(bytes)?.1)
+    blurhash_of(&crate::image_limits::decode(bytes)?.1)
 }
 
 /// Decodes `bytes` to find the size (with the EXIF rotation applied, as
@@ -715,7 +708,7 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
     if crate::heif::is_heic(bytes) {
         return None;
     }
-    let (format, picture) = decode_oriented(bytes)?;
+    let (format, picture) = crate::image_limits::decode(bytes)?;
     let (width, height) = (picture.width(), picture.height());
     let animated = match format {
         PictureFormat::Image(image::ImageFormat::Gif) => is_animated_gif(bytes),

@@ -435,16 +435,6 @@ impl Core {
             .store(on, Ordering::Relaxed);
     }
 
-    /// Switches the microphone, now and for later calls (`None`: default).
-    pub fn set_call_input_device(&self, name: Option<String>) -> CoreFuture<()> {
-        self.set_call_device(CallDeviceKind::Microphone, name)
-    }
-
-    /// Switches the speakers, now and for later calls (`None`: default).
-    pub fn set_call_output_device(&self, name: Option<String>) -> CoreFuture<()> {
-        self.set_call_device(CallDeviceKind::Speakers, name)
-    }
-
     /// Switches devices in the active call before changing the preference.
     /// Selecting a camera while video is off never opens it.
     pub fn set_call_device(&self, kind: CallDeviceKind, id: Option<String>) -> CoreFuture<()> {

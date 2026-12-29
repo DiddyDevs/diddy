@@ -1851,7 +1851,7 @@ impl Core {
 
     async fn load_presence(&self) -> PresenceSettings {
         match crate::tasks::fs::read_to_string(self.inner.paths.presence_file()).await {
-            Ok(contents) => match PresenceSettings::decode(&contents) {
+            Ok(contents) => match serde_json::from_str(&contents) {
                 Ok(settings) => settings,
                 Err(err) => {
                     warn!("failed to decode saved presence: {err}");
@@ -1868,7 +1868,7 @@ impl Core {
 
     async fn persist_presence(&self, settings: &PresenceSettings) -> Result<()> {
         let path = self.inner.paths.presence_file();
-        let contents = settings.encode()?;
+        let contents = serde_json::to_string(&settings)?;
         crate::tasks::task::spawn_blocking(move || crate::private_file::write(&path, contents))
             .await
             .map_err(crate::tasks::error)??;

@@ -189,15 +189,8 @@ mod tests {
 
     #[test]
     fn removing_deletes_the_caches_and_keeps_the_rest() {
-        let dir = std::env::temp_dir().join(format!(
-            "diddy-clear-cache-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let kept = [
             "matrix-sdk-crypto.sqlite3",
             "matrix-sdk-crypto.sqlite3-wal",
@@ -214,15 +207,14 @@ mod tests {
             std::fs::write(dir.join(name), b"drop").unwrap();
         }
 
-        remove_cache_files(&dir).unwrap();
+        remove_cache_files(dir).unwrap();
 
-        for file in cache_files(&dir) {
+        for file in cache_files(dir) {
             assert!(!file.exists(), "{}", file.display());
         }
         for name in kept {
             assert!(dir.join(name).exists(), "{name}");
         }
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

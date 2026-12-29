@@ -866,7 +866,6 @@ pub(crate) async fn with_backed_up_keys(
     read
 }
 
-/// What a flow looks like independent of its stage.
 /// Follows an emoji comparison and reports each stage until it is over.
 async fn follow_sas(sas: SasVerification, mut report: impl FnMut(VerificationStage)) {
     let mut changes = Box::pin(sas.changes());
@@ -921,6 +920,7 @@ async fn follow_sas(sas: SasVerification, mut report: impl FnMut(VerificationSta
     }
 }
 
+/// What a flow looks like independent of its stage.
 #[derive(Clone)]
 struct FlowMeta {
     flow_id: String,
