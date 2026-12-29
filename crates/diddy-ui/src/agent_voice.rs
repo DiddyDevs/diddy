@@ -107,8 +107,12 @@ fn mask(active: bool, mute: AgentMute) -> CallAudio {
     }
 }
 
+fn remaining(ts: u64, now: u64) -> u64 {
+    ts.saturating_add(MAX_MS).saturating_sub(now)
+}
+
 fn accept(ts: u64, last: u64, now: u64) -> bool {
-    ts > last && ts <= now.saturating_add(30_000) && now.saturating_sub(ts) < MAX_MS
+    ts > last && ts <= now.saturating_add(30_000) && remaining(ts, now) > 0
 }
 
 impl Session {
@@ -242,9 +246,9 @@ fn sync(cx: &mut App) {
                                 return;
                             }
                             let expiry = msg.active.then(|| {
-                                let timer = cx.background_executor().timer(Duration::from_millis(
-                                    MAX_MS.saturating_sub(now().saturating_sub(msg.ts)),
-                                ));
+                                let timer = cx
+                                    .background_executor()
+                                    .timer(Duration::from_millis(remaining(msg.ts, now())));
                                 cx.spawn(async move |cx| {
                                     timer.await;
                                     cx.update(|cx| cx.refresh_windows());
@@ -302,9 +306,9 @@ pub(crate) fn shown(room: &str, p: &CallParticipant, cx: &App) -> bool {
                 && if p.is_local {
                     c.active
                 } else {
-                    c.remote.get(&p.user_id).is_some_and(|(ts, expiry)| {
-                        expiry.is_some() && now().saturating_sub(*ts) < MAX_MS
-                    })
+                    c.remote
+                        .get(&p.user_id)
+                        .is_some_and(|(ts, expiry)| expiry.is_some() && remaining(*ts, now()) > 0)
                 }
         })
 }
@@ -457,6 +461,7 @@ mod tests {
 
     #[test]
     fn delayed_replayed_or_future_status_cannot_stick() {
+        assert_eq!(remaining(420_000, 400_000), MAX_MS + 20_000);
         assert!(accept(400_000, 399_000, 401_000));
         assert!(!accept(400_000, 400_000, 401_000));
         assert!(!accept(399_000, 400_000, 401_000));

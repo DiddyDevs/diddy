@@ -1008,14 +1008,27 @@ async fn status_snapshot(client: &Client) -> EncryptionStatus {
             .has_devices_to_verify_against()
             .await
             .unwrap_or(false);
-    // The device check above may run the initial key query.
-    let requestable_sessions = if device == DeviceVerification::Unverified {
-        requestable_devices(client)
-            .await
-            .map_or(0, |devices| devices.len())
-    } else {
-        0
-    };
+    // A verified session needs the count for the rail, an unverified one
+    // needs to know whom it can ask for verification.
+    let mut other_unverified = 0;
+    let mut requestable_sessions = 0;
+    if let Some(user) = client.user_id()
+        && let Ok(devices) = encryption.get_user_devices(user).await
+    {
+        for other in devices.devices() {
+            if Some(other.device_id()) == client.device_id() || other.is_dehydrated() {
+                continue;
+            }
+            if !other.is_cross_signed_by_owner() {
+                other_unverified += 1;
+            }
+            if device == DeviceVerification::Unverified
+                && device_can_receive_request(client, &other)
+            {
+                requestable_sessions += 1;
+            }
+        }
+    }
     let has_identity = match client.user_id() {
         Some(user_id) => matches!(encryption.get_user_identity(user_id).await, Ok(Some(_))),
         None => false,
@@ -1027,6 +1040,7 @@ async fn status_snapshot(client: &Client) -> EncryptionStatus {
         backup: encryption.backups().state().into(),
         has_identity,
         other_sessions,
+        other_unverified,
         requestable_sessions,
     }
 }
@@ -1177,6 +1191,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), devices.next())
             .await
             .expect("the new device is not noticed");
+        assert_eq!(status_snapshot(&diddy).await.other_unverified, 1);
         let queue = Arc::new(Mutex::new(PendingToDeviceMessages::default()));
         let _traffic = server.capture_put_to_device_traffic(queue.clone()).await;
 

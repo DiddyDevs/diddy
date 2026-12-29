@@ -35,6 +35,11 @@ pub fn snap(pills: &[Range<usize>], offset: usize, forward: bool) -> usize {
     }
 }
 
+/// Moving the cursor or the active end of a selection.
+pub fn movement(pills: &[Range<usize>], from: usize, to: usize) -> usize {
+    snap(pills, to, to > from)
+}
+
 /// What an on-screen keyboard may change when it asks for `range`: it deletes letter by letter
 /// and corrects words, but a pill goes as a whole or stays. `None` leaves the text alone, for a
 /// keyboard that takes a name for a typing mistake.
@@ -123,6 +128,14 @@ mod tests {
         assert_eq!(snap(&pills, 3, false), 3);
         assert_eq!(snap(&pills, 8, true), 8);
         assert_eq!(snap(&pills, 1, true), 1);
+    }
+
+    #[test]
+    fn shift_and_word_motion_select_a_whole_mention() {
+        let pills = [3..12];
+        assert_eq!(movement(&pills, 12, 11), 3);
+        assert_eq!(movement(&pills, 3, 5), 12);
+        assert_eq!(movement(&pills, 1, 7), 12);
     }
 
     #[test]

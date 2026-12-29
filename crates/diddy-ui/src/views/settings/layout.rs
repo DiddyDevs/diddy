@@ -70,7 +70,11 @@ pub enum Setting {
 
 impl Setting {
     pub fn title(self) -> &'static str {
-        diddy_i18n::text(match self {
+        diddy_i18n::text(self.title_key())
+    }
+
+    fn title_key(self) -> &'static str {
+        match self {
             Self::MatchSystem => t_mark!("Match System Appearance"),
             Self::ReduceMotion => t_mark!("Reduce Motion"),
             Self::Monochrome => t_mark!("Monochrome Mode"),
@@ -133,7 +137,7 @@ impl Setting {
             Self::DeveloperTools => t_mark!("Enable Developer Tools"),
             Self::StartupStats => t_mark!("Startup Time & Memory"),
             Self::AccessToken => t_mark!("Access Token"),
-        })
+        }
     }
 
     /// Whether a phone shows it with the other settings as they are.
@@ -231,11 +235,15 @@ impl Screen {
     }
 
     pub fn title(&self) -> &'static str {
-        diddy_i18n::text(match self {
+        diddy_i18n::text(self.title_key())
+    }
+
+    fn title_key(&self) -> &'static str {
+        match self {
             Self::Root => t_mark!("Settings"),
             Self::Profile => t_mark!("Profile"),
-            Self::ProfileEdit(tab) => return tab.phone_title(),
-            Self::ProfileDecor(slot) => return crate::decor_picker_model::picker_copy(*slot).title,
+            Self::ProfileEdit(tab) => tab.phone_title_key(),
+            Self::ProfileDecor(slot) => crate::decor_picker_model::picker_title_key(*slot),
             Self::ProfilePreview => t_mark!("Preview"),
             Self::Accounts => t_mark!("Accounts"),
             Self::Devices => t_mark!("Devices"),
@@ -276,8 +284,8 @@ impl Screen {
             Self::About => t_mark!("About"),
             Self::Diagnostics => t_mark!("Diagnostics"),
             Self::Developer => t_mark!("Developer Tools"),
-            Self::Choice(setting) => return setting.title(),
-        })
+            Self::Choice(setting) => setting.title_key(),
+        }
     }
 
     /// The sign of a page of the first list and its colour, as the system's settings have them.
@@ -1005,15 +1013,16 @@ fn look(screen: &Screen, path: &[Screen], query: &str, settings: &Settings, resu
             title,
             path: path.to_vec(),
         };
-        if matches(screen.title(), query) {
+        if matches(screen.title_key(), query) {
             results.pages.push(found(screen.title()));
         } else if matches(screen.keywords(), query) {
             results.related.push(found(screen.title()));
         }
     }
-    let mut add = |title: &'static str| {
+    let mut add = |key: &'static str| {
+        let title = diddy_i18n::text(key);
         let known = |found: &Found| found.path == path && found.title == title;
-        if matches(title, query) && !results.pages.iter().any(known) {
+        if matches(key, query) && !results.pages.iter().any(known) {
             results.settings.push(Found {
                 title,
                 path: path.to_vec(),
@@ -1027,14 +1036,14 @@ fn look(screen: &Screen, path: &[Screen], query: &str, settings: &Settings, resu
                     if let Item::Set(setting) = item
                         && setting.on_a_phone(settings)
                     {
-                        add(setting.title());
+                        add(setting.title_key());
                     }
                 }
             }
             // The first page is where one searches.
             Part::Own(own) if !path.is_empty() => {
                 for title in own.titles() {
-                    add(diddy_i18n::text(title));
+                    add(title);
                 }
             }
             Part::Own(_) => {}

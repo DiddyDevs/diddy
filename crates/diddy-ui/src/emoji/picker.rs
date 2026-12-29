@@ -204,6 +204,16 @@ enum Kind {
     Results,
 }
 
+fn rebuild_for_recents(query: &str) -> bool {
+    query.trim().is_empty()
+}
+
+#[test]
+fn recents_do_not_reset_the_selection_in_a_search() {
+    assert!(!rebuild_for_recents("frog"));
+    assert!(rebuild_for_recents("  "));
+}
+
 #[derive(Default)]
 struct Grid {
     sections: Vec<(Kind, SharedString)>,
@@ -332,7 +342,9 @@ impl EmojiPicker {
         let recents = cached_recents(self.recents_path.clone(), cx);
         if recents != self.recents {
             self.recents = recents;
-            self.grid = None;
+            if rebuild_for_recents(&self.query) {
+                self.rebuild(cx);
+            }
         }
         if let Some(grid) = &self.grid {
             return grid.clone();
@@ -421,16 +433,7 @@ impl EmojiPicker {
         }
         let cell = match self.selected {
             Some(cell) => grid::step(&grid.rows, cell, direction),
-            // The first arrow starts at the top of what is shown.
-            None => grid
-                .rows
-                .iter()
-                .skip(self.list.logical_scroll_top().item_ix)
-                .find_map(|row| match row {
-                    Row::Cells(cells) => Some(cells.start),
-                    Row::Title(_) => None,
-                })
-                .unwrap_or(0),
+            None => grid::first_visible(&grid.rows, self.list.logical_scroll_top().item_ix),
         };
         self.selected = Some(cell);
         self.hovered = None;

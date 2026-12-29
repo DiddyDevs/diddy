@@ -865,7 +865,7 @@ fn sound_description(description: &str, custom: Option<String>, error: Option<&s
         (Some(error), _) => error.to_owned(),
         (None, Some(name)) => diddy_i18n::t!(
             "{{description}} Own sound: {{name}}",
-            description = description,
+            description = diddy_i18n::text(description),
             name = name
         ),
         (None, None) => diddy_i18n::text(description).to_owned(),
@@ -1064,6 +1064,35 @@ mod tests {
         for on in [true, false] {
             assert!(verified_only_description(on).ends_with("Applies to the next call you join."));
         }
+    }
+
+    #[test]
+    fn german_settings_keep_english_search_and_translate_own_sounds() {
+        // The language setting is process-wide. Other UI tests expect English.
+        const CHILD: &str = "DIDDY_TEST_GERMAN_SETTINGS";
+        if std::env::var_os(CHILD).is_none() {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("german_settings_keep_english_search_and_translate_own_sounds")
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+        assert_eq!(diddy_i18n::select("de"), "de");
+        let titles = ["appearance", "erscheinungsbild"].map(|term| {
+            super::super::layout::find(term, &Default::default())
+                .into_iter()
+                .any(|hit| hit.title == "Erscheinungsbild")
+        });
+        let sound = sound_description("You enter a call.", Some("ding.wav".into()), None);
+        assert_eq!(
+            (titles, sound.as_str()),
+            (
+                [true, true],
+                "Du trittst einem Anruf bei. Eigener Ton: ding.wav"
+            )
+        );
     }
 
     #[test]

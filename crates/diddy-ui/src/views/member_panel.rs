@@ -1045,8 +1045,12 @@ impl Render for MemberPanel {
             Some(members) => self.render_list(members.clone(), cx),
             None => div().into_any_element(),
         };
-        let title_tooltip =
-            SharedString::from(diddy_i18n::t!("{{joined}} Members", joined = joined));
+        let title_tooltip = SharedString::from(diddy_i18n::tn!(
+            "{{number}} Member",
+            "{{number}} Members",
+            joined,
+            number = joined
+        ));
         let phone = self.state.read(cx).phone;
         let back = phone::back_button(cx).map(|back| {
             phone::glass::Button::new("members-back", Icon::Back, diddy_i18n::t!("Back"))

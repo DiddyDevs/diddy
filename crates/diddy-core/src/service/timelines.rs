@@ -1250,12 +1250,7 @@ async fn build_timeline(room: &Room) -> Result<Timeline> {
         // events, which would otherwise show as "updated the room settings";
         // a membership that joins or leaves a call stays. Messages of unknown
         // types stay, to show as unsupported.
-        .event_filter(|event, rules| {
-            (default_event_filter(event, rules)
-                || is_unknown_message_type(event)
-                || is_stable_poll_event(event))
-                && shows_in_timeline(event)
-        })
+        .event_filter(room_event)
         .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
         .build()
         .await
@@ -1280,6 +1275,29 @@ async fn answers(room: &Room, target: &EventId) -> Result<()> {
     Ok(())
 }
 
+fn room_event(
+    event: &matrix_sdk::ruma::events::AnySyncTimelineEvent,
+    rules: &matrix_sdk::ruma::room_version_rules::RoomVersionRules,
+) -> bool {
+    (default_event_filter(event, rules)
+        || is_unknown_message_type(event)
+        || is_stable_poll_event(event))
+        && shows_in_timeline(event)
+}
+
+#[test]
+fn jumps_keep_custom_messages() {
+    let event = serde_json::from_value(serde_json::json!({
+        "type":"m.room.message", "event_id":"$a", "sender":"@a:example.org",
+        "origin_server_ts":1, "content":{"body":"x", "msgtype":"org.example.custom"}
+    }))
+    .unwrap();
+    assert!(room_event(
+        &event,
+        &matrix_sdk::ruma::room_version_rules::RoomVersionRules::V11
+    ));
+}
+
 async fn build_timeline_around(room: &Room, target: OwnedEventId) -> Result<Timeline> {
     room.timeline_builder()
         .with_focus(TimelineFocus::Event {
@@ -1289,10 +1307,7 @@ async fn build_timeline_around(room: &Room, target: OwnedEventId) -> Result<Time
                 hide_threaded_events: false,
             },
         })
-        .event_filter(|event, rules| {
-            (default_event_filter(event, rules) || is_stable_poll_event(event))
-                && shows_in_timeline(event)
-        })
+        .event_filter(room_event)
         .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
         .build()
         .await

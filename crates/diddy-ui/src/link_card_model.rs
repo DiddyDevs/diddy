@@ -270,7 +270,7 @@ pub fn whole_picture_box(natural: (u32, u32), width: f32, max_height: f32) -> (f
 /// `#rgb`, `#rrggbb` or `#rrggbbaa` as `0xRRGGBB` (the alpha is dropped).
 pub fn parse_hex_color(text: &str) -> Option<u32> {
     let hex = text.trim().strip_prefix('#')?;
-    if !hex.is_ascii() {
+    if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     let digit = |s: &str| u32::from_str_radix(s, 16).ok();
@@ -406,6 +406,8 @@ mod tests {
         assert_eq!(parse_hex_color("#11223344"), Some(0x112233));
         assert_eq!(parse_hex_color("#12345"), None);
         assert_eq!(parse_hex_color("red"), None);
+        assert_eq!(parse_hex_color("#112233zz"), None);
+        assert_eq!(parse_hex_color("#+12345"), None);
         assert_eq!(parse_hex_color("#gggggg"), None);
     }
 

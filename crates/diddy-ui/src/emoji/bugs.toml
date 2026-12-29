@@ -1,0 +1,13 @@
+[[bug]]
+name = "emoji-allows-overlapping-writes"
+file = "emoji/mod.rs"
+find = "self.loaded && self.dirty && !self.writing"
+plant = "self.loaded && self.dirty"
+rule = "only one history is written at a time"
+
+[[bug]]
+name = "emoji-writes-before-the-first-read"
+file = "emoji/mod.rs"
+find = "self.loaded && self.dirty && !self.writing"
+plant = "self.dirty && !self.writing"
+rule = "the original history is read before saving"

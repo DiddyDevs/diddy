@@ -61,7 +61,19 @@ pub fn on_color(color: u32) -> u32 {
 /// [`MIN_TEXT_CONTRAST`] on every one of `panels`; unchanged if it does
 /// already.
 pub fn readable_text(text: u32, panels: &[u32], dark: bool) -> u32 {
-    let target = if dark { WHITE } else { BLACK };
+    let worst = |color| {
+        panels
+            .iter()
+            .map(|panel| contrast_ratio(color, *panel))
+            .fold(f64::INFINITY, f64::min)
+    };
+    let preferred = if dark { WHITE } else { BLACK };
+    let other = if dark { BLACK } else { WHITE };
+    let target = if worst(preferred) < MIN_TEXT_CONTRAST && worst(other) > worst(preferred) {
+        other
+    } else {
+        preferred
+    };
     (0..=20)
         .map(|step| mix(text, target, f64::from(step) * 0.05))
         .find(|candidate| {
@@ -99,15 +111,31 @@ pub fn custom_tokens(background: u32, accent: u32, text: u32) -> ([u32; 65], boo
         .into_iter()
         .flat_map(|base| [base, mix(base, step_to, 0.11)])
         .collect();
-    let text = readable_text(text, &panels, dark);
+    let mut text = readable_text(text, &panels, dark);
+    if contrast_ratio(text, background) < MIN_TEXT_CONTRAST {
+        text = if contrast_ratio(WHITE, background) > contrast_ratio(BLACK, background) {
+            WHITE
+        } else {
+            BLACK
+        };
+    }
     let tone = |base: u32| {
-        [
-            base,
-            mix(base, step_to, 0.06),
-            mix(base, step_to, 0.11),
-            mix(base, step_to, 0.14),
-            text,
-        ]
+        // Keep the chosen background. Limit panel variation when even
+        // black and white cannot span the full range of surface colours.
+        let base = (0..=100)
+            .map(|step| mix(base, background, f64::from(step) / 100.))
+            .find(|color| contrast_ratio(text, *color) >= MIN_TEXT_CONTRAST)
+            .unwrap_or(background);
+        // On middle greys neither black nor white can cover the entire
+        // range. Limit the pressed shade to what the text can support.
+        let shade = |amount: u32| {
+            (1..=amount)
+                .rev()
+                .map(|step| mix(base, step_to, f64::from(step) / 100.))
+                .find(|color| contrast_ratio(text, *color) >= MIN_TEXT_CONTRAST)
+                .unwrap_or(base)
+        };
+        [base, shade(6), shade(11), mix(base, step_to, 0.14), text]
     };
     let mut tokens = [0; 65];
     let mut put = |at: usize, values: &[u32]| tokens[at..at + values.len()].copy_from_slice(values);
@@ -299,11 +327,13 @@ mod tests {
             (0x0e0e12, 0x0e0e12),
             (0xf2f2f2, 0xeeeeee),
             (0xffffff, 0xffffff),
+            (0x777777, 0x777777),
+            (0x737373, 0x737373),
             (0x808080, 0x888888),
             (0x000000, 0x000000),
         ] {
             let (tokens, _) = custom_tokens(background, 0xff4fa3, text);
-            for panel in [0, 5, 10, 30] {
+            for panel in [0, 1, 2, 5, 6, 7, 10, 11, 12, 30, 31, 32] {
                 // The text slot of the window, surface, variant and
                 // secondary blocks; token 29 is the background itself.
                 for shown in [4, 9, 14, 25] {

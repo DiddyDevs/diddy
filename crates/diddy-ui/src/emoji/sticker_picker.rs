@@ -195,9 +195,10 @@ impl StickerPicker {
         if grid.cells.is_empty() {
             return;
         }
-        let cell = self
-            .selected
-            .map_or(0, |cell| grid::step(&grid.rows, cell, direction));
+        let cell = self.selected.map_or_else(
+            || grid::first_visible(&grid.rows, self.list.logical_scroll_top().item_ix),
+            |cell| grid::step(&grid.rows, cell, direction),
+        );
         self.selected = Some(cell);
         self.hovered = None;
         if let Some(row) = grid::row_of(&grid.rows, cell) {
@@ -218,6 +219,8 @@ impl StickerPicker {
             item_ix: row,
             offset_in_item: px(0.),
         });
+        self.selected = None;
+        self.hovered = None;
         self.jumped = Some(pack);
         cx.notify();
     }

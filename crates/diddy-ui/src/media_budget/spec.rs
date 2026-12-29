@@ -19,6 +19,7 @@ struct Rooms;
 #[derive(Clone, Debug)]
 struct State {
     now: Duration,
+    due: Option<Duration>,
     waits: u8,
     ledger: Sorted,
     open: Option<usize>,
@@ -110,6 +111,7 @@ impl Model for Rooms {
         ledger.insert(LIST, AVATAR, Duration::ZERO);
         State {
             now: Duration::ZERO,
+            due: None,
             waits: 0,
             ledger: Sorted(ledger),
             open: None,
@@ -164,7 +166,8 @@ impl Model for Rooms {
                 s.now += time;
                 s.waits += 1;
                 // The timer runs whenever something ages.
-                if s.ledger.0.next_sweep(s.now) == Some(Duration::ZERO) {
+                if s.due.is_some_and(|due| due <= s.now) {
+                    s.due = None;
                     let freed = s.ledger.0.sweep(s.now);
                     s.free(freed);
                 }
@@ -175,6 +178,7 @@ impl Model for Rooms {
                 s.free(freed);
             }
         }
+        s.due = s.ledger.0.deadline(s.now, s.due);
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
@@ -199,6 +203,14 @@ impl Model for Rooms {
                         let recent = s.left[room].is_some_and(|at| t.now - at < KEEP_PIXELS);
                         !waited || !recent || forced || !s.pixels[room] || t.pixels[room]
                     })
+                },
+            ),
+            Rule::step(
+                "a newly idle texture expires on time",
+                "□ (Wait(KEEP_TEXTURE) ∧ open ≠ r ⇒ ¬texture′(r))",
+                |_, s: &State, action, t: &State| {
+                    !matches!(action, Action::Wait(time) if *time == KEEP_TEXTURE)
+                        || (0..ROOMS).all(|room| s.open == Some(room) || !t.texture[room])
                 },
             ),
             Rule::step(

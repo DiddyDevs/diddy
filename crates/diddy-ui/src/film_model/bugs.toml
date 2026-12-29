@@ -10,8 +10,8 @@ rule = "one frame is decoded at a time and at most one waits"
 [[bug]]
 name = "film-hurries-after-a-stop"
 file = "film_model.rs"
-find = "late < u64::from(next.1)"
-plant = "true || late < u64::from(next.1)"
+find = "late <= u64::from(next.1) / 2"
+plant = "late < u64::from(next.1)"
 rule = "no frame is hurried through"
 
 [[bug]]

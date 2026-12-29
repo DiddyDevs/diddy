@@ -418,7 +418,9 @@ impl EmojiRecents {
     fn sort_and_cap(&mut self) {
         self.entries
             .sort_by_key(|entry| (Reverse(entry.count), Reverse(entry.last_used)));
-        self.entries.dedup_by(|a, b| a.emoji == b.emoji);
+        let mut seen = std::collections::HashSet::new();
+        self.entries
+            .retain(|entry| seen.insert(entry.emoji.clone()));
         self.entries.truncate(Self::MAX_ENTRIES);
     }
 
@@ -452,115 +454,109 @@ fn persist_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .map_err(|error| error.error)
 }
 
-/// Process-wide in-memory cache of [`EmojiRecents`] so opening a menu or
-/// picker and picking an emoji never block the UI thread on disk I/O.
+/// Keep a separate history for each profile. Switching away while it loads
+/// must neither discard its pending picks nor start another load on return.
 #[derive(Default)]
-struct RecentsStore {
-    path: Option<PathBuf>,
+struct RecentsStore(std::collections::HashMap<PathBuf, History>);
+impl gpui::Global for RecentsStore {}
+
+#[derive(Default)]
+struct History {
     recents: EmojiRecents,
-    loaded: bool,
-    loading: bool,
-    /// Pending local picks made before the initial background read completed.
-    dirty_before_load: bool,
-    /// Serializes background writes so an older write cannot overwrite a newer one.
-    write_lock: std::sync::Arc<std::sync::Mutex<()>>,
+    writes: Writes,
 }
 
-impl gpui::Global for RecentsStore {}
+/// Only one snapshot of a given history may be in flight. Picks during
+/// a read or a write go into the next snapshot, in their original order.
+#[derive(Clone, Debug, Default)]
+struct Writes {
+    loaded: bool,
+    dirty: bool,
+    writing: bool,
+}
+
+impl Writes {
+    fn start(&mut self) -> bool {
+        if self.loaded && self.dirty && !self.writing {
+            self.writing = true;
+            self.dirty = false;
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod spec;
 
 /// Warms the cached recent emojis from `path` in the background.
 pub fn prepare_recents(path: PathBuf, cx: &mut gpui::App) {
     let store = cx.default_global::<RecentsStore>();
-    if store.path.as_ref() == Some(&path) && (store.loaded || store.loading) {
+    let std::collections::hash_map::Entry::Vacant(slot) = store.0.entry(path.clone()) else {
         return;
-    }
-    store.path = Some(path.clone());
-    store.recents = EmojiRecents {
-        entries: Vec::new(),
-        path: Some(path.clone()),
     };
-    store.loaded = false;
-    store.loading = true;
-    store.dirty_before_load = false;
+    slot.insert(History::default());
     let load_path = path.clone();
     let load = cx.background_spawn(async move { EmojiRecents::new(load_path) });
     cx.spawn(async move |cx| {
         let loaded = load.await;
-        let flush = cx.update(|cx| {
-            let store = cx.default_global::<RecentsStore>();
-            if store.path.as_ref() != Some(&path) {
-                return None;
-            }
-            store.recents.merge_loaded(loaded);
-            store.loaded = true;
-            store.loading = false;
-            let flush = store
-                .dirty_before_load
-                .then(|| {
-                    store.dirty_before_load = false;
-                    store
-                        .recents
-                        .encode_persist()
-                        .ok()
-                        .flatten()
-                        .map(|(p, bytes)| (p, bytes, store.write_lock.clone()))
-                })
-                .flatten();
+        cx.update(|cx| {
+            let history = history(&path, cx);
+            history.recents.merge_loaded(loaded);
+            history.writes.loaded = true;
+            flush(path, cx);
             cx.refresh_windows();
-            flush
         });
-        if let Some((path, bytes, lock)) = flush {
-            cx.background_spawn(async move {
-                let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = persist_bytes(&path, &bytes);
-            })
-            .detach();
-        }
     })
     .detach();
 }
 
-/// Returns the cached recent emojis for `path` without touching disk on the UI
-/// thread, kicking off a background load on the first call.
+fn history<'a>(path: &Path, cx: &'a mut gpui::App) -> &'a mut History {
+    cx.default_global::<RecentsStore>()
+        .0
+        .get_mut(path)
+        .expect("prepared history")
+}
+
+fn flush(path: PathBuf, cx: &mut gpui::App) {
+    let current = history(&path, cx);
+    if !current.writes.start() {
+        return;
+    }
+    let snapshot = current.recents.clone();
+    let write = cx.background_spawn(async move { snapshot.persist() });
+    cx.spawn(async move |cx| {
+        if let Err(error) = write.await {
+            tracing::warn!("cannot save recent emoji: {error}");
+        }
+        cx.update(|cx| {
+            history(&path, cx).writes.writing = false;
+            flush(path, cx);
+        });
+    })
+    .detach();
+}
+
+/// Returns the cached recent emojis without blocking on the first read.
 pub fn cached_recents(path: PathBuf, cx: &mut gpui::App) -> Vec<String> {
-    prepare_recents(path, cx);
-    cx.global::<RecentsStore>()
+    prepare_recents(path.clone(), cx);
+    history(&path, cx)
         .recents
         .ranked()
         .map(str::to_owned)
         .collect()
 }
 
-/// Records `emoji` in memory immediately and persists the updated history on
-/// a background thread.
 pub fn record_recent(path: PathBuf, emoji: &str, cx: &mut gpui::App) {
-    prepare_recents(path, cx);
-    let write = {
-        let store = cx.default_global::<RecentsStore>();
-        if !store.recents.record_in_memory(emoji) {
-            return;
-        }
-        if !store.loaded {
-            store.dirty_before_load = true;
-            return;
-        }
-        store
-            .recents
-            .encode_persist()
-            .ok()
-            .flatten()
-            .map(|(p, bytes)| (p, bytes, store.write_lock.clone()))
-    };
-    if let Some((path, bytes, lock)) = write {
-        cx.background_spawn(async move {
-            let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = persist_bytes(&path, &bytes);
-        })
-        .detach();
+    prepare_recents(path.clone(), cx);
+    let history = history(&path, cx);
+    if history.recents.record_in_memory(emoji) {
+        history.writes.dirty = true;
+        flush(path, cx);
     }
 }
 
-/// Return a corresponding CLDR group for the picker's tabs.
+/// Return the corresponding CLDR group for a picker tab.
 pub fn group_for_tab(tab: EmojiCategory) -> Option<Group> {
     Some(match tab {
         EmojiCategory::Recent => return None,
@@ -731,6 +727,20 @@ mod tests {
         assert_eq!(shortcode_completion(":r"), None);
         assert_eq!(shortcode_completion("word:roc"), None);
         assert_eq!(shortcode_completion("snake_:roc"), None);
+    }
+
+    #[test]
+    fn recents_ignore_nonadjacent_duplicates() {
+        let mut recent = EmojiRecents::default();
+        for (emoji, count) in [("😀", 3), ("🐈", 2), ("😀", 1)] {
+            recent.entries.push(UsageEntry {
+                emoji: emoji.into(),
+                count,
+                last_used: 0,
+            });
+        }
+        recent.sort_and_cap();
+        assert_eq!(recent.ranked().collect::<Vec<_>>(), ["😀", "🐈"]);
     }
 
     #[test]

@@ -291,7 +291,7 @@ pub const BACKGROUND_VOLUME_DEFAULT: u8 = 50;
 /// `#RRGGBB` (or `#RGB`, with or without the `#`) as `0xRRGGBB`.
 pub fn parse_hex_color(text: &str) -> Option<u32> {
     let digits = text.trim().trim_start_matches('#');
-    if !digits.is_ascii() {
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     match digits.len() {
@@ -1163,7 +1163,9 @@ mod tests {
         assert_eq!(parse_hex_color("ff4fa3"), Some(0xff4fa3));
         assert_eq!(parse_hex_color("  #0e0e12 "), Some(0x0e0e12));
         assert_eq!(parse_hex_color("#f0a"), Some(0xff00aa));
-        for bad in ["", "#", "#12345", "#1234567", "#gggggg", "red", "#ÄÄÄ"] {
+        for bad in [
+            "", "#", "#12345", "#1234567", "#gggggg", "#+12345", "#+12", "red", "#ÄÄÄ",
+        ] {
             assert_eq!(parse_hex_color(bad), None, "{bad:?}");
         }
         assert_eq!(format_hex_color(0x0e0e12), "#0E0E12");

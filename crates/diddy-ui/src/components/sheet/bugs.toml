@@ -1,0 +1,6 @@
+[[bug]]
+name = "sheet-reuses-a-live-level"
+file = "components/sheet.rs"
+find = "open.last().copied().unwrap_or_default() + 1"
+plant = "open.len() + 1"
+rule = "only the last open sheet is uncovered"

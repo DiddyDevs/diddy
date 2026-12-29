@@ -4,6 +4,16 @@
 use diddy_core::visible_text::is_hidden_format;
 use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
 
+/// Starting playback consumes the saved pause, even when seeking elsewhere.
+pub(crate) fn take_resume<K: PartialEq, P>(
+    saved: &mut Option<(K, P)>,
+    key: &K,
+    seeking: bool,
+) -> Option<P> {
+    let (_, position) = saved.take_if(|(source, _)| source == key)?;
+    (!seeking).then_some(position)
+}
+
 pub const IMAGE_MAX: (f32, f32) = (400., 320.);
 pub const VIDEO_MAX: (f32, f32) = (400., 360.);
 /// On a phone most videos were taken upright, and one sees them in the hand.
@@ -98,14 +108,11 @@ pub fn upload_fraction(progress: UploadProgress) -> Option<f32> {
 
 /// "Uploading 45%" or just "Uploading…" if the total is unknown.
 pub fn upload_label(progress: UploadProgress) -> String {
-    match upload_fraction(progress) {
-        Some(fraction) => diddy_i18n::t!(
-            "Uploading {{percent}}%",
-            percent = (fraction * 100.).floor() as u32
-        )
-        .to_owned(),
-        None => diddy_i18n::t!("Uploading…").to_owned(),
+    if progress.total == 0 {
+        return diddy_i18n::t!("Uploading…").to_owned();
     }
+    let percent = (u128::from(progress.sent) * 100 / u128::from(progress.total)).min(100);
+    diddy_i18n::t!("Uploading {{percent}}%", percent = percent)
 }
 
 /// "1:05" or "1:02:03" for a duration in milliseconds.
@@ -503,6 +510,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn seeking_consumes_only_this_items_saved_pause() {
+        let mut saved = Some(("a", 9));
+        assert_eq!(take_resume(&mut saved, &"b", true), None);
+        assert!(saved.is_some());
+        assert_eq!(take_resume(&mut saved, &"a", true), None);
+        assert_eq!(take_resume(&mut saved, &"a", false), None);
+    }
+
+    #[test]
     fn a_shared_file_says_what_it_is() {
         let name = |name, mimetype| shared_file_name(name, mimetype, MediaKind::Image);
         assert_eq!(name("a cat.jpeg", Some("image/png")), "a cat.jpeg");
@@ -746,6 +762,8 @@ mod tests {
         assert_eq!(upload_fraction(progress(1, 4)), Some(0.25));
         assert_eq!(upload_fraction(progress(9, 4)), Some(1.0));
         assert_eq!(upload_fraction(progress(0, 0)), None);
+        assert_eq!(upload_label(progress(53, 100)), "Uploading 53%");
+        assert_eq!(upload_label(progress(u64::MAX, u64::MAX)), "Uploading 100%");
         assert_eq!(upload_label(progress(459, 1000)), "Uploading 45%");
         assert_eq!(upload_label(progress(0, 0)), "Uploading…");
     }

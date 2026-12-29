@@ -46,13 +46,14 @@ impl ServerAcl {
 
     /// Whether `server` may take part.
     pub fn permits(&self, server: &str) -> bool {
-        self.allow
-            .iter()
-            .any(|pattern| glob_matches(pattern, server))
-            && !self
-                .deny
-                .iter()
-                .any(|pattern| glob_matches(pattern, server))
+        matrix_sdk::ruma::ServerName::parse(server).is_ok_and(|name| {
+            RoomServerAclEventContent::new(
+                self.allow_ip_literals,
+                self.allow.clone(),
+                self.deny.clone(),
+            )
+            .is_allowed(&name)
+        })
     }
 }
 
@@ -70,31 +71,6 @@ pub(crate) fn from_content(content: &Value) -> Result<Option<ServerAcl>> {
         deny: content.deny,
         allow_ip_literals: content.allow_ip_literals,
     }))
-}
-
-/// `*` matches any run of characters and `?` one character, as the spec has it.
-pub fn glob_matches(pattern: &str, name: &str) -> bool {
-    let pattern: Vec<char> = pattern.chars().collect();
-    let name: Vec<char> = name.chars().collect();
-    // Classic wildcard matching with one backtracking point.
-    let (mut p, mut n) = (0, 0);
-    let mut star: Option<(usize, usize)> = None;
-    while n < name.len() {
-        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
-            p += 1;
-            n += 1;
-        } else if p < pattern.len() && pattern[p] == '*' {
-            star = Some((p, n));
-            p += 1;
-        } else if let Some((star_p, star_n)) = star {
-            p = star_p + 1;
-            n = star_n + 1;
-            star = Some((star_p, star_n + 1));
-        } else {
-            return false;
-        }
-    }
-    pattern[p..].iter().all(|ch| *ch == '*')
 }
 
 /// The list after `change`.
@@ -139,7 +115,26 @@ mod tests {
     }
 
     #[test]
+    fn checks_the_host_regardless_of_case_and_port() {
+        let mut acl = apply_change(None, &change(&[], &["EXAMPLE.org"], &[], &[]));
+        assert!(check(&acl, "example.org:8448").is_err());
+        acl.deny.clear();
+        acl.allow = vec!["Example.org".into()];
+        assert!(check(&acl, "example.org:8448").is_ok());
+        acl.allow = vec!["*".into()];
+        acl.allow_ip_literals = false;
+        assert!(check(&acl, "[::1]:8448").is_err());
+    }
+
+    #[test]
     fn wildcards() {
+        let glob_matches = |pattern: &str, host: &str| {
+            ServerAcl {
+                allow: vec![pattern.to_owned()],
+                ..ServerAcl::open()
+            }
+            .permits(host)
+        };
         assert!(glob_matches("*", "example.org"));
         assert!(glob_matches("*.example.org", "a.example.org"));
         assert!(!glob_matches("*.example.org", "example.org"));
@@ -147,7 +142,6 @@ mod tests {
         assert!(glob_matches("*.org", "a.b.org"));
         assert!(!glob_matches("a*b", "acd"));
         assert!(glob_matches("a*b*c", "aXbYbZc"));
-        assert!(glob_matches("", ""));
         assert!(!glob_matches("", "a"));
     }
 

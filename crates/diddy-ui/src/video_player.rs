@@ -307,11 +307,7 @@ pub fn toggle(media: &MediaContent, cx: &mut App) {
     if ui.loading.contains(&media.source) {
         return;
     }
-    let position = ui
-        .put_away
-        .take_if(|(source, _)| *source == media.source)
-        .map_or(Duration::ZERO, |(_, position)| position);
-    start(media, position, cx);
+    start(media, None, cx);
 }
 
 /// Stops `source` where it is, playing or still opening: what showed it is
@@ -411,7 +407,7 @@ pub fn seek(media: &MediaContent, fraction: f32, cx: &mut App) {
         return;
     }
     let duration = Duration::from_millis(media.duration_ms.unwrap_or(0));
-    start(media, at_fraction(fraction, duration), cx);
+    start(media, Some(at_fraction(fraction, duration)), cx);
 }
 
 pub fn toggle_mute(cx: &mut App) {
@@ -486,7 +482,13 @@ fn open(
 }
 
 /// Downloads, opens and starts the video at `start`.
-fn start(media: &MediaContent, start: Duration, cx: &mut App) {
+fn start(media: &MediaContent, seek: Option<Duration>, cx: &mut App) {
+    let resume = crate::media_model::take_resume(
+        &mut cx.default_global::<VideoUi>().put_away,
+        &media.source,
+        seek.is_some(),
+    );
+    let start = seek.or(resume).unwrap_or_default();
     #[cfg(target_family = "wasm")]
     if cfg!(target_family = "wasm") {
         return browser::start(media, start, cx);

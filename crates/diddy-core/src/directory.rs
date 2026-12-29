@@ -94,18 +94,28 @@ pub struct DirectoryPage {
 /// The server whose directory to ask, from what the user typed: a server name
 /// or its URL. `None` stands for the user's own server.
 fn directory_server(input: &str, own_server: &str) -> Result<Option<OwnedServerName>, String> {
-    let input = input.trim();
-    let input = input
-        .strip_prefix("https://")
-        .or_else(|| input.strip_prefix("http://"))
-        .unwrap_or(input)
-        .trim_end_matches('/');
+    let input = directory_name(input);
     if input.is_empty() || input.eq_ignore_ascii_case(own_server) {
         return Ok(None);
     }
     ServerName::parse(input)
         .map(Some)
         .map_err(|_| t!("That is not a server name, e.g. matrix.org.").to_owned())
+}
+
+fn directory_name(input: &str) -> &str {
+    let input = input.trim();
+    input
+        .strip_prefix("https://")
+        .or_else(|| input.strip_prefix("http://"))
+        .unwrap_or(input)
+        .trim_end_matches('/')
+}
+
+/// Validate before saving a server as well as before querying it.
+pub fn parse_directory_server(input: &str) -> Result<OwnedServerName, &'static str> {
+    ServerName::parse(directory_name(input))
+        .map_err(|_| t!("That is not a server name, e.g. matrix.org."))
 }
 
 /// One line without the line breaks and runs of spaces topics often have.

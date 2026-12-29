@@ -67,6 +67,30 @@ fn state_lines_are_worded_in_the_language_on_screen() {
     dates();
     verification_emojis();
     built_in_names(&stored);
+    optional_argument();
+}
+
+// "optional" is the same word in German, so use a separate translation.
+fn optional_argument() {
+    use diddy_core::bot_commands::{match_bot_arguments, parse_bot_commands};
+    let translation = diddy_i18n::file::parse(
+        r#"{
+        "_meta": {"code":"fr","name":"Français","englishName":"French","authors":[]},
+        "texts":{"optional":"facultatif"}
+    }"#,
+    )
+    .expect("valid French translation");
+    diddy_i18n::add_language(translation);
+    assert_eq!(diddy_i18n::select("fr"), "fr");
+    let list = parse_bot_commands(&serde_json::json!({
+        "v":1, "prefix":"!", "commands":[{"name":"skip","options":[{"name":"why","required":false}]}]
+    })).expect("valid command");
+    assert_eq!(
+        match_bot_arguments(&[list], "!skip ")
+            .expect("matching command")
+            .hint(),
+        "facultatif · why"
+    );
 }
 
 // Called from the one test above: the language is chosen there.

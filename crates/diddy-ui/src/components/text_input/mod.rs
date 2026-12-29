@@ -341,7 +341,7 @@ impl TextInput {
         let _subscriptions = [
             cx.observe(&blink, |_, _, cx| cx.notify()),
             cx.on_focus(&focus_handle, window, |this, window, cx| {
-                if window.is_window_active() {
+                if should_blink(true, window.is_window_active(), this.read_only) {
                     this.blink.update(cx, |blink, cx| blink.start(cx));
                 }
             }),
@@ -358,6 +358,7 @@ impl TextInput {
                 let blinks = should_blink(
                     this.focus_handle.is_focused(window),
                     window.is_window_active(),
+                    this.read_only,
                 );
                 this.blink.update(cx, |blink, cx| {
                     if blinks {
@@ -723,16 +724,12 @@ impl TextInput {
     }
 
     fn move_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.selected_range = offset..offset;
-        self.selection_reversed = false;
-        self.goal_x = None;
-        self.undo.close_group();
-        window.notify_text_selection_changed(&self.focus_handle);
-        self.activity(window, cx);
-        cx.notify();
+        let offset = pills::movement(&self.pills, self.cursor_offset(), offset);
+        self.select_range(offset..offset, window, cx);
     }
 
     fn select_to(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let offset = pills::movement(&self.pills, self.cursor_offset(), offset);
         if self.selection_reversed {
             self.selected_range.start = offset;
         } else {
@@ -755,6 +752,7 @@ impl TextInput {
         if should_blink(
             self.focus_handle.is_focused(window),
             window.is_window_active(),
+            self.read_only,
         ) {
             self.blink.update(cx, |blink, cx| blink.start(cx));
         }
@@ -793,6 +791,11 @@ impl TextInput {
         if self.read_only || (range.is_empty() && text.is_empty()) {
             return;
         }
+        let range = if range.is_empty() {
+            range
+        } else {
+            pills::snap(&self.pills, range.start, false)..pills::snap(&self.pills, range.end, true)
+        };
         self.typed = kind != EditKind::Atomic || text.is_empty();
         if kind == EditKind::Typing {
             // Typing over a selection, or the first space after a word,
@@ -863,7 +866,6 @@ impl TextInput {
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let offset = grapheme_before(&self.content, self.cursor_offset());
-            let offset = pills::snap(&self.pills, offset, false);
             self.move_to(offset, window, cx);
         } else {
             self.move_to(self.selected_range.start, window, cx);
@@ -873,7 +875,6 @@ impl TextInput {
     fn right(&mut self, _: &Right, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             let offset = grapheme_after(&self.content, self.cursor_offset());
-            let offset = pills::snap(&self.pills, offset, true);
             self.move_to(offset, window, cx);
         } else {
             self.move_to(self.selected_range.end, window, cx);
@@ -1440,7 +1441,10 @@ impl TextInput {
         let in_selection = !self.selected_range.is_empty()
             && self.selected_range.start <= offset
             && offset <= self.selected_range.end;
-        let (misspelled, _) = self.misspelled(cx);
+        let (misspelled, pending) = self.misspelled(cx);
+        if let Some(pending) = pending {
+            spawn_spell_check(&cx.entity(), pending, cx);
+        }
         self.spelling_menu = diddy_spell::word_at(&misspelled, offset).and_then(|range| {
             let checker = spelling::checker(cx)?;
             let word = self.content[range.clone()].to_string();

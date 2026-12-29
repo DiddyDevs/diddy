@@ -158,6 +158,8 @@ pub struct EncryptionStatus {
     /// signed or not. A session that skipped verification is not signed, yet
     /// it can still answer; see [`can_receive_request`].
     pub requestable_sessions: usize,
+    /// Other devices of this account without the owner's signature.
+    pub other_unverified: usize,
 }
 
 impl EncryptionStatus {

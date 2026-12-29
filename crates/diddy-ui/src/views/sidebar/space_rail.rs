@@ -63,8 +63,7 @@ impl Sidebar {
         // Explore takes the highlight from whatever the list next to it shows.
         let selection = (!exploring).then(|| state.rail.clone());
         let home_unread = rail::unread_for(&RailSelection::Home, &state.rooms, &state.spaces);
-        // Other sessions are counted once the device list (#75) is in.
-        let shield = rail::unverified_shield(&state.encryption, 0);
+        let shield = rail::unverified_shield(&state.encryption);
 
         let at_home = selection == Some(RailSelection::Home);
         let home = self.rail_tile(

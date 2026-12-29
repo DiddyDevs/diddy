@@ -43,6 +43,17 @@ pub enum Direction {
     Down,
 }
 
+/// The first arrow after a jump starts at the top of what is shown.
+pub fn first_visible(rows: &[Row], top: usize) -> usize {
+    rows.iter()
+        .skip(top)
+        .find_map(|row| match row {
+            Row::Cells(cells) => Some(cells.start),
+            Row::Title(_) => None,
+        })
+        .unwrap_or(0)
+}
+
 /// The row that holds `cell`.
 pub fn row_of(rows: &[Row], cell: usize) -> Option<usize> {
     rows.iter()
@@ -122,6 +133,13 @@ pub fn list_height(window: f32, scale: f32, most: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_after_a_jump_start_in_the_pack_on_screen() {
+        let rows = rows(&[10, 5], 5, true);
+        let top = title_row(&rows, 1).unwrap();
+        assert_eq!(first_visible(&rows, top), 10);
+    }
 
     #[test]
     fn sections_break_into_rows_under_their_titles() {
