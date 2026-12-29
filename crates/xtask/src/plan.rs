@@ -27,7 +27,7 @@ use crate::{
     },
 };
 
-fn var(name: &str) -> Result<String> {
+pub(crate) fn var(name: &str) -> Result<String> {
     env::var(name)
         .ok()
         .filter(|value| !value.is_empty())

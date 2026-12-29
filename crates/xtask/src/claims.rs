@@ -15,7 +15,10 @@ use std::{
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-use crate::{plan::gh, time};
+use crate::{
+    plan::{gh, var},
+    time,
+};
 
 /// Quiet days after which an assignment without a pull request lapses.
 pub const LAPSE_DAYS: i64 = 5;
@@ -109,7 +112,6 @@ fn take(issue: &Issue, login: &str) -> Vec<Action> {
     let others: Vec<String> = issue
         .assignees
         .iter()
-        .filter(|assignee| !same(assignee, login))
         .map(|assignee| format!("@{assignee}"))
         .collect();
     if !others.is_empty() {
@@ -272,13 +274,6 @@ impl ApiIssue {
         }
         Ok(latest)
     }
-}
-
-fn var(name: &str) -> Result<String> {
-    env::var(name)
-        .ok()
-        .filter(|value| !value.is_empty())
-        .with_context(|| format!("Missing environment variable {name}"))
 }
 
 fn split_repo(repo: &str) -> Result<(&str, &str)> {

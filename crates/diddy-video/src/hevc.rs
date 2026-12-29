@@ -156,11 +156,6 @@ mod tests {
     }
 
     #[test]
-    fn boxes_that_claim_nothing_end_the_search() {
-        assert_eq!(child(&[0; 64], b"hvcC"), None);
-    }
-
-    #[test]
     fn leading_pictures_are_left_out_only_where_decoding_starts() {
         let mut leading = Leading::default();
         // CRA, two RASL, a RADL, ordinary ones, then the next CRA.

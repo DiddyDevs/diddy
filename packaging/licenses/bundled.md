@@ -264,7 +264,7 @@ END OF TERMS AND CONDITIONS
 
 The icons in `assets/icons/folds/` are the icons of [folds](https://github.com/cinnyapp/folds)
 2.7.3, Cinny's component library, rendered to SVG without changes by
-`docs/reference/tools/gen-icons.mjs`. folds is licensed under the Apache License 2.0, whose text
+a one-off conversion script. folds is licensed under the Apache License 2.0, whose text
 is under "Text input: GPUI Kit and GPUI" above.
 
 ### Spam word list: badwords-list

@@ -8,6 +8,7 @@ use diddy_spec::{Model, Rule, check};
 use serde_json::{Value, json};
 
 use super::table::Seat;
+use super::tests::worth;
 use super::*;
 
 const PLAYERS: [PlayerId; 2] = [PlayerId(0), PlayerId(1)];
@@ -71,20 +72,6 @@ fn message(round: u64, kind: &str) -> Value {
 
 fn bets(seat: &Seat) -> Vec<(Spot, Chips)> {
     seat.bets.iter().map(|bet| (bet.spot, bet.amount)).collect()
-}
-
-/// What each player owns, on the layout or not, whoever left included.
-fn worth(table: &Table) -> BTreeMap<PlayerId, u64> {
-    let in_play = table.phase != Phase::Result;
-    let kept = table
-        .balances
-        .iter()
-        .map(|(&player, chips)| (player, chips.0));
-    let seated = table.seats.iter().map(|seat| {
-        let staked = if in_play { seat.staked().0 } else { 0 };
-        (seat.player, seat.stack.0 + staked)
-    });
-    kept.chain(seated).collect()
 }
 
 /// What the step may do to what each player owns.

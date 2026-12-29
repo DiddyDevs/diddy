@@ -357,17 +357,7 @@ fn read_header<R: Read + Seek + ?Sized>(
         }
         (16, u64_at(&extra))
     } else if size32 == 0 {
-        let end = parent_end.or(file_len);
-        let size = match end {
-            Some(end) => {
-                if end < pos + 8 {
-                    bail!("mp4 box ends before its header");
-                }
-                end - pos
-            }
-            None => u64::MAX,
-        };
-        (8, size)
+        (8, parent_end.or(file_len).map_or(u64::MAX, |end| end - pos))
     } else {
         (8, u64::from(size32))
     };

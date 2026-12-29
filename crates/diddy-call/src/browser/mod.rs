@@ -482,11 +482,7 @@ impl Actor {
                     let _ = reply.send(react(&call, emoji).await);
                 });
             }
-            // Handled by the loop.
-            Command::Leave(done) => {
-                let _ = done.send(());
-                return;
-            }
+            Command::Leave(_) => unreachable!("the command loop handles leaving"),
         }
         self.configure();
         self.sync_streams();

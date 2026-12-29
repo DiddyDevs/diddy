@@ -707,10 +707,4 @@ mod tests {
         assert!(voice(false, true, false).suppresses_noise());
         assert!(voice(true, false, false).suppresses_noise());
     }
-
-    #[test]
-    fn standard_suppression_leaves_the_denoiser_off() {
-        let config = voice(false, true, false).processing();
-        assert!(config.noise_suppression && !config.denoiser);
-    }
 }

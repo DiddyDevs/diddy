@@ -44,21 +44,6 @@ enum BroadcastWire {
                    audio: audio)
         }
 
-        /// Bits per second the call may use for the share: more pixels and frames need more.
-        var maxBitrate: Int {
-            let base: Int
-            switch maxPixels {
-            case 1...1280: base = 2_500_000
-            case 1281...1920: base = 5_000_000
-            case 1921...2560: base = 8_000_000
-            default: base = 10_000_000 // the screen's own size
-            }
-            let factor = fps <= 15 ? 0.6 : (fps <= 30 ? 1.0 : 1.6)
-            return Int(Double(base) * factor)
-        }
-
-        func encoded() -> Data { (try? JSONEncoder().encode(self)) ?? Data() }
-
         static func decode(_ data: Data) -> Config? {
             (try? JSONDecoder().decode(Config.self, from: data))?.clamped
         }
@@ -77,27 +62,6 @@ enum BroadcastWire {
         var bitsPerChannel: UInt32
         var frameCount: UInt32
 
-        static let size = 40
-        /// `kAudioFormatFlagIsNonInterleaved`: one plane of samples per channel.
-        static let nonInterleavedFlag: UInt32 = 1 << 5
-
-        var isNonInterleaved: Bool { formatFlags & Self.nonInterleavedFlag != 0 }
-
-        /// Where the samples of each buffer are in the payload's `sampleBytes`: one range for
-        /// interleaved sound; one per channel for non-interleaved sound, whose planes the extension
-        /// copies back to back out of the block buffer (`bytesPerFrame` is then per channel). Planes
-        /// padded to equal parts are read with that stride. Nil when the samples do not fill the frames.
-        func bufferRanges(sampleBytes: Int) -> [Range<Int>]? {
-            let frameBytes = Int(bytesPerFrame) * Int(frameCount)
-            guard bytesPerFrame > 0, sampleBytes >= 0 else { return nil }
-            guard isNonInterleaved else { return frameBytes <= sampleBytes ? [0..<frameBytes] : nil }
-            let channels = Int(channelsPerFrame)
-            guard channels > 0, frameBytes * channels <= sampleBytes else { return nil }
-            let even = sampleBytes % channels == 0 ? sampleBytes / channels : frameBytes
-            let stride = max(frameBytes, even)
-            return (0..<channels).map { ($0 * stride)..<($0 * stride + frameBytes) }
-        }
-
         func encoded() -> Data {
             var data = Data()
             appendBigEndian(sampleRate.bitPattern, to: &data)
@@ -105,22 +69,6 @@ enum BroadcastWire {
                 appendBigEndian(value, to: &data)
             }
             return data
-        }
-
-        /// The header and the samples of an `audio` payload; nil when it is too short or the samples
-        /// do not fill the frames it claims.
-        static func decode(_ payload: Data) -> (AudioHeader, Data)? {
-            guard payload.count >= size else { return nil }
-            let bytes = [UInt8](payload.prefix(size))
-            func u32(_ offset: Int) -> UInt32 { bytes[offset..<offset + 4].reduce(0) { ($0 << 8) | UInt32($1) } }
-            let rate = bytes[0..<8].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-            let header = AudioHeader(sampleRate: Double(bitPattern: rate), formatID: u32(8), formatFlags: u32(12),
-                                     bytesPerPacket: u32(16), framesPerPacket: u32(20), bytesPerFrame: u32(24),
-                                     channelsPerFrame: u32(28), bitsPerChannel: u32(32), frameCount: u32(36))
-            let samples = payload.subdata(in: (payload.startIndex + size)..<payload.endIndex)
-            guard header.sampleRate > 0, header.sampleRate <= 192_000, header.channelsPerFrame > 0, header.channelsPerFrame <= 8,
-                  header.bufferRanges(sampleBytes: samples.count) != nil else { return nil }
-            return (header, samples)
         }
 
         private func appendBigEndian<T: FixedWidthInteger>(_ value: T, to data: inout Data) {

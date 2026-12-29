@@ -199,41 +199,20 @@ mod tests {
 
     use super::*;
 
-    /// A directory of its own, removed again when the test ends.
-    struct Directory(PathBuf);
-
-    impl Directory {
-        fn new(name: &str) -> Self {
-            let path = std::env::temp_dir().join(format!(
-                "diddy-browser-server-{name}-{}",
-                std::process::id()
-            ));
-            let _ = fs::remove_dir_all(&path);
-            fs::create_dir_all(&path).expect("directory");
-            Self(path)
-        }
-    }
-
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
     #[tokio::test]
     async fn serves_a_directory_over_tcp() {
-        let directory = Directory::new("serve");
+        let directory = tempfile::tempdir().expect("directory");
         let script = "export const diddy = 1;\n".repeat(200);
-        fs::write(directory.0.join("index.html"), "<!doctype html>").expect("write");
-        fs::write(directory.0.join("diddy.js"), &script).expect("write");
-        fs::write(directory.0.join("plugin.html"), "plugin").expect("write");
-        files::compress(&directory.0).expect("compress");
-        assert!(directory.0.join("diddy.js.br").is_file());
-        assert!(directory.0.join("diddy.js.gz").is_file());
+        fs::write(directory.path().join("index.html"), "<!doctype html>").expect("write");
+        fs::write(directory.path().join("diddy.js"), &script).expect("write");
+        fs::write(directory.path().join("plugin.html"), "plugin").expect("write");
+        files::compress(directory.path()).expect("compress");
+        assert!(directory.path().join("diddy.js.br").is_file());
+        assert!(directory.path().join("diddy.js.gz").is_file());
         // Too small to be worth it.
-        assert!(!directory.0.join("index.html.br").exists());
+        assert!(!directory.path().join("index.html.br").exists());
 
-        let site = Site::load(&directory.0, Some("example.org")).expect("site");
+        let site = Site::load(directory.path(), Some("example.org")).expect("site");
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
         let port = listener.local_addr().expect("address").port();
         tokio::spawn(serve(
@@ -303,8 +282,8 @@ mod tests {
 
     #[test]
     fn refuses_a_directory_without_a_client() {
-        let directory = Directory::new("empty");
-        assert!(Site::load(&directory.0, None).is_err());
+        let directory = tempfile::tempdir().expect("directory");
+        assert!(Site::load(directory.path(), None).is_err());
     }
 
     /// The image names its Rust itself (rust-toolchain.toml would make rustup fetch the

@@ -149,7 +149,7 @@ impl VideoFile {
     /// Opens a video that may still be downloading: `reader` waits for the
     /// bytes it is asked for, and `size` is the length of the whole file if
     /// the server said it. Returns once the header has arrived, without
-    /// waiting for what comes after the samples (see [`Self::media_end`]).
+    /// waiting for what comes after the samples.
     pub fn open_stream(
         reader: impl Read + Seek + Send + 'static,
         size: Option<u64>,
@@ -172,13 +172,6 @@ impl VideoFile {
         Ok((file, end))
     }
 
-    /// The end of what playing reads of an MP4 file (of `size` bytes, if
-    /// known): its header and samples, without what comes after both.
-    pub fn media_end(reader: &mut (impl Read + Seek), size: Option<u64>) -> Result<u64> {
-        Ok(media_end(reader, size)?)
-    }
-
-    /// Up to which moment the file can be played with its first bytes.
     pub fn readiness(&self) -> Readiness {
         self.readiness.clone()
     }

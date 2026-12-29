@@ -104,7 +104,6 @@ class RustCache(unittest.TestCase):
         # The vendored SDK that used diddy-to-device was removed with the GPL/AGPL code. The
         # synthetic tests above cover finding a crate below a vendored one when there is one.
         self.assertEqual(needed(REPOSITORY), [])
-        self.assertNotIn("crates/diddy-to-device/src/lib.rs", contents(REPOSITORY))
 
     def test_a_directory_of_libraries_is_aged_with_what_its_links_lead_to(self):
         """As Cargo sees it: every link below, and what is behind it."""

@@ -2284,6 +2284,7 @@ dependencies = [
  "p256",
  "reqwest 0.13.5",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2429,7 +2430,6 @@ dependencies = [
 name = "diddy-ios"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "async-channel",
  "block2 0.6.2",
  "diddy-audio",

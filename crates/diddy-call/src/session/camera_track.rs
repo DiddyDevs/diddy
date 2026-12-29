@@ -64,10 +64,9 @@ impl CameraTrack {
         };
         let slot = FrameSlot::new();
         let preview = slot.clone();
-        let publication = track.clone();
         let (stop, cancelled) = oneshot::channel();
         let task = tokio::spawn(async move {
-            let result = pump(&mut input, first_frame, publication, preview, cancelled).await;
+            let result = pump(&mut input, first_frame, track, preview, cancelled).await;
             input.close().await;
             result
         });

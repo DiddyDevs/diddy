@@ -138,7 +138,6 @@ const Cards = (() => {
     const element = UI.h("div", { class: "fan", role: "group" });
     container.append(element);
     const items = new WeakMap();
-    let current = [];
 
     function place() {
       const slots = Array.from(element.children);
@@ -178,10 +177,9 @@ const Cards = (() => {
     }
 
     function update(list, { from, animate = true } = {}) {
-      current = list;
       let dealt = 0;
       const made = [];
-      UI.keyed(element, current, {
+      UI.keyed(element, list, {
         // A card that becomes playable or stops being one stays the same node.
         key: (item) => `${item.press ? "b" : "d"}:${item.key}`,
         create,

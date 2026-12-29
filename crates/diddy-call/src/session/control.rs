@@ -162,9 +162,8 @@ impl CallHandle {
         })
     }
 
-    /// Shares `source`, or the default screen (on Wayland: the one picked in
-    /// the desktop portal).
-    /// Shares `source`, with twice the frames if the motion is to be `smooth`.
+    /// Shares `source` or the default screen (chosen in the portal on Wayland).
+    /// A smooth share sends twice as many frames.
     pub async fn start_screen_share(
         &self,
         source: Option<ShareSource>,

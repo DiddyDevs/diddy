@@ -339,7 +339,6 @@ pub(crate) fn open_symphonia(
     let mut input = format.into_inner();
     input.seek(std::io::SeekFrom::Start(0))?;
     crate::mp4::check_source(&mut input, streamed, len, MAX_TRACK_SAMPLES as u64)?;
-    input.seek(std::io::SeekFrom::Start(0))?;
     get_probe()
         .probe(
             &hint,
