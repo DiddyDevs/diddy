@@ -5,7 +5,7 @@ use tokio::sync::oneshot;
 use crate::pcm::{Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32};
 
 const COOLDOWN: Duration = Duration::from_secs(1);
-/// What the pinned MatrixRTC LiveKit transport accepts ahead of sending it.
+/// Matches the LiveKit sender's queue (`QUEUE_MS`).
 const QUEUE_LIMIT: Duration = Duration::from_secs(1);
 /// Allows for scheduling jitter and the encoder's own frame.
 const DRAIN_MARGIN: Duration = Duration::from_millis(50);

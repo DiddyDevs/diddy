@@ -68,7 +68,7 @@ impl Core {
     }
 }
 
-fn parse_user(input: &str) -> Result<OwnedUserId> {
+pub(super) fn parse_user(input: &str) -> Result<OwnedUserId> {
     UserId::parse(input.trim()).map_err(|_| {
         anyhow!(diddy_i18n::t!(
             "That is not a valid Matrix ID, e.g. @alice:example.org."

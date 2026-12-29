@@ -92,7 +92,6 @@ pub mod phone_alerts;
 mod phone_alerts_model;
 mod phone_model;
 mod phone_theme;
-mod planned_ui;
 mod plugin_calls;
 mod plugin_page;
 mod plugin_page_model;
@@ -581,11 +580,12 @@ pub(crate) fn choose_pictures(
     several: bool,
     cx: &App,
 ) -> impl Future<Output = std::result::Result<PickedFiles, futures_util::future::Aborted>> + use<> {
-    let photo = cx
-        .try_global::<PhotoLibrary>()
-        .map(|library| (library.0)(several));
-    let file = photo.is_none().then(|| {
-        choose_files(
+    use futures_util::future::Either;
+    if let Some(library) = cx.try_global::<PhotoLibrary>() {
+        let photo = (library.0)(several);
+        Either::Left(async move { Ok(photo.await) })
+    } else {
+        Either::Right(choose_files(
             cx,
             gpui::PathPromptOptions {
                 files: true,
@@ -593,14 +593,7 @@ pub(crate) fn choose_pictures(
                 multiple: several,
                 prompt: Some(diddy_i18n::t!("Choose picture").into()),
             },
-        )
-    });
-    async move {
-        match (photo, file) {
-            (Some(photo), _) => Ok(photo.await),
-            (None, Some(file)) => file.await,
-            (None, None) => Err(futures_util::future::Aborted),
-        }
+        ))
     }
 }
 

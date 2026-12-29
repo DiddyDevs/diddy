@@ -1,5 +1,5 @@
 //! Everything that is decided while watching together, without a client, a socket or a clock:
-//! the session, the controller and the player's state in one place. The glue in `mod.rs` feeds
+//! the session, the controller and the player's state in one place. The plugin feeds
 //! it what happens (a message, a report of the player, a timer tick, a click) together with the
 //! time, and carries out the [`Effect`]s it returns.
 

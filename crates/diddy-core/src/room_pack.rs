@@ -230,12 +230,7 @@ fn with_global_pack(current: &Value, room: &str, key: &str, enabled: bool) -> Re
     Ok(next)
 }
 
-fn joined_room(client: &Client, id: &str) -> Result<Room> {
-    client
-        .get_room(&RoomId::parse(id)?)
-        .filter(|room| room.state() == RoomState::Joined)
-        .context(diddy_i18n::t!("You are not in this room."))
-}
+use crate::room_settings::joined_room;
 
 async fn can_edit(room: &Room) -> bool {
     room.power_levels_or_default()

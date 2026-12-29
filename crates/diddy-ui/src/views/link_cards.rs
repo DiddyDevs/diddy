@@ -7,8 +7,8 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, EntityId, FontWeight, Global, ImageSource, MouseButton,
-    ObjectFit, SharedString, div, px,
+    AnyElement, App, Context, ElementId, EntityId, FontWeight, Global, ImageSource, ObjectFit,
+    SharedString, div, px,
 };
 
 use super::file_card;
@@ -848,7 +848,6 @@ fn post_media(
                     .object_fit(ObjectFit::Contain),
             )
         })
-        .on_mouse_down(MouseButton::Left, |_, _, _| {})
         .map(|el| match video.zip(state) {
             Some((media, state)) if state.error.is_none() => el
                 .when_some(state.frame.clone(), |el, frame| {

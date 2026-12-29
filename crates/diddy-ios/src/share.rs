@@ -11,9 +11,7 @@ use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{NSArray, NSError, NSString, NSURL};
-use objc2_ui_kit::{
-    UIActivityType, UIActivityViewController, UIApplication, UIViewController, UIWindowScene,
-};
+use objc2_ui_kit::{UIActivityType, UIActivityViewController, UIViewController};
 
 // Its classes are looked up by name, so nothing else links it.
 #[link(name = "Photos", kind = "framework")]
@@ -95,12 +93,7 @@ fn open_sheet(file: &Path, from: Bounds<Pixels>, answer: Answer) -> Result<(), S
 }
 
 fn top_view_controller(main: MainThreadMarker) -> Option<Retained<UIViewController>> {
-    let mut top = UIApplication::sharedApplication(main)
-        .connectedScenes()
-        .into_iter()
-        .filter_map(|scene| scene.downcast::<UIWindowScene>().ok())
-        .find_map(|scene| scene.keyWindow())?
-        .rootViewController()?;
+    let mut top = crate::system::key_window(main)?.rootViewController()?;
     while let Some(over) = top.presentedViewController() {
         top = over;
     }

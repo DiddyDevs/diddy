@@ -134,7 +134,7 @@ impl NotificationList {
     /// Whether to ask for the next page by itself: a page with nothing new
     /// leaves nothing to scroll to.
     pub fn wants_more_now(&self) -> bool {
-        self.status == FeedStatus::More && (self.empty_pages > 0 || self.items.is_empty())
+        self.status == FeedStatus::More && self.empty_pages > 0
     }
 
     /// After "Mark as Read": the room's notifications count as read.

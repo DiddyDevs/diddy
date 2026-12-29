@@ -228,8 +228,6 @@ impl ResetPasswordView {
         .detach();
     }
 
-    /// Back to the form (to fix the address or the password) or to the
-    /// login, dropping the reset in progress.
     /// Back to the sign-in; `false` while the server is busy with the password.
     pub(super) fn leave_page(&mut self, cx: &mut Context<Self>) -> bool {
         if self.busy {
@@ -239,6 +237,8 @@ impl ResetPasswordView {
         true
     }
 
+    /// Back to the form (to fix the address or the password) or to the
+    /// login, dropping the reset in progress.
     fn leave(&mut self, back_to_login: bool, cx: &mut Context<Self>) {
         if self.busy {
             return;

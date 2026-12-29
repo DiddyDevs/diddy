@@ -260,13 +260,7 @@ impl SettingsView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let settings = crate::settings::current(cx);
-        let state = self.state.read(cx);
-        let items = items(
-            &settings,
-            state.core().message_verified_devices_only_in_force(),
-            state.message_trust_pending(settings.message_verified_devices_only),
-        );
+        let items = self.privacy_items(cx);
         let mut groups = Vec::new();
         for (title, ids) in GROUPS {
             let rows = ids

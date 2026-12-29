@@ -137,25 +137,18 @@ impl SettingsView {
         cx.spawn_in(window, async move |this, cx| {
             let path = match prompt.await {
                 Ok(Ok(Some(path))) => path,
-                Ok(Err(err)) => {
+                other => {
                     this.update(cx, |this, cx| {
                         this.local_backup.exporting = false;
-                        this.local_backup.export_error = Some(
-                            diddy_i18n::t!(
-                                "Could not open the file dialog: {{error}}",
-                                error = format!("{:#}", err)
-                            )
-                            .into(),
-                        );
-                        cx.notify();
-                    })
-                    .ok();
-                    return;
-                }
-                // Cancelled.
-                _ => {
-                    this.update(cx, |this, cx| {
-                        this.local_backup.exporting = false;
+                        if let Ok(Err(err)) = other {
+                            this.local_backup.export_error = Some(
+                                diddy_i18n::t!(
+                                    "Could not open the file dialog: {{error}}",
+                                    error = format!("{err:#}")
+                                )
+                                .into(),
+                            );
+                        }
                         cx.notify();
                     })
                     .ok();

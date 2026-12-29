@@ -427,12 +427,13 @@ pub struct TextPage {
 /// [`MAX_TEXT_LINES`] lines are kept.
 pub fn text_page(bytes: &[u8]) -> TextPage {
     let text = String::from_utf8_lossy(bytes);
-    let mut lines: Vec<String> = text
-        .lines()
+    let mut remaining = text.lines();
+    let lines = remaining
+        .by_ref()
+        .take(MAX_TEXT_LINES)
         .map(|line| line.replace('\t', "    "))
         .collect();
-    let hidden_lines = lines.len().saturating_sub(MAX_TEXT_LINES);
-    lines.truncate(MAX_TEXT_LINES);
+    let hidden_lines = remaining.count();
     TextPage {
         lines,
         hidden_lines,

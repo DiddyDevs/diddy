@@ -12,17 +12,6 @@ pub struct Entry {
     pub titles: &'static [&'static str],
 }
 
-/// Settings of planned features that 0.1.0 hides ([`crate::planned_ui`]),
-/// which the search must not name.
-const PLANNED_TITLES: [&str; 0] = [];
-
-/// Whether the search may name the setting `title`: not one of a planned
-/// feature that is hidden (`show_planned` is
-/// [`crate::planned_ui::SHOW_PLANNED_FEATURES`]).
-pub fn title_shown(title: &str, show_planned: bool) -> bool {
-    show_planned || !PLANNED_TITLES.contains(&title)
-}
-
 pub const INDEX: [Entry; 12] = [
     Entry {
         page: Page::Chat,
@@ -332,18 +321,3 @@ pub const INDEX: [Entry; 12] = [
         ],
     },
 ];
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn planned_features_leave_the_settings_until_shown() {
-        assert!(title_shown("Translate Diddy", false));
-        assert!(title_shown("Language", false));
-        // Every hidden title is one the index lists, so none is a typo.
-        for title in PLANNED_TITLES {
-            assert!(INDEX.iter().any(|entry| entry.titles.contains(&title)));
-        }
-    }
-}

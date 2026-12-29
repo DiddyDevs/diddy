@@ -13,7 +13,7 @@ use matrix_sdk::ruma::room::{JoinRuleSummary, RoomType};
 use matrix_sdk::ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, UInt};
 use matrix_sdk::{Client, RoomState};
 use tracing::{debug, warn};
-use web_time::{SystemTime, UNIX_EPOCH};
+use web_time::UNIX_EPOCH;
 
 use crate::service::{Core, CoreFuture};
 
@@ -179,11 +179,7 @@ fn unsure(rooms: &[HierarchyRoom], failed: &[String], standing: impl Fn(&str) ->
             .any(|room| room.is_space && standing(&room.room_id) != Standing::Joined)
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
+use crate::retention::now_ms;
 
 /// The rooms below `space_id` in the store: the children of the space and of
 /// every sub-space the user is in. `None` when they could not be read.

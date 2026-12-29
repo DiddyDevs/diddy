@@ -40,6 +40,7 @@ pub use modal::{Alert, FooterButton, Modal, close_on_escape};
 pub use qr_code::qr_code;
 pub use segmented::SegmentedControl;
 pub use spinner::Spinner;
+pub(crate) use status_menu::option as status_option;
 pub use status_menu::{
     Account, IdleTracker, STATUS_OPTIONS, StatusMenu, StatusMenuEvent, account_subtitle,
     panel_status,

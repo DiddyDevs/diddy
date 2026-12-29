@@ -203,12 +203,7 @@ fn a_call_from_before_the_start_is_found_and_other_rooms_are_left_alone() {
     let paths = AppPaths::in_dir(dir.path());
 
     let (core, _events) = Core::new(paths.clone()).unwrap();
-    wait(core.login(LoginRequest {
-        homeserver: server.uri(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    }))
-    .unwrap();
+    wait(core.login(crate::service::test_homeserver::login_request(server.uri()))).unwrap();
     until("both rooms on disk", || {
         *homeserver.rooms_saved.lock().unwrap()
     });
@@ -259,12 +254,7 @@ fn a_call_in_the_older_format_is_shown_again_after_a_restart() {
     };
 
     let (core, events) = Core::new(paths.clone()).unwrap();
-    wait(core.login(LoginRequest {
-        homeserver: server.uri(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    }))
-    .unwrap();
+    wait(core.login(crate::service::test_homeserver::login_request(server.uri()))).unwrap();
     shown(&events);
     quit(core);
 

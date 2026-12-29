@@ -622,7 +622,7 @@ fn seek_area(key: &str, room_id: &str, seek: String, duration: f64) -> AnyElemen
 /// A button of the player row.
 fn player_button(
     id: String,
-    glyph_path: Option<(&'static str, bool)>,
+    glyph_path: &'static str,
     label: Option<String>,
     primary: bool,
     disabled: bool,
@@ -655,7 +655,7 @@ fn player_button(
         .when(!disabled, |el| {
             el.cursor_pointer().hover(move |style| style.bg(hover))
         })
-        .children(glyph_path.map(|(path, _)| glyph(path, 16., fg)))
+        .child(glyph(glyph_path, 16., fg))
         .children(label.map(SharedString::from))
 }
 
@@ -695,7 +695,7 @@ fn render_player(
         let simple = |id: &str, path, label: Option<&str>, primary, command: &String| {
             player_button(
                 format!("card-{id}-{key}"),
-                Some((path, false)),
+                path,
                 label.map(ToOwned::to_owned),
                 primary,
                 disabled,
@@ -855,7 +855,7 @@ fn panel_toggle(
     let card = key.to_owned();
     player_button(
         format!("card-panel-{which:?}-{key}"),
-        Some((path, false)),
+        path,
         label,
         false,
         false,

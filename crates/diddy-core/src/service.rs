@@ -913,16 +913,6 @@ impl Core {
         }
     }
 
-    /// Marks this core's account as the one on screen or as one in the
-    /// background, and tells the server: the account on screen shows its
-    /// status again (online, or the manual Do Not Disturb or Invisible), an
-    /// account in the background goes offline. Nothing is sent while signed
-    /// out; signing in publishes the right state by itself.
-    pub fn set_on_screen(&self, on_screen: bool) -> CoreFuture<()> {
-        let core = self.clone();
-        self.run(async move { core.apply_on_screen(on_screen).await })
-    }
-
     async fn apply_on_screen(&self, on_screen: bool) -> Result<()> {
         let changed = self.inner.on_screen.swap(on_screen, Ordering::Relaxed) != on_screen;
         if !changed || self.inner.active.lock().await.is_none() {
@@ -1379,7 +1369,6 @@ impl Core {
         crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
         self.watch_account_lists(&client);
         self.watch_closed_dms(&client);
-        crate::soundboard_sync::watch(&client, self.inner.events.clone());
         crate::settings_sync::watch(&client, self.inner.events.clone());
 
         // Off by default in the SDK; without it attachments show no progress.

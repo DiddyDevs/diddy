@@ -213,7 +213,7 @@ impl MentionContext {
                         // A plain-text "@user:server" is not a name worth showing over the id.
                         (!written.is_empty() && !written.contains(':')).then(|| written.to_owned())
                     })
-                    .unwrap_or_else(|| local_part(id).to_owned());
+                    .unwrap_or_else(|| diddy_core::inbox::localpart(id).to_owned());
                 format!("@{name}")
             }
             Mention::Room(link) => {
@@ -235,12 +235,6 @@ impl MentionContext {
             }
         }
     }
-}
-
-/// `alice` of `@alice:example.org`.
-fn local_part(user_id: &str) -> &str {
-    let id = user_id.strip_prefix('@').unwrap_or(user_id);
-    id.split(':').next().unwrap_or(id)
 }
 
 /// One part of a paragraph: text and inline emoji flow together, a picture of its

@@ -179,11 +179,9 @@ mod tests {
         let server = MockServer::start();
         let dir = tempfile::tempdir().unwrap();
         let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
-        wait(core.login(LoginRequest {
-            homeserver: server.url.clone(),
-            username: "alice".to_owned(),
-            password: "secret".to_owned(),
-        }))
+        wait(core.login(crate::service::test_homeserver::login_request(
+            server.url.clone(),
+        )))
         .unwrap();
         let handle = core.clone();
         let client = wait(core.run(async move { handle.client().await })).unwrap();
@@ -198,7 +196,8 @@ mod tests {
         assert!(server.presences().iter().all(|state| state == "online"));
 
         // The account is no longer the one on screen.
-        wait(core.set_on_screen(false)).unwrap();
+        let handle = core.clone();
+        wait(core.run(async move { handle.apply_on_screen(false).await })).unwrap();
         assert_eq!(server.presences().last().unwrap(), "offline");
         let told = server.presences().len();
         std::thread::sleep(Duration::from_millis(300));

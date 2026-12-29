@@ -39,8 +39,8 @@ use crate::share_quality;
 use crate::share_watch::{self, ShareWatch};
 use crate::soundboard::{self, ClipPlaying};
 use crate::view::{
-    AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, MediaDevice, MicProblem,
-    ShareSource, SystemSoundState, VideoSource, VideoStream, VoiceSettings,
+    CallAudio, CallEvent, CallSessionView, ClipAudio, MicProblem, ShareSource, SystemSoundState,
+    VideoSource, VideoStream, VoiceSettings,
 };
 
 mod camera_track;
@@ -56,14 +56,9 @@ include!("session/control.rs");
 /// How often the microphone and the speakers are checked on: whether they
 /// still work, and whether the system still lets us use the microphone.
 const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
-/// Microphones and speakers; call from a blocking thread.
-pub fn list_audio_devices() -> Result<AudioDevices> {
-    audio::list_devices()
-}
-
-pub async fn list_camera_devices() -> Result<Vec<MediaDevice>> {
-    camera::list_devices().await
-}
+pub use audio::list_devices as list_audio_devices;
+pub use camera::list_devices as list_camera_devices;
+pub use screen::list_sources as list_share_sources;
 
 async fn start_capture(
     track: Arc<dyn LocalTrack>,
@@ -84,11 +79,6 @@ async fn start_capture(
         }
         ScreenCapture::start(track, source, interval).await
     }
-}
-
-/// Screens and windows that can be shared; call from a blocking thread.
-pub fn list_share_sources() -> Vec<ShareSource> {
-    screen::list_sources()
 }
 
 /// Opens the microphone and the speakers; blocks until the system has answered.
@@ -1061,10 +1051,7 @@ impl Actor {
     }
 
     fn start_receiving(&mut self, member: &str, kind: StreamKind) {
-        if member == self.local_member
-            || !share_watch::receives(kind, self.shares.is_watched(member))
-            || self.remote.contains_key(&(member.to_owned(), kind))
-        {
+        if self.remote.contains_key(&(member.to_owned(), kind)) {
             return;
         }
         let Some(call) = self.call.as_ref() else {
@@ -1244,7 +1231,6 @@ impl Actor {
             verified_only: self.verified_only,
             reactions: &self.reactions,
         });
-        view.camera_on = self.camera.is_some();
         view.mic_problem = self.mic_problem();
         view.system_sound = if self.system_sound.is_some() {
             SystemSoundState::Sharing
@@ -1264,7 +1250,6 @@ impl Actor {
         view.direct = self.direct;
         view.unverified_device = self.unverified_device;
         if let Some(local) = view.participants.iter_mut().find(|p| p.is_local) {
-            local.camera_on = view.camera_on;
             // The track is unmuted while a clip plays; our microphone is not.
             local.mic_muted = view.muted;
             local.speaking &= !view.muted;

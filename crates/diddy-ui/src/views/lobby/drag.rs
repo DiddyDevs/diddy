@@ -90,7 +90,6 @@ impl LobbyView {
         &self,
         element: Stateful<Div>,
         dragged: Option<Dragged>,
-        _cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         match dragged {
             Some(dragged) if !self.reordering && self.may_edit(&dragged.parent) => {

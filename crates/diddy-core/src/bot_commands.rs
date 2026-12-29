@@ -55,16 +55,7 @@ fn short(value: Option<&Value>, max: usize) -> Option<String> {
         .chars()
         .filter(|ch| !ch.is_control())
         .collect();
-    let text = text.trim();
-    if text.is_empty() {
-        return None;
-    }
-    if text.chars().count() > max {
-        let cut: String = text.chars().take(max - 1).collect();
-        Some(format!("{cut}…"))
-    } else {
-        Some(text.to_owned())
-    }
+    crate::bot_card::short_text(&text, max)
 }
 
 fn parse_options(value: Option<&Value>) -> Vec<BotOption> {

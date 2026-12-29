@@ -2,12 +2,11 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use matrix_sdk::Client;
-use matrix_sdk::ruma::events::{AnyGlobalAccountDataEvent, AnyGlobalAccountDataEventContent};
+use matrix_sdk::ruma::events::AnyGlobalAccountDataEventContent;
 use matrix_sdk::ruma::serde::Raw;
 use serde_json::{Map, Value, json};
 use tokio::sync::Mutex;
 
-use crate::events::CoreEvent;
 use crate::myinstants::is_sound_path;
 use crate::saved_messages::{now_ms, timestamp};
 use crate::service::{Core, CoreFuture};
@@ -441,19 +440,6 @@ async fn write(client: &Client, content: &Value) -> Result<()> {
         .await
         .map_err(crate::tasks::error)?;
     Ok(())
-}
-
-/// Reports every change of the list that sync brings.
-pub(crate) fn watch(client: &Client, events: async_channel::Sender<CoreEvent>) {
-    client.add_event_handler(move |event: Raw<AnyGlobalAccountDataEvent>| {
-        let events = events.clone();
-        async move {
-            let kind = event.get_field::<String>("type").ok().flatten();
-            if kind.as_deref() == Some(SOUNDBOARD_SYNC_TYPE) {
-                let _ = events.try_send(CoreEvent::SoundboardChanged);
-            }
-        }
-    });
 }
 
 impl Core {

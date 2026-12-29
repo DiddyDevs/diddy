@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use web_time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::Duration;
 
 use anyhow::{Context as _, Result};
 use diddy_audio::{Clip, ClipId, Soundboard, prepare_download};
@@ -137,13 +137,7 @@ fn write_file(library: &Soundboard, file: &SyncFile) -> Result<()> {
         .context("write the soundboard sync file")
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+use diddy_core::retention::now_ms;
 
 impl SoundboardSync {
     fn new(cx: &mut Context<Self>) -> Self {

@@ -2,8 +2,6 @@
 use crate::browser_storage as fs;
 #[cfg(not(target_family = "wasm"))]
 use std::fs;
-#[cfg(not(target_family = "wasm"))]
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -349,59 +347,28 @@ fn write_file(path: &Path, session: &StoredSession, in_keychain: bool) -> Result
         StoredAuth::Matrix(_) => None,
         StoredAuth::OAuth { client_id, .. } => Some(client_id.clone()),
     };
-    let contents = if in_keychain {
-        SessionFile {
-            homeserver: session.homeserver.clone(),
-            store_dir: session.store_dir.clone(),
-            session: FileSession {
-                user_id: meta.user_id.clone(),
-                device_id: meta.device_id.clone(),
-                access_token: None,
-                refresh_token: None,
-                oauth_client_id,
+    let contents = SessionFile {
+        homeserver: session.homeserver.clone(),
+        store_dir: session.store_dir.clone(),
+        session: FileSession {
+            user_id: meta.user_id.clone(),
+            device_id: meta.device_id.clone(),
+            access_token: (!in_keychain).then(|| tokens.access_token.clone()),
+            refresh_token: if in_keychain {
+                None
+            } else {
+                tokens.refresh_token.clone()
             },
-            secrets_in_keychain: true,
-            store_passphrase: None,
-        }
-    } else {
-        SessionFile {
-            homeserver: session.homeserver.clone(),
-            store_dir: session.store_dir.clone(),
-            session: FileSession {
-                user_id: meta.user_id.clone(),
-                device_id: meta.device_id.clone(),
-                access_token: Some(tokens.access_token.clone()),
-                refresh_token: tokens.refresh_token.clone(),
-                oauth_client_id,
-            },
-            secrets_in_keychain: false,
-            store_passphrase: Some(session.store_passphrase.clone()),
-        }
+            oauth_client_id,
+        },
+        secrets_in_keychain: in_keychain,
+        store_passphrase: (!in_keychain).then(|| session.store_passphrase.clone()),
     };
-
     #[cfg(target_family = "wasm")]
-    fs::write(path, serde_json::to_string(&contents)?)?;
+    let bytes = serde_json::to_vec(&contents)?;
     #[cfg(not(target_family = "wasm"))]
-    {
-        let dir = path
-            .parent()
-            .context("session file has no parent directory")?;
-        fs::create_dir_all(dir)?;
-        let tmp = path.with_extension("json.tmp");
-        {
-            let mut options = fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&tmp)?;
-            file.write_all(&serde_json::to_vec_pretty(&contents)?)?;
-            file.sync_all()?;
-        }
-        fs::rename(&tmp, path)?;
-    }
+    let bytes = serde_json::to_vec_pretty(&contents)?;
+    crate::private_file::write(path, bytes)?;
     Ok(())
 }
 

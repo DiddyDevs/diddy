@@ -260,9 +260,12 @@ pub(crate) fn watch(client: &Client, events: async_channel::Sender<CoreEvent>) {
         let events = events.clone();
         async move {
             let kind = event.get_field::<String>("type").ok().flatten();
-            if kind.as_deref() == Some(SETTINGS_SYNC_TYPE) {
-                let _ = events.try_send(CoreEvent::SyncedSettingsChanged);
-            }
+            let change = match kind.as_deref() {
+                Some(SETTINGS_SYNC_TYPE) => CoreEvent::SyncedSettingsChanged,
+                Some(crate::soundboard_sync::SOUNDBOARD_SYNC_TYPE) => CoreEvent::SoundboardChanged,
+                _ => return,
+            };
+            let _ = events.try_send(change);
         }
     });
 }

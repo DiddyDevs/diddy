@@ -501,12 +501,7 @@ impl PluginManager {
         let mut commands: Vec<RegisteredCommand> = Vec::new();
         for entry in self.entries() {
             let info = entry.info();
-            if !info.plugin.state.enabled
-                || !info
-                    .plugin
-                    .effective_permissions()
-                    .contains(&Permission::Commands)
-            {
+            if !info.may(Permission::Commands) {
                 continue;
             }
             for spec in &info.commands {
@@ -631,16 +626,12 @@ impl PluginManager {
         if !entry.info().plugin.state.enabled {
             return CommandOutcome::Unknown;
         }
-        let result = self
-            .ensure_loaded(&entry, &mut instance)
-            .map_err(|err| format!("{err:#}"))
-            .and_then(|()| match instance.as_mut() {
-                Some(running) => running
-                    .plugin
-                    .on_command(&invocation)
-                    .map_err(|e| e.to_string()),
-                None => Err("the plugin is not running".into()),
-            });
+        let result = self.running(&entry, &mut instance).and_then(|running| {
+            running
+                .plugin
+                .on_command(&invocation)
+                .map_err(|e| e.to_string())
+        });
         match result {
             Ok((reply, effects)) => {
                 self.record_success(&entry);
@@ -678,12 +669,7 @@ impl PluginManager {
         for entry in self.entries() {
             {
                 let info = entry.info();
-                if !info.plugin.state.enabled
-                    || !info
-                        .plugin
-                        .effective_permissions()
-                        .contains(&Permission::ReadMessages)
-                {
+                if !info.may(Permission::ReadMessages) {
                     continue;
                 }
             }
@@ -692,12 +678,8 @@ impl PluginManager {
                 continue;
             }
             let result = self
-                .ensure_loaded(&entry, &mut instance)
-                .map_err(|err| format!("{err:#}"))
-                .and_then(|()| match instance.as_mut() {
-                    Some(running) => running.plugin.on_message(event).map_err(|e| e.to_string()),
-                    None => Err("the plugin is not running".into()),
-                });
+                .running(&entry, &mut instance)
+                .and_then(|running| running.plugin.on_message(event).map_err(|e| e.to_string()));
             match result {
                 Ok(effects) => {
                     self.record_success(&entry);
@@ -968,12 +950,8 @@ impl PluginManager {
             return dispatch;
         }
         let result = self
-            .ensure_loaded(entry, instance)
-            .map_err(|err| format!("{err:#}"))
-            .and_then(|()| match instance.as_mut() {
-                Some(running) => running.plugin.on_event(event).map_err(|e| e.to_string()),
-                None => Err("the plugin is not running".into()),
-            });
+            .running(entry, instance)
+            .and_then(|running| running.plugin.on_event(event).map_err(|e| e.to_string()));
         match result {
             Ok((reply, effects)) => {
                 self.record_success(entry);
@@ -994,6 +972,18 @@ impl PluginManager {
     }
 
     /// Creates the instance if there is none. Called with the instance lock held.
+    fn running<'a>(
+        &self,
+        entry: &Entry,
+        instance: &'a mut MutexGuard<'_, Option<Instance>>,
+    ) -> Result<&'a mut Instance, String> {
+        self.ensure_loaded(entry, instance)
+            .map_err(|err| format!("{err:#}"))?;
+        instance
+            .as_mut()
+            .ok_or_else(|| "the plugin is not running".to_owned())
+    }
+
     fn ensure_loaded(
         &self,
         entry: &Entry,

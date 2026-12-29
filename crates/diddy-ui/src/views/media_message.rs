@@ -13,7 +13,7 @@ use diddy_core::{Caption, EventContent, EventItem, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, EventEmitter, FontWeight, ImageSource,
-    MouseButton, ObjectFit, SharedString, Window, div, px,
+    ObjectFit, SharedString, Window, div, px,
 };
 
 use super::audio_player;
@@ -611,6 +611,5 @@ pub(super) fn upload_overlay(
                         .w(gpui::relative(fraction.unwrap_or(0.05))),
                 ),
         )
-        .on_mouse_down(MouseButton::Left, |_, _, _| {})
         .into_any_element()
 }

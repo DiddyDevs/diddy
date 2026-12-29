@@ -132,10 +132,7 @@ fn past_label(past_ms: u64) -> String {
         (ms / 1_000.0, "second")
     };
     let value = duration_text(value);
-    let singular = value
-        .parse::<f64>()
-        .ok()
-        .is_some_and(|n| (n - 1.).abs() < f64::EPSILON);
+    let singular = value == "1";
     if singular {
         match unit {
             "day" => diddy_i18n::tc!("span", "{{count}} day", count = value),
@@ -202,7 +199,7 @@ impl Workspace {
         self.clear_mentions();
         self.stop_typing(cx);
         self.notice = None;
-        self.execute_slash(command, room_id, window, cx);
+        self.execute_slash(command, room_id, cx);
         cx.notify();
         true
     }
@@ -227,13 +224,7 @@ impl Workspace {
         .detach();
     }
 
-    fn execute_slash(
-        &mut self,
-        command: SlashCommand,
-        room_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn execute_slash(&mut self, command: SlashCommand, room_id: String, cx: &mut Context<Self>) {
         let core = self.state.read(cx).core().clone();
         let task: CoreFuture<String> = match command {
             SlashCommand::Join { addresses } => Box::pin(async move {
@@ -381,7 +372,7 @@ impl Workspace {
                 Ok(diddy_i18n::t!("Your picture in this room was changed.").to_owned())
             }),
             SlashCommand::MyRoomAvatar { mxc: None } => {
-                self.pick_room_avatar(room_id, window, cx);
+                self.pick_room_avatar(room_id, cx);
                 return;
             }
             SlashCommand::StartDm { users } => {
@@ -450,7 +441,7 @@ impl Workspace {
     }
 
     /// `/myroomavatar` without an address: asks for a picture file.
-    fn pick_room_avatar(&mut self, room_id: String, _window: &mut Window, cx: &mut Context<Self>) {
+    fn pick_room_avatar(&mut self, room_id: String, cx: &mut Context<Self>) {
         let picked = crate::choose_files(
             cx,
             PathPromptOptions {

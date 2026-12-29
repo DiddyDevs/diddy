@@ -469,12 +469,10 @@ pub struct MediaDevice {
     pub name: String,
 }
 
-pub type AudioDevice = MediaDevice;
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioDevices {
-    pub inputs: Vec<AudioDevice>,
-    pub outputs: Vec<AudioDevice>,
+    pub inputs: Vec<MediaDevice>,
+    pub outputs: Vec<MediaDevice>,
 }
 
 /// A window or screen that can be shared.

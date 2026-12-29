@@ -16,6 +16,7 @@ mod display;
 #[cfg(target_family = "wasm")]
 mod events;
 #[cfg(target_family = "wasm")]
+// Diddy patch: virtual paths for pasted files.
 pub use events::set_file_paste_handler;
 #[cfg(any(target_family = "wasm", test))]
 mod glyph_cache;

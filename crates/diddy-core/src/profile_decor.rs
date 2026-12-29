@@ -86,6 +86,16 @@ pub enum NameplateFit {
     Full,
 }
 
+impl NameplateFit {
+    fn parse(fit: Option<&Value>) -> Self {
+        if fit.and_then(Value::as_str) == Some("full") {
+            Self::Full
+        } else {
+            Self::Fade
+        }
+    }
+}
+
 /// `nameplate`: the background of the owner's member and DM rows.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Nameplate {
@@ -128,11 +138,7 @@ pub fn parse_nameplate(raw: &Value) -> Option<Nameplate> {
             .flatten(),
         image_mxc,
         video_mxc,
-        fit: if raw.get("fit").and_then(Value::as_str) == Some("full") {
-            NameplateFit::Full
-        } else {
-            NameplateFit::Fade
-        },
+        fit: NameplateFit::parse(raw.get("fit")),
     };
     (plate.color.is_some()
         || plate.preset.is_some()

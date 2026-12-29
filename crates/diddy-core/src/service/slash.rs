@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use web_time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use matrix_sdk::deserialized_responses::{RawSyncOrStrippedState, TimelineEvent};
@@ -76,7 +76,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
+            let room = find_room(&client, &room_id)?;
             let reason = reason.filter(|reason| !reason.trim().is_empty());
             let mut users = targets.users;
             if !targets.servers.is_empty() {
@@ -104,7 +104,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
+            let room = find_room(&client, &room_id)?;
             let name = name.trim().to_owned();
             if name.is_empty() {
                 bail!(diddy_i18n::t!("Give the name to use in this room."));
@@ -123,7 +123,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
+            let room = find_room(&client, &room_id)?;
             let uri: OwnedMxcUri = match avatar {
                 RoomAvatar::Mxc(uri) => {
                     let uri = OwnedMxcUri::from(uri.trim());
@@ -169,7 +169,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
+            let room = find_room(&client, &room_id)?;
             let own = room.own_user_id().to_string();
             let current = direct_map(&client).await?;
             let (changed, partner) = if direct {
@@ -256,7 +256,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
+            let room = find_room(&client, &room_id)?;
             let own = room.own_user_id().to_owned();
             let levels = room.power_levels_or_default().await;
             let only_own =
@@ -335,7 +335,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
+            let room = find_room(&client, &room_id)?;
             Ok(read_acl(&room).await?.unwrap_or_else(ServerAcl::open))
         })
     }
@@ -346,7 +346,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = joined_room(&client, &room_id)?;
+            let room = find_room(&client, &room_id)?;
             let levels = room.power_levels_or_default().await;
             if !levels.user_can_send_state(room.own_user_id(), StateEventType::RoomServerAcl) {
                 bail!(diddy_i18n::t!(
@@ -371,16 +371,9 @@ impl Core {
     }
 }
 
-fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
-    let id = RoomId::parse(room_id)?;
-    client.get_room(&id).context("unknown room")
-}
+use super::membership::find_room;
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
-}
+use crate::retention::now_ms;
 
 /// One request of a moderation run.
 pub(super) async fn apply(
@@ -588,7 +581,7 @@ mod tests {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let room = server
-            .sync_joined_room(&client, room_id!("!r:example.org"))
+            .sync_find_room(&client, room_id!("!r:example.org"))
             .await;
         let event = StateEventType::RoomServerAcl;
         {

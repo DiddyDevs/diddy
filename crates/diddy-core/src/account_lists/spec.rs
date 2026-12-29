@@ -32,14 +32,7 @@ enum Run {
     /// Asked for the content, for this click.
     Read(usize),
     /// Wrote this once the server has it.
-    Write(Value, Pending),
-}
-
-/// A [`Write`] under way.
-#[derive(Clone, Debug)]
-struct Pending {
-    written: Written,
-    again: Vec<String>,
+    Write(Write),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -109,13 +102,9 @@ impl State {
 
     fn go(&mut self, i: usize) {
         let click = match std::mem::take(&mut self.devices[i].run) {
-            Run::Write(content, pending) => {
-                self.account = content.clone();
-                self.devices[i].journal.wrote(Write {
-                    content,
-                    written: pending.written,
-                    again: pending.again,
-                });
+            Run::Write(write) => {
+                self.account = write.content.clone();
+                self.devices[i].journal.wrote(write);
                 self.tell_everybody();
                 return;
             }
@@ -133,11 +122,7 @@ impl State {
         let write = device.journal.next(&self.account, click, id, 0);
         if let Some(write) = write.expect("no change fails") {
             device.writes += 1;
-            let pending = Pending {
-                written: write.written,
-                again: write.again,
-            };
-            device.run = Run::Write(write.content, pending);
+            device.run = Run::Write(write);
         }
     }
 
@@ -218,7 +203,7 @@ impl Model for Lists {
         match &s.devices[i].run {
             Run::Idle => format!("{i} looks for lost changes"),
             Run::Read(n) => format!("{i} reads the list, for {:?}", s.clicks[*n]),
-            Run::Write(content, _) => format!("{i} writes {content}"),
+            Run::Write(Write { content, .. }) => format!("{i} writes {content}"),
         }
     }
 
@@ -255,13 +240,13 @@ fn undone_stays_undone() -> Rule<Lists> {
             let Action::Go(i) = *action else {
                 return true;
             };
-            let Run::Write(content, pending) = &after.devices[i].run else {
+            let Run::Write(pending) = &after.devices[i].run else {
                 return true;
             };
             let click = |content: &Value, item| content[item]["click"].as_u64().map(|n| n as usize);
             pending.again.is_empty()
                 || ITEMS.into_iter().all(|item| {
-                    match (click(content, item), click(&before.account, item)) {
+                    match (click(&pending.content, item), click(&before.account, item)) {
                         (Some(again), Some(shown)) => !before.knew.contains(&(again, shown)),
                         _ => true,
                     }
@@ -276,7 +261,7 @@ fn made_again() -> Rule<Lists> {
         "∃◇ ∃ d: run_d = write(again(c))",
         |_, s: &State| {
             let mut runs = s.devices.iter().map(|device| &device.run);
-            runs.any(|run| matches!(run, Run::Write(_, pending) if !pending.again.is_empty()))
+            runs.any(|run| matches!(run, Run::Write(pending) if !pending.again.is_empty()))
         },
     )
 }

@@ -16,6 +16,7 @@ use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
+use super::call::Media;
 use super::roster;
 use crate::ping;
 
@@ -81,32 +82,6 @@ impl LiveKit {
         }
     }
 
-    /// Returns at once, and reports [`LinkEvent::Connected`] or [`LinkEvent::Closed`].
-    /// `encrypted`: whether the call is; what is not is then neither sent nor played.
-    pub fn connect(&self, link: LinkId, token: Token, encrypted: bool) {
-        // Only if somebody uses a name twice.
-        self.disconnect(link);
-        let new = Arc::new(Link::new(link, encrypted));
-        lock(&self.call.links).insert(link, new.clone());
-        let task = self
-            .call
-            .runtime
-            .spawn(link::run(self.call.clone(), new, token));
-        let mut tasks = lock(&self.call.tasks);
-        tasks.retain(|task| !task.is_finished());
-        tasks.push(task);
-    }
-
-    /// At any time. Nothing more is reported of the connection, and what came or went over it
-    /// ends; it closes in the background.
-    pub fn disconnect(&self, link: LinkId) {
-        let link = lock(&self.call.links).remove(&link);
-        if let Some(link) = link {
-            link.stop();
-            self.call.end_tracks(&link);
-        }
-    }
-
     /// Ends all connections and waits for that.
     pub async fn close(&self) {
         self.disconnect_all();
@@ -124,21 +99,6 @@ impl LiveKit {
         for link in links {
             self.disconnect(link);
         }
-    }
-
-    /// What `identity` sends is encrypted with `key` where it says `index`, at all media servers.
-    pub fn set_key(&self, identity: &str, index: u8, key: &MediaKey) {
-        let identity = identity.to_owned().into();
-        let index = i32::from(index);
-        if !self.call.keys.set_key(&identity, index, key.0.clone()) {
-            warn!("libwebrtc did not take a media key");
-        }
-    }
-
-    /// What we send as `identity` is encrypted with our key `index` from now on, tracks to come
-    /// as well.
-    pub fn use_key(&self, identity: &str, index: u8) {
-        self.call.use_key(identity, index);
     }
 
     /// Replaces the stream of this kind that we publish, wherever that is.
@@ -163,17 +123,6 @@ impl LiveKit {
             .find_map(|link| link.track(identity, kind))
     }
 
-    /// Remembered for streams that come later. Until then microphones are received in full,
-    /// cameras are paused, and the rest is not received.
-    pub fn set_demand(&self, identity: &str, kind: StreamKind, demand: Demand) {
-        let of = (identity.to_owned(), kind);
-        if lock(&self.call.demands).insert(of, demand) != Some(demand) {
-            for link in lock(&self.call.links).values() {
-                link.demand_changed();
-            }
-        }
-    }
-
     /// The ping in milliseconds. `None` if the server is not connected or nothing was measured
     /// yet.
     pub async fn round_trip(&self, link: LinkId) -> Option<u32> {
@@ -186,6 +135,60 @@ impl LiveKit {
             ping::round_trips(&stats.publisher_stats),
             ping::round_trips(&stats.subscriber_stats),
         ])
+    }
+}
+
+impl Media for LiveKit {
+    /// Returns at once, and reports [`LinkEvent::Connected`] or [`LinkEvent::Closed`].
+    /// `encrypted`: whether the call is; what is not is then neither sent nor played.
+    fn connect(&self, link: LinkId, token: Token, encrypted: bool) {
+        // Only if somebody uses a name twice.
+        self.disconnect(link);
+        let new = Arc::new(Link::new(link, encrypted));
+        lock(&self.call.links).insert(link, new.clone());
+        let task = self
+            .call
+            .runtime
+            .spawn(link::run(self.call.clone(), new, token));
+        let mut tasks = lock(&self.call.tasks);
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+
+    /// At any time. Nothing more is reported of the connection, and what came or went over it
+    /// ends; it closes in the background.
+    fn disconnect(&self, link: LinkId) {
+        let link = lock(&self.call.links).remove(&link);
+        if let Some(link) = link {
+            link.stop();
+            self.call.end_tracks(&link);
+        }
+    }
+
+    /// What `identity` sends is encrypted with `key` where it says `index`, at all media servers.
+    fn set_key(&self, identity: &str, index: u8, key: &MediaKey) {
+        let identity = identity.to_owned().into();
+        let index = i32::from(index);
+        if !self.call.keys.set_key(&identity, index, key.0.clone()) {
+            warn!("libwebrtc did not take a media key");
+        }
+    }
+
+    /// What we send as `identity` is encrypted with our key `index` from now on, tracks to come
+    /// as well.
+    fn use_key(&self, identity: &str, index: u8) {
+        self.call.use_key(identity, index);
+    }
+
+    /// Remembered for streams that come later. Until then microphones are received in full,
+    /// cameras are paused, and the rest is not received.
+    fn set_demand(&self, identity: &str, kind: StreamKind, demand: Demand) {
+        let of = (identity.to_owned(), kind);
+        if lock(&self.call.demands).insert(of, demand) != Some(demand) {
+            for link in lock(&self.call.links).values() {
+                link.demand_changed();
+            }
+        }
     }
 }
 

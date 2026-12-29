@@ -293,17 +293,7 @@ impl Core {
         width: u32,
         height: u32,
     ) -> CoreFuture<Arc<Vec<u8>>> {
-        let width = rounded_thumbnail_size(width);
-        let height = rounded_thumbnail_size(height);
-        self.fetch_cached(
-            mxc_uri,
-            format!("thumb:{width}x{height}"),
-            MediaFormat::Thumbnail(MediaThumbnailSettings::with_method(
-                Method::Crop,
-                UInt::new(u64::from(width)).unwrap_or(UInt::MAX),
-                UInt::new(u64::from(height)).unwrap_or(UInt::MAX),
-            )),
-        )
+        self.thumbnail(mxc_uri, width, height, false)
     }
 
     /// [`Core::fetch_thumbnail`], but moving where the picture does: a GIF or
@@ -316,6 +306,16 @@ impl Core {
         width: u32,
         height: u32,
     ) -> CoreFuture<Arc<Vec<u8>>> {
+        self.thumbnail(mxc_uri, width, height, true)
+    }
+
+    fn thumbnail(
+        &self,
+        mxc_uri: String,
+        width: u32,
+        height: u32,
+        animated: bool,
+    ) -> CoreFuture<Arc<Vec<u8>>> {
         let width = rounded_thumbnail_size(width);
         let height = rounded_thumbnail_size(height);
         let mut settings = MediaThumbnailSettings::with_method(
@@ -323,10 +323,11 @@ impl Core {
             UInt::new(u64::from(width)).unwrap_or(UInt::MAX),
             UInt::new(u64::from(height)).unwrap_or(UInt::MAX),
         );
-        settings.animated = true;
+        settings.animated = animated;
+        let suffix = if animated { ":animated" } else { "" };
         self.fetch_cached(
             mxc_uri,
-            format!("thumb:{width}x{height}:animated"),
+            format!("thumb:{width}x{height}{suffix}"),
             MediaFormat::Thumbnail(settings),
         )
     }

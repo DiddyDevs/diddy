@@ -3,43 +3,21 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use diddy_rtc::media::{Demand, PublishOptions, StreamKind};
-use diddy_rtc::port::{LinkEvent, LinkId, MediaKey, Token};
+use diddy_rtc::media::{PublishOptions, StreamKind};
+use diddy_rtc::port::{LinkEvent, LinkId};
 use diddy_rtc::session::Config;
 use diddy_rtc::view::{CallStatus, Participant, Stream};
 use matrix_sdk::Room;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::call::{self, JoinError, Media, View};
+use super::call::{self, JoinError, View};
 use super::livekit::{LiveKit, LocalTrack, PublishError, RemoteTrack};
 use super::matrix::KeyTrust;
 use super::streams::Streams;
 
 /// How long to wait before publishing again on a connection that did not take it.
 const TRY_AGAIN: Duration = Duration::from_secs(2);
-
-impl Media for LiveKit {
-    fn connect(&self, link: LinkId, token: Token, encrypted: bool) {
-        Self::connect(self, link, token, encrypted);
-    }
-
-    fn disconnect(&self, link: LinkId) {
-        Self::disconnect(self, link);
-    }
-
-    fn set_key(&self, identity: &str, index: u8, key: &MediaKey) {
-        Self::set_key(self, identity, index, key);
-    }
-
-    fn use_key(&self, identity: &str, index: u8) {
-        Self::use_key(self, identity, index);
-    }
-
-    fn set_demand(&self, identity: &str, kind: StreamKind, demand: Demand) {
-        Self::set_demand(self, identity, kind, demand);
-    }
-}
 
 /// A call that we are in.
 pub struct Call {

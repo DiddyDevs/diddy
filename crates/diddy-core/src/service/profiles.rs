@@ -12,7 +12,7 @@ use diddy_i18n::t;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use web_time::{Instant, SystemTime, UNIX_EPOCH};
+use web_time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
 use futures_util::StreamExt as _;
@@ -200,11 +200,7 @@ impl Profiles {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
+use crate::retention::now_ms;
 
 impl Core {
     /// Loads a user's profile and sends it as [`CoreEvent::Profile`]. A fresh
@@ -890,17 +886,8 @@ fn profile_field(response: &get_profile::v3::Response, key: &str) -> Option<Stri
 /// The copy of the own profile in the account data. `Ok(None)` if there is
 /// none (or it is unusable), `Err` if it could not be asked for.
 async fn read_backup(client: &Client) -> Result<Option<profile::StoredProfile>> {
-    let Some(raw) = client
-        .account()
-        .fetch_account_data(OWN_PROFILE_EVENT.into())
-        .await
-        .map_err(crate::tasks::error)?
-    else {
-        return Ok(None);
-    };
-    Ok(serde_json::from_str::<Value>(raw.json().get())
-        .ok()
-        .and_then(|content| profile::parse_backup(&content, now_ms())))
+    let content = crate::account_lists::fetch(client, OWN_PROFILE_EVENT).await?;
+    Ok(profile::parse_backup(&content, now_ms()))
 }
 
 fn parse_mime(mime: &str) -> Result<mime::Mime> {

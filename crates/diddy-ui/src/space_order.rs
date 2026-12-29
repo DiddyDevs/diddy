@@ -227,16 +227,6 @@ pub fn apply_drop(
         (RailItem::Folder(folder), _) => Some(folder.id.as_str()) == target_folder,
         _ => false,
     };
-    let without = |folder: &SpaceFolder, ids: &[String]| SpaceFolder {
-        content: folder
-            .content
-            .iter()
-            .filter(|id| !ids.contains(id))
-            .cloned()
-            .collect(),
-        ..folder.clone()
-    };
-
     let mut next = Vec::with_capacity(items.len() + 1);
     for item in items {
         if !same_folder && is_dragged(item) {
@@ -248,7 +238,7 @@ pub fn apply_drop(
                 },
             ) = (item, dragged)
             {
-                let rest = without(folder, &moving);
+                let rest = without(folder, |id| moving.contains(id));
                 if !rest.content.is_empty() {
                     next.push(RailItem::Folder(rest));
                 }
@@ -283,7 +273,7 @@ pub fn apply_drop(
             },
         ) = (item, target)
         {
-            let mut folder = without(folder, &moving);
+            let mut folder = without(folder, |id| moving.contains(id));
             let at = folder.content.iter().position(|id| id == on)?;
             let at = if zone == Zone::Below { at + 1 } else { at };
             folder.content.splice(at..at, moving.clone());
@@ -293,7 +283,7 @@ pub fn apply_drop(
         // In front of or after a top-level entry.
         let kept = match item {
             RailItem::Folder(folder) if same_folder => {
-                let rest = without(folder, &moving);
+                let rest = without(folder, |id| moving.contains(id));
                 (!rest.content.is_empty()).then_some(RailItem::Folder(rest))
             }
             _ => Some(item.clone()),
@@ -309,6 +299,12 @@ pub fn apply_drop(
     (next != items).then_some(next)
 }
 
+fn without(folder: &SpaceFolder, remove: impl Fn(&String) -> bool) -> SpaceFolder {
+    let mut rest = folder.clone();
+    rest.content.retain(|id| !remove(id));
+    rest
+}
+
 /// The rail without `space_id`, as "Unpin" leaves it; a folder left empty
 /// goes too (`sidebarItemWithout`).
 pub fn unpin(items: &[RailItem], space_id: &str) -> Vec<RailItem> {
@@ -317,18 +313,8 @@ pub fn unpin(items: &[RailItem], space_id: &str) -> Vec<RailItem> {
         .filter_map(|item| match item {
             RailItem::Space(id) => (id != space_id).then(|| item.clone()),
             RailItem::Folder(folder) => {
-                let content: Vec<String> = folder
-                    .content
-                    .iter()
-                    .filter(|id| *id != space_id)
-                    .cloned()
-                    .collect();
-                (!content.is_empty()).then(|| {
-                    RailItem::Folder(SpaceFolder {
-                        content,
-                        ..folder.clone()
-                    })
-                })
+                let rest = without(folder, |id| id == space_id);
+                (!rest.content.is_empty()).then_some(RailItem::Folder(rest))
             }
         })
         .collect()

@@ -506,14 +506,12 @@ fn name_video(dir: &Path, tag: &str, part: &Path) -> std::io::Result<Option<Path
     named
 }
 
-/// Opens a video in the system's video player: copies it (decrypting if
-/// needed) into the account's private playback folder, reusing the file
-/// from the previous play, and hands it over. Diddy cannot play videos
-/// itself yet (#211).
 /// Whether the system opens a file in another app for us. On iPhone and iPad
 /// and in the browser `open_with_system` does nothing.
 pub const OPENS_OTHER_APPS: bool = !cfg!(any(target_os = "ios", target_family = "wasm"));
 
+/// Copies a video to the private playback folder and opens it in the system player.
+/// A second play reuses the same copy.
 pub fn play_externally(media: &MediaContent, cx: &mut App) {
     let source = media.source.clone();
     let ui = cx.default_global::<MediaUi>();

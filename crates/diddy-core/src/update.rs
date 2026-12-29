@@ -498,19 +498,13 @@ mod tests {
 
     #[test]
     fn nightlies_are_opt_in_numeric_and_exclude_previews() {
-        let releases = [
+        let releases = published(&[
             "v1.0.0",
             "v1.1.0-nightly9",
             "v1.1.0-nightly10",
             "v2.0.0-preview1",
             "v2.0.0-nightly",
-        ]
-        .map(|tag| Release {
-            tag_name: tag.into(),
-            prerelease: tag.contains('-'),
-            draft: false,
-            assets: vec![],
-        });
+        ]);
         assert_eq!(
             highest_release(&releases, UpdateChannel::Stable)
                 .unwrap()

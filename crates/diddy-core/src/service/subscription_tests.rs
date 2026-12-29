@@ -233,13 +233,9 @@ async fn going_back_to_a_room_loads_no_member_list() {
         .await;
     let dir = tempfile::tempdir().unwrap();
     let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
-    core.login(LoginRequest {
-        homeserver: server.uri(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    })
-    .await
-    .unwrap();
+    core.login(crate::service::test_homeserver::login_request(server.uri()))
+        .await
+        .unwrap();
     let app = App {
         server: homeserver.clone(),
         core,

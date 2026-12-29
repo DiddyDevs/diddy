@@ -260,7 +260,7 @@ impl Workspace {
             self.settings_open = open;
             if open {
                 self.timeline
-                    .update(cx, |timeline, cx| timeline.covered(cx));
+                    .update(cx, |_, cx| crate::media_budget::leave_room(cx));
                 self.call_view
                     .update(cx, |call, cx| call.release_frames(cx));
             } else {

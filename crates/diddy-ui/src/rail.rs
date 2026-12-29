@@ -47,29 +47,11 @@ impl Unread {
 
     /// The sum over `rooms`, as on an account's badge.
     pub fn of_rooms(rooms: &[RoomSummary]) -> Self {
-        let mut unread = Self::default();
-        for room in rooms {
-            unread.notifications = unread
-                .notifications
-                .saturating_add(Self::of(room).notifications);
-            unread.highlights = unread.highlights.saturating_add(room.unread_highlights);
-        }
-        unread
+        rooms.iter().map(Self::of).sum()
     }
 
-    /// The sum over the rooms below a space, as on its rail tile.
     pub fn of_listed(rooms: &[&RoomSummary]) -> Self {
-        let mut unread = Self::default();
-        for room in rooms {
-            unread.add(room);
-        }
-        unread
-    }
-
-    fn add(&mut self, room: &RoomSummary) {
-        let room = Self::of(room);
-        self.notifications += room.notifications;
-        self.highlights += room.highlights;
+        rooms.iter().copied().map(Self::of).sum()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -572,11 +554,7 @@ pub fn unread_rooms(
 ) -> usize {
     rooms_of(selection, rooms, spaces)
         .into_iter()
-        .filter(|room| {
-            room.is_listed()
-                && (room.unread_highlights > 0
-                    || (room.unread_notifications > 0 && !room.is_muted()))
-        })
+        .filter(|room| room.is_listed() && !crate::rail::Unread::of(room).is_empty())
         .count()
 }
 

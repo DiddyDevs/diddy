@@ -121,13 +121,7 @@ impl Core {
     }
 }
 
-fn parse_user(user_id: &str) -> Result<OwnedUserId> {
-    UserId::parse(user_id.trim()).map_err(|_| {
-        anyhow!(diddy_i18n::t!(
-            "That is not a valid Matrix ID, e.g. @alice:example.org."
-        ))
-    })
-}
+use super::ignored_users::parse_user;
 
 fn standing_of(membership: &MembershipState) -> MemberStanding {
     match membership {

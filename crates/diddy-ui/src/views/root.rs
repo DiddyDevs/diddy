@@ -596,8 +596,6 @@ impl DiddyRoot {
 }
 
 impl DiddyRoot {
-    /// Opens or closes the quick switcher; ignored while signed out or while
-    /// the settings are open.
     /// Whether the user sees the rooms: signed in, without the settings or the
     /// introduction over them.
     pub fn shows_rooms(&self, cx: &gpui::App) -> bool {
@@ -605,6 +603,8 @@ impl DiddyRoot {
         signed_in && !self.settings_open && self.intro.is_none()
     }
 
+    /// Opens or closes the quick switcher; ignored while signed out or while
+    /// the settings are open.
     pub fn toggle_quick_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shows_rooms(cx) {
             self.workspace.update(cx, |workspace, cx| {
@@ -639,7 +639,7 @@ impl Render for DiddyRoot {
                 {
                     Some(phase) => connection_recovery::render(
                         phase,
-                        connection_recovery::server_of(user_id),
+                        crate::profile_card_model::server_of(user_id).unwrap_or(user_id),
                         cx,
                         cx.listener(|this, _, window, cx| this.retry_connection(window, cx)),
                         cx.listener(|this, _, _, cx| {

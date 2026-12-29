@@ -264,6 +264,10 @@ impl ThreadPanel {
                     this.senders = senders.clone();
                     cx.notify();
                 }
+                CoreEvent::Sync(SyncState::Running) => {
+                    this.retry_load(cx);
+                    this.mark_read(window.is_window_active(), cx);
+                }
                 _ => {}
             },
         )
@@ -272,14 +276,6 @@ impl ThreadPanel {
             // The computer may have slept.
             this.expire(cx);
             this.mark_read(window.is_window_active(), cx)
-        })
-        .detach();
-        cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
-            // The connection is back: does again what failed without it.
-            if matches!(event, CoreEvent::Sync(SyncState::Running)) {
-                this.retry_load(cx);
-                this.mark_read(window.is_window_active(), cx);
-            }
         })
         .detach();
         // The messages are a cached view (#559), so they redraw only when
@@ -756,7 +752,7 @@ impl ThreadPanel {
             Some(self.root_event_id.clone()),
             transaction_id,
         );
-        Self::detach(cx, request, "retrying to send");
+        super::timeline::detach_logged(cx, request, "retrying to send");
     }
 
     fn discard(&self, transaction_id: String, cx: &mut Context<Self>) {
@@ -765,7 +761,7 @@ impl ThreadPanel {
             Some(self.root_event_id.clone()),
             transaction_id,
         );
-        Self::detach(cx, request, "removing the unsent message");
+        super::timeline::detach_logged(cx, request, "removing the unsent message");
     }
 
     fn paginate(&mut self, cx: &mut Context<Self>) {
@@ -792,19 +788,6 @@ impl ThreadPanel {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
-    }
-
-    fn detach<T: Send + 'static>(
-        cx: &mut Context<Self>,
-        request: impl Future<Output = anyhow::Result<T>> + crate::SendOutsideWasm + 'static,
-        what: &'static str,
-    ) {
-        crate::spawn_request(cx, async move {
-            if let Err(err) = request.await {
-                tracing::warn!("{what} failed: {err:#}");
-            }
         })
         .detach();
     }
@@ -1335,7 +1318,7 @@ impl ThreadPanel {
             key,
             shortcode,
         );
-        Self::detach(cx, request, "toggling the reaction");
+        super::timeline::detach_logged(cx, request, "toggling the reaction");
     }
 
     fn vote(&mut self, event_id: String, answers: Vec<String>, cx: &mut Context<Self>) {
@@ -1724,11 +1707,12 @@ impl ThreadPanel {
                     cx,
                 )
             });
-        let chips = actions::reaction_chips(
+        let chips = actions::reaction_row(
             ix,
             &event.relations.reactions,
             &handler,
             available.react,
+            None,
             &theme,
             Some(cx.entity_id()),
             cx,
@@ -1785,9 +1769,10 @@ impl ThreadPanel {
                 // The row under it is not the one under the pointer.
                 .block_mouse_except_scroll()
                 .on_hover(self.hover_listener(ix, Part::Bar, cx))
-                .child(actions::hover_bar_with_more(
+                .child(actions::action_bar(
                     ix,
                     available,
+                    &[],
                     &handler,
                     Some(more),
                     &theme,

@@ -353,9 +353,7 @@ impl Core {
                 return Ok(None);
             };
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             let original = if item.encryption_info().is_some() {
                 server_json(&room, &id).await
             } else {
@@ -381,9 +379,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             room.report_content(
                 EventId::parse(&event_id)?,
                 Some(crate::message_actions::report_reason(&reason)),
@@ -399,9 +395,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             Ok(permissions_in(&room).await)
         })
     }
@@ -411,18 +405,11 @@ impl Core {
     pub fn set_pinned(&self, room_id: String, event_id: String, pin: bool) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let room = core.known_room(&room_id).await?;
+            let room = super::membership::find_room(&core.client().await?, &room_id)?;
             let pins = core.inner.timelines.pins(room.room_id());
             core.change_pins(&room, &pins, &EventId::parse(&event_id)?, pin)
                 .await
         })
-    }
-
-    async fn known_room(&self, room_id: &str) -> Result<Room> {
-        let client = self.client().await?;
-        client
-            .get_room(&RoomId::parse(room_id)?)
-            .context("unknown room")
     }
 
     /// Starts streaming a thread as [`CoreEvent::Thread`]: a snapshot, then

@@ -423,19 +423,7 @@ fn above(
 /// loaded.
 pub(crate) fn own_display_name(state: &AppState, user_id: &str) -> String {
     state.profile(user_id).map_or_else(
-        || state_display_name(user_id),
+        || diddy_core::inbox::localpart(user_id).to_owned(),
         |profile| profile.name().to_owned(),
     )
-}
-
-/// The part before the colon of a Matrix ID, without the `@`, as the name
-/// until the own profile is loaded.
-fn state_display_name(user_id: &str) -> String {
-    user_id
-        .strip_prefix('@')
-        .unwrap_or(user_id)
-        .split(':')
-        .next()
-        .unwrap_or(user_id)
-        .to_owned()
 }

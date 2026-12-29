@@ -16,7 +16,7 @@ use livekit::webrtc::video_source::native::NativeVideoSource;
 use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
-use tracing::{debug, warn};
+use tracing::debug;
 
 use super::link::Link;
 use super::sending_key::KeyGate;
@@ -353,11 +353,6 @@ impl Call {
             }
             stays
         });
-    }
-
-    pub(super) fn warn_unencrypted(&self, what: impl fmt::Debug) {
-        // Such frames are dropped, not sent in the clear.
-        warn!("our own media cannot be encrypted: {what:?}");
     }
 }
 

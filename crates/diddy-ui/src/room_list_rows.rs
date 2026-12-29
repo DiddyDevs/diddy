@@ -163,11 +163,7 @@ pub fn activity(rooms: &[RoomSummary], invites: usize) -> Vec<Row> {
     let invites = (invites > 0).then_some(Row::Invites(invites));
     let rooms = rooms
         .iter()
-        .filter(|room| {
-            room.is_listed()
-                && (room.unread_highlights > 0
-                    || (room.unread_notifications > 0 && !room.is_muted()))
-        })
+        .filter(|room| room.is_listed() && !crate::rail::Unread::of(room).is_empty())
         .map(|room| Row::Room {
             room: room.clone(),
             active: false,

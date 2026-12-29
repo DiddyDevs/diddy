@@ -693,23 +693,13 @@ impl NameCache {
         for key in self.marks.unknown(marked) {
             self.ask_about(&key).await;
         }
+        for user in wanted {
+            if !self.names.contains_key(&user) {
+                let _ = self.resolve(&user).await;
+            }
+        }
         for item in items {
             if let Some(event) = item.as_event() {
-                if !matches!(event.sender_profile(), TimelineDetails::Ready(_))
-                    && !self.names.contains_key(event.sender())
-                {
-                    let _ = self.resolve(event.sender()).await;
-                }
-                for user_id in event.read_receipts().keys() {
-                    if !self.names.contains_key(user_id) {
-                        let _ = self.resolve(user_id).await;
-                    }
-                }
-                for user_id in self.related_users(event) {
-                    if !self.names.contains_key(&user_id) {
-                        let _ = self.resolve(&user_id).await;
-                    }
-                }
                 if let (Some(event_id), Some(poll)) = (event.event_id(), poll_state(event)) {
                     self.check_poll(event_id, event.sender(), poll).await;
                 }
@@ -1341,8 +1331,7 @@ fn map_send_state(state: &EventSendState, content: &EventContent) -> SendState {
 
 /// The local part of a Matrix ID (`@alice:example.org` → `alice`).
 pub(crate) fn fallback_name(user_id: &str) -> String {
-    let id = user_id.strip_prefix('@').unwrap_or(user_id);
-    id.split(':').next().unwrap_or(id).to_owned()
+    crate::inbox::localpart(user_id).to_owned()
 }
 
 fn is_state_content(content: &TimelineItemContent) -> bool {

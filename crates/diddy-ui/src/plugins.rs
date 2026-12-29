@@ -8,7 +8,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use web_time::{SystemTime, UNIX_EPOCH};
+use web_time::UNIX_EPOCH;
 
 use diddy_core::{
     CoreEvent, EventContent, ItemKind, MessageStyle, SendState, SessionState, TimelineDiff,
@@ -307,11 +307,7 @@ pub(crate) fn run_command(
     }))
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
+use diddy_core::retention::now_ms;
 
 /// Picks the messages that are news out of the timeline updates: sent
 /// recently, accepted by the server and not delivered before. Opening a room,

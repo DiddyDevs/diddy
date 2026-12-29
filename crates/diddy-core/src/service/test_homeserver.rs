@@ -1,6 +1,14 @@
 //! A homeserver that, like a real one, sends a client only the state events it
 //! asks for.
 
+pub(super) fn login_request(homeserver: String) -> super::LoginRequest {
+    super::LoginRequest {
+        homeserver,
+        username: "alice".to_owned(),
+        password: "secret".to_owned(),
+    }
+}
+
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -265,13 +273,9 @@ pub(super) async fn sign_in(
     server: &MockServer,
     events: &Events,
 ) -> Client {
-    core.login(LoginRequest {
-        homeserver: server.uri(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    })
-    .await
-    .unwrap();
+    core.login(crate::service::test_homeserver::login_request(server.uri()))
+        .await
+        .unwrap();
     let rooms = async |what: &str, name: Option<&str>| {
         events
             .wait(what, |event| match event {

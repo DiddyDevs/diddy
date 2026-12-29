@@ -22,6 +22,13 @@ pub struct Tombstone {
 }
 
 impl Tombstone {
+    pub(crate) fn of(room: &matrix_sdk::Room) -> Option<Self> {
+        room.tombstone_content().map(|content| Self {
+            body: content.body.filter(|body| !body.trim().is_empty()),
+            replacement_room_id: content.replacement_room.map(|id| id.to_string()),
+        })
+    }
+
     /// What the bar says: the message of the event, or the standard one.
     pub fn message(&self) -> &str {
         self.body
@@ -96,10 +103,7 @@ impl Core {
                 .power_levels_or_default()
                 .await
                 .user_can_send_message(room.own_user_id(), MessageLikeEventType::RoomMessage);
-            let tombstone = room.tombstone_content().map(|content| Tombstone {
-                body: content.body.filter(|body| !body.trim().is_empty()),
-                replacement_room_id: content.replacement_room.map(|id| id.to_string()),
-            });
+            let tombstone = Tombstone::of(&room);
             Ok(ComposerAccess {
                 can_send_message,
                 tombstone,

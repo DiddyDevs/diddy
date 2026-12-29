@@ -1,5 +1,5 @@
 use std::path::Path;
-use web_time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::Duration;
 
 use anyhow::Result;
 use diddy_core::settings::Settings;
@@ -42,13 +42,7 @@ pub fn init(cx: &mut App) {
     cx.set_global(GlobalSettingsSync { _sync: sync });
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| {
-            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+use diddy_core::retention::now_ms;
 
 fn read_stamps(path: &Path) -> StampFile {
     StampFile::decode(&diddy_core::private_file::read_to_string(path).unwrap_or_default())

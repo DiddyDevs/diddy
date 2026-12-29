@@ -7,18 +7,14 @@ use matrix_sdk::ruma::api::client::membership::joined_rooms;
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
 use tracing::debug;
-use web_time::{SystemTime, UNIX_EPOCH};
+use web_time::UNIX_EPOCH;
 
 use crate::profile::is_options_room;
 use crate::space_survey::{OpenChild, SpaceSurvey};
 
 const KEY: &[u8] = b"app.diddy.space_survey";
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64)
-}
+use crate::retention::now_ms;
 
 /// What a session knows about the rooms below its spaces. Behind one lock, so
 /// that two who look at once ask only once.

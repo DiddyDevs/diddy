@@ -1,4 +1,3 @@
-use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Div, ElementId, Entity, Focusable, FontWeight, SharedString, Stateful, Window,
@@ -32,12 +31,11 @@ struct AddServer {
 
 /// The user's own server, from their ID.
 fn own_server(state: &AppState) -> String {
-    match &state.session {
-        SessionState::LoggedIn { user_id, .. } => user_id
-            .split_once(':')
-            .map_or_else(String::new, |(_, server)| server.to_owned()),
-        _ => String::new(),
-    }
+    state
+        .own_user_id()
+        .and_then(crate::profile_card_model::server_of)
+        .unwrap_or_default()
+        .to_owned()
 }
 
 impl ExploreNav {

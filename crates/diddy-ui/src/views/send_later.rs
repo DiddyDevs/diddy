@@ -1,5 +1,5 @@
 use std::rc::Rc;
-use web_time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::Duration;
 
 use diddy_core::scheduled::{
     MAX_AHEAD_MS, MIN_LEAD_MS, SendAtCheck, check_send_at, count_label, failure_reason,
@@ -27,13 +27,7 @@ use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+use diddy_core::retention::now_ms;
 
 // ---------------------------------------------------------------------------
 // The dialog

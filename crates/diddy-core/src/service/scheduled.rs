@@ -12,7 +12,7 @@ use matrix_sdk::ruma::api::client::delayed_events::{
 };
 use matrix_sdk::ruma::api::client::discovery::get_capabilities;
 use matrix_sdk::ruma::events::room::message::RoomMessageEventContent;
-use matrix_sdk::ruma::{EventId, MilliSecondsSinceUnixEpoch, RoomId, TransactionId};
+use matrix_sdk::ruma::{EventId, RoomId, TransactionId};
 use matrix_sdk::{Client, Room, RoomState};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -138,9 +138,7 @@ pub struct ScheduleOutcome {
     pub reason: RouteReason,
 }
 
-fn now_ms() -> u64 {
-    MilliSecondsSinceUnixEpoch::now().get().into()
-}
+use crate::retention::now_ms;
 
 fn new_id() -> String {
     use rand::RngExt as _;
@@ -404,9 +402,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             let support = core.server_support(&client).await;
             let input = RouteInput {
                 server_support: support.supported,

@@ -53,14 +53,17 @@ fn scrub_area(track: &Track, fingers: bool) -> AnyElement {
         |bounds, _, _| bounds,
         move |bounds, _, window, cx| {
             watchers::note(Watched::Track, window, cx);
-            let touched = media.clone();
-            let key = format!("scrub {:?}", media.key);
-            let drag = move |phase, position: Point<Pixels>, _: &mut Window, cx: &mut App| {
-                let fraction = seek_fraction(
+            let fraction_at = move |position: Point<Pixels>| {
+                seek_fraction(
                     position.x.into(),
                     bounds.left().into(),
                     bounds.size.width.into(),
-                );
+                )
+            };
+            let touched = media.clone();
+            let key = format!("scrub {:?}", media.key);
+            let drag = move |phase, position: Point<Pixels>, _: &mut Window, cx: &mut App| {
+                let fraction = fraction_at(position);
                 match phase {
                     TouchPhase::Started => track_player::begin_scrub(&touched.key, fraction, cx),
                     TouchPhase::Moved => track_player::move_scrub(&touched.key, fraction, cx),
@@ -78,33 +81,21 @@ fn scrub_area(track: &Track, fingers: bool) -> AnyElement {
                     && event.button == MouseButton::Left
                     && bounds.contains(&event.position)
                 {
-                    let fraction = seek_fraction(
-                        event.position.x.into(),
-                        bounds.left().into(),
-                        bounds.size.width.into(),
-                    );
+                    let fraction = fraction_at(event.position);
                     track_player::begin_scrub(&down.key, fraction, cx);
                 }
             });
             let moved = media.clone();
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble {
-                    let fraction = seek_fraction(
-                        event.position.x.into(),
-                        bounds.left().into(),
-                        bounds.size.width.into(),
-                    );
+                    let fraction = fraction_at(event.position);
                     track_player::move_scrub(&moved.key, fraction, cx);
                 }
             });
             let up = media.clone();
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
-                    let fraction = seek_fraction(
-                        event.position.x.into(),
-                        bounds.left().into(),
-                        bounds.size.width.into(),
-                    );
+                    let fraction = fraction_at(event.position);
                     track_player::end_scrub(&up, fraction, cx);
                 }
             });

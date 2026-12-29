@@ -26,7 +26,7 @@ use crate::microphone::diagnosis::OpenFailure;
 use crate::pcm::{
     self, Chunker, FRAME_SAMPLES, Mixer, Resampler, SAMPLE_RATE, downmix, f32_to_i16, i16_to_f32,
 };
-use crate::view::{AudioDevice, AudioDevices, VoiceSettings};
+use crate::view::{AudioDevices, MediaDevice, VoiceSettings};
 
 /// Echo canceller shared by capture (the near end) and playback (the far end
 /// it has to subtract).
@@ -171,10 +171,10 @@ fn find_device(
 /// Microphones and speakers the system offers. A device's ID is its name.
 pub fn list_devices() -> Result<AudioDevices> {
     let host = cpal::default_host();
-    let names = |devices: Vec<(String, cpal::Device)>| -> Vec<AudioDevice> {
+    let names = |devices: Vec<(String, cpal::Device)>| -> Vec<MediaDevice> {
         devices
             .into_iter()
-            .map(|(name, _)| AudioDevice {
+            .map(|(name, _)| MediaDevice {
                 id: name.clone(),
                 name,
             })

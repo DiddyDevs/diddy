@@ -511,10 +511,7 @@ impl Host for HostState {
     }
 
     fn settings(&mut self) -> Vec<(String, wit::SettingValue)> {
-        self.config
-            .settings
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.config.settings)
             .iter()
             .map(|(id, value)| {
                 let value = match value {
@@ -605,10 +602,7 @@ impl Host for HostState {
 impl HostState {
     pub(crate) fn own_user_id(&mut self) -> Result<String, String> {
         self.require(Permission::UserId)?;
-        self.config
-            .user_id
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.config.user_id)
             .clone()
             .ok_or_else(|| "not signed in".to_owned())
     }
@@ -627,13 +621,7 @@ impl HostState {
                 "the message is longer than {MAX_MESSAGE_BYTES} bytes"
             ));
         }
-        let allowed = self
-            .config
-            .send_limit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .allow(self.config.clock.instant());
-        if !allowed {
+        if !allowed(&self.config.send_limit, &self.config.clock) {
             return Err("rate limited: the plugin sends too many messages".into());
         }
         self.queue(Effect::SendMessage { room_id, body })
@@ -644,13 +632,7 @@ impl HostState {
         if title.len() > MAX_NOTIFICATION_TITLE_BYTES || body.len() > MAX_NOTIFICATION_BODY_BYTES {
             return Err("the notification is too long".into());
         }
-        let allowed = self
-            .config
-            .notify_limit
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .allow(self.config.clock.instant());
-        if !allowed {
+        if !allowed(&self.config.notify_limit, &self.config.clock) {
             return Err("rate limited: the plugin shows too many notifications".into());
         }
         self.queue(Effect::Notify { title, body })
@@ -770,11 +752,7 @@ impl HostState {
         self.require(Permission::Page)?;
         let view = call_view(view);
         {
-            let settings = self
-                .config
-                .settings
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let settings = lock(&self.config.settings);
             check_call_view(&view, &settings)?;
         }
         self.queue(Effect::SetCallView(Box::new(view)))

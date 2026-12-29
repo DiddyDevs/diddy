@@ -136,16 +136,11 @@ impl Decorations {
 
     /// The style of the nameplate as edited, even while it draws nothing.
     pub fn nameplate_fit(&self) -> NameplateFit {
-        let full = self.0[Slot::Nameplate as usize]
-            .as_ref()
-            .and_then(|value| value.get("fit"))
-            .and_then(Value::as_str)
-            == Some("full");
-        if full {
-            NameplateFit::Full
-        } else {
-            NameplateFit::Fade
-        }
+        NameplateFit::parse(
+            self.0[Slot::Nameplate as usize]
+                .as_ref()
+                .and_then(|value| value.get("fit")),
+        )
     }
 
     /// One change from the nameplate card (#599), written in the previous

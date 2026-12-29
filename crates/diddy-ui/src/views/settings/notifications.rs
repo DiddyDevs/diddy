@@ -138,11 +138,21 @@ impl NotificationsState {
 }
 
 impl SettingsView {
-    /// Runs one change at a time and keeps its error on screen.
     fn notification_change(
         &mut self,
         area: Area,
         request: impl FnOnce(&diddy_core::Core) -> CoreFuture<()>,
+        cx: &mut Context<Self>,
+    ) {
+        self.change_and_update(area, request, |_| {}, cx);
+    }
+
+    /// Runs one change at a time and keeps its error on screen.
+    fn change_and_update(
+        &mut self,
+        area: Area,
+        request: impl FnOnce(&diddy_core::Core) -> CoreFuture<()>,
+        done: impl FnOnce(&mut Self) + 'static,
         cx: &mut Context<Self>,
     ) {
         if self.notifications.busy {
@@ -155,8 +165,10 @@ impl SettingsView {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.notifications.busy = false;
-                this.notifications.error =
-                    result.err().map(|err| (area, format!("{err:#}").into()));
+                match result {
+                    Ok(()) => done(this),
+                    Err(err) => this.notifications.error = Some((area, format!("{err:#}").into())),
+                }
                 cx.notify();
             })
             .ok();
@@ -165,31 +177,13 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Like [`Self::notification_change`], and the switch follows once the
-    /// server has the change.
     fn set_email_notifications(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.notifications.busy {
-            return;
-        }
-        self.notifications.busy = true;
-        self.notifications.error = None;
-        let request = self.state.read(cx).core().set_email_notifications(on);
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.notifications.busy = false;
-                match result {
-                    Ok(()) => this.notifications.email = Email::On(on),
-                    Err(err) => {
-                        this.notifications.error = Some((Area::System, format!("{err:#}").into()))
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
+        self.change_and_update(
+            Area::System,
+            |core| core.set_email_notifications(on),
+            move |this| this.notifications.email = Email::On(on),
+            cx,
+        );
     }
 
     fn add_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -223,11 +217,16 @@ impl SettingsView {
 
     /// The error of the last change, under the group it belongs to.
     fn area_error(&self, area: Area, cx: &gpui::App) -> Option<AnyElement> {
+        self.notification_error(area)
+            .map(|error| error_line(cx, error))
+    }
+
+    fn notification_error(&self, area: Area) -> Option<SharedString> {
         self.notifications
             .error
             .as_ref()
             .filter(|(failed, _)| *failed == area)
-            .map(|(_, error)| error_line(cx, error.clone()))
+            .map(|(_, error)| error.clone())
     }
 
     fn email_row(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -370,7 +369,9 @@ impl SettingsView {
                     NotifyTarget::ContainsDisplayName => state
                         .profile(user_id)
                         .map(|profile| format!("\"{}\"", profile.name())),
-                    NotifyTarget::ContainsUsername => Some(format!("\"{}\"", local_part(user_id))),
+                    NotifyTarget::ContainsUsername => {
+                        Some(format!("\"{}\"", diddy_core::inbox::localpart(user_id)))
+                    }
                     _ => None,
                 };
                 let view = cx.weak_entity();
@@ -634,12 +635,7 @@ impl SettingsView {
     /// Notifications by mail, on a phone.
     pub(super) fn email_cells(&self, cx: &mut Context<Self>) -> Cells {
         let title = diddy_i18n::t!("Email Notification");
-        let error = self
-            .notifications
-            .error
-            .as_ref()
-            .filter(|(area, _)| *area == Area::System)
-            .map(|(_, error)| error.clone());
+        let error = self.notification_error(Area::System);
         let cell = Cell::new("email-notifications", title);
         let cells = match &self.notifications.email {
             Email::On(on) => {
@@ -711,11 +707,7 @@ impl SettingsView {
             .note(diddy_i18n::t!(
                 "Choose how to be notified about messages with your keywords."
             ))
-            .error(
-                error
-                    .filter(|(area, _)| *area == Area::Keywords)
-                    .map(|(_, error)| error.clone()),
-            );
+            .error(self.notification_error(Area::Keywords));
         let defaults = self.state.read(cx).notification_defaults.clone();
         let known = defaults.into_iter().flat_map(|defaults| {
             defaults
@@ -781,12 +773,6 @@ impl SettingsView {
 const OVERRIDES: &str =
     diddy_i18n::t_mark!("Room notification modes can be changed in each room's General settings.");
 
-/// The name in a user ID, without the server.
-fn local_part(user_id: &str) -> &str {
-    let name = user_id.trim_start_matches('@');
-    name.split(':').next().unwrap_or_default()
-}
-
 fn notify_id(target: NotifyTarget) -> &'static str {
     match target {
         NotifyTarget::DirectChats => "default-direct",
@@ -801,7 +787,6 @@ fn notify_id(target: NotifyTarget) -> &'static str {
     }
 }
 
-/// "Badge" and a small count, the legend of what a notification counts as.
 /// The grey count after "Per-room overrides" (a soft `Badge`).
 fn count_badge(cx: &gpui::App, count: usize) -> AnyElement {
     let theme = cx.theme();
@@ -821,6 +806,7 @@ fn count_badge(cx: &gpui::App, count: usize) -> AnyElement {
         .into_any_element()
 }
 
+/// "Badge" and a small count, the legend of what a notification counts as.
 fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
     let theme = cx.theme();
     h_flex()
@@ -860,8 +846,8 @@ mod tests {
 
     #[test]
     fn the_name_in_a_user_id() {
-        assert_eq!(local_part("@ava:example.org"), "ava");
-        assert_eq!(local_part("ava"), "ava");
-        assert_eq!(local_part(""), "");
+        assert_eq!(diddy_core::inbox::localpart("@ava:example.org"), "ava");
+        assert_eq!(diddy_core::inbox::localpart("ava"), "ava");
+        assert_eq!(diddy_core::inbox::localpart(""), "");
     }
 }

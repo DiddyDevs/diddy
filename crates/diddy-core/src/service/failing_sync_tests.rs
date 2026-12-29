@@ -12,11 +12,9 @@ fn a_sync_that_keeps_failing_is_not_retried_without_a_pause() {
     let dir = tempfile::tempdir().unwrap();
 
     let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
-    wait(core.login(LoginRequest {
-        homeserver: server.url.clone(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    }))
+    wait(core.login(crate::service::test_homeserver::login_request(
+        server.url.clone(),
+    )))
     .unwrap();
 
     // It is tried again. A slow machine takes long to get there.

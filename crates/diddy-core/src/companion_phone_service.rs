@@ -12,7 +12,7 @@ use matrix_sdk::ruma::events::AnyToDeviceEvent;
 use matrix_sdk::ruma::serde::Raw;
 use serde_json::Value;
 use tracing::{debug, warn};
-use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, Instant};
 
 use crate::companion::{CONTROL, CompanionMedia, REQUEST};
 use crate::companion_phone::{PhoneRole, PhoneRoleView, Task, parse_control, parse_request};
@@ -67,13 +67,7 @@ fn from_computer(
     honest.then(|| (kind.to_owned(), content))
 }
 
-fn unix_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| {
-            u64::try_from(time.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+use crate::retention::now_ms;
 
 impl Core {
     /// Lets the user's computers ask for this device as camera and microphone, until the session
@@ -181,7 +175,7 @@ impl Core {
                         let now = Instant::now();
                         if kind == REQUEST {
                             if let Some(request) = parse_request(&content) {
-                                role.ask(request, unix_ms(), now);
+                                role.ask(request, now_ms(), now);
                             }
                             Vec::new()
                         } else {
@@ -302,27 +296,11 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::deserialized_responses::{AlgorithmInfo, VerificationLevel};
-    use matrix_sdk::ruma::{owned_device_id, user_id};
+    use crate::companion_service::tests::encryption;
+    use matrix_sdk::ruma::user_id;
     use serde_json::json;
 
     use super::*;
-
-    fn encryption(user: &UserId, verified: bool) -> EncryptionInfo {
-        EncryptionInfo {
-            sender: user.to_owned(),
-            sender_device: Some(owned_device_id!("PC")),
-            forwarder: None,
-            algorithm_info: AlgorithmInfo::OlmV1Curve25519AesSha2 {
-                curve25519_public_key_base64: String::new(),
-            },
-            verification_state: if verified {
-                VerificationState::Verified
-            } else {
-                VerificationState::Unverified(VerificationLevel::UnsignedDevice)
-            },
-        }
-    }
 
     /// Whoever could ask would open the microphone and the camera.
     #[test]
@@ -330,16 +308,16 @@ mod tests {
         let me = user_id!("@me:example.org");
         let other = user_id!("@other:example.org");
         let event = |sender: &UserId, kind: &str, device: &str| json!({ "type": kind, "sender": sender, "content": { "device_id": device } });
-        let own = encryption(me, false);
+        let own = encryption(me, "PC", false);
         let asks = event(me, REQUEST, "PC");
         assert!(from_computer(&asks, Some(&own), me, false).is_some());
         assert!(from_computer(&asks, None, me, false).is_none());
-        assert!(from_computer(&asks, Some(&encryption(other, true)), me, false).is_none());
+        assert!(from_computer(&asks, Some(&encryption(other, "PC", true)), me, false).is_none());
         assert!(from_computer(&event(other, REQUEST, "PC"), Some(&own), me, false).is_none());
         assert!(from_computer(&event(me, REQUEST, "LAPTOP"), Some(&own), me, false).is_none());
         assert!(from_computer(&event(me, "m.room_key", "PC"), Some(&own), me, false).is_none());
         // Calls for verified devices only.
         assert!(from_computer(&asks, Some(&own), me, true).is_none());
-        assert!(from_computer(&asks, Some(&encryption(me, true)), me, true).is_some());
+        assert!(from_computer(&asks, Some(&encryption(me, "PC", true)), me, true).is_some());
     }
 }

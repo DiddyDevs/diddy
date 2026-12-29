@@ -311,8 +311,6 @@ struct SpellingCache {
     /// All misspelled ranges in `content`, independent of cursor position so
     /// moving the cursor never re-tokenizes or re-queries the memo.
     all_misspelled: Rc<Vec<Range<usize>>>,
-    /// Whether a background check is already in flight for `content_version`.
-    pending_bg: bool,
     /// The answers for the words checked so far, so that a keystroke looks up
     /// only the word that changed.
     memo: diddy_spell::WordMemo,
@@ -1311,11 +1309,7 @@ impl TextInput {
 
     /// What one can do with the text now: cut, copy, paste, select a word, select everything.
     fn edits(&self, cx: &App) -> [bool; 5] {
-        let can_paste = cfg!(target_family = "wasm")
-            || cx.read_from_clipboard().is_some_and(|item| {
-                item.text().is_some_and(|text| !text.is_empty())
-                    || (self.accepts_attachments && holds_attachments(&item))
-            });
+        let [_, _, can_paste, _, _] = self.edits(cx);
         let all = self.selected_range == (0..self.content.len());
         [
             !self.read_only && self.can_copy(),
@@ -1490,11 +1484,7 @@ impl TextInput {
         cx: &mut Context<Self>,
     ) -> ContextMenu {
         // A browser cannot say what is on the clipboard without reading it.
-        let can_paste = cfg!(target_family = "wasm")
-            || cx.read_from_clipboard().is_some_and(|item| {
-                item.text().is_some_and(|text| !text.is_empty())
-                    || (self.accepts_attachments && holds_attachments(&item))
-            });
+        let [_, _, can_paste, _, _] = self.edits(cx);
         let keys = |action: &dyn Action| shortcut(action, &self.focus_handle, window, cx);
         let this = cx.entity().downgrade();
         let mut menu = ContextMenu::new(position, move |_, cx| {
@@ -1567,7 +1557,7 @@ impl TextInput {
         .item(
             t!("Paste"),
             keys(&Paste),
-            self.read_only || !can_paste,
+            !can_paste,
             cx.listener(|this, _, window, cx| this.paste(&Paste, window, cx)),
         )
         .separator()
@@ -1693,14 +1683,7 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected_range = self.range_from_utf16(&range_utf16);
-        self.selection_reversed = false;
-        self.goal_x = None;
-        self.undo.close_group();
-        window.notify_text_selection_changed(&self.focus_handle);
-        // The cursor stays in view while the space bar moves it.
-        self.activity(window, cx);
-        cx.notify();
+        self.select_range(self.range_from_utf16(&range_utf16), window, cx);
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
@@ -2111,7 +2094,6 @@ impl TextInput {
             cache.memo.insert(&word, correct);
         }
         cache.content_version = None;
-        cache.pending_bg = false;
         drop(slot);
         *self.runs_cache.borrow_mut() = None;
     }
@@ -2151,13 +2133,11 @@ impl TextInput {
         };
         // The answers carry over unless the dictionaries or the user's own
         // words changed since.
-        let (mut memo, was_pending) = match slot.take() {
-            Some(cache) if cache.generation == checker.generation => (
-                cache.memo,
-                cache.pending_bg && cache.content_version == Some(self.content_version),
-            ),
-            _ => (diddy_spell::WordMemo::default(), false),
-        };
+        let mut memo = slot
+            .take()
+            .filter(|cache| cache.generation == checker.generation)
+            .map(|cache| cache.memo)
+            .unwrap_or_default();
         let checkable = diddy_spell::words::checkable(&self.content);
         let mut uncached: Vec<String> = Vec::new();
         let mut seen_uncached: HashSet<&str> = HashSet::new();
@@ -2167,37 +2147,31 @@ impl TextInput {
                 uncached.push(word.to_owned());
             }
         }
-        let (all_misspelled, pending, pending_bg) = if uncached.len() <= SYNC_SPELL_WORD_LIMIT {
+        let pending = if uncached.len() <= SYNC_SPELL_WORD_LIMIT {
             for word in &uncached {
                 memo.check(word, |w| checker.speller.is_correct(w, &checker.own));
             }
-            let ranges = checkable
-                .iter()
-                .filter(|range| memo.get(&self.content[(*range).clone()]) == Some(false))
-                .cloned()
-                .collect();
-            (Rc::new(ranges), None, false)
+            None
         } else {
-            // Show already-known misspellings immediately and check the rest
-            // off the UI thread so pasting large text never stalls.
-            let ranges = checkable
-                .iter()
-                .filter(|range| memo.get(&self.content[(*range).clone()]) == Some(false))
-                .cloned()
-                .collect();
-            let pending = (!was_pending).then_some(PendingSpellCheck {
+            // Paint known results now and check the rest off the UI thread.
+            Some(PendingSpellCheck {
                 checker: checker.clone(),
                 words: uncached,
-            });
-            (Rc::new(ranges), pending, true)
+            })
         };
+        let all_misspelled = Rc::new(
+            checkable
+                .iter()
+                .filter(|range| memo.get(&self.content[(*range).clone()]) == Some(false))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
         memo.trim(&self.content, &checkable);
         let filtered = filter_cursor_word(&all_misspelled, cursor);
         *slot = Some(SpellingCache {
             content_version: Some(self.content_version),
             generation: checker.generation,
             all_misspelled,
-            pending_bg,
             memo,
         });
         (filtered, pending)

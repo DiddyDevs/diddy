@@ -40,11 +40,9 @@ fn a_changed_file_is_not_played() {
     let server = MockServer::start();
     let dir = tempfile::tempdir().unwrap();
     let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
-    wait(core.login(LoginRequest {
-        homeserver: server.url.clone(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    }))
+    wait(core.login(crate::service::test_homeserver::login_request(
+        server.url.clone(),
+    )))
     .unwrap();
 
     for (id, stated_size, early) in [("small", 1000, false), ("big", 100 << 20, true)] {

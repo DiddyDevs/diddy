@@ -219,7 +219,8 @@ impl Workspace {
                 )
                 .separator();
         }
-        Some(room_menu::header_items(
+        Some(room_menu::room_items(
+            &room_menu::RoomEntry::HEADER_GROUPS,
             menu,
             &self.room_menu,
             &self.membership.dialogs,

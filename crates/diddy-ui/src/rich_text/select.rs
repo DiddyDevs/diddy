@@ -183,13 +183,7 @@ fn gap(low: f32, high: f32, at: f32) -> f32 {
 /// The unit a pointer at `(x, y)` selects in when dragging, also outside of
 /// all units: the one whose rows are the closest, and among those on the same
 /// rows (the cells of a table) the closest sideways. The first wins a tie.
-#[cfg(test)]
-fn nearest_unit(units: &[Option<Rect>], x: f32, y: f32) -> Option<usize> {
-    nearest_unit_iter(units.iter().copied(), x, y)
-}
-
-/// Iterator version of [`nearest_unit`] that avoids collecting a scratch `Vec`.
-pub fn nearest_unit_iter(
+pub fn nearest_unit(
     units: impl IntoIterator<Item = Option<Rect>>,
     x: f32,
     y: f32,
@@ -422,23 +416,23 @@ mod tests {
             None,
             rect(0., 56., 100., 76.),
         ];
-        assert_eq!(nearest_unit(&units, 10., 30.), Some(1));
+        assert_eq!(nearest_unit(units, 10., 30.), Some(1));
         // In the gap between two units: the nearer one, the first on a tie.
-        assert_eq!(nearest_unit(&units, 10., 22.), Some(0));
-        assert_eq!(nearest_unit(&units, 10., 26.), Some(1));
-        assert_eq!(nearest_unit(&units, 10., 24.), Some(0));
+        assert_eq!(nearest_unit(units, 10., 22.), Some(0));
+        assert_eq!(nearest_unit(units, 10., 26.), Some(1));
+        assert_eq!(nearest_unit(units, 10., 24.), Some(0));
         // Above, below and beside everything.
-        assert_eq!(nearest_unit(&units, 500., -50.), Some(0));
-        assert_eq!(nearest_unit(&units, -5., 900.), Some(3));
-        assert_eq!(nearest_unit(&[None], 0., 0.), None);
+        assert_eq!(nearest_unit(units, 500., -50.), Some(0));
+        assert_eq!(nearest_unit(units, -5., 900.), Some(3));
+        assert_eq!(nearest_unit([None], 0., 0.), None);
     }
 
     #[test]
     fn table_cells_on_one_row_are_told_apart_sideways() {
         let cells = [rect(0., 0., 50., 20.), rect(60., 0., 110., 20.)];
-        assert_eq!(nearest_unit(&cells, 20., 10.), Some(0));
-        assert_eq!(nearest_unit(&cells, 80., 10.), Some(1));
-        assert_eq!(nearest_unit(&cells, 200., 10.), Some(1));
+        assert_eq!(nearest_unit(cells, 20., 10.), Some(0));
+        assert_eq!(nearest_unit(cells, 80., 10.), Some(1));
+        assert_eq!(nearest_unit(cells, 200., 10.), Some(1));
         assert!(cells[0].unwrap().contains(10., 10.));
         assert!(!cells[0].unwrap().contains(55., 10.));
     }

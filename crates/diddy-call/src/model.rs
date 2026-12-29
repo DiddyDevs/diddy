@@ -179,18 +179,13 @@ pub fn unverified_device_hint(
 
 /// The roster ordered for display: us first, then by user ID so tiles do not
 /// jump around while people speak.
-pub fn roster(participants: &[Participant], speaking: &HashSet<String>) -> Vec<CallParticipant> {
-    let mut rows: Vec<CallParticipant> = participants
-        .iter()
-        .map(|p| participant(p, speaking.contains(&p.member_id)))
-        .collect();
+fn sort_roster(rows: &mut [CallParticipant]) {
     rows.sort_by(|a, b| {
         b.is_local
             .cmp(&a.is_local)
             .then_with(|| a.user_id.cmp(&b.user_id))
             .then_with(|| a.member_id.cmp(&b.member_id))
     });
-    rows
 }
 
 /// How long somebody else may be in the call without a media connection
@@ -279,26 +274,25 @@ pub struct SessionInputs<'a> {
 }
 
 pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
-    let mut participants = roster(inputs.participants, inputs.speaking);
-    for row in &mut participants {
-        row.reaction = inputs.reactions.of(&row.member_id).map(str::to_owned);
-    }
-    if inputs.encrypted {
-        for row in &mut participants {
-            if let Some(member) = inputs
-                .participants
-                .iter()
-                .find(|p| p.member_id == row.member_id)
-            {
+    let mut participants: Vec<_> = inputs
+        .participants
+        .iter()
+        .map(|member| {
+            let id = &member.member_id;
+            let mut row = participant(member, inputs.speaking.contains(id));
+            row.reaction = inputs.reactions.of(id).map(str::to_owned);
+            if inputs.encrypted {
                 row.key_problem = key_problem(
                     member,
-                    inputs.keyed.contains(&row.member_id),
-                    inputs.refused.get(&row.member_id),
+                    inputs.keyed.contains(id),
+                    inputs.refused.get(id),
                     inputs.verified_only,
                 );
             }
-        }
-    }
+            row
+        })
+        .collect();
+    sort_roster(&mut participants);
     if let Some(ours) = participants.iter_mut().find(|p| p.is_local) {
         ours.camera_on = own_media_on(ours.camera_on, inputs.capturing.camera);
         ours.screen_sharing = own_media_on(ours.screen_sharing, inputs.capturing.screen);
@@ -478,7 +472,8 @@ mod tests {
             member("1", "@amy:x", false, &[]),
             member("0", "@me:x", true, &[]),
         ];
-        let rows = roster(&others, &HashSet::new());
+        let mut rows: Vec<_> = others.iter().map(|p| participant(p, false)).collect();
+        sort_roster(&mut rows);
         let ids: Vec<_> = rows.iter().map(|r| r.member_id.as_str()).collect();
         assert_eq!(ids, ["0", "1", "2"]);
     }
@@ -661,6 +656,33 @@ mod tests {
         assert!(!unverified_device_hint(false, false, Some(false)));
     }
 
+    #[derive(Default)]
+    struct QuietCall {
+        local: LocalFlags,
+        none: HashSet<String>,
+        refused: HashMap<String, KeyRefusal>,
+        reactions: Reactions,
+    }
+
+    impl QuietCall {
+        fn inputs<'a>(&'a self, participants: &'a [Participant]) -> SessionInputs<'a> {
+            SessionInputs {
+                room_id: "!r:x",
+                status: &RtcStatus::Connecting,
+                local: &self.local,
+                capturing: Capturing::default(),
+                participants,
+                speaking: &self.none,
+                video: Vec::new(),
+                encrypted: true,
+                keyed: &self.none,
+                refused: &self.refused,
+                verified_only: false,
+                reactions: &self.reactions,
+            }
+        }
+    }
+
     #[test]
     fn session_view_reports_our_own_flags() {
         let ours = member(
@@ -673,8 +695,6 @@ mod tests {
             ],
         );
         let view = session_view(SessionInputs {
-            room_id: "!r:x",
-            status: &RtcStatus::Connecting,
             local: &LocalFlags {
                 muted: true,
                 deafened: false,
@@ -683,14 +703,7 @@ mod tests {
                 camera: false,
                 screen: true,
             },
-            participants: &[ours],
-            speaking: &HashSet::new(),
-            video: Vec::new(),
-            encrypted: true,
-            keyed: &HashSet::new(),
-            refused: &HashMap::new(),
-            verified_only: false,
-            reactions: &Reactions::default(),
+            ..QuietCall::default().inputs(&[ours])
         });
         assert!(view.muted && view.screen_sharing && !view.camera_on && view.encrypted);
         assert_eq!(view.participants.len(), 1);
@@ -707,20 +720,7 @@ mod tests {
                 (StreamKind::ScreenShare, false),
             ],
         );
-        let view = session_view(SessionInputs {
-            room_id: "!r:x",
-            status: &RtcStatus::Connecting,
-            local: &LocalFlags::default(),
-            capturing: Capturing::default(),
-            participants: &[ours],
-            speaking: &HashSet::new(),
-            video: Vec::new(),
-            encrypted: true,
-            keyed: &HashSet::new(),
-            refused: &HashMap::new(),
-            verified_only: false,
-            reactions: &Reactions::default(),
-        });
+        let view = session_view(QuietCall::default().inputs(&[ours]));
         assert!(!view.screen_sharing && !view.camera_on);
         let row = view.participants.first().expect("our row");
         assert!(!row.screen_sharing && !row.camera_on);
@@ -742,20 +742,7 @@ mod tests {
             false,
             &[(StreamKind::ScreenShare, false)],
         );
-        let view = session_view(SessionInputs {
-            room_id: "!r:x",
-            status: &RtcStatus::Connecting,
-            local: &LocalFlags::default(),
-            capturing: Capturing::default(),
-            participants: &[theirs],
-            speaking: &HashSet::new(),
-            video: Vec::new(),
-            encrypted: true,
-            keyed: &HashSet::new(),
-            refused: &HashMap::new(),
-            verified_only: false,
-            reactions: &Reactions::default(),
-        });
+        let view = session_view(QuietCall::default().inputs(&[theirs]));
         assert!(view.participants.first().expect("a row").screen_sharing);
     }
 
@@ -770,18 +757,9 @@ mod tests {
         // Somebody who is not on the roster gets no row.
         reactions.receive("stranger", "\u{1f389}", Instant::now());
         let view = session_view(SessionInputs {
-            room_id: "!r:x",
-            status: &RtcStatus::Connecting,
-            local: &LocalFlags::default(),
-            capturing: Capturing::default(),
-            participants: &call,
-            speaking: &HashSet::new(),
-            video: Vec::new(),
             encrypted: false,
-            keyed: &HashSet::new(),
-            refused: &HashMap::new(),
-            verified_only: false,
             reactions: &reactions,
+            ..QuietCall::default().inputs(&call)
         });
         let shown: Vec<_> = view
             .participants

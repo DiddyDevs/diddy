@@ -387,7 +387,6 @@ impl TimelineView {
         &self.senders
     }
 
-    /// "Ava is typing…", to draw over the messages.
     /// Sets what floats over the `top` and the `bottom` of the messages.
     pub fn lie_under(&mut self, top: Pixels, bottom: Pixels, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.under, (top, bottom));
@@ -400,6 +399,7 @@ impl TimelineView {
         }
     }
 
+    /// "Ava is typing…", to draw over the messages.
     pub fn typing_pill(&self) -> Entity<TypingPill> {
         self.typing.clone()
     }

@@ -750,6 +750,7 @@ pub fn typing_parts(names: &[String]) -> Option<Vec<TypingPart>> {
     })
 }
 
+#[cfg(test)]
 /// The typing sentence as plain text.
 pub fn typing_text(names: &[String]) -> Option<String> {
     typing_parts(names).map(|parts| {
@@ -1073,44 +1074,52 @@ impl<S: Clone + From<String>> TimeLabelCache<S> {
         }
     }
 
-    pub fn header_label(&mut self, timestamp_ms: u64) -> S {
-        if let Some(label) = self.headers.get(&timestamp_ms) {
+    fn label(
+        context: &mut Option<TimeContext>,
+        cache: &mut HashMap<u64, S>,
+        timestamp_ms: u64,
+        format: fn(&TimeContext, u64) -> String,
+    ) -> S {
+        if let Some(label) = cache.get(&timestamp_ms) {
             return label.clone();
         }
-        if self.headers.len() >= MAX_TIME_LABELS {
-            self.headers.clear();
+        if cache.len() >= MAX_TIME_LABELS {
+            cache.clear();
         }
-        let context = self.context.get_or_insert_with(TimeContext::now);
-        let label = S::from(context.header_time_label(timestamp_ms));
-        self.headers.insert(timestamp_ms, label.clone());
+        let label = S::from(format(
+            context.get_or_insert_with(TimeContext::now),
+            timestamp_ms,
+        ));
+        cache.insert(timestamp_ms, label.clone());
         label
+    }
+
+    pub fn header_label(&mut self, timestamp_ms: u64) -> S {
+        Self::label(
+            &mut self.context,
+            &mut self.headers,
+            timestamp_ms,
+            TimeContext::header_time_label,
+        )
     }
 
     /// Only the time of day, for where the date does not fit.
     pub fn clock_label(&mut self, timestamp_ms: u64) -> S {
-        if let Some(label) = self.clocks.get(&timestamp_ms) {
-            return label.clone();
-        }
-        if self.clocks.len() >= MAX_TIME_LABELS {
-            self.clocks.clear();
-        }
-        let context = self.context.get_or_insert_with(TimeContext::now);
-        let label = S::from(context.clock_label(timestamp_ms));
-        self.clocks.insert(timestamp_ms, label.clone());
-        label
+        Self::label(
+            &mut self.context,
+            &mut self.clocks,
+            timestamp_ms,
+            TimeContext::clock_label,
+        )
     }
 
     pub fn day_label(&mut self, timestamp_ms: u64) -> S {
-        if let Some(label) = self.days.get(&timestamp_ms) {
-            return label.clone();
-        }
-        if self.days.len() >= MAX_TIME_LABELS {
-            self.days.clear();
-        }
-        let context = self.context.get_or_insert_with(TimeContext::now);
-        let label = S::from(context.day_label(timestamp_ms));
-        self.days.insert(timestamp_ms, label.clone());
-        label
+        Self::label(
+            &mut self.context,
+            &mut self.days,
+            timestamp_ms,
+            TimeContext::day_label,
+        )
     }
 }
 

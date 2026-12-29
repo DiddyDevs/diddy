@@ -84,16 +84,6 @@ pub struct ResolvedNameStyle {
     pub effect_color: Option<Hsla>,
 }
 
-impl ResolvedNameStyle {
-    pub fn is_plain(&self) -> bool {
-        self.fonts.is_empty()
-            && !self.bold
-            && !self.italic
-            && self.fill == NameFill::Default
-            && self.effect == NameEffect::None
-    }
-}
-
 /// `buildNameStyleCss`: everything is checked, as other users write it.
 /// Colours are made readable on the theme like single name colours.
 pub fn resolve_name_style(style: Option<&NameStyle>, theme: &Theme) -> ResolvedNameStyle {
@@ -208,8 +198,19 @@ mod tests {
     #[test]
     fn no_style_is_plain() {
         let theme = Theme::dark(None);
-        assert!(resolve_name_style(None, &theme).is_plain());
-        assert!(resolve_name_style(Some(&NameStyle::default()), &theme).is_plain());
+        let plain = ResolvedNameStyle {
+            fonts: &[],
+            bold: false,
+            italic: false,
+            fill: NameFill::Default,
+            effect: NameEffect::None,
+            effect_color: None,
+        };
+        assert_eq!(resolve_name_style(None, &theme), plain);
+        assert_eq!(
+            resolve_name_style(Some(&NameStyle::default()), &theme),
+            plain
+        );
     }
 
     #[test]

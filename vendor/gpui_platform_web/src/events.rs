@@ -13,6 +13,7 @@ use wasm_bindgen::prelude::*;
 use crate::ime_mirror::ImeMirror;
 use crate::window::WebWindowInner;
 
+// Diddy patch: let the browser client capture pasted files as virtual paths.
 type FilePaste = std::pin::Pin<Box<dyn Future<Output = Vec<std::path::PathBuf>>>>;
 thread_local! {
     static FILE_PASTE: std::cell::OnceCell<Box<dyn Fn(&web_sys::FileList) -> FilePaste>> = std::cell::OnceCell::new();
@@ -1108,7 +1109,7 @@ impl WebWindowInner {
                 }
             }
 
-            // Preserve the image path for screenshots. For mixed pastes keep
+            // Diddy patch: preserve the image path for screenshots. For mixed pastes keep
             // all files together, including their original names.
             if let Some(files) = clipboard_data.files()
                 && files.length() as usize > image_files.len()

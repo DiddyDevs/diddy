@@ -108,14 +108,6 @@ impl Recovery {
     }
 }
 
-/// The server a user ID belongs to, as the card names it: the part after the
-/// first colon (`@alice:example.org` → `example.org`).
-pub fn server_of(user_id: &str) -> &str {
-    user_id
-        .split_once(':')
-        .map_or(user_id, |(_, server)| server)
-}
-
 /// The card on the dotted page, for `server`.
 pub fn render(
     phase: Phase,
@@ -277,13 +269,6 @@ mod tests {
             recovery.phase(&SyncState::Offline, false, at(11, start)),
             Some(Phase::Unreachable)
         );
-    }
-
-    #[test]
-    fn the_server_is_what_follows_the_first_colon() {
-        assert_eq!(server_of("@alice:example.org"), "example.org");
-        assert_eq!(server_of("@alice:localhost:8008"), "localhost:8008");
-        assert_eq!(server_of("alice"), "alice");
     }
 
     #[test]

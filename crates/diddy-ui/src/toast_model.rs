@@ -97,7 +97,6 @@ pub fn is_current(list: &[Toast], key: &str, stamp: u64) -> bool {
 pub struct Placement {
     pub y: f32,
     pub scale: f32,
-    pub opacity: f32,
 }
 
 pub fn placement(index: usize, expanded: bool, height: f32) -> Placement {
@@ -106,13 +105,11 @@ pub fn placement(index: usize, expanded: bool, height: f32) -> Placement {
         Placement {
             y: index_f * (height + TOAST_GAP),
             scale: 1.,
-            opacity: 1.,
         }
     } else {
         Placement {
             y: index_f * TOAST_PEEK,
             scale: (1. - index_f * TOAST_SCALE_STEP).max(0.5),
-            opacity: if index < TOAST_MAX { 1. } else { 0. },
         }
     }
 }
@@ -201,16 +198,11 @@ mod tests {
     fn behind_the_front_toast_the_others_peek_out_and_shrink() {
         assert_eq!(
             placement(0, false, TOAST_HEIGHT),
-            Placement {
-                y: 0.,
-                scale: 1.,
-                opacity: 1.
-            }
+            Placement { y: 0., scale: 1. }
         );
         let second = placement(1, false, TOAST_HEIGHT);
-        assert_eq!((second.y, second.opacity), (8., 1.));
+        assert_eq!(second.y, 8.);
         assert!((second.scale - 0.95).abs() < 1e-6);
-        assert_eq!(placement(3, false, TOAST_HEIGHT).opacity, 0.);
         assert_eq!(placement(30, false, TOAST_HEIGHT).scale, 0.5);
     }
 

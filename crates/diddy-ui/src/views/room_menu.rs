@@ -358,12 +358,12 @@ impl RoomEntry {
         }
     }
 
-    /// Greyed out: nothing to mark as read, or no permission to invite.
     /// Left out of the menu: search in an encrypted room.
     pub fn hidden(self, facts: &RoomFacts) -> bool {
         self == Self::SearchMessages && facts.is_encrypted
     }
 
+    /// Greyed out: nothing to mark as read, or no permission to invite.
     pub fn disabled(self, facts: &RoomFacts) -> bool {
         match self {
             Self::MarkAsRead => !facts.has_unread,
@@ -418,6 +418,7 @@ pub fn room_facts(view: &Entity<RoomMenu>, room_id: &str, cx: &App) -> RoomFacts
 
 #[allow(clippy::too_many_arguments)]
 pub fn room_items(
+    groups: &[&[RoomEntry]],
     menu: ContextMenu,
     view: &Entity<RoomMenu>,
     dialogs: &Entity<RoomDialogs>,
@@ -436,36 +437,7 @@ pub fn room_items(
     };
     group_items(
         menu,
-        &RoomEntry::GROUPS,
-        target,
-        switcher_open,
-        Rc::new(toggle_switcher),
-        Rc::new(dismiss),
-        cx,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn header_items(
-    menu: ContextMenu,
-    view: &Entity<RoomMenu>,
-    dialogs: &Entity<RoomDialogs>,
-    room_id: &str,
-    name: &str,
-    switcher_open: bool,
-    toggle_switcher: impl Fn(&mut Window, &mut App) + 'static,
-    dismiss: impl Fn(&mut Window, &mut App) + 'static,
-    cx: &App,
-) -> ContextMenu {
-    let target = MenuTarget {
-        view,
-        dialogs,
-        room_id,
-        name,
-    };
-    group_items(
-        menu,
-        &RoomEntry::HEADER_GROUPS,
+        groups,
         target,
         switcher_open,
         Rc::new(toggle_switcher),

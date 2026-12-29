@@ -51,11 +51,7 @@ fn markers(format: Format) -> Option<(&'static str, &'static str)> {
 /// Applies `format` to the selection `selection` (byte offsets) of `value`.
 /// `None` if the selection is out of range.
 pub(super) fn apply(format: Format, value: &str, selection: Range<usize>) -> Option<Edit> {
-    if selection.start > selection.end
-        || selection.end > value.len()
-        || !value.is_char_boundary(selection.start)
-        || !value.is_char_boundary(selection.end)
-    {
+    if value.get(selection.clone()).is_none() {
         return None;
     }
     Some(match markers(format) {
@@ -288,14 +284,8 @@ fn toggle_block(format: Format, value: &str, selection: Range<usize>) -> Edit {
     let selection = if selection.is_empty() {
         // Keep the cursor at the same place in the line's own text.
         let line = &lines[0];
-        let old_prefix = if all_prefixed {
-            existing_prefix(format, line).unwrap_or(0)
-        } else {
-            match existing_prefix(format, line) {
-                Some(len) => len,
-                None => other_prefix_len(format, line),
-            }
-        };
+        let old_prefix =
+            existing_prefix(format, line).unwrap_or_else(|| other_prefix_len(format, line));
         let new_prefix = text.len() - line[old_prefix..].len();
         let in_line = selection.start - block_start;
         let at = new_prefix + in_line.saturating_sub(old_prefix);
@@ -483,11 +473,7 @@ fn strip_fence(value: &str, selection: Range<usize>) -> Option<(String, Range<us
 /// line's quote, list or heading, or the code block it is in. `None` if there
 /// is no formatting to leave.
 pub(super) fn exit(value: &str, selection: Range<usize>) -> Option<Edit> {
-    if selection.start > selection.end
-        || selection.end > value.len()
-        || !value.is_char_boundary(selection.start)
-        || !value.is_char_boundary(selection.end)
-    {
+    if value.get(selection.clone()).is_none() {
         return None;
     }
     let (text, new_selection) = strip_inline(value, selection.clone())
@@ -527,11 +513,7 @@ fn difference(old: &str, new: &str, selection: Range<usize>) -> Edit {
 }
 
 pub(super) fn is_active(format: Format, value: &str, selection: Range<usize>) -> bool {
-    if selection.start > selection.end
-        || selection.end > value.len()
-        || !value.is_char_boundary(selection.start)
-        || !value.is_char_boundary(selection.end)
-    {
+    if value.get(selection.clone()).is_none() {
         return false;
     }
     match (format, markers(format)) {
