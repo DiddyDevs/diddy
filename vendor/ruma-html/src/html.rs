@@ -8,10 +8,11 @@ use std::{
 
 use as_variant::as_variant;
 use html5ever::{
-    Attribute, LocalName, ParseOpts, QualName, local_name, ns, parse_fragment,
+    Attribute, LocalName, QualName, TokenizerResult, local_name, ns,
     serialize::{Serialize, SerializeOpts, Serializer, TraversalScope, serialize},
-    tendril::{StrTendril, TendrilSink},
-    tree_builder::{NodeOrText, TreeSink},
+    tendril::StrTendril,
+    tokenizer::{BufferQueue, Token, TokenSink, TokenSinkResult, Tokenizer, TokenizerOpts},
+    tree_builder::{NodeOrText, TreeBuilder, TreeBuilderOpts, TreeSink, create_element},
 };
 use tracing::debug;
 
@@ -30,9 +31,10 @@ use crate::SanitizerConfig;
 /// on serialization and the depth as well.
 const MAX_WEIGHT: usize = 128 << 10;
 
-/// How much of the source the parser gets between two looks at the weight. A paragraph takes at
-/// least four bytes (`<p>x`), so the tree overshoots by two repetitions of the open tags at most.
-const PIECE: usize = 8;
+/// How much of the source is fed to the tokenizer per call. Normal Matrix events (up to
+/// 64 KiB) go in one piece; larger inputs are split so token streams without tags (such as
+/// repeated comments) also stop promptly once `MAX_WEIGHT` is reached.
+const CHUNK: usize = 64 << 10;
 
 /// No event is this long, even with every character escaped. Some work of the parser grows with
 /// the square of the source and creates no element (many attributes on one tag, end tags that
@@ -60,26 +62,48 @@ impl Html {
     /// there is kept, the rest is dropped.
     pub fn parse(string: &str) -> Self {
         let sink = Self::default();
-        // Diddy patch: the tokenizer would drop a U+FEFF at the start of every piece, not only
-        // of the first, so the byte order mark is removed here.
+        // Diddy patch: the tokenizer would drop a U+FEFF at the start of every feed call, not
+        // only of the first, so the byte order mark is removed here.
         let string = string.strip_prefix('\u{feff}').unwrap_or(string);
-        let mut options = ParseOpts::default();
-        options.tokenizer.discard_bom = false;
-        let mut parser = parse_fragment(
-            sink,
-            options,
-            QualName::new(None, ns!(html), local_name!("div")),
-            Vec::new(),
-            true,
+        let context_elem =
+            create_element(&sink, QualName::new(None, ns!(html), local_name!("div")), Vec::new());
+        let tree_builder =
+            TreeBuilder::new_for_fragment(sink, context_elem, None, TreeBuilderOpts::default());
+        let tokenizer_opts = TokenizerOpts {
+            discard_bom: false,
+            initial_state: Some(tree_builder.tokenizer_state_for_context_elem(true)),
+            ..TokenizerOpts::default()
+        };
+        let tokenizer = Tokenizer::new(
+            BoundedTokenSink { builder: tree_builder, finishing: Cell::new(false) },
+            tokenizer_opts,
         );
-        // Diddy patch: in pieces, to stop when the tree gets too heavy.
+        let input_buffer = BufferQueue::default();
+
+        // Diddy patch: feed up to `MAX_SOURCE` in `CHUNK` pieces and stop as soon as the element
+        // weight exceeds `MAX_WEIGHT` (see `BoundedTokenSink`).
         let mut rest = &string[..string.floor_char_boundary(MAX_SOURCE)];
-        while !rest.is_empty() && parser.tokenizer.sink.sink.weight.get() <= MAX_WEIGHT {
-            let (piece, after) = rest.split_at(rest.ceil_char_boundary(PIECE.min(rest.len())));
-            parser.process(piece.into());
+        while !rest.is_empty() && tokenizer.sink.builder.sink.weight.get() <= MAX_WEIGHT {
+            let (chunk, after) = rest.split_at(rest.ceil_char_boundary(CHUNK.min(rest.len())));
+            input_buffer.push_back(chunk.into());
+            loop {
+                let result = tokenizer.feed(&input_buffer);
+                if tokenizer.sink.builder.sink.weight.get() > MAX_WEIGHT
+                    || matches!(result, TokenizerResult::Done)
+                {
+                    break;
+                }
+            }
             rest = after;
         }
-        parser.finish()
+
+        if tokenizer.sink.builder.sink.weight.get() <= MAX_WEIGHT {
+            tokenizer.sink.finishing.set(true);
+            tokenizer.end();
+        } else {
+            tokenizer.sink.builder.end();
+        }
+        tokenizer.sink.builder.sink.finish()
     }
 
     /// Sanitize this HTML according to the Matrix specification.
@@ -129,6 +153,46 @@ impl Html {
 impl Default for Html {
     fn default() -> Self {
         Self { document: NodeRef::new(NodeData::Document), weight: Cell::new(0) }
+    }
+}
+
+// Diddy patch: wraps `TreeBuilder` so the tokenizer stops as soon as the element weight exceeds
+// `MAX_WEIGHT`, avoiding the 8-byte chunking overhead while keeping the per-token bound even
+// tighter (at most one formatting-element reconstruction past the limit).
+struct BoundedTokenSink {
+    builder: TreeBuilder<NodeRef, Html>,
+    finishing: Cell<bool>,
+}
+
+impl TokenSink for BoundedTokenSink {
+    type Handle = NodeRef;
+
+    fn process_token(&self, token: Token, line_number: u64) -> TokenSinkResult<Self::Handle> {
+        if self.builder.sink.weight.get() > MAX_WEIGHT {
+            return match token {
+                // Only tag tokens accept non-Continue results in html5ever's tokenizer;
+                // returning EncodingIndicator suspends `Tokenizer::feed` immediately.
+                Token::TagToken(_) if !self.finishing.get() => {
+                    TokenSinkResult::EncodingIndicator(StrTendril::new())
+                }
+                _ => TokenSinkResult::Continue,
+            };
+        }
+
+        let is_tag = matches!(token, Token::TagToken(_));
+        let result = self.builder.process_token(token, line_number);
+        if is_tag && !self.finishing.get() && self.builder.sink.weight.get() > MAX_WEIGHT {
+            return TokenSinkResult::EncodingIndicator(StrTendril::new());
+        }
+        result
+    }
+
+    fn end(&self) {
+        self.builder.end();
+    }
+
+    fn adjusted_current_node_present_but_not_in_html_namespace(&self) -> bool {
+        self.builder.adjusted_current_node_present_but_not_in_html_namespace()
     }
 }
 
@@ -204,7 +268,7 @@ impl TreeSink for Html {
         prev_element: &Self::Handle,
         child: NodeOrText<Self::Handle>,
     ) {
-        if element.0.parent.borrow().is_some() {
+        if element.0.parent().is_some() {
             self.append_before_sibling(element, child);
         } else {
             self.append(prev_element, child);
@@ -256,10 +320,7 @@ impl TreeSink for Html {
     }
 
     fn reparent_children(&self, node: &Self::Handle, new_parent: &Self::Handle) {
-        for child in node.0.children.take() {
-            child.0.parent.take();
-            new_parent.append_child(child);
-        }
+        node.move_children_to(new_parent);
     }
 }
 
@@ -297,19 +358,52 @@ impl fmt::Display for Html {
     }
 }
 
+// Diddy patch: intrusive doubly-linked tree links make sibling traversal, `Children`,
+// `detach`, `append_child`, and `insert_before_sibling` O(1) instead of O(K) linear scans
+// and `Vec` shifts, and remove the per-element `Vec` allocation.
 /// An HTML node.
-#[derive(Debug)]
 #[non_exhaustive]
 struct Node {
-    parent: RefCell<Option<Weak<Node>>>,
-    children: RefCell<Vec<NodeRef>>,
+    parent: Cell<Option<Weak<Node>>>,
+    prev_sibling: Cell<Option<Weak<Node>>>,
+    next_sibling: Cell<Option<NodeRef>>,
+    first_child: Cell<Option<NodeRef>>,
+    last_child: Cell<Option<Weak<Node>>>,
     data: NodeData,
 }
 
 impl Node {
-    /// Constructs a new `NodeRef` with the given data.
+    /// Constructs a new `Node` with the given data.
     fn new(data: NodeData) -> Self {
-        Self { parent: Default::default(), children: Default::default(), data }
+        Self {
+            parent: Cell::new(None),
+            prev_sibling: Cell::new(None),
+            next_sibling: Cell::new(None),
+            first_child: Cell::new(None),
+            last_child: Cell::new(None),
+            data,
+        }
+    }
+
+    fn upgrade_weak(cell: &Cell<Option<Weak<Node>>>) -> Option<NodeRef> {
+        let weak = cell.take();
+        let upgraded = weak.as_ref().and_then(Weak::upgrade).map(NodeRef);
+        cell.set(weak);
+        upgraded
+    }
+
+    fn clone_node_ref(cell: &Cell<Option<NodeRef>>) -> Option<NodeRef> {
+        let node = cell.take();
+        let cloned = node.clone();
+        cell.set(node);
+        cloned
+    }
+
+    fn is_some_node_ref(cell: &Cell<Option<NodeRef>>) -> bool {
+        let node = cell.take();
+        let some = node.is_some();
+        cell.set(node);
+        some
     }
 
     /// Returns the data of this `Node` if it is an Element (aka an HTML tag).
@@ -330,19 +424,59 @@ impl Node {
 
     /// The parent of this node, if any.
     fn parent(&self) -> Option<NodeRef> {
-        self.parent.borrow().as_ref()?.upgrade().map(NodeRef)
+        Self::upgrade_weak(&self.parent)
     }
 }
 
-// Diddy patch: a tree can be deeper than a thread's stack, so its nodes are freed in a loop
-// instead of each one by its parent.
+impl fmt::Debug for Node {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        struct ChildrenDebug<'a>(&'a Cell<Option<NodeRef>>);
+
+        impl fmt::Debug for ChildrenDebug<'_> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let mut list = f.debug_list();
+                let mut cursor = Node::clone_node_ref(self.0);
+                while let Some(child) = cursor {
+                    list.entry(&child);
+                    cursor = child.next_sibling();
+                }
+                list.finish()
+            }
+        }
+
+        f.debug_struct("Node")
+            .field("data", &self.data)
+            .field("children", &ChildrenDebug(&self.first_child))
+            .finish()
+    }
+}
+
+// Diddy patch: a tree can be deeper or wider than a thread's stack, so its nodes are freed in
+// a loop instead of recursively through `first_child` or `next_sibling`.
 impl Drop for Node {
     fn drop(&mut self) {
-        let mut nodes = self.children.take();
-        while let Some(node) = nodes.pop() {
-            // Only when nobody else holds the node does it go, and its children with it.
-            if let Some(node) = Rc::into_inner(node.0) {
-                nodes.append(&mut node.children.borrow_mut());
+        self.last_child.take();
+        let mut children = Vec::new();
+        if let Some(first) = self.first_child.take() {
+            children.push(first);
+        }
+        while let Some(mut node) = children.pop() {
+            loop {
+                // Siblings belong to the dropping parent, so unlink them even when an external
+                // handle keeps `node` (and its own subtree) alive.
+                let next = node.0.next_sibling.take();
+                node.0.prev_sibling.take();
+                node.0.parent.take();
+                if let Some(inner) = Rc::into_inner(node.0) {
+                    inner.last_child.take();
+                    if let Some(first) = inner.first_child.take() {
+                        children.push(first);
+                    }
+                }
+                match next {
+                    Some(next) => node = next,
+                    None => break,
+                }
             }
         }
     }
@@ -399,9 +533,33 @@ impl NodeRef {
 
     /// Detach this node from the tree, if it has a parent.
     pub(crate) fn detach(&self) {
-        if let Some((parent, index)) = self.parent_and_index() {
-            parent.0.children.borrow_mut().remove(index);
-            self.0.parent.take();
+        let parent = self.0.parent.take().and_then(|p| p.upgrade());
+        let prev = self.0.prev_sibling.take().and_then(|p| p.upgrade());
+        let next = self.0.next_sibling.take();
+
+        match (prev, next) {
+            (Some(prev), Some(next)) => {
+                next.0.prev_sibling.set(Some(Rc::downgrade(&prev)));
+                prev.next_sibling.set(Some(next));
+            }
+            (Some(prev), None) => {
+                prev.next_sibling.set(None);
+                if let Some(parent) = parent {
+                    parent.last_child.set(Some(Rc::downgrade(&prev)));
+                }
+            }
+            (None, Some(next)) => {
+                next.0.prev_sibling.set(None);
+                if let Some(parent) = parent {
+                    parent.first_child.set(Some(next));
+                }
+            }
+            (None, None) => {
+                if let Some(parent) = parent {
+                    parent.first_child.set(None);
+                    parent.last_child.set(None);
+                }
+            }
         }
     }
 
@@ -409,23 +567,42 @@ impl NodeRef {
     ///
     /// The child node is detached from its previous position.
     fn append_child(&self, child: NodeRef) {
+        assert!(!Rc::ptr_eq(&self.0, &child.0), "cannot append a node to itself");
         child.detach();
 
-        child.0.parent.replace(Some(Rc::downgrade(&self.0)));
-        self.0.children.borrow_mut().push(child);
+        child.0.parent.set(Some(Rc::downgrade(&self.0)));
+        let old_last = self.0.last_child.replace(Some(Rc::downgrade(&child.0)));
+        if let Some(old_last) = old_last.and_then(|last| last.upgrade()) {
+            child.0.prev_sibling.set(Some(Rc::downgrade(&old_last)));
+            old_last.next_sibling.set(Some(child));
+        } else {
+            self.0.first_child.set(Some(child));
+        }
     }
 
-    /// If this node has a parent, get it and the node's position in the parent's children.
-    fn parent_and_index(&self) -> Option<(NodeRef, usize)> {
-        let parent = self.0.parent()?;
-        let i = parent
-            .0
-            .children
-            .borrow()
-            .iter()
-            .position(|child| Rc::ptr_eq(&child.0, &self.0))
-            .expect("child should be in parent's children");
-        Some((parent, i))
+    /// Move all children of `self` to the end of `new_parent`'s children.
+    fn move_children_to(&self, new_parent: &NodeRef) {
+        if Rc::ptr_eq(&self.0, &new_parent.0) {
+            return;
+        }
+        let Some(first) = self.0.first_child.take() else {
+            return;
+        };
+        let last = self.0.last_child.take();
+
+        let mut cursor = Some(first.clone());
+        while let Some(child) = cursor {
+            child.0.parent.set(Some(Rc::downgrade(&new_parent.0)));
+            cursor = child.next_sibling();
+        }
+
+        let old_last = new_parent.0.last_child.replace(last);
+        if let Some(old_last) = old_last.and_then(|l| l.upgrade()) {
+            first.0.prev_sibling.set(Some(Rc::downgrade(&old_last)));
+            old_last.next_sibling.set(Some(first));
+        } else {
+            new_parent.0.first_child.set(Some(first));
+        }
     }
 
     /// Insert this node before the given sibling.
@@ -434,10 +611,17 @@ impl NodeRef {
     pub(crate) fn insert_before_sibling(&self, sibling: &NodeRef) {
         self.detach();
 
-        let (parent, index) = sibling.parent_and_index().expect("sibling should have parent");
+        let parent = sibling.0.parent().expect("sibling should have parent");
+        self.0.parent.set(Some(Rc::downgrade(&parent.0)));
+        self.0.next_sibling.set(Some(sibling.clone()));
 
-        self.0.parent.replace(Some(Rc::downgrade(&parent.0)));
-        parent.0.children.borrow_mut().insert(index, self.clone());
+        let prev = sibling.0.prev_sibling.replace(Some(Rc::downgrade(&self.0)));
+        if let Some(prev) = prev.and_then(|p| p.upgrade()) {
+            self.0.prev_sibling.set(Some(Rc::downgrade(&prev)));
+            prev.next_sibling.set(Some(self.clone()));
+        } else {
+            parent.0.first_child.set(Some(self.clone()));
+        }
     }
 
     /// Constructs a new element `NodeRef` with the same data as this one, but with a different
@@ -450,9 +634,7 @@ impl NodeRef {
 
         let new_node = NodeRef::new(NodeData::Element(element_data));
 
-        for child in self.children() {
-            new_node.append_child(child);
-        }
+        self.move_children_to(&new_node);
 
         new_node.insert_before_sibling(&self);
         self.detach();
@@ -493,37 +675,33 @@ impl NodeRef {
     ///
     /// Returns `None` if this is the last of its siblings.
     pub fn next_sibling(&self) -> Option<NodeRef> {
-        let (parent, index) = self.parent_and_index()?;
-        let index = index.checked_add(1)?;
-        parent.0.children.borrow().get(index).cloned()
+        Node::clone_node_ref(&self.0.next_sibling)
     }
 
     /// The previous sibling node of this node.
     ///
     /// Returns `None` if this is the first of its siblings.
     pub fn prev_sibling(&self) -> Option<NodeRef> {
-        let (parent, index) = self.parent_and_index()?;
-        let index = index.checked_sub(1)?;
-        parent.0.children.borrow().get(index).cloned()
+        Node::upgrade_weak(&self.0.prev_sibling)
     }
 
     /// Whether this node has children.
     pub fn has_children(&self) -> bool {
-        !self.0.children.borrow().is_empty()
+        Node::is_some_node_ref(&self.0.first_child)
     }
 
     /// The first child node of this node.
     ///
     /// Returns `None` if this node has no children.
     pub fn first_child(&self) -> Option<NodeRef> {
-        self.0.children.borrow().first().cloned()
+        Node::clone_node_ref(&self.0.first_child)
     }
 
     /// The last child node of this node.
     ///
     /// Returns `None` if this node has no children.
     pub fn last_child(&self) -> Option<NodeRef> {
-        self.0.children.borrow().last().cloned()
+        Node::upgrade_weak(&self.0.last_child)
     }
 
     /// Get an iterator through the children of this node.
@@ -592,8 +770,12 @@ impl FusedIterator for Children {}
 
 #[cfg(test)]
 mod tests {
-    use super::{Html, MAX_SOURCE, MAX_WEIGHT, NodeRef};
-    use html5ever::{ParseOpts, QualName, local_name, ns, parse_fragment, tendril::TendrilSink};
+    use std::{cell::RefCell, rc::Rc};
+
+    use super::{CHUNK, Html, MAX_SOURCE, MAX_WEIGHT, NodeData, NodeRef, SanitizerConfig};
+    use html5ever::{
+        LocalName, ParseOpts, QualName, local_name, ns, parse_fragment, tendril::TendrilSink,
+    };
 
     // Diddy patch: tests of the bounds.
 
@@ -601,11 +783,11 @@ mod tests {
     fn size(html: &Html) -> (usize, usize) {
         let (mut nodes, mut depth) = (0, 0);
         let mut open: Vec<(NodeRef, usize)> =
-            html.root().0.children.borrow().iter().map(|child| (child.clone(), 1)).collect();
+            html.root().children().map(|child| (child, 1)).collect();
         while let Some((node, level)) = open.pop() {
             nodes += 1;
             depth = depth.max(level);
-            open.extend(node.0.children.borrow().iter().map(|child| (child.clone(), level + 1)));
+            open.extend(node.children().map(|child| (child, level + 1)));
         }
         (nodes, depth)
     }
@@ -616,7 +798,7 @@ mod tests {
             if node.as_element().is_some_and(|element| &*element.name.local == name) {
                 return true;
             }
-            open.extend(node.0.children.borrow().iter().cloned());
+            open.extend(node.children());
         }
         false
     }
@@ -711,5 +893,177 @@ mod tests {
         assert_eq!(Html::parse(html).to_string(), html);
 
         assert_eq!(Html::parse("").to_string(), "");
+    }
+
+    fn assert_tree_links(parent: &NodeRef) {
+        let children: Vec<NodeRef> = parent.children().collect();
+        assert_eq!(parent.has_children(), !children.is_empty());
+        match (children.first(), parent.first_child()) {
+            (Some(a), Some(b)) => assert!(Rc::ptr_eq(&a.0, &b.0)),
+            (None, None) => {}
+            _ => panic!("first_child mismatch"),
+        }
+        match (children.last(), parent.last_child()) {
+            (Some(a), Some(b)) => assert!(Rc::ptr_eq(&a.0, &b.0)),
+            (None, None) => {}
+            _ => panic!("last_child mismatch"),
+        }
+        for (i, child) in children.iter().enumerate() {
+            assert!(Rc::ptr_eq(&child.0.parent().unwrap().0, &parent.0));
+            if i == 0 {
+                assert!(child.prev_sibling().is_none());
+            } else {
+                assert!(Rc::ptr_eq(&child.prev_sibling().unwrap().0, &children[i - 1].0));
+            }
+            if i + 1 == children.len() {
+                assert!(child.next_sibling().is_none());
+            } else {
+                assert!(Rc::ptr_eq(&child.next_sibling().unwrap().0, &children[i + 1].0));
+            }
+            assert_tree_links(child);
+        }
+    }
+
+    #[test]
+    fn children_iteration_with_mutations_preserves_links() {
+        let html = Html::parse(
+            "<p><a id=1>1</a><b id=2><i>2a</i><u>2b</u></b><c id=3>3</c><d id=4>4</d></p>",
+        );
+        let p = html.first_child().unwrap();
+        assert_tree_links(&p);
+
+        // Mutate during iteration: detach first, unwrap second, replace third, insert before fourth.
+        let mut seen = Vec::new();
+        for child in p.children() {
+            let name = child.as_element().unwrap().name.local.to_string();
+            seen.push(name.clone());
+            match name.as_str() {
+                "a" => child.detach(),
+                "b" => {
+                    for grand in child.children() {
+                        grand.insert_before_sibling(&child);
+                    }
+                    child.detach();
+                }
+                "c" => {
+                    child.replace_with_element_name(LocalName::from("span"));
+                }
+                "d" => {
+                    let marker = NodeRef::new(NodeData::Text(RefCell::new("!".into())));
+                    marker.insert_before_sibling(&child);
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["a", "b", "c", "d"]);
+        assert_tree_links(&p);
+        assert_eq!(
+            html.to_string(),
+            "<p><i>2a</i><u>2b</u><span id=\"3\">3</span>!<d id=\"4\">4</d></p>"
+        );
+        // Debug formatting must walk children without panicking or recursing through parents.
+        assert!(format!("{html:?}").contains("2a"));
+    }
+
+    #[test]
+    fn external_node_ref_survives_parent_drop_without_retaining_siblings() {
+        let html = Html::parse("<p><span>a</span><span><b>b</b></span><span>c</span></p>");
+        let p = html.first_child().unwrap();
+        let first = p.first_child().unwrap();
+        let middle = first.next_sibling().unwrap();
+        let last = middle.next_sibling().unwrap();
+        let weak_first = Rc::downgrade(&first.0);
+        let weak_last = Rc::downgrade(&last.0);
+        drop((first, last, p, html));
+
+        assert!(weak_first.upgrade().is_none(), "previous sibling must be freed");
+        assert!(weak_last.upgrade().is_none(), "next sibling must be freed");
+        assert!(middle.parent().is_none());
+        assert!(middle.prev_sibling().is_none());
+        assert!(middle.next_sibling().is_none());
+        let inner = middle.first_child().expect("kept node subtree remains intact");
+        assert_eq!(&*inner.as_element().unwrap().name.local, "b");
+    }
+
+    #[test]
+    fn wide_tree_is_freed_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(128 << 10)
+            .spawn(|| {
+                let wide = format!("<p>{}</p>", "<span>a</span>".repeat(8_000));
+                let html = Html::parse(&wide);
+                assert_eq!(html.first_child().unwrap().children().count(), 8_000);
+                drop(html);
+            })
+            .expect("a thread")
+            .join()
+            .expect("no panic");
+    }
+
+    #[test]
+    fn sanitizer_ignore_unwraps_children_in_order() {
+        let compat = SanitizerConfig::compat();
+
+        let nested = Html::parse("<p>0<custom>1<x>2<b>3</b>4</x>5</custom>6</p>");
+        nested.sanitize_with(&compat);
+        assert_tree_links(&nested.root());
+        assert_eq!(nested.to_string(), "<p>012<b>3</b>456</p>");
+
+        let mut source = String::new();
+        let mut expected = String::new();
+        for i in 0..4_000 {
+            source.push_str(&format!("<section>{i}</section>"));
+            expected.push_str(&format!("{i}"));
+        }
+
+        let wide = Html::parse(&source);
+        wide.sanitize_with(&compat);
+        assert_tree_links(&wide.root());
+        assert_eq!(wide.to_string(), expected);
+
+        let ignore_div = SanitizerConfig::compat().ignore_elements(["div"]);
+        let divs = Html::parse(&"<div>a</div>".repeat(4_000));
+        divs.sanitize_with(&ignore_div);
+        assert_tree_links(&divs.root());
+        assert_eq!(divs.to_string(), "a".repeat(4_000));
+    }
+
+    #[test]
+    fn sanitizer_replace_preserves_children_and_order() {
+        let compat = SanitizerConfig::compat();
+        let html = Html::parse(
+            "<p><font color=\"#f00\"><span>1</span><span>2</span></font><strike>3</strike></p>",
+        );
+        html.sanitize_with(&compat);
+        assert_tree_links(&html.root());
+        assert_eq!(
+            html.to_string(),
+            "<p><span data-mx-color=\"#f00\"><span>1</span><span>2</span></span><s>3</s></p>"
+        );
+    }
+
+    #[test]
+    fn chunk_boundary_foster_parenting_and_scripts_match_whole_parse() {
+        let whole = |source: &str| {
+            parse_fragment(
+                Html::default(),
+                ParseOpts::default(),
+                QualName::new(None, ns!(html), local_name!("div")),
+                Vec::new(),
+                true,
+            )
+            .one(source)
+            .to_string()
+        };
+
+        // Multi-byte UTF-8 and U+FEFF straddling `CHUNK`, plus `<script>` and foster parenting.
+        let prefix = "x".repeat(CHUNK - 2);
+        let source = format!(
+            "\u{feff}<p>{prefix}😀\u{feff}</p>\
+             <script>var a = 1 < 2;</script>\
+             <table><span>a</span><span>b</span><tr><td>c</td></tr></table>\
+             <p>tail</p>"
+        );
+        assert_eq!(Html::parse(&source).to_string(), whole(&source));
     }
 }
