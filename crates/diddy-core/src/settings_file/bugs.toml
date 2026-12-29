@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "settings-save-stale-write-overwrites-flush"
+file = "settings_file.rs"
+find = "ticket.attempt <= self.last_attempt"
+plant = "false"
+rule = "older snapshot never overwrites newer disk value"
+
+[[bug]]
+name = "settings-save-flush-skips-pending"
+file = "settings_file.rs"
+find = "!self.has_pending_changes() && self.in_flight.is_none()"
+plant = "true"
+rule = "flush on writable disk persists latest value"
+
+[[bug]]
+name = "settings-save-drops-edit-during-write"
+file = "settings_file.rs"
+find = "self.write_due && self.has_pending_changes()"
+plant = "false"
+rule = "settled state has no silent data loss"
+
+[[bug]]
+name = "settings-save-stale-timer-fires-early"
+file = "settings_file.rs"
+find = "token != self.debounce_token"
+plant = "false"
+rule = "stale timer does not trigger a write"
+
+[[bug]]
+name = "settings-save-stale-completion-clears-error"
+file = "settings_file.rs"
+find = "self.in_flight != Some(ticket)"
+plant = "false"
+rule = "stale completion leaves file state unchanged"
