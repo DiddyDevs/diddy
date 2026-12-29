@@ -517,13 +517,10 @@ mod tests {
         }
     }
 
-    fn temp_dir() -> PathBuf {
-        std::env::temp_dir().join(format!("diddy-session-{}", random_string(8)))
-    }
-
     #[test]
     fn the_store_is_found_after_the_data_moved() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let (before, after) = (dir.join("before"), dir.join("after"));
         let keychain = MemoryKeychain::default();
         let stored = sample(&before);
@@ -543,17 +540,17 @@ mod tests {
         // A store somewhere else, or one that is gone, stays what the file says.
         fs::remove_dir_all(after.join("stores")).unwrap();
         assert_eq!(store_of(&after), before.join("stores/abc"));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn save_and_load_round_trip_through_keychain() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
         let keychain = MemoryKeychain::default();
         assert!(load_with(&keychain, &path).unwrap().is_none());
 
-        let stored = sample(&dir);
+        let stored = sample(dir);
         save_with(&keychain, &path, &stored).unwrap();
 
         // The file holds metadata only; the secrets are in the keychain.
@@ -579,14 +576,14 @@ mod tests {
         remove_with(&keychain, &path).unwrap();
         assert!(load_with(&keychain, &path).unwrap().is_none());
         assert!(keychain.entries.lock().unwrap().is_empty());
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn falls_back_to_file_when_keychain_is_unavailable() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
-        let stored = sample(&dir);
+        let stored = sample(dir);
 
         save_with(&UnavailableKeychain, &path, &stored).unwrap();
         let text = fs::read_to_string(&path).unwrap();
@@ -602,14 +599,14 @@ mod tests {
 
         remove_with(&UnavailableKeychain, &path).unwrap();
         assert!(load_with(&UnavailableKeychain, &path).unwrap().is_none());
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn migrates_a_file_that_still_carries_secrets() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
-        let stored = sample(&dir);
+        let stored = sample(dir);
 
         // The old format: everything in the file, no flag.
         let old = serde_json::json!({
@@ -623,7 +620,6 @@ mod tests {
                 "refresh_token": "secret-refresh",
             },
         });
-        fs::create_dir_all(&dir).unwrap();
         fs::write(&path, serde_json::to_vec_pretty(&old).unwrap()).unwrap();
 
         // Loads as before...
@@ -659,15 +655,14 @@ mod tests {
             loaded.session.tokens().refresh_token.as_deref(),
             Some("secret-refresh")
         );
-
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn oauth_session_round_trips_through_keychain_and_file() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
-        let stored = sample_oauth(&dir);
+        let stored = sample_oauth(dir);
 
         let keychain = MemoryKeychain::default();
         save_with(&keychain, &path, &stored).unwrap();
@@ -685,7 +680,7 @@ mod tests {
             Some("oauth-refresh")
         );
         assert!(matches!(
-            sample(&dir).session.auth_session(),
+            sample(dir).session.auth_session(),
             AuthSession::Matrix(_)
         ));
 
@@ -695,23 +690,23 @@ mod tests {
             .unwrap()
             .expect("saved");
         assert_eq!(loaded.session, stored.session);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn refreshed_tokens_keep_the_session_kind_and_client_id() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let refreshed = SessionTokens {
             access_token: "new-access".into(),
             refresh_token: Some("new-refresh".into()),
         };
 
-        let oauth = sample_oauth(&dir).session.with_tokens(refreshed.clone());
+        let oauth = sample_oauth(dir).session.with_tokens(refreshed.clone());
         assert!(matches!(&oauth, StoredAuth::OAuth { client_id, .. } if client_id == "01HCLIENT"));
         assert_eq!(oauth.tokens().access_token, "new-access");
         assert_eq!(oauth.meta().device_id.as_str(), "DEVICE");
 
-        let matrix = sample(&dir).session.with_tokens(refreshed);
+        let matrix = sample(dir).session.with_tokens(refreshed);
         assert!(!matrix.is_oauth());
         assert_eq!(
             matrix.tokens().refresh_token.as_deref(),
@@ -723,9 +718,9 @@ mod tests {
     /// secrets in the keychain: they must keep restoring as Matrix sessions.
     #[test]
     fn session_files_without_an_oauth_client_id_restore_as_matrix() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
-        fs::create_dir_all(&dir).unwrap();
         fs::write(
             &path,
             r#"{
@@ -761,15 +756,15 @@ mod tests {
         // Saving it again does not add anything an older version would trip on.
         save_with(&keychain, &path, &loaded).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("oauth"));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn refreshed_tokens_are_saved_only_while_the_session_is_current() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
         let keychain = MemoryKeychain::default();
-        let stored = sample_oauth(&dir);
+        let stored = sample_oauth(dir);
         let tokens = SessionTokens {
             access_token: "new-access".into(),
             refresh_token: Some("new-refresh".into()),
@@ -785,7 +780,7 @@ mod tests {
         let loaded = load_with(&keychain, &path).unwrap().expect("saved");
         assert_eq!(loaded.session, stored.session.with_tokens(tokens.clone()));
 
-        let mut other = sample(&dir);
+        let mut other = sample(dir);
         other.session = StoredAuth::Matrix(MatrixSession {
             meta: SessionMeta {
                 user_id: owned_user_id!("@alice:example.org"),
@@ -797,17 +792,17 @@ mod tests {
         save_refreshed_with(&keychain, &path, &stored, tokens).unwrap();
         let loaded = load_with(&keychain, &path).unwrap().expect("saved");
         assert_eq!(loaded.session, other.session);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn a_session_is_current_until_the_file_names_another() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
         let keychain = MemoryKeychain::default();
         assert!(is_current(&path, None));
 
-        let stored = sample(&dir);
+        let stored = sample(dir);
         assert!(!is_current(&path, Some(&stored)));
         save_with(&keychain, &path, &stored).unwrap();
         assert!(is_current(&path, Some(&stored)));
@@ -821,21 +816,20 @@ mod tests {
 
         fs::write(&path, "damaged").unwrap();
         assert!(!is_current(&path, Some(&other)));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn load_fails_when_the_keychain_entry_is_gone() {
-        let dir = temp_dir();
+        let temporary = tempfile::tempdir().unwrap();
+        let dir = temporary.path();
         let path = dir.join("session.json");
-        let stored = sample(&dir);
+        let stored = sample(dir);
         let keychain = MemoryKeychain::default();
         save_with(&keychain, &path, &stored).unwrap();
         keychain.entries.lock().unwrap().remove(ACCOUNT);
 
         let err = load_with(&keychain, &path).unwrap_err();
         assert!(err.to_string().contains("no secrets"));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

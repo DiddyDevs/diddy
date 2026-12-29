@@ -13,13 +13,14 @@ use matrix_sdk::sync::{JoinedRoomUpdate, State};
 use matrix_sdk::{Client, Room, RoomState as Membership};
 use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 
+use crate::child_order::ChildOrder;
 use crate::direct;
 use crate::events::{CoreEvent, RoomSummary, SpaceSummary};
 use crate::latest_message::{self, LatestMessage};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::profile;
 use crate::retention;
-use crate::spaces::{self, RawChild, RawSpace};
+use crate::spaces::{self, RawSpace};
 use crate::trust;
 use crate::trust::refresh::{Changed, Key};
 
@@ -456,19 +457,19 @@ async fn read_room_name(room: &Room) -> Option<String> {
     crate::visible_text::clean_name(Some(&name))
 }
 
-pub(crate) async fn space_children(space: &Room) -> Vec<RawChild> {
+pub(crate) async fn space_children(space: &Room) -> Vec<ChildOrder> {
     read_space_children(space).await.unwrap_or_default()
 }
 
 /// `None` on a store error.
-pub(crate) async fn read_space_children(space: &Room) -> Option<Vec<RawChild>> {
+pub(crate) async fn read_space_children(space: &Room) -> Option<Vec<ChildOrder>> {
     Some(read_children(space).await?.listed)
 }
 
 /// What the `m.space.child` events of a space say.
 #[derive(Clone, Default)]
 struct SpaceChildren {
-    listed: Vec<RawChild>,
+    listed: Vec<ChildOrder>,
     /// Those with an event that lists them no more.
     removed: Vec<String>,
 }
@@ -492,7 +493,7 @@ async fn read_children(space: &Room) -> Option<SpaceChildren> {
             Ok(SyncOrStrippedState::Sync(SyncStateEvent::Original(e)))
                 if !e.content.via.is_empty() =>
             {
-                children.listed.push(RawChild {
+                children.listed.push(ChildOrder {
                     id: e.state_key.to_string(),
                     order: e.content.order.as_ref().map(|o| o.as_str().to_owned()),
                     sent: u64::from(e.origin_server_ts.0),

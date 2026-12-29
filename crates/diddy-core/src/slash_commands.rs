@@ -454,32 +454,6 @@ pub fn parse_past(input: &str) -> Option<u64> {
     (ms >= 1.0).then_some(ms as u64)
 }
 
-/// How long a `-past` span reads in a sentence: `1 day`, `2 hours`.
-pub fn describe_past(past_ms: u64) -> String {
-    let plural = |value: f64, unit: &str| {
-        let text = if (value - value.round()).abs() < 0.05 {
-            format!("{}", value.round() as u64)
-        } else {
-            format!("{value:.1}")
-        };
-        if text == "1" {
-            format!("{text} {unit}")
-        } else {
-            format!("{text} {unit}s")
-        }
-    };
-    let ms = past_ms as f64;
-    if past_ms >= 86_400_000 {
-        plural(ms / 86_400_000.0, "day")
-    } else if past_ms >= 3_600_000 {
-        plural(ms / 3_600_000.0, "hour")
-    } else if past_ms >= 60_000 {
-        plural(ms / 60_000.0, "minute")
-    } else {
-        plural(ms / 1_000.0, "second")
-    }
-}
-
 /// The people of `members` who are on one of `servers`.
 pub fn users_on_servers<'a>(
     members: impl IntoIterator<Item = &'a str>,
@@ -734,15 +708,6 @@ mod tests {
         assert_eq!(parse_past("1..5d"), None);
         assert_eq!(parse_past("-1d"), None);
         assert_eq!(parse_past(""), None);
-    }
-
-    #[test]
-    fn past_spans_read_in_a_sentence() {
-        assert_eq!(describe_past(86_400_000), "1 day");
-        assert_eq!(describe_past(2 * 3_600_000), "2 hours");
-        assert_eq!(describe_past(129_600_000), "1.5 days");
-        assert_eq!(describe_past(300_000), "5 minutes");
-        assert_eq!(describe_past(1_000), "1 second");
     }
 
     #[test]

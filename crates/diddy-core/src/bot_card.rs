@@ -366,10 +366,10 @@ fn queue_item(value: Option<&Value>) -> Option<QueueItem> {
     })
 }
 
-fn array(raw: &Map<String, Value>, key: &str) -> Vec<Value> {
+fn array<'a>(raw: &'a Map<String, Value>, key: &str) -> &'a [Value] {
     raw.get(key)
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default()
 }
 

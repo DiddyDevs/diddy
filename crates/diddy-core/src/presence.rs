@@ -77,14 +77,6 @@ impl PresenceSettings {
             Presence::Invisible
         }
     }
-
-    pub fn encode(&self) -> Result<String, serde_json::Error> {
-        serde_json::to_string(self)
-    }
-
-    pub fn decode(value: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(value)
-    }
 }
 
 #[cfg(test)]
@@ -176,17 +168,5 @@ mod tests {
             };
             assert_eq!(settings.effective_presence(false), presence);
         }
-    }
-
-    #[test]
-    fn settings_persist_round_trip() {
-        let settings = PresenceSettings {
-            presence: Presence::DoNotDisturb,
-            status_message: Some("Heads down".into()),
-        };
-        assert_eq!(
-            PresenceSettings::decode(&settings.encode().unwrap()).unwrap(),
-            settings
-        );
     }
 }

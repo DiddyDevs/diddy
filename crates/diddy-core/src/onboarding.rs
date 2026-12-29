@@ -48,11 +48,6 @@ impl Onboarding {
     pub fn finish(&mut self) {
         self.done = true;
     }
-
-    /// Shows the guide again, as the profile settings allow.
-    pub fn reset(&mut self) {
-        *self = Self::default();
-    }
 }
 
 #[cfg(test)]
@@ -76,13 +71,6 @@ mod tests {
         let loaded = Onboarding::decode(old);
         assert!(loaded.done);
         assert!(!loaded.encode().contains("dismissed_spaces"));
-    }
-
-    #[test]
-    fn reset_shows_the_guide_again() {
-        let mut state = Onboarding { done: true };
-        state.reset();
-        assert_eq!(state, Onboarding::default());
     }
 
     #[test]

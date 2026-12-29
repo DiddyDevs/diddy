@@ -857,7 +857,7 @@ impl NameCache {
         if matches!(self.polls.get(poll_id), Some((end, None)) if *end == sdk_end) {
             return;
         }
-        let Some((ends, votes)) = self.poll_relations(poll_id).await else {
+        let Some((ends, votes)) = poll_relations(&self.room, poll_id).await else {
             return;
         };
         if !ends.iter().any(|end| end.timestamp_ms == sdk_end) {
@@ -877,14 +877,6 @@ impl NameCache {
         self.polls.insert(poll_id.to_owned(), (sdk_end, recounted));
     }
 
-    /// The end events and votes of a poll that the event cache holds.
-    async fn poll_relations(
-        &self,
-        poll_id: &EventId,
-    ) -> Option<(Vec<crate::polls::PollEnd>, Vec<crate::polls::PollVote>)> {
-        poll_relations(&self.room, poll_id).await
-    }
-
     /// A stable poll counted from the votes and ends the event cache holds;
     /// only an end from someone allowed to end it counts.
     async fn count_stable_poll(
@@ -893,7 +885,7 @@ impl NameCache {
         poll_sender: &UserId,
         poll: crate::polls::PollContent,
     ) -> crate::polls::PollContent {
-        let Some((ends, votes)) = self.poll_relations(poll_id).await else {
+        let Some((ends, votes)) = poll_relations(&self.room, poll_id).await else {
             return poll;
         };
         let levels = self.room.power_levels().await.ok();

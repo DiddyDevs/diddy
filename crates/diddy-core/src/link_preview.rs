@@ -345,16 +345,6 @@ pub fn is_video_link(raw: &str) -> bool {
     VIDEO_HOSTS.contains(&host)
 }
 
-/// The size of a picture in pixels, read from its header.
-pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?
-        .into_dimensions()
-        .ok()
-        .filter(|(w, h)| *w > 0 && *h > 0)
-}
-
 const ENTITIES: [(&str, &str); 6] = [
     ("amp", "&"),
     ("lt", "<"),
@@ -940,9 +930,6 @@ fn is_unsupported_preview_error(kind: Option<&ErrorKind>, status: Option<u16>) -
 
 async fn fetch_web_image_cached(client: Option<Client>, url: String) -> Result<Arc<Vec<u8>>> {
     let key = format!("web:{url}");
-    if let Some(bytes) = media::cached(&key) {
-        return Ok(bytes);
-    }
     let inflight = web_image_inflight();
     let sender = loop {
         if let Some(bytes) = media::cached(&key) {
@@ -1559,21 +1546,14 @@ mod tests {
             "0.0.0.0",
             "192.0.2.1",
             "198.18.0.1",
+            "198.51.100.1",
+            "192.0.0.1",
             "203.0.113.1",
             "[::1]",
             "[fd00::1]",
             "[fe80::1]",
             "[::ffff:127.0.0.1]",
             "",
-        ] {
-            assert!(!is_public_host(host), "{host}");
-        }
-        for host in [
-            "192.0.2.1",
-            "198.18.0.1",
-            "198.51.100.1",
-            "203.0.113.1",
-            "192.0.0.1",
         ] {
             assert!(!is_public_host(host), "{host}");
         }

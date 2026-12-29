@@ -62,17 +62,6 @@ pub(crate) async fn joined_memberships(
     out
 }
 
-/// Each user once, in the order first seen.
-pub(crate) fn distinct_users<'a>(users: impl IntoIterator<Item = &'a UserId>) -> Vec<OwnedUserId> {
-    let mut out: Vec<OwnedUserId> = Vec::new();
-    for user in users {
-        if !out.iter().any(|seen| seen == user) {
-            out.push(user.to_owned());
-        }
-    }
-    out
-}
-
 /// The rooms of `memberships` that `user` has joined, in order.
 pub(crate) fn rooms_joined_by<'a>(
     memberships: &'a [JoinedMembership],
@@ -86,7 +75,7 @@ pub(crate) fn rooms_joined_by<'a>(
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::{owned_room_id, owned_user_id, user_id};
+    use matrix_sdk::ruma::{owned_room_id, user_id};
 
     use super::*;
 
@@ -96,20 +85,6 @@ mod tests {
             user_id: UserId::parse(user).unwrap(),
             membership,
         }
-    }
-
-    #[test]
-    fn distinct_users_keep_the_first_of_each() {
-        let users = [
-            user_id!("@b:x"),
-            user_id!("@a:x"),
-            user_id!("@b:x"),
-            user_id!("@a:x"),
-        ];
-        assert_eq!(
-            distinct_users(users),
-            vec![owned_user_id!("@b:x"), owned_user_id!("@a:x")]
-        );
     }
 
     #[test]

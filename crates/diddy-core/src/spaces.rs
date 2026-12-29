@@ -16,18 +16,9 @@ pub struct RawSpace {
     pub name: String,
     pub avatar_url: Option<String>,
     pub topic: Option<String>,
-    pub children: Vec<RawChild>,
+    pub children: Vec<ChildOrder>,
     /// The rooms and spaces it listed once and does not any more.
     pub removed: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RawChild {
-    pub id: String,
-    /// The `order` of the `m.space.child` event.
-    pub order: Option<String>,
-    /// When the `m.space.child` event was sent, in milliseconds.
-    pub sent: u64,
 }
 
 /// Puts a room that was replaced where its space lists the new one, until the
@@ -69,7 +60,7 @@ pub fn build_spaces(raw: Vec<RawSpace>, rooms: &HashSet<String>) -> Vec<SpaceSum
     // Ordered, de-duplicated children per space.
     let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for space in &raw {
-        let mut kept: Vec<&RawChild> = space
+        let mut kept: Vec<&ChildOrder> = space
             .children
             .iter()
             .filter(|child| {
@@ -79,14 +70,7 @@ pub fn build_spaces(raw: Vec<RawSpace>, rooms: &HashSet<String>) -> Vec<SpaceSum
             .collect();
         // The order every client uses ([`sort_children`]): a valid `order`
         // first, the rest by when they were added, ties by room id.
-        let mut orders: Vec<ChildOrder> = kept
-            .iter()
-            .map(|child| ChildOrder {
-                id: child.id.clone(),
-                order: child.order.clone(),
-                sent: child.sent,
-            })
-            .collect();
+        let mut orders: Vec<_> = kept.iter().copied().cloned().collect();
         sort_children(&mut orders);
         let rank: HashMap<&str, usize> = orders
             .iter()
@@ -219,22 +203,22 @@ enum Visit {
 mod tests {
     use super::*;
 
-    fn child(id: &str, order: Option<&str>) -> RawChild {
-        RawChild {
+    fn child(id: &str, order: Option<&str>) -> ChildOrder {
+        ChildOrder {
             id: id.into(),
             order: order.map(Into::into),
             sent: 0,
         }
     }
 
-    fn added(id: &str, order: Option<&str>, sent: u64) -> RawChild {
-        RawChild {
+    fn added(id: &str, order: Option<&str>, sent: u64) -> ChildOrder {
+        ChildOrder {
             sent,
             ..child(id, order)
         }
     }
 
-    fn space(id: &str, children: Vec<RawChild>) -> RawSpace {
+    fn space(id: &str, children: Vec<ChildOrder>) -> RawSpace {
         RawSpace {
             id: id.into(),
             name: id.trim_start_matches('!').into(),

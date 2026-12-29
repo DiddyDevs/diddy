@@ -715,13 +715,4 @@ mod tests {
                 .contains(&Task::Leave)
         );
     }
-
-    #[test]
-    fn what_the_phone_says_is_what_the_computer_reads() {
-        let now = Instant::now();
-        let mut phone = asked(now);
-        let _ = phone.accept(BOTH, now);
-        let tasks = phone.joined("r1", now);
-        assert!(crate::companion::parse_state(told(&tasks)[0]).is_some());
-    }
 }

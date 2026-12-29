@@ -15,7 +15,8 @@ use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
 use matrix_sdk::{Client, Room};
 
 use crate::service::{Core, CoreFuture};
-use crate::shared_rooms::{JoinedMembership, distinct_users, joined_memberships};
+use crate::shared_rooms::{JoinedMembership, joined_memberships};
+use crate::timeline::distinct_users;
 
 /// The details of one invite.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

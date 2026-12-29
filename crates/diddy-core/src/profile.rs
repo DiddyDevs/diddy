@@ -399,15 +399,6 @@ impl ProfileStatus {
             Presence::Invisible => Self::Invisible,
         }
     }
-
-    pub fn to_presence(self) -> Presence {
-        match self {
-            Self::Online => Presence::Online,
-            Self::Idle => Presence::Idle,
-            Self::Dnd => Presence::DoNotDisturb,
-            Self::Invisible => Presence::Invisible,
-        }
-    }
 }
 
 /// The `app.diddy.profile` content (`{ "v": 1, ... }`).
@@ -1872,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn status_maps_to_presence_and_back() {
+    fn status_from_presence_round_trips_as_text() {
         for presence in [
             Presence::Online,
             Presence::Idle,
@@ -1880,7 +1871,6 @@ mod tests {
             Presence::Invisible,
         ] {
             let status = ProfileStatus::from_presence(presence);
-            assert_eq!(status.to_presence(), presence);
             assert_eq!(ProfileStatus::parse(status.as_str()), Some(status));
         }
     }
