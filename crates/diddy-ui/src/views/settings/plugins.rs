@@ -960,7 +960,11 @@ pub struct Sites<'a> {
 
 impl<'a> Sites<'a> {
     fn new(hosts: &'a [String], frame_hosts: &'a [String]) -> Self {
-        Self { hosts, frame_hosts, page_in_browser: !embedding_available() }
+        Self {
+            hosts,
+            frame_hosts,
+            page_in_browser: !embedding_available(),
+        }
     }
 }
 

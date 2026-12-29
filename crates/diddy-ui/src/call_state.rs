@@ -1440,15 +1440,15 @@ pub(crate) mod tests {
     pub(super) const ME: &str = "@me:x";
 
     pub(super) fn report(status: Option<CallStatus>) -> CallEvent {
-    CallEvent::Session(status.map(|status| {
-        let mut view = session(ROOM, status);
-        view.direct = true;
-        if view.status == CallStatus::Connected {
-            view.participants = vec![person(ME, true)];
-        }
-        view
-    }))
-}
+        CallEvent::Session(status.map(|status| {
+            let mut view = session(ROOM, status);
+            view.direct = true;
+            if view.status == CallStatus::Connected {
+                view.participants = vec![person(ME, true)];
+            }
+            view
+        }))
+    }
 
     pub(crate) fn session(room: &str, status: CallStatus) -> CallSessionView {
         CallSessionView {

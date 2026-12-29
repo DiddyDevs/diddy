@@ -77,7 +77,11 @@ pub fn message_menu(
     add_groups(menu, menu_groups(available, subject.has_reactions), handler)
 }
 
-fn add_groups(mut menu: ContextMenu, groups: Vec<Vec<MenuItem>>, handler: &ActionHandler) -> ContextMenu {
+fn add_groups(
+    mut menu: ContextMenu,
+    groups: Vec<Vec<MenuItem>>,
+    handler: &ActionHandler,
+) -> ContextMenu {
     for (ix, group) in groups.into_iter().enumerate() {
         if ix > 0 {
             menu = menu.separator();

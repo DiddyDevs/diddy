@@ -1397,7 +1397,11 @@ impl RoomBadges {
 /// The badges `user_id` holds across all options rooms: awards in force
 /// whose definition is known (built-in, or custom with a valid definition).
 /// The user's `shown` ids come first in their order.
-pub fn badges_for_user(user_id: &str, shown: &[String], rooms: &[impl std::borrow::Borrow<RoomBadges>]) -> Vec<Badge> {
+pub fn badges_for_user(
+    user_id: &str,
+    shown: &[String],
+    rooms: &[impl std::borrow::Borrow<RoomBadges>],
+) -> Vec<Badge> {
     let mut owned: HashMap<String, (u64, u64, String)> = HashMap::new();
     for room in rooms {
         for (key, candidates) in &room.borrow().awards {

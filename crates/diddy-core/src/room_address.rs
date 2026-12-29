@@ -259,14 +259,10 @@ pub(crate) async fn change_published(
     change: &AddressChange,
 ) -> Result<()> {
     let failed = t!("The change was not saved.");
-    let content = crate::room_settings::server_content(
-        client,
-        room,
-        StateEventType::RoomCanonicalAlias.as_ref(),
-        "",
-    )
-    .await
-    .context(failed)?;
+    let content =
+        crate::room_settings::server_content(client, room, StateEventType::RoomCanonicalAlias, "")
+            .await
+            .context(failed)?;
     let current = PublishedAddresses::from_content(&content);
     let next = change.apply(&current);
     if next == current {

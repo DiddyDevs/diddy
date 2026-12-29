@@ -1516,8 +1516,6 @@ impl TimelineView {
         }
     }
 
-
-
     fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
         // Must not touch `self.list` here: the list is borrowed while calling us.
         // A focused timeline's last row is not the newest message.
@@ -2411,23 +2409,26 @@ pub(super) fn detach_logged<V: 'static, T: Send + 'static>(
 
 pub(super) fn loading_spinner(theme: &crate::theme::Theme) -> impl IntoElement {
     h_flex()
-                                        .absolute()
-                                        .top_2()
-                                        .left_0()
-                                        .right_0()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .p_1p5()
-                                                .rounded_full()
-                                                .bg(theme.popover)
-                                                .border_1()
-                                                .border_color(theme.border)
-                                                .child(Spinner::new().size(px(16.))),
-    )
+        .absolute()
+        .top_2()
+        .left_0()
+        .right_0()
+        .justify_center()
+        .child(
+            div()
+                .p_1p5()
+                .rounded_full()
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .child(Spinner::new().size(px(16.))),
+        )
 }
 
-pub(super) fn event_rc(event: &EventItem, slot: Option<&mut Option<Rc<EventItem>>>) -> Rc<EventItem> {
+pub(super) fn event_rc(
+    event: &EventItem,
+    slot: Option<&mut Option<Rc<EventItem>>>,
+) -> Rc<EventItem> {
     let make = || Rc::new(event.clone());
     match slot {
         Some(slot) => slot.get_or_insert_with(make).clone(),
@@ -2655,9 +2656,10 @@ impl Render for TimelineView {
                 dismiss,
             )
         });
-        let viewer = self.viewer.as_ref().map(|viewer| {
-            reaction_viewer::render(viewer, |this| &mut this.viewer, window, cx)
-        });
+        let viewer = self
+            .viewer
+            .as_ref()
+            .map(|viewer| reaction_viewer::render(viewer, |this| &mut this.viewer, window, cx));
         let picker = self.picker.as_ref().map(|picker| {
             let view = cx.weak_entity();
             let close = move |_: &mut Window, cx: &mut App| {

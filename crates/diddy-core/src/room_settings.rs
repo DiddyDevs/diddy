@@ -471,12 +471,12 @@ async fn state_event(room: &Room, event_type: StateEventType) -> Value {
 pub(crate) async fn server_content(
     client: &Client,
     room: &Room,
-    event_type: &str,
+    event_type: impl Into<StateEventType>,
     state_key: &str,
 ) -> Result<Value> {
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
-        StateEventType::from(event_type),
+        event_type.into(),
         state_key.to_owned(),
     );
     match client.send(request).await {

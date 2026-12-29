@@ -45,35 +45,15 @@ pub fn render<T: gpui::EventEmitter<MessageIntent> + 'static>(
     window: &mut Window,
     cx: &mut gpui::Context<T>,
 ) -> AnyElement {
-            let (select, profile, close) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
-            
-                let select = Rc::new(move |ix, _: &mut Window, cx: &mut App| {
-                    select
-                        .update(cx, |this, cx| {
-                            if let Some(viewer) = current(this) {
-                                viewer.select(ix);
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                });
-                let profile = Rc::new(move |user, _: &mut Window, cx: &mut App| {
-                    profile
-                        .update(cx, |this, cx| {
-                            *current(this) = None;
-                            cx.emit(MessageIntent::OpenProfile(user));
-                            cx.notify();
-                        })
-                        .ok();
-                });
-                let close = Rc::new(move |_: &mut Window, cx: &mut App| {
-                    close
-                        .update(cx, |this, cx| {
-                            *current(this) = None;
-                            cx.notify();
-                        })
-                        .ok();
-                });
+    let close = cx.weak_entity();
+    let close = Rc::new(move |_: &mut Window, cx: &mut App| {
+        close
+            .update(cx, |this, cx| {
+                *current(this) = None;
+                cx.notify();
+            })
+            .ok();
+    });
 
     let theme = cx.theme().clone();
     let Some(selected) = viewer.groups.get(viewer.selected) else {
@@ -92,7 +72,6 @@ pub fn render<T: gpui::EventEmitter<MessageIntent> + 'static>(
         .bg(theme.background)
         .overflow_y_hidden()
         .children(viewer.groups.iter().enumerate().map(|(ix, group)| {
-            let select = select.clone();
             let active = ix == viewer.selected;
             let (fill, border) = if active {
                 (theme.primary_container, theme.primary.opacity(0.45))
@@ -121,14 +100,18 @@ pub fn render<T: gpui::EventEmitter<MessageIntent> + 'static>(
                     cx,
                 ))
                 .child(div().text_size(fs(13.)).child(group.count.to_string()))
-                .on_click(move |_, window, cx| select(ix, window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(viewer) = current(this) {
+                        viewer.select(ix);
+                    }
+                    cx.notify();
+                }))
         }));
 
     let people = viewer_people(selected)
         .into_iter()
         .enumerate()
         .map(|(ix, user)| {
-            let profile = profile.clone();
             let avatar = Avatar::new(user.name.clone())
                 .seed(user.id.clone())
                 .place(AvatarPlace::MemberList)
@@ -146,7 +129,11 @@ pub fn render<T: gpui::EventEmitter<MessageIntent> + 'static>(
                 .rounded(radius::SMALL)
                 .cursor_pointer()
                 .hover(move |style| style.bg(hover))
-                .on_click(move |_, window, cx| profile(user.clone(), window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    *current(this) = None;
+                    cx.emit(MessageIntent::OpenProfile(user.clone()));
+                    cx.notify();
+                }))
                 .child(avatar)
                 .child(div().min_w_0().truncate().text_size(fs(14.)).child(name))
         });

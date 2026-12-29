@@ -1461,8 +1461,6 @@ impl ThreadPanel {
         })
     }
 
-
-
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
@@ -2066,9 +2064,10 @@ impl ThreadPanel {
                 dismiss,
             )
         });
-        let viewer = self.viewer.as_ref().map(|viewer| {
-            reaction_viewer::render(viewer, |this| &mut this.viewer, window, cx)
-        });
+        let viewer = self
+            .viewer
+            .as_ref()
+            .map(|viewer| reaction_viewer::render(viewer, |this| &mut this.viewer, window, cx));
         let board = self.board.as_ref().map(|board| {
             let view = cx.weak_entity();
             let close = move |_: &mut Window, cx: &mut App| {

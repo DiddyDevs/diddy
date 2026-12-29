@@ -81,10 +81,11 @@ impl RoomSettingsDialog {
         }
         self.media.loading = true;
         self.media.failed = false;
-        let request = self.state.read(cx).core().room_media(
-            self.room_id.clone(),
-            self.media.next.clone(),
-        );
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .room_media(self.room_id.clone(), self.media.next.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {

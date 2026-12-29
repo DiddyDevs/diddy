@@ -206,15 +206,15 @@ impl Model for Lobby {
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
-                    vec![
-                only_people_in_the_call(),
-                earlier_calls_say_nothing(),
-                looked_up_once(),
-                everybody_is_found(),
-                everybody_is_named(),
-                plugins_hear_of_it(),
-                keys_of_the_server_reach_plugins(),
-            ]
+        vec![
+            only_people_in_the_call(),
+            earlier_calls_say_nothing(),
+            looked_up_once(),
+            everybody_is_found(),
+            everybody_is_named(),
+            plugins_hear_of_it(),
+            keys_of_the_server_reach_plugins(),
+        ]
     }
 }
 

@@ -209,11 +209,7 @@ impl Core {
     /// One page of the room's media, older than `from`; `None` starts at the
     /// newest message. The page can be empty
     /// and still have a `next` one.
-    pub fn room_media(
-        &self,
-        room_id: String,
-        from: Option<String>,
-    ) -> CoreFuture<RoomMediaPage> {
+    pub fn room_media(&self, room_id: String, from: Option<String>) -> CoreFuture<RoomMediaPage> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
