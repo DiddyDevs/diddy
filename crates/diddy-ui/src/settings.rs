@@ -1,15 +1,20 @@
 //! Persisted user preferences as a GPUI global. Every change updates memory and
-//! redraws at once, while disk writes are debounced off the UI thread and
-//! flushed synchronously on app quit or backgrounding.
+//! redraws at once. On native targets, disk writes are debounced off the UI
+//! thread and flushed synchronously on app quit or backgrounding; in the browser,
+//! where a tab can close or reload without a reliable flush hook, changes are
+//! saved synchronously to browser storage.
 
 use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
 use diddy_core::settings::Settings;
-use diddy_core::settings_file::{
-    SaveAction, SaveQueue, SaveTicket, SettingsFile, SettingsProblem, WriteGate, WriteOutcome,
-};
-use gpui::{App, AppContext as _, AppLifecyclePhase, Context, Entity, Global, Task};
+#[cfg(not(target_family = "wasm"))]
+use diddy_core::settings_file::{SaveAction, SaveQueue, SaveTicket, WriteGate, WriteOutcome};
+use diddy_core::settings_file::{SettingsFile, SettingsProblem};
+use gpui::{App, AppContext as _, Context, Entity, Global};
+#[cfg(not(target_family = "wasm"))]
+use gpui::{AppLifecyclePhase, Task};
 
 use crate::native;
 use crate::theme;
@@ -17,6 +22,7 @@ use crate::theme;
 /// Settle window before writing edited settings to disk, so slider drags and
 /// rapid toggles coalesce into a single off-thread write without blocking the
 /// UI thread on `fsync`.
+#[cfg(not(target_family = "wasm"))]
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 
 pub struct GlobalSettings(pub Entity<SettingsStore>);
@@ -26,10 +32,13 @@ impl Global for GlobalSettings {}
 pub struct SettingsStore {
     settings: Settings,
     file: SettingsFile,
+    #[cfg(not(target_family = "wasm"))]
     saves: SaveQueue,
+    #[cfg(not(target_family = "wasm"))]
     gate: WriteGate,
     /// Cancels the previous debounce wait when a newer edit arrives or a flush
     /// runs.
+    #[cfg(not(target_family = "wasm"))]
     debounce_task: Option<Task<()>>,
 }
 
@@ -40,8 +49,11 @@ impl SettingsStore {
         Self {
             settings,
             file,
+            #[cfg(not(target_family = "wasm"))]
             saves: SaveQueue::default(),
+            #[cfg(not(target_family = "wasm"))]
             gate: WriteGate::new(),
+            #[cfg(not(target_family = "wasm"))]
             debounce_task: None,
         }
     }
@@ -57,40 +69,59 @@ impl SettingsStore {
             return;
         }
         let scope = redraw_scope(&before, &self.settings);
-        if !self.file.can_save() {
+        // Browser storage is synchronous and a tab can close or reload before
+        // any debounce timer fires, so save immediately.
+        #[cfg(target_family = "wasm")]
+        {
             let before_problem = self.file.problem();
-            self.file.record_save(false);
-            let scope = if self.file.problem() != before_problem
-                && matches!(scope, RedrawScope::None | RedrawScope::NotifyOnly)
-            {
-                RedrawScope::RefreshWindows
-            } else {
-                scope
-            };
+            self.file.save(&self.settings);
+            let scope = refresh_on_problem(scope, self.file.problem() != before_problem);
             self.apply_redraw(scope, cx);
-            return;
         }
-        let action = self.saves.mark_dirty();
-        self.drive_save(action, cx);
-        self.apply_redraw(scope, cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if !self.file.can_save() {
+                let before_problem = self.file.problem();
+                self.file.record_save(false);
+                let scope = refresh_on_problem(scope, self.file.problem() != before_problem);
+                self.apply_redraw(scope, cx);
+            } else {
+                let action = self.saves.mark_dirty();
+                self.drive_save(action, cx);
+                self.apply_redraw(scope, cx);
+            }
+        }
     }
 
     /// Tries to save (or read) again what failed.
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if !self.file.can_save() {
+        #[cfg(target_family = "wasm")]
+        {
+            // Browser storage is synchronous, so retry writes or rereads
+            // immediately instead of waiting for a background task.
             if let Some(stored) = self.file.retry(&self.settings) {
                 self.settings = stored;
-                self.debounce_task = None;
-                self.saves.reset_persisted();
             }
             self.apply_redraw(RedrawScope::ReapplyTheme, cx);
-            return;
         }
-        self.debounce_task = None;
-        let action = self.saves.request_immediate();
-        self.drive_save(action, cx);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            if !self.file.can_save() {
+                if let Some(stored) = self.file.retry(&self.settings) {
+                    self.settings = stored;
+                    self.debounce_task = None;
+                    self.saves.reset_persisted();
+                }
+                self.apply_redraw(RedrawScope::ReapplyTheme, cx);
+                return;
+            }
+            self.debounce_task = None;
+            let action = self.saves.request_immediate();
+            self.drive_save(action, cx);
+        }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn drive_save(&mut self, action: SaveAction, cx: &mut Context<Self>) {
         match action {
             SaveAction::None => {}
@@ -115,6 +146,7 @@ impl SettingsStore {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn spawn_write(&self, ticket: SaveTicket, cx: &mut Context<Self>) {
         let path = self.file.path().to_path_buf();
         let settings = self.settings.clone();
@@ -129,6 +161,7 @@ impl SettingsStore {
         .detach();
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn on_write_finished(
         &mut self,
         ticket: SaveTicket,
@@ -150,6 +183,7 @@ impl SettingsStore {
     /// Persists any pending edits synchronously before the process exits or is
     /// suspended. Serializes with any in-flight background write so an older
     /// snapshot can never overwrite the flushed state.
+    #[cfg(not(target_family = "wasm"))]
     fn flush_sync(&mut self) {
         self.debounce_task = None;
         if !self.file.can_save() {
@@ -164,6 +198,7 @@ impl SettingsStore {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
     fn flush_on_background(&mut self, cx: &mut Context<Self>) {
         let before_problem = self.file.problem();
         self.flush_sync();
@@ -263,6 +298,15 @@ fn redraw_scope(before: &Settings, after: &Settings) -> RedrawScope {
     }
 }
 
+/// Makes a save problem change refresh the windows, which show the notice.
+fn refresh_on_problem(scope: RedrawScope, problem_changed: bool) -> RedrawScope {
+    if problem_changed && matches!(scope, RedrawScope::None | RedrawScope::NotifyOnly) {
+        RedrawScope::RefreshWindows
+    } else {
+        scope
+    }
+}
+
 /// The folder with the settings and what belongs to them.
 struct DataFolder(PathBuf);
 
@@ -281,28 +325,32 @@ pub fn init(path: PathBuf, cx: &mut App) {
     cx.set_global(DataFolder(folder.unwrap_or_default()));
     let store = cx.new(|_| SettingsStore::new(path));
     cx.set_global(GlobalSettings(store));
-    // Flush any debounced edits before exit so closing right after changing a
-    // setting never loses it.
-    cx.on_app_quit(|cx| {
-        if let Some(store) = cx.try_global::<GlobalSettings>().map(|g| g.0.clone()) {
-            store.update(cx, |store, _| store.flush_sync());
-        }
-        async {}
-    })
-    .detach();
-    // On iOS the system may suspend and terminate the app in the background
-    // without calling `on_app_quit`, so flush pending edits when leaving the
-    // foreground too.
-    cx.on_app_lifecycle(|phase, cx| {
-        if matches!(
-            phase,
-            AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected
-        ) && let Some(store) = cx.try_global::<GlobalSettings>().map(|g| g.0.clone())
-        {
-            store.update(cx, |store, cx| store.flush_on_background(cx));
-        }
-    })
-    .detach();
+    // Native targets flush any debounced edits before exit so closing right
+    // after changing a setting never loses it. The browser saves each change
+    // synchronously in `change` instead.
+    #[cfg(not(target_family = "wasm"))]
+    {
+        cx.on_app_quit(|cx| {
+            if let Some(store) = cx.try_global::<GlobalSettings>().map(|g| g.0.clone()) {
+                store.update(cx, |store, _| store.flush_sync());
+            }
+            async {}
+        })
+        .detach();
+        // On iOS the system may suspend and terminate the app in the background
+        // without calling `on_app_quit`, so flush pending edits when leaving the
+        // foreground too.
+        cx.on_app_lifecycle(|phase, cx| {
+            if matches!(
+                phase,
+                AppLifecyclePhase::Background | AppLifecyclePhase::Disconnected
+            ) && let Some(store) = cx.try_global::<GlobalSettings>().map(|g| g.0.clone())
+            {
+                store.update(cx, |store, cx| store.flush_on_background(cx));
+            }
+        })
+        .detach();
+    }
     follow_system(cx);
 }
 
@@ -353,8 +401,9 @@ pub fn markdown(cx: &App) -> bool {
     get(cx).markdown_formatting
 }
 
-/// Applies `change`, redraws immediately and schedules a debounced off-thread
-/// save. Call from event handlers.
+/// Applies `change`, redraws immediately and saves it. Native targets debounce
+/// the off-thread write; the browser saves synchronously to browser storage.
+/// Call from event handlers.
 pub fn edit(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let store = cx.global::<GlobalSettings>().0.clone();
     store.update(cx, |store, cx| store.change(change, cx));
@@ -429,5 +478,21 @@ mod tests {
         let mut accent = base.clone();
         accent.accent = diddy_core::settings::Accent::Blue;
         assert_eq!(redraw_scope(&base, &accent), RedrawScope::ReapplyTheme);
+    }
+
+    #[test]
+    fn a_problem_change_refreshes_the_windows() {
+        assert_eq!(
+            refresh_on_problem(RedrawScope::NotifyOnly, true),
+            RedrawScope::RefreshWindows
+        );
+        assert_eq!(
+            refresh_on_problem(RedrawScope::NotifyOnly, false),
+            RedrawScope::NotifyOnly
+        );
+        assert_eq!(
+            refresh_on_problem(RedrawScope::ReapplyTheme, true),
+            RedrawScope::ReapplyTheme
+        );
     }
 }
