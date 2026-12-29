@@ -2119,7 +2119,8 @@ impl X11ClientState {
                     }
                 }
             }
-            if errors.is_empty() {
+            // Diddy patch: report loader errors only when there were some.
+            if !errors.is_empty() {
                 Err(anyhow!(
                     "errors while loading cursor icons {:?}:\n{}",
                     cursor_icon_names,

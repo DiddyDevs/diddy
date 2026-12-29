@@ -5,7 +5,11 @@ messages, used by the SDK's sanitizer and by Diddy's `from_html`), patched in
 through `[patch.crates-io]` in the workspace `Cargo.toml`. Upstream's `LICENSE`
 (MIT) comes from the ruma repository; the published crate has none.
 
-The changes, each marked "Diddy patch", all in `src/html.rs` (#870):
+In `src/sanitizer_config/clean.rs`, check every attribute with a URI scheme
+rule, including those after an unrelated attribute. The regression test is
+`checks_uri_schemes_after_unrelated_attributes` in diddy-core.
+
+The changes in `src/html.rs`, each marked "Diddy patch" (#870):
 
 - `Html::parse` feeds the parser in small pieces and stops once the elements
   and comments created weigh more than `MAX_WEIGHT` (about the bytes of their

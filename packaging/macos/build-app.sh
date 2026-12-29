@@ -52,7 +52,7 @@ if [[ -z "$binary" ]]; then
 		rustup target add aarch64-apple-darwin
 	fi
 	cargo build --locked --release -p diddy --target aarch64-apple-darwin
-	binary="$root/target/aarch64-apple-darwin/release/diddy"
+	binary="${CARGO_TARGET_DIR:-$root/target}/aarch64-apple-darwin/release/diddy"
 fi
 lipo "$binary" -verify_arch arm64
 cp "$binary" "$work/diddy"

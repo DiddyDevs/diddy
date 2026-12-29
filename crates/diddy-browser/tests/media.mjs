@@ -177,3 +177,55 @@ test("two component instances exchange game invitations and watch state", async 
     for (const client of clients) diddyUnloadPlugin(client.handle);
   }
 });
+
+test("sending a voice message drains the last partial worklet buffer", {timeout:2000}, async t => {
+  await import("../web/calls.js");
+  const ready = Promise.withResolvers();
+  let processor;
+  const track = {stop() {}};
+  const stream = {getTracks:() => [track], getAudioTracks:() => [track]};
+  const globals = {
+    AudioWorkletProcessor:class { port = channel.port1; },
+    registerProcessor:(_, Recorder) => { processor = new Recorder(); },
+    AudioContext:class {
+      audioWorklet = {addModule:url => import(url)};
+      createMediaStreamSource() { return {connect:node => node}; }
+      resume() { ready.resolve(); }
+      close() {}
+    },
+    AudioWorkletNode:class { port = channel.port2; connect() {} },
+  };
+  const channel = new MessageChannel();
+  Object.assign(globalThis, globals);
+  navigator.mediaDevices = {getUserMedia:async () => stream};
+  t.after(() => {
+    channel.port1.close();
+    channel.port2.close();
+    delete navigator.mediaDevices;
+    for (const key of Object.keys(globals)) delete globalThis[key];
+  });
+  const samples = [];
+  const id = diddyRecord(null,48000,data => {samples.push(...data); return true;});
+  await ready.promise;
+  const input = Float32Array.from({length:1408}, (_,i) => i / 2048);
+  processor.process([[input]]);
+  await diddyStopRecording(id, true);
+  assert.deepEqual(samples, [...input]);
+});
+
+test("a failed startup releases the browser tab lock", {timeout:2000}, async t => {
+  let held;
+  globalThis.window = {addEventListener() {}};
+  globalThis.document = {getElementById:() => ({}), createElement:() => ({getContext:() => null})};
+  Object.defineProperty(navigator, "locks", {configurable:true, value:{
+    request:(_name, _options, enter) => held = enter({}),
+  }});
+  t.after(() => {
+    delete globalThis.window;
+    delete globalThis.document;
+    delete navigator.locks;
+  });
+  await import("../web/start.js");
+  assert.ok(held);
+  await held;
+});

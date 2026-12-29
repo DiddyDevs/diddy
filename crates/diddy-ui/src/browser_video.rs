@@ -143,12 +143,15 @@ fn tick(cx: &mut App) -> bool {
         Duration::try_from_secs_f64(data.get(i).as_f64().unwrap_or_default()).unwrap_or_default()
     };
     let position = time(0);
+    let duration = time(1);
     let paused = data.get(2).is_truthy();
     let waiting = data.get(3).is_truthy();
-    let changed =
-        player.position != position || paused != player.paused || waiting != player.waiting;
+    let changed = player.position != position
+        || player.duration != duration
+        || paused != player.paused
+        || waiting != player.waiting;
     player.position = position;
-    player.duration = time(1);
+    player.duration = duration;
     player.paused = paused;
     player.waiting = waiting;
     if data.length() == 7 {

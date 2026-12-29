@@ -44,7 +44,7 @@ if (!navigator.clipboard) {
   });
 }
 
-async function start() {
+async function start(release) {
   if (typeof WebAssembly !== "object") {
     fail("This browser cannot run Diddy: it has no WebAssembly.");
     return;
@@ -65,6 +65,7 @@ async function start() {
       broken.remove();
       watcher.disconnect();
       fail("Diddy could not set up graphics in this browser.", broken.textContent);
+      release?.();
     } else if (document.querySelector("body > canvas")) {
       boot.hidden = true;
       watcher.disconnect();
@@ -79,6 +80,7 @@ async function start() {
     const { homeserver } = await response.json();
     await Promise.all([init(), preparePlugins().catch(() => console.warn("Bundled plugins unavailable"))]);
     run(homeserver);
+    return true;
   } catch (error) {
     watcher.disconnect();
     fail("Diddy could not be loaded. Check your connection and try again.", error);
@@ -89,8 +91,9 @@ async function start() {
 if (navigator.locks) {
   navigator.locks.request("diddy", { ifAvailable: true }, async (lock) => {
     if (!lock) return fail("Diddy is already open in another tab.");
-    await start();
-    await new Promise(() => {});
+    let release;
+    const failed = new Promise(resolve => { release = resolve; });
+    if (await start(release)) await failed;
   }).catch((error) => fail("Cannot open Diddy.", error));
 } else {
   start();

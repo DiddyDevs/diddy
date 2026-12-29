@@ -13,6 +13,8 @@ The changes, each marked "Diddy patch":
   of a window in the taskbar on Wayland (`xdg-toplevel-icon-v1`), from `WindowOptions::icon` when the
   window opens and with `set_toplevel_icon` later. Upstream only has it on X11, and only at the
   start. The test is in `crates/diddy/tests/icon_pixels.rs`.
+- `src/linux/x11/client.rs` logs the errors from loading cursor icons and distinguishes them
+  from icons that simply were not found.
 - `Cargo.toml` asks for `ashpd` 0.14, which the tree has already through `oo7`, instead of 0.13.
   Its inhibit flags need no `enumflags2` (`platform.rs`), and with it comes zbus 6, whose builder
   methods give no `Result` any more (`power.rs`).

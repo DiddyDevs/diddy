@@ -76,12 +76,12 @@ impl VoiceRecorder {
             std::thread::Builder::new()
                 .name("diddy-voice".into())
                 .spawn(move || {
-                    let _using = Using::new(Device::Microphone);
+                    let using = Using::new(Device::Microphone);
                     let stream = open_input(wanted.as_deref(), messages);
                     match stream {
                         Ok((stream, rate)) => {
                             let _ = ready_tx.send(Ok(()));
-                            record(stream, rate, max, &inbox, &progress);
+                            record(stream, using, rate, max, &inbox, &progress);
                         }
                         Err(err) => {
                             let _ = ready_tx.send(Err(err));
@@ -155,8 +155,9 @@ fn samples_to_duration(samples: u64) -> Duration {
 /// The recording loop: runs until told to finish or cancel. Dropping
 /// `microphone` (the input stream) closes the device; that happens as soon as
 /// `max` is reached or the device fails, not only at the end.
-fn record<M>(
+fn record<M, G>(
     microphone: M,
+    using: G,
     rate: u32,
     max: Duration,
     inbox: &Receiver<Message>,
@@ -168,7 +169,7 @@ fn record<M>(
     let mut resampled = Vec::new();
     let mut levels = Vec::new();
     let mut encoder = OggOpusStream::new();
-    let mut microphone = Some(microphone);
+    let mut microphone = Some((microphone, using));
     let lock = || progress.lock().unwrap_or_else(PoisonError::into_inner);
     for message in inbox {
         match message {
@@ -334,6 +335,7 @@ mod tests {
             std::thread::spawn(move || {
                 record(
                     microphone,
+                    Using::new(Device::Microphone),
                     SAMPLE_RATE,
                     Duration::from_millis(500),
                     &inbox,
@@ -348,6 +350,7 @@ mod tests {
         // Closed at once, while the recording still waits to be sent.
         assert!(closed.load(Ordering::SeqCst));
 
+        assert!(!crate::in_use(Device::Microphone));
         // What arrives after the limit changes nothing, not even an error.
         messages.send(Message::Samples(second)).unwrap();
         messages
@@ -373,6 +376,7 @@ mod tests {
             std::thread::spawn(move || {
                 record(
                     microphone,
+                    (),
                     SAMPLE_RATE,
                     Duration::from_secs(10),
                     &inbox,
