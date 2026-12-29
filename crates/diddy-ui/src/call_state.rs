@@ -1460,20 +1460,7 @@ pub(crate) mod tests {
 
     #[test]
     fn speaking_and_the_ping_change_little_of_the_ui() {
-        let person = CallParticipant {
-            member_id: "1".into(),
-            user_id: "@ava:x".into(),
-            device_id: None,
-            is_local: false,
-            connected: true,
-            speaking: false,
-            mic_muted: false,
-            camera_on: false,
-            screen_sharing: false,
-            hand_raised: false,
-            reaction: None,
-            key_problem: None,
-        };
+        let person = person("@ava:x", false);
         let mut shown = session("!a", CallStatus::Connected);
         shown.participants.push(person);
         let changed = |change: &dyn Fn(&mut CallSessionView)| {

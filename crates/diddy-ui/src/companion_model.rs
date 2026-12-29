@@ -330,9 +330,8 @@ pub const SUGGESTED: CompanionMedia = CompanionMedia {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
 
-    use diddy_core::{CallParticipant, CallStatus, SystemSoundState};
+    use diddy_core::{CallParticipant, CallStatus};
 
     use super::*;
 
@@ -348,42 +347,11 @@ mod tests {
     }
 
     fn person(member: &str, user: &str, device: &str, is_local: bool) -> CallParticipant {
-        CallParticipant {
-            member_id: member.into(),
-            user_id: user.into(),
-            device_id: Some(device.into()),
-            is_local,
-            connected: true,
-            speaking: false,
-            mic_muted: false,
-            camera_on: false,
-            screen_sharing: false,
-            hand_raised: false,
-            reaction: None,
-            key_problem: None,
-        }
+        CallParticipant {member_id: member.into(), device_id: Some(device.into()), ..crate::call_state::tests::person(user,is_local)}
     }
 
     fn session(muted: bool, camera_on: bool, deafened: bool) -> CallSessionView {
-        CallSessionView {
-            room_id: "!r".into(),
-            status: CallStatus::Connected,
-            muted,
-            deafened,
-            camera_on,
-            screen_sharing: false,
-            system_sound: SystemSoundState::Off,
-            watching: HashSet::new(),
-            encrypted: true,
-            participants: vec![person("m1", "@me:x", "PC", true)],
-            video: Vec::new(),
-            notice: None,
-            mic_problem: None,
-            missing_keys: 0,
-            direct: false,
-            unverified_device: false,
-            ping_ms: None,
-        }
+        CallSessionView {muted, deafened, camera_on, participants: vec![person("m1", "@me:x", "PC", true)], ..crate::call_state::tests::session("!r",CallStatus::Connected)}
     }
 
     #[test]

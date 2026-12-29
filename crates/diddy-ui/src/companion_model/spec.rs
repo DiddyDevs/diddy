@@ -6,10 +6,10 @@
 //! microphone, with the core between phone and UI, where an old report of the
 //! phone can undo a press for a moment.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use diddy_core::companion::{Companion, LOST_AFTER, Request as Ask, parse_state};
-use diddy_core::{CallAudio, CallEvent, CallParticipant, CallStatus, SystemSoundState};
+use diddy_core::{CallAudio, CallEvent, CallStatus};
 use diddy_spec::{Model, Rule, check};
 use serde_json::json;
 use web_time::{Duration, Instant};
@@ -63,25 +63,7 @@ enum Action {
 }
 
 fn session(audio: CallAudio) -> CallSessionView {
-    CallSessionView {
-        room_id: "!r".into(),
-        status: CallStatus::Connected,
-        muted: audio.muted,
-        deafened: audio.deafened,
-        camera_on: false,
-        screen_sharing: false,
-        system_sound: SystemSoundState::Off,
-        watching: HashSet::new(),
-        encrypted: false,
-        participants: Vec::<CallParticipant>::new(),
-        video: Vec::new(),
-        notice: None,
-        mic_problem: None,
-        missing_keys: 0,
-        direct: false,
-        unverified_device: false,
-        ping_ms: None,
-    }
+    CallSessionView {muted: audio.muted, deafened: audio.deafened, encrypted: false, ..crate::call_state::tests::session("!r", CallStatus::Connected)}
 }
 
 fn view(microphone: bool) -> CompanionView {
