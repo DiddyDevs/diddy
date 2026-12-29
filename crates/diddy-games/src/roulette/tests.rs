@@ -1,4 +1,3 @@
-use crate::random::Random;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::LazyLock;
 
@@ -8,6 +7,7 @@ use super::layout::{Color, HIGHEST, Kind, Spot, color};
 use super::table::{HISTORY, MAX_SPOTS, PAUSE_MS, SPIN_MS};
 use super::*;
 use crate::game::{GameKind, create};
+use crate::random::Random;
 
 const P: [PlayerId; 11] = [
     PlayerId(0),
@@ -837,7 +837,6 @@ fn the_view_stays_small() {
     }
     assert!(largest < 12 * 1024, "{largest} bytes");
 }
-
 
 /// A move the public view offers, or something close to it.
 fn some_move(view: &Value, spots: &[Spot], random: &mut Random) -> Value {

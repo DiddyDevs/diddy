@@ -1,9 +1,9 @@
-use crate::random::Random;
 use serde_json::{Value, json};
 
 use super::*;
 use crate::cards::{Card, Deck};
 use crate::game::{GameKind, create};
+use crate::random::Random;
 
 /// The cards for the next deal: the hole cards by seat, then the board. What is not named
 /// follows in any order.
@@ -955,7 +955,6 @@ fn joining() {
     assert_eq!(bench.view()["state"], "over");
     assert_eq!(bench.join(8), Ok(()));
 }
-
 
 /// Everything in `value` that reads as a card.
 fn cards_in(value: &Value, found: &mut Vec<Card>) {

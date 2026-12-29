@@ -1,4 +1,3 @@
-use crate::random::Random;
 //! Each rule by itself at a table with known hands, and long games of random moves.
 
 use std::collections::BTreeMap;
@@ -6,6 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::random::Random;
 
 const LIMIT: u64 = 30_000;
 
@@ -162,7 +162,6 @@ fn whole_deck() -> Vec<Card> {
     all.sort_unstable();
     all
 }
-
 
 #[test]
 fn dealing() {
