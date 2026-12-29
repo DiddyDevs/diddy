@@ -126,9 +126,7 @@ impl SavedStore {
             }
             core.unsave_message(room_id, event_id)
         } else {
-            let saved_ts_ms = web_time::SystemTime::now()
-                .duration_since(web_time::UNIX_EPOCH)
-                .map_or(0, |since| since.as_millis() as u64);
+            let saved_ts_ms = diddy_core::retention::now_ms();
             self.list.get_or_insert_with(Vec::new).insert(
                 0,
                 SavedMessage {

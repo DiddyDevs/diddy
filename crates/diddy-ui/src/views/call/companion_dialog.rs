@@ -2,8 +2,6 @@
 //! pick the phone and what it sends, confirm on the phone, connected with its
 //! switches.
 
-use web_time::{SystemTime, UNIX_EPOCH};
-
 use diddy_core::companion::{CompanionDevice, CompanionMedia, CompanionPhase, CompanionView};
 use gpui::prelude::*;
 use gpui::{
@@ -202,9 +200,7 @@ impl CompanionDialog {
                 ))
                 .into_any_element();
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| time.as_millis() as u64);
+        let now = diddy_core::retention::now_ms();
         let chosen = self.chosen_device().map(|device| &device.device_id);
         let all = choice(
             "companion-any",
