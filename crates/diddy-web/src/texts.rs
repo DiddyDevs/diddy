@@ -159,7 +159,7 @@ static ENGLISH: Texts = Texts {
         ),
         (
             "Is Diddy free?",
-            "Yes. It is free and open source under the AGPL-3.0 license. You can read the code, report issues and contribute on GitHub.",
+            "Yes. It is free and open source under the Apache License 2.0. You can read the code, report issues and contribute on GitHub.",
         ),
     ],
 
@@ -273,7 +273,7 @@ static GERMAN: Texts = Texts {
         ),
         (
             "Kostet Diddy etwas?",
-            "Nein. Diddy ist kostenlos und Open Source unter der AGPL-3.0. Auf GitHub kannst du den Code lesen, Fehler melden und mitmachen.",
+            "Nein. Diddy ist kostenlos und Open Source unter der Apache-Lizenz 2.0. Auf GitHub kannst du den Code lesen, Fehler melden und mitmachen.",
         ),
     ],
 

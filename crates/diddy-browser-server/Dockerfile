@@ -81,7 +81,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
 LABEL org.opencontainers.image.title="Diddy browser client" \
       org.opencontainers.image.source="https://github.com/DiddyDevs/diddy" \
-      org.opencontainers.image.licenses="AGPL-3.0-only"
+      org.opencontainers.image.licenses="Apache-2.0"
 COPY --from=server /diddy-browser-server /diddy-browser-server
 COPY --from=client /app /app
 ENV PORT=8080

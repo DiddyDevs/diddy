@@ -202,8 +202,8 @@ fn header(version: &str, commit: &str, webrtc_tag: &str) -> String {
     format!(
         "# Third-party notices for Diddy {version}
 
-Diddy is free software under the GNU Affero General Public License, version 3 only
-(AGPL-3.0-only). It comes with no warranty, to the extent the law allows. The license is the
+Diddy is free software under the Apache License, Version 2.0 (Apache-2.0). It comes with no
+warranty, to the extent the law allows. The license is the
 `LICENSE` file installed next to this one (`LICENSE.txt` on macOS and Windows), and
 <{REPOSITORY}/blob/{commit}/LICENSE>.
 
@@ -212,7 +212,7 @@ The third-party software in Diddy stays under its own licenses, reproduced below
 ## Source code
 
 This build of Diddy was made from commit `{commit}`.
-Its complete source code, including the scripts that build and package it, is available at no
+Its source code, including the scripts that build and package it, is available at no
 charge:
 
 - <{REPOSITORY}/tree/{commit}>

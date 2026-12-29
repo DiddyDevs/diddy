@@ -10,13 +10,13 @@
       choose a theme and set your own chat background.
     </p>
     <p>
-      Diddy is free and open software, licensed under AGPL-3.0-only.
+      Diddy is free and open software, licensed under Apache-2.0.
     </p>
   </description>
   <launchable type="desktop-id">app.diddy.Diddy.desktop</launchable>
   <url type="homepage">https://diddy.zip</url>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>AGPL-3.0-only</project_license>
+  <project_license>Apache-2.0</project_license>
   <developer_name>Lndr2501</developer_name>
   <content_rating type="oars-1.1">
     <content_attribute id="social-chat">moderate</content_attribute>

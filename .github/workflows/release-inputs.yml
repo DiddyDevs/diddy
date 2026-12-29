@@ -10,7 +10,7 @@ name: Release inputs
 # ci.yml runs it too, so that a dependency whose license cannot be written down fails the pull
 # request, not the release.
 #
-# The notices name the commit they were made from (AGPL: where to get the source). They are not
+# The notices name the commit they were made from, so its source can be found. They are not
 # committed: they would go stale with every Cargo.lock change. Locally: `cargo install --locked
 # cargo-about@<version below>`, then `cargo xtask notices`.
 on:

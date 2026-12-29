@@ -17,11 +17,9 @@ targets = [
     "wasm32-unknown-unknown",
 ]
 
-# The `allow` list of deny.toml, which says why each is there, and AGPL-3.0-only
-# for our own crates. cargo-deny is what keeps it from anybody else's.
+# The `allow` list of deny.toml, which says why each is there.
 accepted = [
     "0BSD",
-    "AGPL-3.0-only",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BlueOak-1.0.0",
