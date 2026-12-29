@@ -150,6 +150,10 @@ impl Plugins {
         &self.manager
     }
 
+    pub(crate) fn summary<'a>(id: &str, cx: &'a App) -> Option<&'a PluginSummary> {
+        Self::try_global(cx)?.read(cx).summaries().iter().find(|p| p.id == id)
+    }
+
     pub(crate) fn summaries(&self) -> &[PluginSummary] {
         &self.summaries
     }
