@@ -1105,6 +1105,22 @@ impl PlatformWindow for IosWindow {
         true
     }
 
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        // Hold the platform weakly: GPUI stores this in the window's invalidator.
+        let platform = self.platform.clone();
+        Some(Rc::new(move || {
+            if let Some(platform) = platform.upgrade() {
+                platform.application.schedule_frame();
+            }
+        }))
+    }
+
+    fn schedule_frame(&self) {
+        if let Some(platform) = self.platform.upgrade() {
+            platform.application.schedule_frame();
+        }
+    }
+
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
         self.request_frame_callback.set(callback);
     }
