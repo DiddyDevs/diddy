@@ -28,8 +28,8 @@ use gpui::{
 };
 
 use crate::nameplate_video_model::{
-    Candidate, FRAME_INTERVAL, MAX_FRAME, MAX_OPEN, MAX_RUNNING, motion_allowed, next_tick,
-    on_screen, pick_running, recheck_due, retry_due, shows_video, to_close, too_big, unaffordable,
+    FRAME_INTERVAL, MAX_FRAME, MAX_OPEN, motion_allowed, next_tick,
+    on_screen, recheck_due, retry_due, shows_video, to_close, too_big, unaffordable,
 };
 use crate::state::AppState;
 use crate::video_player::to_image;
@@ -58,7 +58,6 @@ enum Phase {
 
 struct Entry {
     phase: Phase,
-    opened: Instant,
     /// When a row last painted the video on screen.
     seen: Instant,
     /// The views whose rows painted it, and when.
@@ -111,7 +110,6 @@ impl Entry {
     fn new(now: Instant) -> Self {
         Self {
             phase: Phase::Opening,
-            opened: now,
             seen: now,
             views: HashMap::new(),
             asked: now,
@@ -333,45 +331,20 @@ fn step(cx: &mut App) -> Option<Duration> {
 
     ui.close_idle(now, MAX_OPEN);
 
-    let ready: Vec<(String, Candidate)> = ui
-        .entries
-        .iter()
-        .filter_map(|(key, entry)| match &entry.phase {
-            Phase::Ready(player) => Some((
-                key.clone(),
-                Candidate {
-                    seen_ago: now - entry.seen,
-                    running: player.running,
-                    age: now - entry.opened,
-                },
-            )),
-            _ => None,
-        })
-        .collect();
-    let candidates: Vec<Candidate> = ready.iter().map(|(_, candidate)| *candidate).collect();
-    let picked = if motion {
-        pick_running(&candidates, MAX_RUNNING)
-    } else {
-        Vec::new()
-    };
-
     let mut wake: HashSet<EntityId> = HashSet::new();
     let mut replaced = Vec::new();
-    for (ix, (key, _)) in ready.iter().enumerate() {
-        let Some(entry) = ui.entries.get_mut(key) else {
-            continue;
-        };
+    for entry in ui.entries.values_mut() {
         let Phase::Ready(player) = &mut entry.phase else {
             continue;
         };
-        let run = picked.contains(&ix);
+        let visible = on_screen(now - entry.seen);
+        let run = motion && visible;
         if run != player.running {
             player.set_running(run, now);
         }
-        let visible = on_screen(now - entry.seen);
         let mut changed = false;
-        if motion && visible && entry.playing != run {
-            entry.playing = run;
+        if run && !entry.playing {
+            entry.playing = true;
             changed = true;
         }
         if run && let Some(image) = player.advance(now) {

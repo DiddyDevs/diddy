@@ -29,12 +29,10 @@ pub const MAX_FRAME: (u32, u32) = (640, 360);
 /// quality, and a nameplate is never worth more than this to download.
 pub const MAX_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_DURATION: Duration = Duration::from_secs(20);
-/// Videos decoding at the same time, over all rows.
-pub const MAX_RUNNING: usize = 3;
 /// Videos opened at the same time, running or paused. Each open 1080p OpenH264
 /// decoder holds tens of megabytes of reference frames, so paused decoders are
 /// not kept beyond the active budget.
-pub const MAX_OPEN: usize = MAX_RUNNING;
+pub const MAX_OPEN: usize = 3;
 /// A video that was not painted for this long is off screen.
 pub const SEEN_FOR: Duration = Duration::from_millis(1000);
 /// Rows that wait for a free decoder, or that show a still video, are asked
@@ -97,32 +95,6 @@ pub fn retry_due(ago: Duration) -> bool {
     ago >= RETRY_AFTER
 }
 
-/// An opened video, for [`pick_running`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Candidate {
-    /// How long ago a row painted it.
-    pub seen_ago: Duration,
-    /// It decodes now.
-    pub running: bool,
-    /// How long ago it was opened.
-    pub age: Duration,
-}
-
-/// The videos (by index) that decode now, at most `max`: only those on
-/// screen, those that already run first so a crowd of rows does not take
-/// the decoders from each other every tick, then the longest waiting.
-pub fn pick_running(candidates: &[Candidate], max: usize) -> Vec<usize> {
-    let mut visible: Vec<usize> = (0..candidates.len())
-        .filter(|&ix| on_screen(candidates[ix].seen_ago))
-        .collect();
-    visible.sort_by_key(|&ix| {
-        let candidate = candidates[ix];
-        (!candidate.running, std::cmp::Reverse(candidate.age))
-    });
-    visible.truncate(max);
-    visible
-}
-
 /// The opened videos (by index into `seen_ago`) to close: all that nobody
 /// painted for [`CLOSE_AFTER`], and then the longest unseen until at most
 /// `keep` are left. A video on screen is never closed.
@@ -147,14 +119,6 @@ mod tests {
 
     const fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
-    }
-
-    fn candidate(seen: u64, running: bool, age: u64) -> Candidate {
-        Candidate {
-            seen_ago: ms(seen),
-            running,
-            age: ms(age),
-        }
     }
 
     #[test]
@@ -206,36 +170,6 @@ mod tests {
     fn a_failed_video_is_tried_again_later() {
         assert!(!retry_due(ms(1000)));
         assert!(retry_due(RETRY_AFTER));
-    }
-
-    #[test]
-    fn only_videos_on_screen_run_and_only_up_to_the_budget() {
-        let all = [
-            candidate(0, false, 5000),
-            candidate(5000, true, 9000), // scrolled away
-            candidate(10, false, 100),
-            candidate(20, false, 200),
-            candidate(30, false, 300),
-        ];
-        let picked = pick_running(&all, 3);
-        // None runs yet: the longest waiting first.
-        assert_eq!(picked, [0, 4, 3]);
-        assert!(!picked.contains(&1));
-        assert_eq!(pick_running(&all, 0), Vec::<usize>::new());
-        assert_eq!(pick_running(&[], 3), Vec::<usize>::new());
-    }
-
-    #[test]
-    fn running_videos_keep_their_decoder() {
-        let all = [
-            candidate(0, false, 9000), // oldest, but waiting
-            candidate(0, true, 100),
-            candidate(0, true, 200),
-        ];
-        // One decoder free: the running ones stay, the oldest of them first.
-        assert_eq!(pick_running(&all, 2), [2, 1]);
-        // Room for three: the waiting one joins.
-        assert_eq!(pick_running(&all, 3), [2, 1, 0]);
     }
 
     #[test]
