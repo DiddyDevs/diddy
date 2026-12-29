@@ -719,7 +719,7 @@ impl Render for CallView {
             .children(self.open_menu(cx))
             .children(self.plugin_dialog.clone())
             .children(self.companion_dialog.clone())
-            .children(self.participant_menu(cx))
+            .children(self.participant_menu(window, cx))
     }
 }
 
