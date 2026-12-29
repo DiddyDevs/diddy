@@ -120,8 +120,9 @@ async fn pump(
             && last_preview.elapsed() >= interval
         {
             last_preview = Instant::now();
-            let size = picture_size(frame.buffer.width, frame.buffer.height, request.drawn);
-            if let Some(bgra) = convert(&frame.buffer, size) {
+            let (width, height) = super::remote_video::display_size(&frame);
+            let size = picture_size(width, height, request.drawn);
+            if let Some(bgra) = convert(&frame, size) {
                 preview.publish(bgra);
             }
         }

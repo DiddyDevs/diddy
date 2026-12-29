@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use diddy_rtc::media::{I420Buffer, VideoFrame};
+use diddy_rtc::media::{I420Buffer, VideoFrame, VideoRotation};
 use futures_util::{Stream, StreamExt as _};
 use tokio::sync::{Notify, watch};
 
@@ -57,7 +57,7 @@ pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
     slot.on_request(move || on_request.notify_one());
     let mut demand = VideoDemand::new(source);
     let mut frames: Option<S> = None;
-    let mut newest: Option<I420Buffer> = None;
+    let mut newest: Option<VideoFrame> = None;
     let mut again_at: Option<Instant> = None;
     loop {
         tokio::select! {
@@ -68,8 +68,8 @@ pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
                 }
             } => {
                 let Some(frame) = frame else { return };
-                demand.arrived((frame.buffer.width, frame.buffer.height));
-                newest = Some(frame.buffer);
+                demand.arrived(display_size(&frame));
+                newest = Some(frame);
             }
             () = asked.notified() => {}
             () = async {
@@ -107,8 +107,20 @@ pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
     }
 }
 
-pub(super) fn convert(buffer: &I420Buffer, size: (u32, u32)) -> Option<view::VideoFrame> {
-    video::i420_to_bgra(
+fn oriented((w, h): (u32, u32), rotation: VideoRotation) -> (u32, u32) {
+    match rotation {
+        VideoRotation::Deg90 | VideoRotation::Deg270 => (h, w),
+        _ => (w, h),
+    }
+}
+
+pub(super) fn display_size(frame: &VideoFrame) -> (u32, u32) {
+    oriented((frame.buffer.width, frame.buffer.height), frame.rotation)
+}
+
+pub(super) fn convert(frame: &VideoFrame, size: (u32, u32)) -> Option<view::VideoFrame> {
+    let buffer: &I420Buffer = &frame.buffer;
+    let picture = video::i420_to_bgra(
         &I420 {
             width: buffer.width,
             height: buffer.height,
@@ -119,15 +131,35 @@ pub(super) fn convert(buffer: &I420Buffer, size: (u32, u32)) -> Option<view::Vid
             stride_u: buffer.stride_u,
             stride_v: buffer.stride_v,
         },
-        size,
-    )
+        oriented(size, frame.rotation),
+    )?;
+    if frame.rotation == VideoRotation::Deg0 {
+        return Some(picture);
+    }
+    // Turn only the pixels that will be displayed, after downscaling.
+    let (width, height) = oriented((picture.width, picture.height), frame.rotation);
+    let mut bgra = vec![0; picture.bgra.len()];
+    let (w, h) = (picture.width as usize, picture.height as usize);
+    for (i, pixel) in picture.bgra.chunks_exact(4).enumerate() {
+        let (x, y) = (i % w, i / w);
+        let dest = match frame.rotation {
+            VideoRotation::Deg90 => x * h + (h - 1 - y),
+            VideoRotation::Deg180 => w * h - 1 - i,
+            VideoRotation::Deg270 => (w - 1 - x) * h + y,
+            VideoRotation::Deg0 => unreachable!(),
+        };
+        bgra[dest * 4..dest * 4 + 4].copy_from_slice(pixel);
+    }
+    Some(view::VideoFrame {
+        width,
+        height,
+        bgra,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
-
-    use diddy_rtc::media::VideoRotation;
 
     use super::*;
     use crate::view::Drawn;
@@ -148,6 +180,28 @@ mod tests {
             rotation: VideoRotation::Deg0,
             timestamp_us: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn received_rotation_turns_the_picture_clockwise() {
+        let (video, wanted) = RemoteVideo::new("@mia:x".into());
+        video.slot.request(drawn(8, 8));
+        let (sender, frames) = async_channel::unbounded();
+        let mut incoming = frame(4, 2);
+        incoming.rotation = VideoRotation::Deg90;
+        incoming.buffer.data_y[0] = 235;
+        sender.send(incoming).await.unwrap();
+        let task = tokio::spawn(receive_video(
+            move || Some(Box::pin(frames.clone())),
+            video.slot.clone(),
+            VideoSource::Camera,
+            wanted,
+            Arc::new(Notify::new()),
+        ));
+        let image = soon("rotated picture", picture(&video.slot)).await;
+        assert_eq!((image.width, image.height), (2, 4));
+        assert!(image.bgra[4] > image.bgra[0]);
+        task.abort();
     }
 
     fn drawn(width: u32, height: u32) -> Drawn {

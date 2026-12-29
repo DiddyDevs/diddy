@@ -1,22 +1,20 @@
 //! A call with LiveKit's native client, as the rest of Diddy uses it.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
-use diddy_rtc::media::{AudioFrame, Demand, PublishOptions, SendLayer, StreamKind, VideoFrame};
+use diddy_rtc::media::{Demand, PublishOptions, StreamKind};
 use diddy_rtc::port::{LinkEvent, LinkId, MediaKey, Token};
 use diddy_rtc::session::Config;
 use diddy_rtc::view::{CallStatus, Participant, Stream};
-use futures_util::future::BoxFuture;
 use matrix_sdk::Room;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tracing::warn;
 
 use super::call::{self, JoinError, Media, View};
-use super::livekit::{LiveKit, LocalTrack, PublishError, RemoteTrack, TrackError};
+use super::livekit::{LiveKit, LocalTrack, PublishError, RemoteTrack};
 use super::matrix::KeyTrust;
+use super::streams::Streams;
 
 /// How long to wait before publishing again on a connection that did not take it.
 const TRY_AGAIN: Duration = Duration::from_secs(2);
@@ -46,26 +44,9 @@ impl Media for LiveKit {
 /// A call that we are in.
 pub struct Call {
     call: call::Call<LiveKit>,
-    published: Arc<Mutex<BTreeMap<StreamKind, Arc<Published>>>>,
+    published: Arc<Streams>,
     /// Follows our connection: what we send goes on where we are connected next.
     mover: JoinHandle<()>,
-}
-
-/// A stream of ours, over all connections that it goes through.
-struct Published {
-    options: PublishOptions,
-    now: Mutex<Now>,
-}
-
-#[derive(Default)]
-struct Now {
-    track: Option<(LinkId, Arc<dyn LocalTrack>)>,
-    muted: bool,
-    ended: bool,
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Call {
@@ -89,32 +70,19 @@ impl Call {
         &self,
         options: PublishOptions,
     ) -> Result<Arc<dyn LocalTrack>, PublishError> {
-        let link = self
-            .call
-            .view()
-            .publish_on
-            .ok_or(PublishError::NotConnected)?;
-        let track = self.call.media.publish(link, &options).await?;
-        let kind = options.kind;
-        let published = Arc::new(Published {
-            options,
-            now: Mutex::new(Now {
-                track: Some((link, track)),
-                ..Now::default()
-            }),
-        });
-        if let Some(old) = lock(&self.published).insert(kind, published.clone()) {
-            old.end();
-        }
-        Ok(published)
+        self.published
+            .publish(
+                self.call.media.as_ref(),
+                || self.call.view().publish_on,
+                options,
+            )
+            .await
     }
 
     pub async fn unpublish(&self, kind: StreamKind) {
-        let old = lock(&self.published).remove(&kind);
-        if let Some(old) = old {
-            old.end();
-            self.call.media.unpublish(kind).await;
-        }
+        self.published
+            .unpublish(self.call.media.as_ref(), kind)
+            .await;
     }
 
     pub fn remote_track(&self, member_id: &str, kind: StreamKind) -> Option<RemoteTrack> {
@@ -129,13 +97,11 @@ impl Call {
     pub fn participants(&self) -> Vec<Participant> {
         let mut all = self.call.view().participants.clone();
         if let Some(ours) = all.iter_mut().find(|it| it.is_local) {
-            let published = lock(&self.published);
-            ours.streams = published
-                .iter()
-                .map(|(kind, published)| Stream {
-                    kind: *kind,
-                    muted: lock(&published.now).muted,
-                })
+            ours.streams = self
+                .published
+                .muted()
+                .into_iter()
+                .map(|(kind, muted)| Stream { kind, muted })
                 .collect();
         }
         all
@@ -173,82 +139,17 @@ impl Drop for Call {
     }
 }
 
-impl Published {
-    fn track(&self) -> Result<Option<Arc<dyn LocalTrack>>, TrackError> {
-        let now = lock(&self.now);
-        if now.ended {
-            return Err(TrackError::Gone);
-        }
-        Ok(now.track.as_ref().map(|(_, track)| track.clone()))
-    }
-
-    fn end(&self) {
-        let mut now = lock(&self.now);
-        now.ended = true;
-        now.track = None;
-    }
-
-    /// Between two connections what is captured is dropped, and nobody has to stop for that.
-    fn passed_over(result: Result<(), TrackError>) -> Result<(), TrackError> {
-        match result {
-            Err(TrackError::Gone) => Ok(()),
-            other => other,
-        }
-    }
-}
-
-impl LocalTrack for Published {
-    fn capture_audio(&self, frame: AudioFrame) -> BoxFuture<'_, Result<(), TrackError>> {
-        Box::pin(async move {
-            match self.track()? {
-                Some(track) => Self::passed_over(track.capture_audio(frame).await),
-                None => Ok(()),
-            }
-        })
-    }
-
-    fn capture_video(&self, frame: VideoFrame) -> Result<(), TrackError> {
-        match self.track()? {
-            Some(track) => Self::passed_over(track.capture_video(frame)),
-            None => Ok(()),
-        }
-    }
-
-    fn set_muted(&self, muted: bool) {
-        let track = {
-            let mut now = lock(&self.now);
-            now.muted = muted;
-            now.track.as_ref().map(|(_, track)| track.clone())
-        };
-        if let Some(track) = track {
-            track.set_muted(muted);
-        }
-    }
-
-    fn send_layers(&self) -> BoxFuture<'_, Option<Vec<SendLayer>>> {
-        Box::pin(async move { self.track().ok()??.send_layers().await })
-    }
-}
-
 /// Publishes our streams again on each new connection.
 async fn move_along(
     media: Arc<LiveKit>,
-    published: Arc<Mutex<BTreeMap<StreamKind, Arc<Published>>>>,
+    published: Arc<Streams>,
     mut views: watch::Receiver<Arc<View>>,
 ) {
     loop {
-        let link = views.borrow_and_update().publish_on;
-        let mut failed = false;
-        if let Some(link) = link {
-            let ours: Vec<_> = lock(&published).values().cloned().collect();
-            for stream in ours {
-                let there = lock(&stream.now).track.as_ref().map(|(link, _)| *link);
-                if there == Some(link) {
-                    continue;
-                }
-                failed |= !move_to(&media, link, &stream).await;
-            }
-        }
+        views.borrow_and_update();
+        let failed = !published
+            .move_all(media.as_ref(), || views.borrow().publish_on)
+            .await;
         tokio::select! {
             changed = views.changed() => if changed.is_err() {
                 return;
@@ -256,26 +157,4 @@ async fn move_along(
             () = tokio::time::sleep(TRY_AGAIN), if failed => {}
         }
     }
-}
-
-async fn move_to(media: &LiveKit, link: LinkId, stream: &Published) -> bool {
-    let track = match media.publish(link, &stream.options).await {
-        Ok(track) => track,
-        Err(error) => {
-            warn!("publishing {:?} again failed: {error}", stream.options.kind);
-            return false;
-        }
-    };
-    let ended = {
-        let mut now = lock(&stream.now);
-        if !now.ended {
-            track.set_muted(now.muted);
-            now.track = Some((link, track));
-        }
-        now.ended
-    };
-    if ended {
-        media.unpublish(stream.options.kind).await;
-    }
-    true
 }

@@ -15,12 +15,16 @@ use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::share_quality::next_capture;
 use crate::view::{FrameSlot, ShareSource};
 
+fn uses_portal() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
+}
+
 fn screen_source_type() -> DesktopCaptureSourceType {
     #[cfg(target_os = "linux")]
     {
         // Wayland cannot list screens; the capturer shows the desktop portal's
         // picker instead.
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        if uses_portal() {
             return DesktopCaptureSourceType::Generic;
         }
     }
@@ -56,6 +60,11 @@ pub fn list_sources() -> Vec<ShareSource> {
     sources
 }
 
+fn missing_source(requested: bool, selected: bool, portal: bool) -> bool {
+    // The portal chooses at capture time and assigns IDs per capturer.
+    requested && !selected && !portal
+}
+
 pub(super) fn capture_loop(
     sender: FrameSender,
     requested: Option<ShareSource>,
@@ -80,6 +89,10 @@ pub(super) fn capture_loop(
         None => sources.into_iter().next(),
     };
 
+    if missing_source(requested.is_some(), selected.is_some(), uses_portal()) {
+        let _ = ready.send(Err(CallFailure::ScreenCaptureUnavailable));
+        return;
+    }
     let failed = Arc::new(AtomicBool::new(false));
     let failed_in_callback = failed.clone();
     let sender = Arc::new(sender);
@@ -138,4 +151,12 @@ pub(super) fn capture_loop(
         // miniature before the track is unpublished.
         std::thread::sleep(encoder_demand::PAUSE);
     }
+}
+
+#[test]
+fn vanished_choice_never_selects_the_default_desktop() {
+    assert!(missing_source(true, false, false));
+    assert!(!missing_source(true, false, true));
+    assert!(!missing_source(false, false, false));
+    assert!(!missing_source(true, true, false));
 }
