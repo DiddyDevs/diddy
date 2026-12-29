@@ -757,6 +757,23 @@ fn thumbnail_of(scaled: &image::DynamicImage, original_len: usize) -> Option<Thu
         scaled
             .write_to(&mut Cursor::new(&mut data), image::ImageFormat::Png)
             .ok()?;
+        // Preserve the decision to skip a thumbnail even if a second
+        // encoding would squeeze it under the original's size.
+        if data.len() < original_len {
+            use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+
+            // The default writer favours speed. Spend more CPU only on
+            // bounded previews, keeping the fast result if it wins.
+            let mut compact = Vec::new();
+            let encoder = PngEncoder::new_with_quality(
+                &mut compact,
+                CompressionType::Default,
+                FilterType::Adaptive,
+            );
+            if scaled.write_with_encoder(encoder).is_ok() && compact.len() < data.len() {
+                data = compact;
+            }
+        }
         mime::IMAGE_PNG
     } else {
         let rgb = scaled.to_rgb8();
@@ -1794,6 +1811,24 @@ mod tests {
             .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
             .expect("encode");
         out
+    }
+
+    #[test]
+    fn png_thumbnails_save_bytes_without_changing_pixels_or_adding_uploads() {
+        let picture =
+            image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(800, 400, |x, y| {
+                image::Rgba([32, 64, 128, ((x + y) % 256) as u8])
+            }));
+        let mut fast = Vec::new();
+        picture
+            .write_to(&mut Cursor::new(&mut fast), image::ImageFormat::Png)
+            .unwrap();
+        assert!(thumbnail_of(&picture, fast.len()).is_none());
+        let thumb = thumbnail_of(&picture, fast.len() + 1).unwrap();
+        assert!(thumb.data.len() < fast.len());
+        assert_eq!(u64::from(thumb.size), thumb.data.len() as u64);
+        assert_eq!(thumb.content_type, mime::IMAGE_PNG);
+        assert_eq!(image::load_from_memory(&thumb.data).unwrap(), picture);
     }
 
     #[test]
