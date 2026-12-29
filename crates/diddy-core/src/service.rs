@@ -1119,6 +1119,12 @@ impl Core {
         &self.inner.role_tags
     }
 
+    /// Notifies whenever Matrix sync returns to `Running` so stalled network
+    /// requests can abort dead sockets and retry cleanly.
+    pub(crate) fn subscribe_connected(&self) -> tokio::sync::watch::Receiver<()> {
+        self.inner.connected.subscribe()
+    }
+
     /// Clients that let the SDK open their stores need only the builder.
     pub(crate) fn client_builder(&self) -> ClientBuilder {
         self.builder_and_lock().0
@@ -1302,9 +1308,12 @@ impl Core {
         stored: StoredSession,
         session_changes: tokio::sync::broadcast::Receiver<SessionChange>,
     ) -> Result<()> {
-        // Media downloads through the SDK stop at a size cap.
+        // Media downloads through the SDK stop at a size cap and abort dead
+        // sockets when sync reconnects.
         client
-            .set_media_fetcher(crate::media_fetch::CappedMediaFetcher::shared())
+            .set_media_fetcher(crate::media_fetch::CappedMediaFetcher::with_reconnect(
+                self.subscribe_connected(),
+            ))
             .await;
         self.persist_token_refreshes(&client, &stored);
         let settings = self.load_presence().await;
