@@ -74,10 +74,11 @@ pub fn message_menu(
         menu = menu.header(v_flex().children(note).children(quick));
     }
 
-    for (ix, group) in menu_groups(available, subject.has_reactions)
-        .into_iter()
-        .enumerate()
-    {
+    add_groups(menu, menu_groups(available, subject.has_reactions), handler)
+}
+
+fn add_groups(mut menu: ContextMenu, groups: Vec<Vec<MenuItem>>, handler: &ActionHandler) -> ContextMenu {
+    for (ix, group) in groups.into_iter().enumerate() {
         if ix > 0 {
             menu = menu.separator();
         }
@@ -119,28 +120,8 @@ pub fn phone_message_menu(
     let on_dismiss: Dismiss = Rc::new(on_dismiss);
     let dismiss = on_dismiss.clone();
     let has_reactions = !message.event.relations.reactions.is_empty();
-    let mut menu = ContextMenu::new(Point::default(), move |window, cx| dismiss(window, cx));
-    for (ix, group) in phone_groups(available, has_reactions)
-        .into_iter()
-        .enumerate()
-    {
-        if ix > 0 {
-            menu = menu.separator();
-        }
-        for item in group {
-            let handler = handler.clone();
-            let on_click = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
-                handler(item.action(), window, cx)
-            };
-            menu = match item.icon() {
-                Some(icon) => menu.item_with_icon(item.label(), icon, on_click),
-                None => menu.item(item.label(), None, false, on_click),
-            };
-            if item.is_danger() {
-                menu = menu.danger();
-            }
-        }
-    }
+    let menu = ContextMenu::new(Point::default(), move |window, cx| dismiss(window, cx));
+    let menu = add_groups(menu, phone_groups(available, has_reactions), handler);
     let reactions = available
         .react
         .then(|| reaction_bar(phone_reactions(recent_emojis), handler, &on_dismiss, theme));

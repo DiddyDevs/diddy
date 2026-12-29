@@ -1,12 +1,12 @@
 use std::rc::Rc;
 
-use diddy_core::{ReactionGroup, UserRef};
+use diddy_core::ReactionGroup;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ElementId, FontWeight, Window, anchored, deferred, div, hsla, point, px,
 };
 
-use super::message_actions::reaction_key_element;
+use super::message_actions::{MessageIntent, reaction_key_element};
 use crate::avatar_motion_model::AvatarPlace;
 use crate::components::sheet::PopoverSheet;
 use crate::components::{Avatar, IconButton, close_on_escape, h_flex, v_flex};
@@ -38,25 +38,43 @@ impl ReactionViewer {
     }
 }
 
-type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
-type ProfileHandler = Rc<dyn Fn(UserRef, &mut Window, &mut App)>;
-type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// What the owner does when the viewer asks for something.
-#[derive(Clone)]
-pub struct ViewerHandlers {
-    pub select: SelectHandler,
-    pub profile: ProfileHandler,
-    pub close: CloseHandler,
-}
-
 /// The dialog over a dimmed backdrop, covering the whole window.
-pub fn render(
+pub fn render<T: gpui::EventEmitter<MessageIntent> + 'static>(
     viewer: &ReactionViewer,
-    handlers: &ViewerHandlers,
+    current: fn(&mut T) -> &mut Option<ReactionViewer>,
     window: &mut Window,
-    cx: &mut App,
+    cx: &mut gpui::Context<T>,
 ) -> AnyElement {
+            let (select, profile, close) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
+            
+                let select = Rc::new(move |ix, _: &mut Window, cx: &mut App| {
+                    select
+                        .update(cx, |this, cx| {
+                            if let Some(viewer) = current(this) {
+                                viewer.select(ix);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                });
+                let profile = Rc::new(move |user, _: &mut Window, cx: &mut App| {
+                    profile
+                        .update(cx, |this, cx| {
+                            *current(this) = None;
+                            cx.emit(MessageIntent::OpenProfile(user));
+                            cx.notify();
+                        })
+                        .ok();
+                });
+                let close = Rc::new(move |_: &mut Window, cx: &mut App| {
+                    close
+                        .update(cx, |this, cx| {
+                            *current(this) = None;
+                            cx.notify();
+                        })
+                        .ok();
+                });
+
     let theme = cx.theme().clone();
     let Some(selected) = viewer.groups.get(viewer.selected) else {
         return div().into_any_element();
@@ -74,7 +92,7 @@ pub fn render(
         .bg(theme.background)
         .overflow_y_hidden()
         .children(viewer.groups.iter().enumerate().map(|(ix, group)| {
-            let select = handlers.select.clone();
+            let select = select.clone();
             let active = ix == viewer.selected;
             let (fill, border) = if active {
                 (theme.primary_container, theme.primary.opacity(0.45))
@@ -110,7 +128,7 @@ pub fn render(
         .into_iter()
         .enumerate()
         .map(|(ix, user)| {
-            let profile = handlers.profile.clone();
+            let profile = profile.clone();
             let avatar = Avatar::new(user.name.clone())
                 .seed(user.id.clone())
                 .place(AvatarPlace::MemberList)
@@ -134,7 +152,7 @@ pub fn render(
         });
 
     if theme.cell.is_some() {
-        let close = handlers.close.clone();
+        let close = close.clone();
         let content = v_flex()
             .child(
                 sidebar
@@ -159,8 +177,7 @@ pub fn render(
         .into_any_element();
     }
 
-    let close = handlers.close.clone();
-    let close_button = handlers.close.clone();
+    let close_button = close.clone();
     let panel = v_flex()
         .id("reaction-viewer")
         .occlude()
@@ -223,7 +240,7 @@ pub fn render(
                 ),
         );
 
-    let escape = handlers.close.clone();
+    let escape = close.clone();
     let backdrop = close_on_escape(
         div().id("reaction-viewer-backdrop"),
         &ElementId::Name("reaction-viewer-backdrop".into()),

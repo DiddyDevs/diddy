@@ -35,7 +35,7 @@ use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu}
 use super::messenger;
 use super::phone;
 use super::poll_card::PollCard;
-use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
+use super::reaction_viewer::{self, ReactionViewer};
 use super::trust_mark;
 use crate::failed_action::FailedAction;
 use crate::message_hover_model::{MessageHover, Part};
@@ -1516,19 +1516,7 @@ impl TimelineView {
         }
     }
 
-    fn event_rc(&mut self, ix: usize) -> Option<Rc<EventItem>> {
-        if let Some(Some(cached)) = self.event_rcs.get(ix) {
-            return Some(cached.clone());
-        }
-        let ItemKind::Event(event) = &self.items.get(ix)?.kind else {
-            return None;
-        };
-        let rc = Rc::new(event.clone());
-        if let Some(slot) = self.event_rcs.get_mut(ix) {
-            *slot = Some(rc.clone());
-        }
-        Some(rc)
-    }
+
 
     fn on_scroll(&mut self, event: &ListScrollEvent, window_active: bool, cx: &mut Context<Self>) {
         // Must not touch `self.list` here: the list is borrowed while calling us.
@@ -1742,11 +1730,9 @@ impl TimelineView {
         }
         let theme = cx.theme().clone();
         match &item.kind {
-            ItemKind::Event(_) => {
+            ItemKind::Event(event) => {
                 let group_start = is_group_start(&self.items, ix, &self.filter);
-                let Some(event) = self.event_rc(ix) else {
-                    return div().into_any_element();
-                };
+                let event = event_rc(event, self.event_rcs.get_mut(ix));
                 let body = self.rich.get_cached(&self.items[ix].id, &event);
                 self.render_event(ix, event, group_start, body, cx)
             }
@@ -2423,6 +2409,32 @@ pub(super) fn detach_logged<V: 'static, T: Send + 'static>(
     .detach();
 }
 
+pub(super) fn loading_spinner(theme: &crate::theme::Theme) -> impl IntoElement {
+    h_flex()
+                                        .absolute()
+                                        .top_2()
+                                        .left_0()
+                                        .right_0()
+                                        .justify_center()
+                                        .child(
+                                            div()
+                                                .p_1p5()
+                                                .rounded_full()
+                                                .bg(theme.popover)
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .child(Spinner::new().size(px(16.))),
+    )
+}
+
+pub(super) fn event_rc(event: &EventItem, slot: Option<&mut Option<Rc<EventItem>>>) -> Rc<EventItem> {
+    let make = || Rc::new(event.clone());
+    match slot {
+        Some(slot) => slot.get_or_insert_with(make).clone(),
+        None => make(),
+    }
+}
+
 pub(super) fn sync_event_rcs(rcs: &mut Vec<Option<Rc<EventItem>>>, change: &RowChange) {
     match change {
         RowChange::Splice { range, count } => {
@@ -2644,37 +2656,7 @@ impl Render for TimelineView {
             )
         });
         let viewer = self.viewer.as_ref().map(|viewer| {
-            let (select, profile, close) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
-            let handlers = ViewerHandlers {
-                select: Rc::new(move |ix, _, cx| {
-                    select
-                        .update(cx, |this, cx| {
-                            if let Some(viewer) = &mut this.viewer {
-                                viewer.select(ix);
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-                profile: Rc::new(move |user, _, cx| {
-                    profile
-                        .update(cx, |this, cx| {
-                            this.viewer = None;
-                            cx.emit(MessageIntent::OpenProfile(user));
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-                close: Rc::new(move |_, cx| {
-                    close
-                        .update(cx, |this, cx| {
-                            this.viewer = None;
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-            };
-            reaction_viewer::render(viewer, &handlers, window, cx)
+            reaction_viewer::render(viewer, |this| &mut this.viewer, window, cx)
         });
         let picker = self.picker.as_ref().map(|picker| {
             let view = cx.weak_entity();
@@ -2725,25 +2707,7 @@ impl Render for TimelineView {
                             .right_0()
                             .children(opening)
                             .children(not_opened)
-                            .when(busy, |el| {
-                                el.child(
-                                    h_flex()
-                                        .absolute()
-                                        .top_2()
-                                        .left_0()
-                                        .right_0()
-                                        .justify_center()
-                                        .child(
-                                            div()
-                                                .p_1p5()
-                                                .rounded_full()
-                                                .bg(theme.popover)
-                                                .border_1()
-                                                .border_color(theme.border)
-                                                .child(Spinner::new().size(px(16.))),
-                                        ),
-                                )
-                            })
+                            .when(busy, |el| el.child(loading_spinner(&theme)))
                             .children(failure)
                             .when(unread_chips, |el| {
                                 el.child(
