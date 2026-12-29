@@ -777,14 +777,41 @@ fn copy_to(stream: &MediaStream, path: &Path) -> Result<()> {
 async fn download_into(
     core: &Core,
     uri: &str,
-    mut file: File,
+    file: File,
     shared: &Arc<Shared>,
     hash: Option<[u8; 32]>,
 ) -> Result<()> {
     let client = core.client().await?;
-    let authenticated = crate::media_fetch::uses_authenticated_media(&client).await?;
+    download_into_with(
+        &client,
+        uri,
+        file,
+        shared,
+        hash,
+        crate::media_fetch::Timeouts::default(),
+        Some(core.subscribe_connected()),
+    )
+    .await
+}
+
+async fn download_into_with(
+    client: &matrix_sdk::Client,
+    uri: &str,
+    mut file: File,
+    shared: &Arc<Shared>,
+    hash: Option<[u8; 32]>,
+    timeouts: crate::media_fetch::Timeouts,
+    mut connected: Option<tokio::sync::watch::Receiver<()>>,
+) -> Result<()> {
+    let authenticated = crate::media_fetch::uses_authenticated_media(client).await?;
     let url = crate::media_fetch::media_url(&client.homeserver(), uri, authenticated, None)?;
-    let response = crate::media_fetch::get_media(&client, url, authenticated).await?;
+    let response =
+        crate::media_fetch::get_media(client, &url, authenticated, timeouts.header, &mut connected)
+            .await?;
+    let cap = crate::media_fetch::MAX_STREAM_BYTES;
+    if !crate::media_fetch::within_cap(0, response.content_length(), cap) {
+        bail!(crate::media_fetch::too_large(cap));
+    }
     shared.update(|state| state.total = response.content_length());
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
     let writer_shared = shared.clone();
@@ -801,18 +828,19 @@ async fn download_into(
         Ok(out)
     });
     let read_result = async {
-        let cap = crate::media_fetch::MAX_STREAM_BYTES;
-        let announced = response.content_length();
-        if !crate::media_fetch::within_cap(0, announced, cap) {
-            bail!(crate::media_fetch::too_large(cap));
-        }
         let mut received = 0u64;
-        use futures_util::TryStreamExt as _;
         let mut stream = response.bytes_stream();
         loop {
-            let chunk = crate::tasks::time::timeout(crate::media_fetch::STALL, stream.try_next())
-                .await
-                .map_err(|_| anyhow::anyhow!("the download stalled"))??;
+            let chunk =
+                match crate::media_fetch::next_chunk(&mut stream, timeouts.stall, &mut connected)
+                    .await
+                {
+                    Ok(chunk) => chunk,
+                    Err(crate::media_fetch::AttemptError::Reconnected) => {
+                        bail!("the connection changed while downloading");
+                    }
+                    Err(crate::media_fetch::AttemptError::Failed(err)) => return Err(err),
+                };
             let Some(chunk) = chunk else {
                 return Ok(());
             };
@@ -1214,5 +1242,215 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".part"))
             .collect();
         assert!(leftovers.is_empty());
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    mod network {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use matrix_sdk::Client;
+        use matrix_sdk::ruma::api::MatrixVersion;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::TcpListener;
+        use tokio::sync::{Notify, watch};
+        use web_time::Instant;
+
+        use super::*;
+
+        #[allow(clippy::disallowed_methods)]
+        async fn test_client(homeserver: &str) -> Client {
+            crate::call::install_tls_provider();
+            Client::builder()
+                .homeserver_url(homeserver)
+                .server_versions([MatrixVersion::V1_11])
+                .build()
+                .await
+                .unwrap()
+        }
+
+        /// Streaming download that hangs waiting for headers recovers via a
+        /// single reconnect retry and writes the full file cleanly.
+        #[tokio::test]
+        async fn streaming_header_hang_recovers_on_reconnect_and_times_out_otherwise() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let hung = Arc::new(Notify::new());
+            let shutdown = Arc::new(Notify::new());
+
+            let attempts_srv = attempts.clone();
+            let hung_srv = hung.clone();
+            let shutdown_srv = shutdown.clone();
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    let attempts = attempts_srv.clone();
+                    let hung = hung_srv.clone();
+                    let shutdown = shutdown_srv.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 512];
+                        let _ = socket.read(&mut buf).await;
+                        let req = String::from_utf8_lossy(&buf);
+                        if req.contains("/timeout") {
+                            shutdown.notified().await;
+                            return;
+                        }
+                        if attempts.fetch_add(1, Ordering::AcqRel) == 0 {
+                            hung.notify_one();
+                            shutdown.notified().await;
+                        } else {
+                            let _ = socket
+                                .write_all(
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nstream-yay",
+                                )
+                                .await;
+                            let _ = socket.flush().await;
+                        }
+                    });
+                }
+            });
+
+            let client = test_client(&format!("http://{addr}")).await;
+
+            // 1. Header hang + reconnect -> retries once and succeeds.
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("video.part");
+            let file = File::create(&part).unwrap();
+            let shared = Shared::new(State {
+                path: part.clone(),
+                ..State::default()
+            });
+            let (tx, rx) = watch::channel(());
+            let client_clone = client.clone();
+            let shared_clone = shared.clone();
+            let task = tokio::spawn(async move {
+                download_into_with(
+                    &client_clone,
+                    "mxc://example.org/recover",
+                    file,
+                    &shared_clone,
+                    None,
+                    crate::media_fetch::Timeouts::default(),
+                    Some(rx),
+                )
+                .await
+            });
+            tokio::time::timeout(Duration::from_secs(5), hung.notified())
+                .await
+                .unwrap();
+            let reconnect_at = Instant::now();
+            tx.send_replace(());
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(reconnect_at.elapsed() < Duration::from_secs(1));
+            assert_eq!(fs::read(&part).unwrap(), b"stream-yay");
+            assert_eq!(attempts.load(Ordering::Acquire), 2);
+
+            // 2. Header hang without reconnect -> fails at header_timeout (not 24h).
+            let part2 = dir.path().join("timeout.part");
+            let file2 = File::create(&part2).unwrap();
+            let shared2 = Shared::new(State {
+                path: part2,
+                ..State::default()
+            });
+            let err = download_into_with(
+                &client,
+                "mxc://example.org/timeout",
+                file2,
+                &shared2,
+                None,
+                crate::media_fetch::Timeouts {
+                    header: Duration::from_millis(150),
+                    stall: crate::media_fetch::STALL,
+                },
+                None,
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                err.to_string().contains("did not answer in time"),
+                "{err:#}"
+            );
+
+            server.abort();
+            shutdown.notify_waiters();
+        }
+
+        /// Mid-body stall in `media_stream` aborts right away on reconnect
+        /// instead of blocking readers for 60s `STALL`.
+        #[tokio::test]
+        async fn streaming_mid_body_stall_aborts_immediately_on_reconnect() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let stalled = Arc::new(Notify::new());
+            let shutdown = Arc::new(Notify::new());
+
+            let stalled_srv = stalled.clone();
+            let shutdown_srv = shutdown.clone();
+            let server = tokio::spawn(async move {
+                if let Ok((mut socket, _)) = listener.accept().await {
+                    let mut buf = [0u8; 512];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nchunk1",
+                        )
+                        .await;
+                    let _ = socket.flush().await;
+                    stalled_srv.notify_one();
+                    shutdown_srv.notified().await;
+                }
+            });
+
+            let client = test_client(&format!("http://{addr}")).await;
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("stall.part");
+            let file = File::create(&part).unwrap();
+            let shared = Shared::new(State {
+                path: part,
+                ..State::default()
+            });
+            let (tx, rx) = watch::channel(());
+            let shared_clone = shared.clone();
+            let task = tokio::spawn(async move {
+                download_into_with(
+                    &client,
+                    "mxc://example.org/stall",
+                    file,
+                    &shared_clone,
+                    None,
+                    crate::media_fetch::Timeouts::default(),
+                    Some(rx),
+                )
+                .await
+            });
+
+            tokio::time::timeout(Duration::from_secs(5), stalled.notified())
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let reconnect_at = Instant::now();
+            tx.send_replace(());
+            let err = tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            let elapsed = reconnect_at.elapsed();
+            assert!(err.to_string().contains("connection changed"), "{err:#}");
+            assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+            eprintln!(
+                "[bench] media_stream mid-body stall + reconnect abort (vs 60,000 ms STALL): {:.2} ms",
+                elapsed.as_secs_f64() * 1000.0
+            );
+
+            server.abort();
+            shutdown.notify_waiters();
+        }
     }
 }

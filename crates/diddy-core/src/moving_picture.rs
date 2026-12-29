@@ -12,7 +12,7 @@ use matrix_sdk::Client;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::MediaSource;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use crate::image_limits;
 use crate::media::{STILL_PICTURE_SERVER, stored, validate_mxc};
@@ -83,33 +83,69 @@ async fn from_store(client: &Client, request: &MediaRequestParameters) -> Option
 }
 
 /// The file, or `None` as soon as it is known to stand still or to be too big.
-async fn download(client: &Client, uri: &str) -> Result<Option<Vec<u8>>> {
-    let _permit = PARALLEL.acquire().await?;
+async fn download(
+    client: &Client,
+    uri: &str,
+    mut connected: Option<watch::Receiver<()>>,
+) -> Result<Option<Vec<u8>>> {
     let authenticated = media_fetch::uses_authenticated_media(client).await?;
     let url = media_fetch::media_url(&client.homeserver(), uri, authenticated, None)?;
-    let response = media_fetch::get_media(client, url, authenticated).await?;
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_BYTES)
-    {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    let mut still = false;
-    let read = media_fetch::read_capped(response, u64::MAX, |chunk| {
-        bytes.extend_from_slice(chunk);
-        still = bytes.len() as u64 > MAX_BYTES || stands_still(&bytes);
-        if still {
-            bail!("no more of it is needed");
+    let mut retried = false;
+    loop {
+        let permit = PARALLEL.acquire().await?;
+        let attempt = async {
+            media_fetch::mark_unchanged(&mut connected);
+            let response = media_fetch::get_media_attempt(
+                client,
+                &url,
+                authenticated,
+                media_fetch::HEADER_TIMEOUT,
+                &mut connected,
+            )
+            .await?;
+            if response
+                .content_length()
+                .is_some_and(|size| size > MAX_BYTES)
+            {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            let mut still = false;
+            let read = media_fetch::read_capped_attempt(
+                response,
+                u64::MAX,
+                media_fetch::STALL,
+                &mut connected,
+                |chunk| {
+                    bytes.extend_from_slice(chunk);
+                    still = bytes.len() as u64 > MAX_BYTES || stands_still(&bytes);
+                    if still {
+                        bail!("no more of it is needed");
+                    }
+                    Ok(())
+                },
+            )
+            .await;
+            if still {
+                return Ok(None);
+            }
+            read?;
+            Ok(moves(&bytes).then_some(bytes))
         }
-        Ok(())
-    })
-    .await;
-    if still {
-        return Ok(None);
+        .await;
+        drop(permit);
+        match attempt {
+            Ok(result) => return Ok(result),
+            Err(media_fetch::AttemptError::Reconnected) if !retried => {
+                retried = true;
+                continue;
+            }
+            Err(media_fetch::AttemptError::Reconnected) => {
+                bail!("the connection changed while downloading");
+            }
+            Err(media_fetch::AttemptError::Failed(err)) => return Err(err),
+        }
     }
-    read?;
-    Ok(moves(&bytes).then_some(bytes))
 }
 
 impl Core {
@@ -134,7 +170,7 @@ impl Core {
                 Some(bytes) => {
                     Some(bytes).filter(|bytes| bytes.len() as u64 <= MAX_BYTES && moves(bytes))
                 }
-                None => download(&client, &mxc_uri)
+                None => download(&client, &mxc_uri, Some(core.subscribe_connected()))
                     .await
                     .context("the original of a profile picture")?,
             };
