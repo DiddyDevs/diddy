@@ -46,7 +46,6 @@ pub struct Look {
     pub italic: bool,
     pub underline: bool,
     pub strike: bool,
-    pub muted: bool,
     /// Drawn in the monospace font.
     pub code: bool,
     /// The sender's `data-mx-color` and `data-mx-bg-color`.
@@ -579,7 +578,6 @@ impl Builder<'_> {
                 italic: style.italic,
                 underline: style.underline,
                 strike: style.strike,
-                muted: style.muted,
                 code: style.code,
                 foreground: style.foreground.clone(),
                 background: style.background.clone(),

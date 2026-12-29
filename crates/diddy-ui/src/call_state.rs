@@ -1436,6 +1436,20 @@ mod spec;
 pub(crate) mod tests {
     use super::*;
 
+    pub(super) const ROOM: &str = "!dm:x";
+    pub(super) const ME: &str = "@me:x";
+
+    pub(super) fn report(status: Option<CallStatus>) -> CallEvent {
+    CallEvent::Session(status.map(|status| {
+        let mut view = session(ROOM, status);
+        view.direct = true;
+        if view.status == CallStatus::Connected {
+            view.participants = vec![person(ME, true)];
+        }
+        view
+    }))
+}
+
     pub(crate) fn session(room: &str, status: CallStatus) -> CallSessionView {
         CallSessionView {
             room_id: room.to_owned(),
