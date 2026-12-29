@@ -96,10 +96,6 @@ impl GameKind {
         }
     }
 
-    pub fn from_wire_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|kind| kind.wire_name() == name)
-    }
-
     /// How many players a table may have.
     pub fn players(self) -> RangeInclusive<usize> {
         match self {
@@ -125,20 +121,12 @@ pub fn create(
     if !players.iter().all(|player| seen.insert(player)) {
         return Err(Refusal::AlreadySeated);
     }
-    // The lines between the arms let the games be added side by side without merge conflicts.
     match kind {
-        // #831
         GameKind::Poker => Ok(Box::new(crate::poker::Poker::new(options, players, ctx)?)),
-
-        // #832
         GameKind::LastCard => Ok(Box::new(LastCard::new(options, players, ctx)?)),
-
-        // #833
         GameKind::Blackjack => Ok(Box::new(crate::blackjack::Blackjack::new(
             options, players, ctx,
         )?)),
-
-        // #834
         GameKind::Roulette => Ok(Box::new(crate::roulette::Roulette::new(
             options, players, ctx,
         )?)),
@@ -191,10 +179,8 @@ mod tests {
         let names = ["poker", "last_card", "blackjack", "roulette"];
         for (kind, name) in GameKind::ALL.into_iter().zip(names) {
             assert_eq!(kind.wire_name(), name);
-            assert_eq!(GameKind::from_wire_name(name), Some(kind));
             assert_eq!(serde_json::to_value(kind).ok(), Some(json!(name)));
         }
-        assert_eq!(GameKind::from_wire_name("chess"), None);
         assert_eq!(
             serde_json::to_value(Refusal::NotYourTurn).ok(),
             Some(json!("not_your_turn"))

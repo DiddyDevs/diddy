@@ -34,10 +34,7 @@ TOOLS_DIR="${TOOLS_DIR:-$REPO_ROOT/target/appimage-tools}"
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
 
-# Version from the workspace manifest; the first "version = " line is
-# [workspace.package]'s. Override with DIDDY_VERSION for odd cases.
-VERSION="${DIDDY_VERSION:-$(sed -n -E 's/^version = "([^"]+)"/\1/p' "$REPO_ROOT/Cargo.toml" | head -n1)}"
-[ -n "$VERSION" ] || { echo "could not determine the version from Cargo.toml" >&2; exit 1; }
+VERSION="$("$REPO_ROOT/packaging/version.sh")"
 
 [ -x "$BINARY" ] || { echo "not an executable: $BINARY" >&2; exit 1; }
 NOTICES="$REPO_ROOT/THIRD_PARTY_NOTICES.md"

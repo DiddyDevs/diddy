@@ -1,8 +1,6 @@
 //! CLDR plural categories of whole numbers, for the languages a translation is
 //! likely to come in. Unknown languages use English rules ("one" for 1).
 
-use std::fmt;
-
 /// A CLDR plural category, as named in language files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
@@ -37,12 +35,6 @@ impl Category {
 
     pub fn from_name(name: &str) -> Option<Category> {
         Category::ALL.into_iter().find(|c| c.name() == name)
-    }
-}
-
-impl fmt::Display for Category {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
     }
 }
 

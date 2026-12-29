@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prints the workspace version (`[workspace.package]` in Cargo.toml). This is the
-# single source for the macOS bundle and the Windows installer; release tags must
+# single source for the desktop packages; release tags must
 # be `v<this version>`.
 #
 #   packaging/version.sh            0.2.1 or 0.2.1-nightly1

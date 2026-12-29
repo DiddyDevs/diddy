@@ -14,17 +14,8 @@ pub struct Chips(pub u64);
 impl Chips {
     pub const ZERO: Self = Self(0);
 
-    pub fn checked_add(self, other: Self) -> Option<Self> {
-        self.0.checked_add(other.0).map(Self)
-    }
-
     pub fn checked_sub(self, other: Self) -> Option<Self> {
         self.0.checked_sub(other.0).map(Self)
-    }
-
-    /// For payouts: `times` the amount.
-    pub fn checked_mul(self, times: u64) -> Option<Self> {
-        self.0.checked_mul(times).map(Self)
     }
 
     pub fn saturating_add(self, other: Self) -> Self {

@@ -92,7 +92,7 @@ pub fn from_native(frame: &BoxVideoFrame) -> VideoFrame {
     }
 }
 
-fn copy_out(buffer: &NativeBuffer) -> I420Buffer {
+pub(crate) fn copy_out(buffer: &NativeBuffer) -> I420Buffer {
     use livekit::webrtc::video_frame::VideoBuffer as _;
 
     let (stride_y, stride_u, stride_v) = buffer.strides();

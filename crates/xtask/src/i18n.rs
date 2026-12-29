@@ -182,8 +182,7 @@ pub fn extract(text: &str) -> Result<Vec<Found>> {
                 i = end;
             }
             'r' | 'b' if raw_or_byte_string_start(&chars, i).is_some() => {
-                let start = raw_or_byte_string_start(&chars, i).unwrap_or(i);
-                let (_, end) = string(&chars, start)?;
+                let (_, end) = string(&chars, i)?;
                 line += chars[i..end].iter().filter(|c| **c == '\n').count();
                 i = end;
             }

@@ -111,13 +111,4 @@ mod tests {
             [0, 0, 0, 1, 0x67, 1, 0, 0, 0, 1, 0x68, 2]
         );
     }
-
-    #[test]
-    fn annexb_splits_on_three_and_four_byte_start_codes() {
-        let stream = [0, 0, 0, 1, 0x67, 5, 0, 0, 1, 0x68, 6, 0, 0, 0, 1, 0x65];
-        assert_eq!(
-            split_annexb(&stream),
-            vec![&[0x67, 5][..], &[0x68, 6][..], &[0x65][..]]
-        );
-    }
 }

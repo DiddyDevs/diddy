@@ -73,6 +73,10 @@ The changes, each marked "Diddy patch":
   (`src/side_by_side.rs`), except with OpenGL, whose one context the threads
   would only wait for, and in the browser. The test is in
   `crates/diddy/tests/side_by_side.rs`.
+- Removed the upstream text layout benchmark and its Criterion dependency.
+  Its font fixtures are absent from this tree.
+- Removed the unused surface shader entry points and bindings in
+  `src/shaders.wgsl`. This renderer does not submit surface batches.
 
 When GPUI is upgraded, check for each change whether upstream has it; re-apply
 the others to the new version. When none is left, delete this directory and the

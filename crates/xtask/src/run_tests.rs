@@ -17,10 +17,6 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 
-/// They re-export a crate of the same name, and rustdoc cannot tell the two apart. Naming them
-/// ignores the `doctest = false` of their manifests, so they have to be left out.
-const NO_DOCUMENTATION_TESTS: [&str; 2] = ["matrix-sdk", "matrix-sdk-ui"];
-
 /// These take longest, so they go first: whatever starts last is what the run waits for. The second
 /// one plays on the real clock and mostly sleeps.
 const LONGEST: [&str; 2] = ["diddy-core lib diddy_core", "diddy-plugins test games"];
@@ -124,9 +120,6 @@ fn cargo_test(root: &Path) -> Command {
 fn documentation_tests(root: &Path) -> Command {
     let mut command = cargo_test(root);
     command.arg("--doc");
-    for package in NO_DOCUMENTATION_TESTS {
-        command.args(["--exclude", package]);
-    }
     command
 }
 

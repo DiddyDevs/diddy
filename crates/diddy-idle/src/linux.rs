@@ -44,15 +44,10 @@ impl Source {
     pub fn is_idle(&self, threshold: Duration) -> Option<bool> {
         match self {
             Self::Wayland(source) => Some(source.is_idle()),
-            Self::X11(source) => source.idle_time().map(|idle| reaches(idle, threshold)),
-            Self::Gnome(source) => source.idle_time().map(|idle| reaches(idle, threshold)),
+            Self::X11(source) => source.idle_time().map(|idle| idle >= threshold),
+            Self::Gnome(source) => source.idle_time().map(|idle| idle >= threshold),
         }
     }
-}
-
-/// Whether an idle time read from the system counts as away.
-fn reaches(idle: Duration, threshold: Duration) -> bool {
-    idle >= threshold
 }
 
 /// GNOME's compositor keeps the time since the last input and answers
@@ -275,18 +270,5 @@ impl Dispatch<ExtIdleNotificationV1, ()> for State {
             ext_idle_notification_v1::Event::Resumed => state.idle.store(false, Ordering::Relaxed),
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn away_from_the_threshold_on() {
-        let threshold = Duration::from_secs(600);
-        assert!(!reaches(Duration::from_secs(599), threshold));
-        assert!(reaches(threshold, threshold));
-        assert!(reaches(Duration::from_secs(3600), threshold));
     }
 }

@@ -275,10 +275,6 @@ fn describe_join_error(error: JoinError) -> anyhow::Error {
     .into()
 }
 
-struct Screen {
-    capture: ScreenCapture,
-}
-
 /// Takes one of our own streams down, which the call controls read from the roster.
 async fn retract(call: Option<&Call>, kind: StreamKind) {
     if let Some(call) = call {
@@ -301,7 +297,6 @@ fn dictation_masks_audio_without_overwriting_user_choices() {
 
 struct Actor {
     room_id: String,
-    /// Taken when leaving, since leaving consumes the call.
     /// See [`CallSessionView::direct`].
     direct: bool,
     call: Option<Call>,
@@ -361,7 +356,7 @@ struct Actor {
     video: HashMap<(String, VideoSource), RemoteVideo>,
     /// What we want of one of them changed.
     video_changed: Arc<Notify>,
-    screen: Option<Screen>,
+    screen: Option<ScreenCapture>,
     /// The switch "Share system sound".
     share_system_sound: bool,
     system_sound: Option<SystemSound>,
@@ -492,7 +487,7 @@ impl Actor {
                 }
                 () = async {
                     match self.screen.as_mut() {
-                        Some(screen) => screen.capture.failed().await,
+                        Some(screen) => screen.failed().await,
                         None => std::future::pending().await,
                     }
                 } => {
@@ -931,7 +926,7 @@ impl Actor {
             .context(CallFailure::PublishScreenShare)?;
         match start_capture(track.clone(), source, share_quality::share_interval(smooth)).await {
             Ok(capture) => {
-                self.screen = Some(Screen { capture });
+                self.screen = Some(capture);
                 self.sync_system_sound().await;
                 Ok(())
             }
@@ -943,7 +938,7 @@ impl Actor {
     }
 
     async fn stop_screen_share(&mut self) {
-        if let Some(Screen { capture }) = self.screen.take() {
+        if let Some(capture) = self.screen.take() {
             drop(capture);
             retract(self.call.as_ref(), StreamKind::ScreenShare).await;
         }
@@ -953,10 +948,7 @@ impl Actor {
     /// Publishes or retracts the system sound to match the switch and the
     /// share. A failure leaves the share without sound.
     async fn sync_system_sound(&mut self) {
-        let from_phone = self
-            .screen
-            .as_ref()
-            .and_then(|screen| screen.capture.sound());
+        let from_phone = self.screen.as_ref().and_then(ScreenCapture::sound);
         let wanted = self.share_system_sound
             && self.screen.is_some()
             && (from_phone.is_some() || crate::system_audio_supported());
@@ -1216,7 +1208,7 @@ impl Actor {
             ),
             (
                 VideoSource::ScreenShare,
-                self.screen.as_ref().map(|screen| &screen.capture.preview),
+                self.screen.as_ref().map(|screen| &screen.preview),
             ),
         ] {
             let Some(slot) = slot else { continue };

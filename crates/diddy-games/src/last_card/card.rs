@@ -1,5 +1,6 @@
 //! The cards of Last Card. They have nothing to do with the French cards of the other games.
 
+pub use crate::cards::NotACard;
 use std::fmt;
 use std::str::FromStr;
 
@@ -98,17 +99,6 @@ impl fmt::Display for Card {
         }
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NotACard;
-
-impl fmt::Display for NotACard {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("not a card")
-    }
-}
-
-impl std::error::Error for NotACard {}
 
 impl FromStr for Card {
     type Err = NotACard;

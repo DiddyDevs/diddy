@@ -96,8 +96,6 @@ struct Languages {
     /// Files loaded on this device, by code; they replace a bundled file of
     /// the same code.
     own: BTreeMap<String, LocaleFile>,
-    /// The language on screen.
-    active: Option<String>,
     /// [`languages`], until a file is added or removed.
     list: Option<Vec<Language>>,
 }
@@ -221,16 +219,12 @@ pub fn select(pref: &str) -> String {
         Some(build(&code, &chain))
     };
     *ACTIVE.write().unwrap_or_else(PoisonError::into_inner) = catalog;
-    languages_write().active = Some(code.clone());
     code
 }
 
 /// The code of the language on screen.
 pub fn active_language() -> String {
-    languages_read()
-        .active
-        .clone()
-        .unwrap_or_else(|| ENGLISH.to_owned())
+    active().map_or(ENGLISH, Catalog::code).to_owned()
 }
 
 /// The catalogue for `chain`, built once per content.

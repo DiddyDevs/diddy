@@ -494,24 +494,13 @@ impl WasiView for HostState {
     }
 }
 
-fn truncate_to_boundary(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
 #[cfg(not(target_family = "wasm"))]
 impl TypesHost for HostState {}
 
 #[cfg(not(target_family = "wasm"))]
 impl Host for HostState {
     fn log(&mut self, level: LogLevel, message: String) {
-        let message = truncate_to_boundary(&message, MAX_LOG_BYTES);
+        let message = &message[..message.floor_char_boundary(MAX_LOG_BYTES)];
         let plugin = self.config.plugin_id.as_str();
         match level {
             LogLevel::Debug => tracing::debug!(plugin, "{message}"),
@@ -942,12 +931,5 @@ mod tests {
         assert!(check_page_message("").is_ok());
         assert!(check_page_message(r#"{"cmd":"unload"}"#).is_ok());
         assert!(check_page_message(&"x".repeat(MAX_PAGE_MESSAGE_BYTES + 1)).is_err());
-    }
-
-    #[test]
-    fn truncation_respects_char_boundaries() {
-        assert_eq!(truncate_to_boundary("abc", 10), "abc");
-        assert_eq!(truncate_to_boundary("aé", 2), "a");
-        assert_eq!(truncate_to_boundary("aé", 3), "aé");
     }
 }

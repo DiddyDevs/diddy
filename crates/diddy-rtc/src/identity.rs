@@ -1,15 +1,12 @@
 //! Which participant of a media server is which member (PROTOCOL 4.5).
 
 use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
-use serde_json::{Value, json};
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
 use crate::members::{Format, Member, plain_id};
 use crate::names;
-
-/// The longest token that is looked into.
-const LONGEST_TOKEN: usize = 64 * 1024;
 
 /// MSC4195's hash: canonical JSON of the strings, SHA-256, base64 without padding.
 pub fn hashed(parts: &[&str]) -> String {
@@ -39,32 +36,6 @@ pub fn candidates(member: &Member) -> Vec<String> {
         }
     }
     all
-}
-
-/// Who a media server will take us for: the `sub` of its token, whose signature is the
-/// server's business.
-pub fn own_identity(jwt: &str) -> Option<String> {
-    let sub = claims(jwt)?["sub"].as_str()?.to_owned();
-    (!sub.is_empty()).then_some(sub)
-}
-
-/// Whether the token lets us publish. `None` if it does not say what it grants; LiveKit allows
-/// publishing where the grant is silent about it.
-pub fn can_publish(jwt: &str) -> Option<bool> {
-    let claims = claims(jwt)?;
-    let grant = claims["video"].as_object()?;
-    match grant.get("canPublish") {
-        None => Some(true),
-        Some(allowed) => allowed.as_bool(),
-    }
-}
-
-fn claims(jwt: &str) -> Option<Value> {
-    if jwt.len() > LONGEST_TOKEN {
-        return None;
-    }
-    let payload = jwt.split('.').nth(1)?.trim_end_matches('=');
-    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
 }
 
 #[cfg(test)]
@@ -143,36 +114,5 @@ mod tests {
         assert_eq!(of(State, false, true, old), std::slice::from_ref(&plain));
         assert_eq!(of(State, false, false, old), [hash.clone(), plain]);
         assert_eq!(of(Sticky, false, false, new), [hash]);
-    }
-
-    fn token(claims: &str) -> String {
-        format!("header.{}.signature", URL_SAFE_NO_PAD.encode(claims))
-    }
-
-    #[test]
-    fn reads_the_token() {
-        let jwt = token(r#"{"sub":"me","video":{"canPublish":false,"room":"r"}}"#);
-        assert_eq!(own_identity(&jwt).as_deref(), Some("me"));
-        assert_eq!(can_publish(&jwt), Some(false));
-        assert_eq!(can_publish(&token(r#"{"video":{}}"#)), Some(true));
-        assert_eq!(can_publish(&token(r#"{"video":{"canPublish":1}}"#)), None);
-        assert_eq!(can_publish(&token(r#"{"sub":"me"}"#)), None);
-    }
-
-    #[test]
-    fn nonsense_is_no_token() {
-        for jwt in [
-            "",
-            "one",
-            "a.!!!.c",
-            "a.bm90IGpzb24.c",
-            &token("[1]"),
-            &token(r#"{"sub":5}"#),
-            &token(r#"{"sub":""}"#),
-            &token(&format!(r#"{{"sub":"{}"}}"#, "x".repeat(LONGEST_TOKEN))),
-        ] {
-            assert_eq!(own_identity(jwt), None);
-            assert_eq!(can_publish(jwt), None);
-        }
     }
 }

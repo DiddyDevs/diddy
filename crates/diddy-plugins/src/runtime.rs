@@ -35,9 +35,7 @@ use crate::host::HostConfig;
 use crate::host::HostState;
 use crate::manifest::{Permission, validate_command_name};
 
-/// The signed macOS app runs under the hardened runtime, which forbids making
-/// memory executable without an entitlement that would weaken the whole app.
-/// There plugins run in wasmtime's Pulley interpreter, which needs none. iOS allows it to no app.
+/// On macOS and iOS, use the Pulley interpreter so plugins need no executable memory.
 const INTERPRET: bool = cfg!(any(target_os = "macos", target_os = "ios"));
 
 /// How often the epoch ticker advances. Wall-clock limits are rounded up to it.
@@ -187,10 +185,6 @@ impl Runtime {
             linker: Arc::new(linker),
             clock,
         })
-    }
-
-    pub fn limits(&self) -> Limits {
-        self.limits
     }
 
     /// Compiles and instantiates a component, then asks it for its commands.

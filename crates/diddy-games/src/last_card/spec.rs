@@ -5,6 +5,7 @@
 use diddy_spec::{Model, Rule, check};
 use serde_json::{Value, json};
 
+use super::tests::{all_cards, current, with_ctx};
 use super::*;
 
 /// Messages under way at once.
@@ -88,40 +89,11 @@ fn card(text: &str) -> Card {
     text.parse().unwrap()
 }
 
-fn sorted_cards(game: &LastCard) -> Vec<Card> {
-    let mut all: Vec<_> = game
-        .seats
-        .iter()
-        .flat_map(|seat| &seat.hand)
-        .chain(&game.draw)
-        .chain(&game.discard)
-        .copied()
-        .chain([game.top])
-        .collect();
-    all.sort_unstable();
-    all
-}
-
-fn current(game: &LastCard) -> Option<PlayerId> {
-    match game.phase {
-        Phase::Turn { player, .. } => Some(player),
-        Phase::Over { .. } => None,
-    }
-}
-
 fn drawn(game: &LastCard) -> Option<Card> {
     match game.phase {
         Phase::Turn { drawn, .. } => drawn,
         Phase::Over { .. } => None,
     }
-}
-
-fn run<T>(now: u64, step: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
-    let mut pick = |_| 0;
-    step(&mut Ctx {
-        now,
-        pick: &mut pick,
-    })
 }
 
 /// What the players could send now, given what they see.
@@ -161,7 +133,7 @@ impl Model for Table {
 
     fn start(&self) -> State {
         let players: Vec<_> = (1..).map(PlayerId).take(self.hands.len()).collect();
-        let mut game = run(0, |ctx| LastCard::new(&json!({}), &players, ctx)).unwrap();
+        let mut game = with_ctx(0, |ctx| LastCard::new(&json!({}), &players, ctx)).unwrap();
         for (seat, hand) in game.seats.iter_mut().zip(self.hands) {
             seat.hand = hand.iter().map(|text| card(text)).collect();
         }
@@ -217,7 +189,7 @@ impl Model for Table {
             Action::Arrives(index) => {
                 let message = s.under_way.remove(index);
                 s.late |= message.takes_a_turn() && message.turn != s.game.turn;
-                let _ = run(s.now, |ctx| s.game.act(message.from, &message.json(), ctx));
+                let _ = with_ctx(s.now, |ctx| s.game.act(message.from, &message.json(), ctx));
             }
             Action::TimeUp => {
                 if current(&s.game).is_none() {
@@ -226,11 +198,11 @@ impl Model for Table {
                     s.timeouts += 1;
                 }
                 s.now = s.game.deadline;
-                run(s.now, |ctx| s.game.tick(ctx));
+                with_ctx(s.now, |ctx| s.game.tick(ctx));
             }
             Action::Leave(player) => {
                 s.left = true;
-                run(s.now, |ctx| s.game.leave(player, ctx));
+                with_ctx(s.now, |ctx| s.game.leave(player, ctx));
             }
         }
     }
@@ -249,7 +221,7 @@ impl Model for Table {
                 "□ (¬deal ⇒ cards′ = cards)",
                 |_, s: &State, _, after: &State| {
                     after.dealt_again != s.dealt_again
-                        || sorted_cards(&after.game) == sorted_cards(&s.game)
+                        || all_cards(&after.game) == all_cards(&s.game)
                 },
             ),
             Rule::step(

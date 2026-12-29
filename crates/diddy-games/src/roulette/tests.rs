@@ -887,7 +887,7 @@ fn junk(view: &Value, random: &mut Random) -> Value {
 }
 
 /// Per player: what they own, on the table or not.
-fn worth(table: &Table) -> BTreeMap<PlayerId, u64> {
+pub(super) fn worth(table: &Table) -> BTreeMap<PlayerId, u64> {
     let in_play = table.phase != Phase::Result;
     let kept = table
         .balances

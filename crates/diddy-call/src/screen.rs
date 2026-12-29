@@ -122,19 +122,8 @@ fn to_scaled_i420(
         );
     }
     let scaled = full.scale(out_width as i32, out_height as i32);
-    let (stride_y, stride_u, stride_v) = scaled.strides();
-    let (y, u, v) = scaled.data();
     VideoFrame {
-        buffer: I420Buffer {
-            width: out_width,
-            height: out_height,
-            data_y: y.to_vec(),
-            stride_y,
-            data_u: u.to_vec(),
-            stride_u,
-            data_v: v.to_vec(),
-            stride_v,
-        },
+        buffer: crate::rtc::livekit::frames::copy_out(&scaled),
         rotation: VideoRotation::Deg0,
         timestamp_us: 0,
     }

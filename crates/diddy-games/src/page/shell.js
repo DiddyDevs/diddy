@@ -237,7 +237,6 @@ const Countdown = (() => {
   setInterval(() => document.querySelectorAll(".ring[data-deadline]").forEach(draw), 200);
 
   return Object.freeze({
-    get offset() { return state.offset; },
     set offset(value) { state.offset = Number(value) || 0; },
     remaining,
     ring() {

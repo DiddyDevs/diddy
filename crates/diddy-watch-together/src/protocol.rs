@@ -2,7 +2,6 @@
 //! client). It travels as a short-lived to-device message to the devices in the call, never as
 //! a room event. Everything here is pure: the clock and the random numbers come in as arguments.
 
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::youtube::{MAX_START, is_video_id};
@@ -18,8 +17,7 @@ pub const MAX_CLOCK_SKEW_MS: u64 = 60_000;
 
 const SESSION_CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Playback {
     Playing,
     Paused,

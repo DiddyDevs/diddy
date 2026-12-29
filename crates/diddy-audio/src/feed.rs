@@ -1046,6 +1046,10 @@ mod tests {
         assert_eq!(feed.error(), None);
         assert_eq!(feed.format(), Some((48_000, 1)));
         assert_eq!(feed.duration(), Duration::from_secs(1));
+        assert_eq!(
+            feed.length(),
+            Some(SoundLength::Exact(Duration::from_secs(1)))
+        );
     }
 
     #[test]
@@ -1237,21 +1241,6 @@ mod tests {
         assert!(started_at(&feed) >= 300_000, "{}", started_at(&feed));
         let mut source = feed.source(at(350_000)).unwrap();
         assert_counter(&mut source, 350_000, 1000);
-    }
-
-    #[test]
-    fn an_exact_length_is_known_once_the_end_is_reached() {
-        let mut stream = crate::voice_encode::OggOpusStream::new().expect("encoder");
-        let tone: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-        stream.push(&tone).expect("encodes");
-        let file = stream.finish().expect("file");
-        let feed = PcmFeed::decode(Cursor::new(file), None, "ogg");
-        wait_until(|| feed.finished());
-        assert_eq!(
-            feed.length(),
-            Some(SoundLength::Exact(Duration::from_secs(1)))
-        );
-        assert_eq!(feed.duration(), Duration::from_secs(1));
     }
 
     #[test]

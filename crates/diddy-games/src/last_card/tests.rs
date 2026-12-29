@@ -22,7 +22,7 @@ fn players(count: u32) -> Vec<PlayerId> {
     (1..=count).map(PlayerId).collect()
 }
 
-fn with_ctx<T>(now: u64, run: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
+pub(super) fn with_ctx<T>(now: u64, run: impl FnOnce(&mut Ctx<'_>) -> T) -> T {
     let mut pick = |_| 0;
     run(&mut Ctx {
         now,
@@ -62,7 +62,7 @@ fn count(table: &LastCard, player: PlayerId) -> usize {
     hand(table, player).len()
 }
 
-fn current(table: &LastCard) -> Option<PlayerId> {
+pub(super) fn current(table: &LastCard) -> Option<PlayerId> {
     match table.phase {
         Phase::Turn { player, .. } => Some(player),
         Phase::Over { .. } => None,
@@ -142,7 +142,7 @@ fn private(table: &LastCard, player: PlayerId) -> Value {
 }
 
 /// Every card of the table, wherever it is.
-fn all_cards(table: &LastCard) -> Vec<Card> {
+pub(super) fn all_cards(table: &LastCard) -> Vec<Card> {
     let mut all: Vec<_> = table
         .seats
         .iter()

@@ -302,7 +302,6 @@ fn interleave(lists: Vec<Vec<String>>, max: usize) -> Vec<String> {
             }
         }
     }
-    out.truncate(max);
     out
 }
 
