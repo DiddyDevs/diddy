@@ -14,6 +14,8 @@ mod glass;
 mod keep_alive;
 #[cfg(target_os = "ios")]
 mod share;
+#[cfg(any(target_os = "ios", test))]
+mod sound;
 #[cfg(target_os = "ios")]
 mod system;
 #[cfg(target_os = "ios")]

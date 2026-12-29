@@ -61,8 +61,8 @@ pub fn run() {
     core.preload();
     #[cfg(feature = "test-control")]
     settings_for_test(&root);
-    if let Err(err) = system::prepare_sound() {
-        tracing::warn!("calls may have no sound: {err}");
+    if let Err(err) = system::prepare_sound(crate::sound::Sound::default()) {
+        tracing::warn!("playback may have no sound: {err}");
     }
     diddy_audio::devices::set_microphone_activation(system::activate_microphone);
     background::before_launch();
