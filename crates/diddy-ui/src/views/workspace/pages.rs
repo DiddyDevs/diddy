@@ -76,7 +76,7 @@ impl Workspace {
         self.sync_inbox(page.as_ref(), cx);
         if page.is_some() {
             self.timeline
-                .update(cx, |timeline, cx| timeline.covered(cx));
+                .update(cx, |_, cx| crate::media_budget::leave_room(cx));
         }
         // Clear `media_budget` visible keys for cached pages that are no longer
         // on screen so their thumbnails do not stay pinned indefinitely.

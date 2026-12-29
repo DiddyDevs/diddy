@@ -261,7 +261,8 @@ impl StaleServerCounts {
         let Some(&known) = stale.get(room_id) else {
             return server;
         };
-        if server_counts_are_stale(server, known) {
+        // Only a change in the server counts tells us they are newer.
+        if server == known {
             return ServerCounts::NONE;
         }
         stale.remove(room_id);
@@ -288,12 +289,6 @@ pub(crate) fn stale_after_reading(
     let read = client.notifications == 0 && client.mentions == 0;
     let server_unread = server != ServerCounts::NONE;
     (read && server_unread).then_some(server)
-}
-
-/// Counts from the server stay out of date as long as they are the ones that
-/// were out of date: any other counts are newer, sent after something changed.
-pub(crate) fn server_counts_are_stale(server: ServerCounts, stale: ServerCounts) -> bool {
-    server == stale
 }
 
 /// What the SDK counted itself from the decrypted events, the push rules in

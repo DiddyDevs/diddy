@@ -977,9 +977,6 @@ pub struct Sites<'a> {
     pub page_in_browser: bool,
 }
 
-/// The lines of the permission list: plain words, those in `added` marked as
-/// new, for `network` the hosts the plugin connects to and for `page` the
-/// sites its page shows content from.
 fn permission_description(permission: Permission) -> &'static str {
     match permission {
         Permission::ReadMessages => diddy_i18n::t!("Read the messages of rooms you open"),
@@ -996,6 +993,9 @@ fn permission_description(permission: Permission) -> &'static str {
     }
 }
 
+/// The lines of the permission list: plain words, those in `added` marked as
+/// new, for `network` the hosts the plugin connects to and for `page` the
+/// sites its page shows content from.
 pub fn permission_lines(
     permissions: &[Permission],
     added: &[Permission],

@@ -626,6 +626,7 @@ impl Sidebar {
                     }
                 };
                 room_menu::room_items(
+                    &room_menu::RoomEntry::GROUPS,
                     context,
                     &self.room_menu,
                     &dialogs,

@@ -46,10 +46,19 @@ pub fn contrast_ratio(a: Hsla, b: Hsla) -> f32 {
 
 /// `color`, made lighter (dark theme) or darker (light theme) until text in it
 /// is readable on the timeline and on the profile card. Hue stays.
-pub fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
-    let step = if theme.dark { 0.02 } else { -0.02 };
-    let enough = |color: Hsla| {
-        [theme.background, theme.popover]
+pub fn readable(color: Hsla, theme: &Theme) -> Hsla {
+    let color = readable_on(color, &[theme.background, theme.popover], theme.dark);
+    if theme.monochrome {
+        color.grayscale()
+    } else {
+        color
+    }
+}
+
+pub(crate) fn readable_on(mut color: Hsla, surfaces: &[Hsla], dark: bool) -> Hsla {
+    let step = if dark { 0.02 } else { -0.02 };
+    let enough = |color| {
+        surfaces
             .iter()
             .all(|surface| contrast_ratio(color, *surface) >= MIN_CONTRAST)
     };
@@ -60,11 +69,7 @@ pub fn readable(mut color: Hsla, theme: &Theme) -> Hsla {
         }
         color.l = next;
     }
-    if theme.monochrome {
-        color.grayscale()
-    } else {
-        color
-    }
+    color
 }
 
 pub fn name_color(user_id: &str, profile: Option<&UserProfile>, theme: &Theme) -> Hsla {

@@ -300,7 +300,8 @@ impl Watch<'_> {
                     }
                     Participant::Local(_) => {
                         if let Some(problem) = problem {
-                            self.call.warn_unencrypted(problem);
+                            // The frame gets dropped before transmission.
+                            warn!("our own media cannot be encrypted: {problem:?}");
                         }
                     }
                 }

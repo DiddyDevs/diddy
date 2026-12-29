@@ -33,7 +33,7 @@ pub fn is_pdf(mimetype: Option<&str>, filename: &str) -> bool {
         .is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("pdf"))
 }
 
-/// Why a file is too big for the viewer, if it is, going by the size the
+/// Whether a file is too big for the viewer, going by the size the
 /// sender declared.
 pub fn pdf_too_big(size: Option<u64>) -> bool {
     size.is_some_and(|size| size > MAX_PDF_BYTES)

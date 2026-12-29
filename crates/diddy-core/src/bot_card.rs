@@ -236,6 +236,10 @@ fn text(value: Option<&Value>, max: usize) -> Option<String> {
         .chars()
         .filter(|c| !is_dropped_control(*c))
         .collect();
+    short_text(&clean, max)
+}
+
+pub(crate) fn short_text(clean: &str, max: usize) -> Option<String> {
     let clean = clean.trim();
     if clean.is_empty() {
         return None;
@@ -310,23 +314,22 @@ fn actions(value: Option<&Value>, max: usize) -> Vec<CardAction> {
 /// still fits behind it.
 fn command(value: Option<&Value>) -> Option<String> {
     let raw = value?.as_str()?;
-    if raw.chars().count() > 60 {
-        return None;
-    }
-    let mut parts = raw.split(' ');
-    let head = parts.next()?;
-    let arg = parts.next();
-    if parts.next().is_some() {
-        return None;
-    }
-    let word_ok = |word: &str, max: usize| {
-        let count = word.chars().count();
-        (1..=max).contains(&count) && !word.chars().any(char::is_whitespace)
+    valid_command(raw, 1).then(|| raw.to_owned())
+}
+
+fn valid_command(body: &str, max_args: usize) -> bool {
+    let word = |s: &str, max| {
+        (1..=max).contains(&s.chars().count()) && !s.chars().any(char::is_whitespace)
     };
-    let mut head_chars = head.chars();
-    let prefix_ok = matches!(head_chars.next(), Some('!' | '/'));
-    let ok = prefix_ok && word_ok(head_chars.as_str(), 30) && arg.is_none_or(|a| word_ok(a, 20));
-    ok.then(|| raw.to_owned())
+    let Some(body_without_prefix) = body.strip_prefix(['!', '/']) else {
+        return false;
+    };
+    let mut parts = body_without_prefix.split(' ');
+    body.chars().count() <= 60
+        && word(parts.next().unwrap_or_default(), 30)
+        && parts
+            .enumerate()
+            .all(|(i, arg)| i < max_args && word(arg, 20))
 }
 
 fn controls(value: Option<&Value>) -> Option<PlayerControls> {
@@ -392,12 +395,7 @@ pub fn parse_bot_card(content: &Value) -> Option<BotCard> {
             let seek = raw
                 .get("seek")
                 .and_then(Value::as_str)
-                .filter(|s| {
-                    let mut chars = s.chars();
-                    matches!(chars.next(), Some('!' | '/'))
-                        && (1..=30).contains(&chars.as_str().chars().count())
-                        && !chars.as_str().chars().any(char::is_whitespace)
-                })
+                .filter(|s| valid_command(s, 0))
                 .map(ToOwned::to_owned);
             Some(BotCard::Track(Box::new(TrackCard {
                 state,
@@ -680,26 +678,7 @@ pub fn is_card_action_message(content: &Value) -> bool {
     let Some(body) = content.get("body").and_then(Value::as_str) else {
         return false;
     };
-    if body.chars().count() > 60 {
-        return false;
-    }
-    let mut parts = body.split(' ');
-    let Some(head) = parts.next() else {
-        return false;
-    };
-    let mut head_chars = head.chars();
-    if !matches!(head_chars.next(), Some('!' | '/')) {
-        return false;
-    }
-    let word = |w: &str, max: usize| {
-        let count = w.chars().count();
-        (1..=max).contains(&count) && !w.chars().any(char::is_whitespace)
-    };
-    if !word(head_chars.as_str(), 30) {
-        return false;
-    }
-    let args: Vec<&str> = parts.collect();
-    args.len() <= 2 && args.iter().all(|a| word(a, 20))
+    valid_command(body, 2)
 }
 
 /// The content a card button sends: a plain text message with the flag that

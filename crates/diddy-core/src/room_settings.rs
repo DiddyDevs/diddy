@@ -450,12 +450,12 @@ fn read_avatar(path: &Path, max_size: Option<u64>) -> Result<Avatar> {
 /// The content of a state event with an empty key as the store has it;
 /// `Null` if there is none.
 async fn state_content(room: &Room, event_type: &str) -> Value {
-    let event = room
-        .get_state_event(StateEventType::from(event_type), "")
-        .await
-        .ok()
-        .flatten();
-    let mut event: Value = match event {
+    state_event(room, StateEventType::from(event_type)).await["content"].take()
+}
+
+async fn state_event(room: &Room, event_type: StateEventType) -> Value {
+    let event = room.get_state_event(event_type, "").await.ok().flatten();
+    match event {
         Some(RawAnySyncOrStrippedState::Sync(raw)) => {
             raw.deserialize_as_unchecked().unwrap_or_default()
         }
@@ -463,8 +463,7 @@ async fn state_content(room: &Room, event_type: &str) -> Value {
             raw.deserialize_as_unchecked().unwrap_or_default()
         }
         None => Value::Null,
-    };
-    event["content"].take()
+    }
 }
 
 /// The same, asked from the server, so a change that has not synced yet is
@@ -491,20 +490,7 @@ pub(crate) async fn server_content(
 
 /// The creators who are above every power level (room version 12 on).
 pub(crate) async fn founders(room: &Room) -> Vec<String> {
-    let create = room
-        .get_state_event(StateEventType::RoomCreate, "")
-        .await
-        .ok()
-        .flatten();
-    let create: Value = match create {
-        Some(RawAnySyncOrStrippedState::Sync(raw)) => {
-            raw.deserialize_as_unchecked().unwrap_or_default()
-        }
-        Some(RawAnySyncOrStrippedState::Stripped(raw)) => {
-            raw.deserialize_as_unchecked().unwrap_or_default()
-        }
-        None => Value::Null,
-    };
+    let create = state_event(room, StateEventType::RoomCreate).await;
     let mut founders: Vec<String> = creators(&create).into_iter().collect();
     founders.sort();
     founders
@@ -713,10 +699,7 @@ async fn load(room: &Room, role_tags: &Value, retention: Option<Retention>) -> R
         roles: Box::new(load_roles(room, role_tags).await),
         access: settings_access(&levels, room.own_user_id()),
         room_version: room.clone_info().room_version().map(ToString::to_string),
-        tombstone: room.tombstone_content().map(|content| Tombstone {
-            body: content.body.filter(|body| !body.trim().is_empty()),
-            replacement_room_id: content.replacement_room.map(|id| id.to_string()),
-        }),
+        tombstone: Tombstone::of(room),
         retention,
     }
 }
@@ -741,7 +724,7 @@ async fn declared_parents(room: &Room) -> Vec<String> {
     parents
 }
 
-fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
+pub(crate) fn joined_room(client: &Client, room_id: &str) -> Result<Room> {
     client
         .get_room(&RoomId::parse(room_id)?)
         .filter(|room| room.state() == RoomState::Joined)

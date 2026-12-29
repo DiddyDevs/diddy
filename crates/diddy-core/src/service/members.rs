@@ -105,9 +105,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             let users: Vec<_> = users
                 .iter()
                 .filter_map(|user| UserId::parse(user).ok())
@@ -141,9 +139,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             let tags = local_role_tags(&room).await;
             let bots = core.inner.bots.known(room.room_id());
             load_members(&room, false, &tags, &bots).await
@@ -157,9 +153,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             let tags = role_tags(&core.inner.role_tags, &room);
             let (tags, bots) = tokio::join!(tags, core.bots_once(&room));
             load_members(&room, true, &tags, &bots).await

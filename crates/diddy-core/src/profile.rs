@@ -87,11 +87,16 @@ fn safe_angle(value: &Value, fallback: f64) -> f64 {
 
 /// Trimmed text of at most `max` characters, `None` when empty.
 fn safe_text(value: &Value, max: usize) -> Option<String> {
+    bounded_text(value, max, std::convert::identity)
+}
+
+fn bounded_text(value: &Value, max: usize, map: impl Fn(char) -> char) -> Option<String> {
     let text: String = value
         .as_str()?
         .chars()
         .take(max * 2)
         .filter(|c| !crate::visible_text::is_hidden_format(*c))
+        .map(map)
         .take(max)
         .collect();
     let text = text.trim();
@@ -100,16 +105,7 @@ fn safe_text(value: &Value, max: usize) -> Option<String> {
 
 /// Like [`safe_text`], but control characters become spaces first.
 fn clean_text(value: &Value, max: usize) -> Option<String> {
-    let text: String = value
-        .as_str()?
-        .chars()
-        .take(max * 2)
-        .filter(|c| !crate::visible_text::is_hidden_format(*c))
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .take(max)
-        .collect();
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_owned())
+    bounded_text(value, max, |c| if c.is_control() { ' ' } else { c })
 }
 
 /// `mxc://server/media-id` with a plain server name and id.

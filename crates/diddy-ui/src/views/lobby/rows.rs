@@ -199,7 +199,7 @@ impl LobbyView {
                 px(16.),
             ))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(&toggle_id, cx)));
-        let chip = self.draggable(chip, dragged, cx);
+        let chip = self.draggable(chip, dragged);
         // A sub-space one is not in yet can be joined from its header.
         let join = child
             .filter(|_| !joined)
@@ -379,8 +379,7 @@ impl LobbyView {
         };
         let line = theme.success;
         let wrapper = self.drop_target(wrapper, target, move |style| style.border_color(line), cx);
-        self.draggable(wrapper, Some(dragged), cx)
-            .into_any_element()
+        self.draggable(wrapper, Some(dragged)).into_any_element()
     }
 
     /// Open, Join or "Invite only", at the end of a room or a sub-space.

@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use matrix_sdk::ruma::RoomId;
 use matrix_sdk::{Client, Room, RoomState};
 use tokio::sync::watch;
 
@@ -57,9 +56,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             Ok(core.settled_bots(&room).await?.commands())
         })
     }

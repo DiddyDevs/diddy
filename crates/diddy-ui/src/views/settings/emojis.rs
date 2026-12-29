@@ -430,7 +430,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn favorite_rows(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn favorite_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(favorites) = &self.emojis.favorites else {
             return vec![hint(cx, diddy_i18n::t!("Loading favorite packs…"))];
         };
@@ -604,17 +604,13 @@ impl SettingsView {
         rows
     }
 
-    pub(super) fn emojis_page(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let packs: Vec<StickerPack> = match &self.emojis.packs {
-            Some(Ok(packs)) => packs.clone(),
-            _ => Vec::new(),
-        };
-        let user_pack = packs.iter().find(|pack| pack.room_id.is_none());
-
+    pub(super) fn emojis_page(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let user_pack = self
+            .emojis
+            .packs
+            .as_ref()
+            .and_then(|packs| packs.as_ref().ok())
+            .and_then(|packs| packs.iter().find(|pack| pack.room_id.is_none()));
         let pack_name = default_pack_name(user_pack);
         let view = button(
             "view-user-pack",
@@ -649,7 +645,7 @@ impl SettingsView {
         }
         let default_pack = section(diddy_i18n::t!("Default Pack"), default_cards);
 
-        let favorites = self.favorite_rows(window, cx);
+        let favorites = self.favorite_rows(cx);
         let mut sections = vec![
             default_pack,
             section(diddy_i18n::t!("Favorite Packs"), vec![card(cx, favorites)]),

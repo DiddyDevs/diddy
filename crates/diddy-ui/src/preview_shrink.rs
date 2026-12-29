@@ -40,11 +40,16 @@ pub fn drawn_at(scale_factor: f32) -> bool {
 /// A picture too big to decode at all ([`diddy_core::image_limits`]) is
 /// `None`, like one that is broken. At most `side` pixels long.
 pub fn decode(bytes: &[u8], side: u32) -> Option<Frame> {
+    decode_with_size(bytes, side).map(|(frame, _)| frame)
+}
+
+pub fn decode_with_size(bytes: &[u8], side: u32) -> Option<(Frame, (u32, u32))> {
     let (_, mut picture) = diddy_core::image_limits::decode(bytes)?;
-    if picture.width().max(picture.height()) > side {
+    let natural = (picture.width(), picture.height());
+    if natural.0.max(natural.1) > side {
         picture = picture.thumbnail(side, side);
     }
-    Some(bgra(picture.into_rgba8()))
+    Some((bgra(picture.into_rgba8()), natural))
 }
 
 /// Decoded pixels as GPUI paints them.

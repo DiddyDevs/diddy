@@ -263,7 +263,7 @@ fn event_type(event: &Value) -> &str {
 }
 
 /// `@alice:example.org` → `alice`.
-fn localpart(user_id: &str) -> &str {
+pub fn localpart(user_id: &str) -> &str {
     let rest = user_id.strip_prefix('@').unwrap_or(user_id);
     rest.split_once(':').map_or(rest, |(local, _)| local)
 }
@@ -758,6 +758,7 @@ mod tests {
         }
         assert_eq!(localpart("@bob:example.org"), "bob");
         assert_eq!(localpart("odd"), "odd");
+        assert_eq!(localpart(""), "");
     }
 
     #[test]

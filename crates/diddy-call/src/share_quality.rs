@@ -63,7 +63,7 @@ pub fn share_source() -> (u32, u32) {
 /// libvpx's VP8 at 1440p that is about 160 MiB resident for the encoders, 45 MiB
 /// of them for the two smaller layers, and a third of the encoder's CPU, for
 /// pictures nobody here asks for: a watcher pins the full-size layer (see
-/// `share_watch::share_constraints`), because text is unreadable on the smaller
+/// `share_watch::share_demands`), because text is unreadable on the smaller
 /// ones.
 pub fn share_publish_options(smooth: bool) -> PublishOptions {
     PublishOptions {

@@ -7,7 +7,7 @@ use matrix_sdk::config::RequestConfig;
 use matrix_sdk::ruma::api::client::directory::get_public_rooms_filtered;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::directory::{PublicRoomsChunk, RoomTypeFilter};
-use matrix_sdk::ruma::room::{JoinRuleKind, JoinRuleSummary, RoomType};
+use matrix_sdk::ruma::room::RoomType;
 use matrix_sdk::ruma::{OwnedServerName, RoomAliasId, RoomOrAliasId, ServerName, UInt};
 use tracing::warn;
 
@@ -66,8 +66,6 @@ pub struct PublicRoom {
     pub avatar_url: Option<String>,
     pub member_count: u64,
     pub is_space: bool,
-    /// Listed, but joining takes an invite.
-    pub invite_only: bool,
     /// What [`Core::join_room_at`] takes to join it.
     pub address: RoomAddress,
 }
@@ -138,10 +136,6 @@ fn public_room(chunk: PublicRoomsChunk, server: Option<&ServerName>) -> PublicRo
         avatar_url: chunk.avatar_url.map(|url| url.to_string()),
         member_count: u64::from(chunk.num_joined_members),
         is_space: chunk.room_type == Some(RoomType::Space),
-        invite_only: matches!(
-            chunk.join_rule,
-            JoinRuleKind::Invite | JoinRuleKind::Knock | JoinRuleKind::Private
-        ),
         address,
     }
 }
@@ -265,19 +259,10 @@ impl Core {
                 avatar_url: preview.avatar_url.map(|url| url.to_string()),
                 member_count: preview.num_joined_members,
                 is_space: preview.room_type == Some(RoomType::Space),
-                invite_only: preview.join_rule.as_ref().is_some_and(is_closed),
                 address: route_to(&room_id, route_alias.as_deref(), &via),
             })
         })
     }
-}
-
-/// Joining takes an invite (or a knock).
-fn is_closed(rule: &JoinRuleSummary) -> bool {
-    matches!(
-        rule,
-        JoinRuleSummary::Invite | JoinRuleSummary::Knock | JoinRuleSummary::KnockRestricted(_)
-    )
 }
 
 /// Rooms to ask for: the query's number, within what servers accept.
@@ -345,7 +330,6 @@ mod tests {
         assert_eq!(room.topic, "Crates, cargo and more");
         assert_eq!(room.member_count, 3);
         assert!(room.is_space);
-        assert!(!room.invite_only);
         assert_eq!(room.address.target, "#rust:origin.org");
     }
 
@@ -358,7 +342,6 @@ mod tests {
         assert_eq!(room.title(), "Unnamed room");
         assert_eq!(room.topic, "");
         assert!(!room.is_space);
-        assert!(room.invite_only);
         assert_eq!(room.address.target, "!abc:origin.org");
         // The server that listed it first, then the one in the ID.
         assert_eq!(room.address.via, ["other.net", "origin.org"]);
@@ -372,8 +355,6 @@ mod tests {
         assert!(DirectoryRoomType::All.filter().is_empty());
         assert_eq!(DirectoryRoomType::Spaces.filter(), [RoomTypeFilter::Space]);
         assert_eq!(DirectoryRoomType::Rooms.filter(), [RoomTypeFilter::Default]);
-        assert!(is_closed(&JoinRuleSummary::Invite));
-        assert!(!is_closed(&JoinRuleSummary::Public));
     }
 
     #[test]

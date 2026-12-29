@@ -474,39 +474,16 @@ async fn run(commands: Receiver<Command>) {
         #[cfg(target_family = "wasm")]
         let received = browser::receive(&commands, wait).await;
         let command = match received {
-            Ok(command) => command,
-            Err(RecvTimeoutError::Timeout) => {
-                if last_command.elapsed() < IDLE_OUTPUT_TIMEOUT {
-                    continue;
-                }
-                app_sounds.retain(|_, sink| !sink.empty());
-                if preview.as_ref().is_some_and(|(sink, _)| sink.empty()) {
-                    preview = None;
-                }
-                if audition.as_ref().is_some_and(Player::empty) {
-                    audition = None;
-                }
-                if track.as_ref().is_some_and(TrackHandle::finished) {
-                    track = None;
-                }
-                if listening.as_ref().is_some_and(TrackHandle::finished) {
-                    listening = None;
-                }
-                backgrounds.retain(WeakTrack::is_active);
-                if app_sounds.is_empty()
-                    && preview.is_none()
-                    && audition.is_none()
-                    && track.is_none()
-                    && listening.is_none()
-                    && backgrounds.is_empty()
-                {
-                    output.close_if_open();
-                }
+            Ok(command) => {
+                last_command = Instant::now();
+                Some(command)
+            }
+            Err(RecvTimeoutError::Timeout) if last_command.elapsed() < IDLE_OUTPUT_TIMEOUT => {
                 continue;
             }
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
-        last_command = Instant::now();
 
         // Reap finished players on every command as well, not only after 10 s
         // of total silence, so active chat notifications cannot pin finished
@@ -525,6 +502,18 @@ async fn run(commands: Receiver<Command>) {
             listening = None;
         }
         backgrounds.retain(WeakTrack::is_active);
+        let Some(command) = command else {
+            if app_sounds.is_empty()
+                && preview.is_none()
+                && audition.is_none()
+                && track.is_none()
+                && listening.is_none()
+                && backgrounds.is_empty()
+            {
+                output.close_if_open();
+            }
+            continue;
+        };
         match command {
             Command::Configure(new_config) => {
                 config = new_config;

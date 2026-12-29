@@ -128,14 +128,6 @@ impl YouView {
     }
 }
 
-/// The word for a presence, as in the menu that sets it.
-fn presence_label(presence: Presence) -> &'static str {
-    STATUS_OPTIONS
-        .iter()
-        .find(|option| option.presence == presence)
-        .map_or("", |option| diddy_i18n::text(option.label))
-}
-
 impl YouView {
     /// The status: what it is, and what one wrote about it, with the way to take that back.
     fn status_cells(&self, theme: &Theme, cx: &mut Context<Self>) -> Cells {
@@ -156,14 +148,17 @@ impl YouView {
         let bubble = icon(Icon::Message, px(22.)).color(theme.muted_foreground);
         Cells::new()
             .cell(
-                Cell::new("you-status", presence_label(presence))
-                    .picture(sign(status_icon(presence, px(16.)).into_any_element()), 29.)
-                    .end(End::Chevron)
-                    .on_press(cx.listener(|this, _, _, cx| {
-                        haptic(Haptic::Lift, cx);
-                        this.status_menu = true;
-                        cx.notify();
-                    })),
+                Cell::new(
+                    "you-status",
+                    diddy_i18n::text(crate::components::status_option(presence).label),
+                )
+                .picture(sign(status_icon(presence, px(16.)).into_any_element()), 29.)
+                .end(End::Chevron)
+                .on_press(cx.listener(|this, _, _, cx| {
+                    haptic(Haptic::Lift, cx);
+                    this.status_menu = true;
+                    cx.notify();
+                })),
             )
             .cell({
                 let cell = match message {

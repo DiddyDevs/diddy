@@ -1,5 +1,4 @@
 use std::rc::Rc;
-use web_time::{SystemTime, UNIX_EPOCH};
 
 use gpui::prelude::*;
 use gpui::{
@@ -18,13 +17,7 @@ use crate::settings;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs};
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| {
-            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
-        })
-}
+use diddy_core::retention::now_ms;
 
 pub enum JumpToTimeEvent {
     /// The server found this event at or after the chosen time.

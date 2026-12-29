@@ -74,7 +74,7 @@ pub const STATUS_OPTIONS: [StatusOption; 4] = [
     },
 ];
 
-fn option(presence: Presence) -> &'static StatusOption {
+pub(crate) fn option(presence: Presence) -> &'static StatusOption {
     STATUS_OPTIONS
         .iter()
         .find(|option| option.presence == presence)

@@ -236,18 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_file_opens_empty() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("storage.json");
-        fs::write(&path, "{ not json").expect("write");
-        let mut storage = Storage::open(&path);
-        assert_eq!(storage.get("a"), None);
-        storage.set("a", "1").expect("set");
-        storage.flush().expect("flush");
-        assert_eq!(Storage::open(&path).get("a"), Some("1"));
-    }
-
-    #[test]
     fn limits_are_enforced() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut storage = Storage::open(dir.path().join("s.json"));

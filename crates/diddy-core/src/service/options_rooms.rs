@@ -2,8 +2,6 @@
 //! reads the account's room lists, joins the options room of every joined
 //! space and creates one, once, in the user's own spaces.
 
-use web_time::{SystemTime, UNIX_EPOCH};
-
 use anyhow::{Context, Result};
 use matrix_sdk::ruma::api::client::space::get_hierarchy;
 use matrix_sdk::ruma::events::{
@@ -39,20 +37,9 @@ pub struct OptionsUpkeep {
     pub created: Vec<(String, String)>,
 }
 
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as i64)
-}
+use crate::retention::now_ms;
 
-async fn account_data(client: &Client, event_type: &str) -> Result<Option<Value>> {
-    let raw = client
-        .account()
-        .fetch_account_data(event_type.into())
-        .await
-        .map_err(crate::tasks::error)?;
-    Ok(raw.and_then(|raw| serde_json::from_str(raw.json().get()).ok()))
-}
+use crate::account_lists::fetch;
 
 async fn set_account_data(client: &Client, event_type: &str, content: &Value) -> Result<()> {
     let raw = Raw::<AnyGlobalAccountDataEventContent>::from_json_string(content.to_string())?;
@@ -66,10 +53,7 @@ async fn set_account_data(client: &Client, event_type: &str, content: &Value) ->
 
 /// The account's room lists; empty when it has none.
 pub(super) async fn room_lists(client: &Client) -> Result<RoomLists> {
-    Ok(account_data(client, ROOM_LISTS_EVENT)
-        .await?
-        .and_then(|content| RoomLists::parse(&content))
-        .unwrap_or_default())
+    Ok(RoomLists::parse(&fetch(client, ROOM_LISTS_EVENT).await?).unwrap_or_default())
 }
 
 /// Remembers that the user left `room_id`, an options room, on purpose:
@@ -276,11 +260,7 @@ async fn create_options_room_if_missing(
     {
         return Ok(None);
     }
-    let claims = parse_auto_created(
-        &account_data(client, AUTO_CREATED_EVENT)
-            .await?
-            .unwrap_or(Value::Null),
-    );
+    let claims = parse_auto_created(&fetch(client, AUTO_CREATED_EVENT).await?);
     facts.claimed = claims.contains_key(&space_id);
     if !should_auto_create(facts) {
         return Ok(None);
@@ -302,11 +282,7 @@ async fn create_options_room_if_missing(
         }
     };
     // Read again: another device may have claimed the space meanwhile.
-    let claims = parse_auto_created(
-        &account_data(client, AUTO_CREATED_EVENT)
-            .await?
-            .unwrap_or(Value::Null),
-    );
+    let claims = parse_auto_created(&fetch(client, AUTO_CREATED_EVENT).await?);
     facts.claimed = claims.contains_key(&space_id);
     if !should_auto_create(facts) {
         return Ok(None);
@@ -314,7 +290,7 @@ async fn create_options_room_if_missing(
 
     // Claimed before the room exists: no other device or later run makes
     // another one.
-    let at = now_ms();
+    let at = now_ms() as i64;
     set_account_data(
         client,
         AUTO_CREATED_EVENT,
@@ -364,11 +340,7 @@ async fn create_options_room_if_missing(
     {
         warn!("adding the options room to the space failed: {err:#}");
     }
-    let latest = parse_auto_created(
-        &account_data(client, AUTO_CREATED_EVENT)
-            .await?
-            .unwrap_or(Value::Null),
-    );
+    let latest = parse_auto_created(&fetch(client, AUTO_CREATED_EVENT).await?);
     let entry = AutoCreatedEntry {
         at,
         room_id: Some(room_id.clone()),

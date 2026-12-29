@@ -536,15 +536,11 @@ impl SettingsView {
     fn contact_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let text: SharedString = match &self.account.contact {
             Some(Ok(ids)) => {
-                let emails: Vec<_> = ids
-                    .iter()
-                    .filter(|id| id.medium == "email")
-                    .map(|id| id.address.clone())
-                    .collect();
+                let emails = email_addresses(ids);
                 if emails.is_empty() {
                     diddy_i18n::t!("No email address is connected to your account.").into()
                 } else {
-                    emails.join(", ").into()
+                    emails.into()
                 }
             }
             Some(Err(_)) => diddy_i18n::t!("Email address attached to your account.").into(),
@@ -612,19 +608,23 @@ impl SettingsView {
     }
 }
 
+fn email_addresses(ids: &[ThirdPartyId]) -> String {
+    ids.iter()
+        .filter(|id| id.medium == "email")
+        .map(|id| id.address.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// What a phone calls a server's answer about the addresses of the account.
 fn email_value(contact: Option<&Result<Vec<ThirdPartyId>, SharedString>>) -> SharedString {
     match contact {
         Some(Ok(ids)) => {
-            let emails: Vec<_> = ids
-                .iter()
-                .filter(|id| id.medium == "email")
-                .map(|id| id.address.as_str())
-                .collect();
+            let emails = email_addresses(ids);
             if emails.is_empty() {
                 diddy_i18n::tc!("email addresses", "None").into()
             } else {
-                emails.join(", ").into()
+                emails.into()
             }
         }
         Some(Err(_)) => diddy_i18n::t!("Unknown").into(),

@@ -1,5 +1,5 @@
 use jiff::ToSpan as _;
-use jiff::civil::{Date, DateTime, date};
+use jiff::civil::{Date, DateTime};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 
 use crate::timeline_model::{clock_label_with, time_in};
@@ -104,11 +104,6 @@ pub fn default_custom_time(now: u64, tz: &TimeZone) -> u64 {
         .unwrap_or(soonest)
 }
 
-fn day_index(ms: u64, tz: &TimeZone) -> Option<i64> {
-    let day: Date = local(ms, tz)?.date();
-    Some(days_between(date(1970, 1, 1), day))
-}
-
 /// The days from `from` to `to`.
 pub(crate) fn days_between(from: Date, to: Date) -> i64 {
     // Days are the largest unit of the difference of two dates.
@@ -118,16 +113,11 @@ pub(crate) fn days_between(from: Date, to: Date) -> i64 {
 /// The day and the time of a send time: (`Today`, `6:00 PM`) or
 /// (`Mon 17 Nov`, `09:00`), with the year when it is not this one.
 pub fn send_at_parts(at: u64, now: u64, hour24: bool, tz: &TimeZone) -> (String, String) {
-    let (Some(when), Some(today), Some(day), Some(now_day)) = (
-        time_in(at, tz),
-        local(now, tz),
-        day_index(at, tz),
-        day_index(now, tz),
-    ) else {
+    let (Some(when), Some(today)) = (time_in(at, tz), local(now, tz)) else {
         return (String::new(), String::new());
     };
     let clock = clock_label_with(&when, hour24);
-    let label = match day - now_day {
+    let label = match days_between(today.date(), when.date()) {
         0 => diddy_i18n::t!("Today").to_owned(),
         1 => diddy_i18n::t!("Tomorrow").to_owned(),
         -1 => diddy_i18n::t!("Yesterday").to_owned(),
@@ -169,15 +159,6 @@ fn first_of(year: i32, month: u32) -> Option<Date> {
     Date::new(i16::try_from(year).ok()?, i8::try_from(month).ok()?, 1).ok()
 }
 
-/// The year, month and day of a date as the picker counts them.
-pub fn day_of(time: DateTime) -> (i32, u32, u32) {
-    (
-        i32::from(time.year()),
-        u32::from(time.month().unsigned_abs()),
-        u32::from(time.day().unsigned_abs()),
-    )
-}
-
 /// The hour (of 24) and the minute of a time as the picker counts them.
 pub fn clock_of(time: DateTime) -> (u32, u32) {
     (
@@ -213,16 +194,22 @@ impl PickerRange {
     }
 
     pub fn day_disabled(&self, day: u32) -> bool {
-        let (y, m, _) = day_of(self.value);
-        let (min, max) = (day_of(self.min), day_of(self.max));
+        let (y, m, _) = crate::timeline_model::parts(self.value.date());
+        let (min, max) = (
+            crate::timeline_model::parts(self.min.date()),
+            crate::timeline_model::parts(self.max.date()),
+        );
         let before = (y, m) == (min.0, min.1) && day < min.2;
         let after = (y, m) == (max.0, max.1) && day > max.2;
         before || after
     }
 
     pub fn month_disabled(&self, month: u32) -> bool {
-        let y = day_of(self.value).0;
-        let (min, max) = (day_of(self.min), day_of(self.max));
+        let y = crate::timeline_model::parts(self.value.date()).0;
+        let (min, max) = (
+            crate::timeline_model::parts(self.min.date()),
+            crate::timeline_model::parts(self.max.date()),
+        );
         let before = y == min.0 && month < min.1;
         let after = y == max.0 && month > max.1;
         before || after
@@ -249,16 +236,18 @@ impl PickerRange {
     }
 
     pub fn with_day(&self, day: u32) -> DateTime {
-        let (year, month, _) = day_of(self.value);
-        let date = first_of(year, month)
-            .zip(i8::try_from(day).ok())
-            .and_then(|(first, day)| Date::new(first.year(), first.month(), day).ok())
-            .unwrap_or(self.value.date());
-        self.clamped(date.to_datetime(self.value.time()))
+        let (year, month, _) = crate::timeline_model::parts(self.value.date());
+        self.with_date(year, month, day)
     }
 
     pub fn with_month_and_year(&self, month: u32, year: i32) -> DateTime {
-        let day = day_of(self.value).2.min(days_in_month(year, month));
+        let day = crate::timeline_model::parts(self.value.date())
+            .2
+            .min(days_in_month(year, month));
+        self.with_date(year, month, day)
+    }
+
+    fn with_date(&self, year: i32, month: u32, day: u32) -> DateTime {
         let date = first_of(year, month)
             .zip(i8::try_from(day).ok())
             .and_then(|(first, day)| Date::new(first.year(), first.month(), day).ok())
@@ -351,6 +340,7 @@ pub fn queue_detail(time: &str, route: &str, encrypted: bool, own: bool) -> Stri
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::date;
     use jiff::tz::Offset;
 
     use super::*;

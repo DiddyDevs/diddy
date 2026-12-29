@@ -372,17 +372,17 @@ impl Core {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use matrix_sdk::deserialized_responses::{AlgorithmInfo, VerificationLevel};
-    use matrix_sdk::ruma::{owned_device_id, user_id};
+    use matrix_sdk::ruma::user_id;
     use serde_json::json;
 
     use super::*;
 
-    fn encryption(user: &UserId, verified: bool) -> EncryptionInfo {
+    pub(crate) fn encryption(user: &UserId, device: &str, verified: bool) -> EncryptionInfo {
         EncryptionInfo {
             sender: user.to_owned(),
-            sender_device: Some(owned_device_id!("PHONE")),
+            sender_device: Some(device.into()),
             forwarder: None,
             algorithm_info: AlgorithmInfo::OlmV1Curve25519AesSha2 {
                 curve25519_public_key_base64: String::new(),
@@ -406,17 +406,17 @@ mod tests {
                 "content": { "v": 1, "request_id": "r", "device_id": device, "joined": true },
             })
         };
-        let own = encryption(me, false);
+        let own = encryption(me, "PHONE", false);
         let mine = event(me, "PHONE");
         assert!(own_phone_state(&mine, Some(&own), me, false).is_some());
         assert!(own_phone_state(&mine, None, me, false).is_none());
-        let foreign = encryption(other, true);
+        let foreign = encryption(other, "PHONE", true);
         assert!(own_phone_state(&mine, Some(&foreign), me, false).is_none());
         assert!(own_phone_state(&event(other, "PHONE"), Some(&own), me, false).is_none());
         // It speaks for itself, not for another device.
         assert!(own_phone_state(&event(me, "TABLET"), Some(&own), me, false).is_none());
         // Calls for verified devices only.
         assert!(own_phone_state(&mine, Some(&own), me, true).is_none());
-        assert!(own_phone_state(&mine, Some(&encryption(me, true)), me, true).is_some());
+        assert!(own_phone_state(&mine, Some(&encryption(me, "PHONE", true)), me, true).is_some());
     }
 }

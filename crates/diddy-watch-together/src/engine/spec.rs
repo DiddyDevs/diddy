@@ -24,7 +24,6 @@ struct Call {
     changes: u8,
     /// The first one may close the video for themselves.
     closes: bool,
-    rules: fn() -> Vec<Rule<Call>>,
 }
 
 /// A to-device message under way.
@@ -234,7 +233,9 @@ impl Model for Call {
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
-        (self.rules)()
+        std::iter::once(everybody_agrees())
+            .chain(other_rules())
+            .collect()
     }
 
     fn describe(&self, state: &State, action: &Action) -> String {
@@ -374,11 +375,6 @@ fn other_rules() -> Vec<Rule<Call>> {
     ]
 }
 
-fn rules() -> Vec<Rule<Call>> {
-    let agrees = std::iter::once(everybody_agrees());
-    agrees.chain(other_rules()).collect()
-}
-
 #[test]
 fn three_people_in_a_call() {
     check(&Call {
@@ -387,7 +383,6 @@ fn three_people_in_a_call() {
         news_first: true,
         changes: 3,
         closes: false,
-        rules,
     });
 }
 
@@ -399,7 +394,6 @@ fn one_closes_the_video_for_themselves() {
         news_first: true,
         changes: 4,
         closes: true,
-        rules,
     });
 }
 
@@ -412,7 +406,6 @@ fn one_joins_later() {
         news_first: true,
         changes: 2,
         closes: false,
-        rules,
     });
 }
 
@@ -424,7 +417,6 @@ fn a_message_overtakes_the_news_that_its_sender_joined() {
         news_first: false,
         changes: 2,
         closes: false,
-        rules,
     });
 }
 
@@ -436,6 +428,5 @@ fn one_person_with_two_devices() {
         news_first: true,
         changes: 2,
         closes: false,
-        rules,
     });
 }

@@ -22,7 +22,7 @@ use gpui::{
 use super::flow::{self, Flow};
 use super::select::{
     self, Edit, Granularity, Pos, Rect, Selection, dragged, extract, granularity_of, join_units,
-    nearest_unit_iter, span_at,
+    nearest_unit, span_at,
 };
 
 /// The key context of a message's text: where the copy and escape keys apply.
@@ -270,7 +270,7 @@ impl SelectionHandle {
 
     fn nearest(&self, position: Point<Pixels>) -> Option<usize> {
         let state = self.0.borrow();
-        nearest_unit_iter(
+        nearest_unit(
             state
                 .units
                 .iter()

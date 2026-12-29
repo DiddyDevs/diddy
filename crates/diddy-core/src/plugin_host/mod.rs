@@ -23,18 +23,20 @@ pub use page::{PageReport, PageServer};
 use crate::{Core, CoreFuture};
 
 /// Listening for call messages. Dropping it stops listening.
-pub struct CallMessages {
-    receiver: async_channel::Receiver<CallMessage>,
+pub type CallMessages = Subscription<CallMessage>;
+
+pub struct Subscription<T> {
+    receiver: async_channel::Receiver<T>,
     task: JoinHandle<()>,
 }
 
-impl CallMessages {
-    pub fn receiver(&self) -> async_channel::Receiver<CallMessage> {
+impl<T> Subscription<T> {
+    pub fn receiver(&self) -> async_channel::Receiver<T> {
         self.receiver.clone()
     }
 }
 
-impl Drop for CallMessages {
+impl<T> Drop for Subscription<T> {
     fn drop(&mut self) {
         self.task.abort();
     }

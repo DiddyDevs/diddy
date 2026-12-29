@@ -18,11 +18,9 @@ fn a_rejected_matrix_refresh_token_stops_the_sync_and_lets_the_user_sign_out() {
     let paths = AppPaths::in_dir(dir.path());
 
     let (core, _events) = Core::new(paths.clone()).unwrap();
-    wait(core.login(LoginRequest {
-        homeserver: server.url.clone(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    }))
+    wait(core.login(crate::service::test_homeserver::login_request(
+        server.url.clone(),
+    )))
     .unwrap();
     quit(core);
 

@@ -15,7 +15,7 @@ use diddy_rtc::ring::{self, MAX_LIFETIME_MS, Notification, Signal, decline_event
 use diddy_rtc::view::Intent;
 use matrix_sdk::ruma::events::AnySyncTimelineEvent;
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedUserId, RoomId};
+use matrix_sdk::ruma::{OwnedEventId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
 use serde::Deserialize;
 use serde_json::Value;
@@ -438,6 +438,4 @@ fn legacy_call_members(room: &Room) -> Vec<CallMember> {
         .collect()
 }
 
-fn now_ms() -> u64 {
-    MilliSecondsSinceUnixEpoch::now().get().into()
-}
+use crate::retention::now_ms;

@@ -300,15 +300,9 @@ struct HitContent {
     #[serde(flatten)]
     text: HitText,
     #[serde(default, rename = "m.new_content")]
-    new_content: Option<NewContent>,
+    new_content: Option<HitText>,
     #[serde(default, rename = "m.relates_to")]
     relates_to: Option<Relation>,
-}
-
-#[derive(Clone, Debug, Default, Deserialize)]
-struct NewContent {
-    #[serde(flatten)]
-    text: HitText,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -364,7 +358,7 @@ impl HitEvent {
     /// The text the timeline shows for this message now.
     fn current_text(&self) -> Option<String> {
         if self.replaces().is_some() {
-            return self.content.new_content.as_ref()?.text.plain();
+            return self.content.new_content.as_ref()?.plain();
         }
         // An edit the server bundled is only trusted from the same sender
         // (Matrix spec, "Validity of replacement events").
@@ -374,7 +368,7 @@ impl HitEvent {
             .as_ref()
             .and_then(|relations| relations.replace.as_deref())
             .filter(|edit| edit.sender == self.sender && edit.replaces() == Some(&self.event_id))
-            .and_then(|edit| edit.content.new_content.as_ref()?.text.plain());
+            .and_then(|edit| edit.content.new_content.as_ref()?.plain());
         bundled.or_else(|| self.content.text.plain())
     }
 }

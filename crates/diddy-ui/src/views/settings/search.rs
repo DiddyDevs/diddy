@@ -1,8 +1,7 @@
 use std::ops::Range;
 
 use super::Page;
-use super::search_index::{INDEX, title_shown};
-use crate::planned_ui::SHOW_PLANNED_FEATURES;
+use super::search_index::INDEX;
 use crate::profile_editor_model::EditorTab;
 
 /// Lower-cases, strips accents and splits into words made of letters, digits,
@@ -108,10 +107,10 @@ fn page_matches_in(page: Page, query: &str, shown: impl Fn(&'static str) -> &'st
     [entry.keywords, shown(entry.keywords)]
         .iter()
         .any(|keywords| text_matches(&format!("{} {keywords}", page.name()), query))
-        || entry.titles.iter().any(|title| {
-            title_shown(title, SHOW_PLANNED_FEATURES)
-                && (text_matches(title, query) || text_matches(shown(title), query))
-        })
+        || entry
+            .titles
+            .iter()
+            .any(|title| text_matches(title, query) || text_matches(shown(title), query))
 }
 
 /// Finds the rows of a page as [`page_matches`] finds the page: by the title
@@ -179,7 +178,6 @@ pub fn matching_titles(page: Page, query: &str) -> Vec<&'static str> {
                 .filter(|title| {
                     let shown = diddy_i18n::text(title);
                     shown != page.name()
-                        && title_shown(title, SHOW_PLANNED_FEATURES)
                         && (text_matches(title, query) || text_matches(shown, query))
                 })
                 .take(3)

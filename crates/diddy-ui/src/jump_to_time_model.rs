@@ -2,7 +2,7 @@ use jiff::ToSpan as _;
 use jiff::civil::DateTime;
 use jiff::tz::TimeZone;
 
-use crate::send_later_model::{day_of, local, to_ms};
+use crate::send_later_model::{local, to_ms};
 use crate::timeline_model::clock_label_with;
 
 /// 2014-01-01 UTC: no Matrix room is older. The earliest moment offered
@@ -65,7 +65,7 @@ pub fn presets(now: u64, created_ms: Option<u64>, tz: &TimeZone) -> Vec<(JumpPre
 
 pub fn date_label(at: u64, tz: &TimeZone) -> String {
     crate::timeline_model::time_in(at, tz).map_or_else(String::new, |time| {
-        let (year, month, day) = day_of(time.datetime());
+        let (year, month, day) = crate::timeline_model::parts(time.date());
         diddy_core::dates::long_date(year, month, day)
     })
 }

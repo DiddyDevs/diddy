@@ -93,14 +93,8 @@ pub fn hovered(media: &MediaContent, over: bool, side: u32, cx: &mut App) {
             });
             // Safety expiry if `on_hover(false)` never fires.
             cx.background_executor().timer(MAX_HELD).await;
-            cx.update(|cx| {
-                cx.default_global::<Originals>().held = None;
-            });
-        } else {
-            cx.update(|cx| {
-                cx.default_global::<Originals>().held = None;
-            });
         }
+        cx.update(|cx| cx.default_global::<Originals>().held = None);
     });
     cx.default_global::<Originals>().timer = Some(timer);
 }
@@ -158,12 +152,7 @@ pub fn load(source: &MediaSourceRef, side: u32, cx: &mut App) -> Loading {
 }
 
 fn decode(bytes: &[u8], side: u32) -> Option<Original> {
-    let (_, mut picture) = diddy_core::image_limits::decode(bytes)?;
-    let natural = (picture.width(), picture.height());
-    if natural.0.max(natural.1) > side {
-        picture = picture.thumbnail(side, side);
-    }
-    let frame = crate::preview_shrink::bgra(picture.into_rgba8());
+    let (frame, natural) = crate::preview_shrink::decode_with_size(bytes, side)?;
     Some(Original {
         image: Arc::new(RenderImage::new(vec![frame])),
         natural,

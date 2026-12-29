@@ -124,14 +124,6 @@ impl SpaceTree {
         Some(self.request(space_id, restart))
     }
 
-    /// Loads a level again because it changed. Nothing to do if it was never
-    /// loaded.
-    pub fn reload(&mut self, space_id: &str) -> Option<LevelRequest> {
-        self.levels
-            .contains_key(space_id)
-            .then(|| self.request(space_id, true))
-    }
-
     /// Loads a level again but keeps showing it until the new one is there.
     pub fn refresh(&mut self, space_id: &str) -> Option<LevelRequest> {
         let level = self.levels.get(space_id)?;
@@ -178,13 +170,6 @@ impl SpaceTree {
         if let Some(level) = self.levels.get_mut(space_id) {
             level.children.retain(|child| child.room_id != child_id);
         }
-    }
-
-    /// Loads every level again.
-    pub fn reload_all(&mut self) -> Vec<LevelRequest> {
-        let mut ids: Vec<String> = self.levels.keys().cloned().collect();
-        ids.sort();
-        ids.iter().map(|id| self.request(id, true)).collect()
     }
 
     /// Takes a loaded page. Returns whether it was still wanted.
@@ -601,13 +586,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_drops_late_answers() {
+    fn a_refresh_drops_late_answers() {
         let (mut tree, first) = SpaceTree::new("!Stop".into());
-        let second = tree.reload("!Stop").unwrap();
+        let second = tree.refresh("!Stop").unwrap();
         assert!(!tree.apply(&first, page(&["!stale"], true)));
         assert!(tree.apply(&second, page(&["!fresh"], true)));
         assert_eq!(shown(&tree, all), ["# !Stop", "!fresh"]);
-        assert_eq!(tree.reload("!Sunknown"), None);
+        assert_eq!(tree.refresh("!Sunknown"), None);
     }
 
     #[test]
@@ -649,14 +634,6 @@ mod tests {
         );
         tree.move_child("!Stop", "!Sone", "!gone", None);
         assert_eq!(shown(&tree, all).len(), 6);
-    }
-
-    #[test]
-    fn reloading_everything_asks_for_every_loaded_level() {
-        let mut tree = loaded(&[("!Stop", &["!Sone"]), ("!Sone", &["!a"])], all);
-        let requests = tree.reload_all();
-        let ids: Vec<_> = requests.iter().map(|r| r.space_id.as_str()).collect();
-        assert_eq!(ids, ["!Sone", "!Stop"]);
     }
 
     #[test]

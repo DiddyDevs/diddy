@@ -950,8 +950,15 @@ impl RegisterView {
                     cx,
                 );
             })),
-            Some(RegistrationStep::Fallback { .. }) => {
-                Button::new("register-fallback", diddy_i18n::t!("Continue")).on_click(cx.listener(
+            Some(
+                step @ (RegistrationStep::Fallback { .. } | RegistrationStep::EmailSent { .. }),
+            ) => {
+                let id = if matches!(step, RegistrationStep::Fallback { .. }) {
+                    "register-fallback"
+                } else {
+                    "register-email-continue"
+                };
+                Button::new(id, diddy_i18n::t!("Continue")).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.send(
                             RegistrationCommand::Submit(RegistrationAction::Continue),
@@ -966,17 +973,6 @@ impl RegisterView {
                 diddy_i18n::t!("Send Verification Email"),
             )
             .on_click(cx.listener(|this, _, window, cx| this.submit_email(window, cx))),
-            Some(RegistrationStep::EmailSent { .. }) => {
-                Button::new("register-email-continue", diddy_i18n::t!("Continue")).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.send(
-                            RegistrationCommand::Submit(RegistrationAction::Continue),
-                            window,
-                            cx,
-                        );
-                    }),
-                )
-            }
             Some(RegistrationStep::BrowserSignup { .. } | RegistrationStep::Done) => return None,
         };
         Some(button.primary().large().loading(self.busy))

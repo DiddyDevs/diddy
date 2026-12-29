@@ -8,11 +8,9 @@ use super::*;
 
 fn sign_in(server: &MockServer, paths: &AppPaths) -> (Core, async_channel::Receiver<CoreEvent>) {
     let (core, events) = Core::new(paths.clone()).unwrap();
-    wait(core.login(LoginRequest {
-        homeserver: server.url.clone(),
-        username: "alice".to_owned(),
-        password: "secret".to_owned(),
-    }))
+    wait(core.login(crate::service::test_homeserver::login_request(
+        server.url.clone(),
+    )))
     .unwrap();
     (core, events)
 }

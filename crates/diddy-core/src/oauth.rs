@@ -136,6 +136,7 @@ pub(crate) fn sso_providers(flows: &[LoginType], homeserver: &Url) -> Option<Vec
 
 impl LoginOptions {
     /// What to assume when the server cannot be asked: the classic form.
+    #[cfg(test)]
     pub fn password_only() -> Self {
         Self {
             password: true,

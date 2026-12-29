@@ -142,6 +142,27 @@ fn info_json(info: &StickerInfo) -> Value {
     Value::Object(out)
 }
 
+fn images_for<'a>(
+    object: &'a mut Map<String, Value>,
+    shortcode: &str,
+    old: Option<&str>,
+) -> Result<&'a mut Map<String, Value>, String> {
+    if let Some(problem) = shortcode_problem(shortcode) {
+        return Err(problem.to_owned());
+    }
+    let images = object
+        .get_mut("images")
+        .and_then(Value::as_object_mut)
+        .expect("editable makes images an object");
+    if old != Some(shortcode) && images.contains_key(shortcode) {
+        return Err(diddy_i18n::t!(
+            "There is already an emoji called :{{shortcode}}:.",
+            shortcode = shortcode
+        ));
+    }
+    Ok(images)
+}
+
 /// The content with a new picture. `Err` (a message for the user) if the
 /// shortcode is unusable or taken; replacing is done by removing first.
 pub fn with_image(
@@ -150,20 +171,8 @@ pub fn with_image(
     mxc_uri: &str,
     info: &StickerInfo,
 ) -> Result<Value, String> {
-    if let Some(problem) = shortcode_problem(shortcode) {
-        return Err(problem.to_owned());
-    }
     let mut object = editable(content);
-    let images = object
-        .get_mut("images")
-        .and_then(Value::as_object_mut)
-        .expect("editable makes images an object");
-    if images.contains_key(shortcode) {
-        return Err(diddy_i18n::t!(
-            "There is already an emoji called :{{shortcode}}:.",
-            shortcode = shortcode
-        ));
-    }
+    let images = images_for(&mut object, shortcode, None)?;
     images.insert(
         shortcode.to_owned(),
         json!({ "url": mxc_uri, "info": info_json(info) }),
@@ -190,20 +199,8 @@ pub(crate) fn with_edited(
     shortcode: &str,
     usage: PackUsage,
 ) -> Result<Value, String> {
-    if let Some(problem) = shortcode_problem(shortcode) {
-        return Err(problem.to_owned());
-    }
     let mut object = editable(content);
-    let images = object
-        .get_mut("images")
-        .and_then(Value::as_object_mut)
-        .expect("editable makes images an object");
-    if old != shortcode && images.contains_key(shortcode) {
-        return Err(diddy_i18n::t!(
-            "There is already an emoji called :{{shortcode}}:.",
-            shortcode = shortcode
-        ));
-    }
+    let images = images_for(&mut object, shortcode, Some(old))?;
     let mut image = images
         .remove(old)
         .filter(Value::is_object)

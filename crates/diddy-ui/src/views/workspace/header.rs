@@ -409,7 +409,7 @@ impl Workspace {
                     .children(self.render_pin_button(&room.id, cx))
                     .child(self.render_threads_button(cx))
                     .children(members)
-                    .child(self.render_room_menu_button(self.room_menu_open(), cx)),
+                    .child(self.render_room_menu_button(cx)),
             )
             .child(search)
             .into_any_element()
@@ -570,7 +570,7 @@ impl Workspace {
             .children(phone::back_button(cx))
             .child(who)
             .child(self.call_button.clone())
-            .child(self.render_room_menu_button(self.room_menu_open(), cx))
+            .child(self.render_room_menu_button(cx))
     }
 
     /// The field that opens the quick search, with its shortcut.
@@ -609,9 +609,9 @@ impl Workspace {
     /// hangs below it, aligned to its end. A second press closes the menu.
     pub(super) fn render_room_menu_button(
         &self,
-        open: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        let open = self.room_menu_open();
         let bounds = self.header.menu_button.clone();
         let button = IconButton::new(
             "room-menu",

@@ -252,13 +252,17 @@ pub struct BackdropView {
 }
 
 impl BackdropView {
+    fn drop_pictures(&mut self, cx: &mut App) {
+        if let Some(pictures) = self.pictures.take() {
+            pictures.release(cx);
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
         cx.on_release(|this, cx| {
-            if let Some(pictures) = this.pictures.take() {
-                pictures.release(cx);
-            }
+            this.drop_pictures(cx);
             if let Some(frame) = this.video.take().and_then(|video| video.into_frame()) {
                 cx.drop_image(frame, None);
             }
@@ -363,33 +367,26 @@ impl Render for BackdropView {
         let frame = self.video_frame(&chosen, window, cx);
         let picture = self.wallpaper(chosen.image.as_ref(), window, cx).or(frame);
         if chosen.is_shown() {
-            if let Some(old) = self.pictures.take() {
-                old.release(cx);
-            }
+            self.drop_pictures(cx);
             self.ticker = None;
             return user_background(chosen, picture, cx);
         }
         let theme_id = cx.theme().id;
         let Some(backdrop) = backdrop(theme_id) else {
-            if let Some(old) = self.pictures.take() {
-                old.release(cx);
-            }
+            self.drop_pictures(cx);
             self.ticker = None;
             return div().into_any_element();
         };
         let pixels = tile_pixels(window.scale_factor());
         let shown = self.pictures.as_ref().map(|p| (p.theme, p.tile_pixels));
         if shown != Some((theme_id, pixels)) {
-            if let Some(old) = self.pictures.take() {
-                old.release(cx);
-            }
-            self.pictures = Some(Pictures::new(backdrop, pixels, cx));
+            self.drop_pictures(cx);
         }
         let moving = backdrop.motion != Motion::Still;
         self.tick(moving, window, cx);
-        let Some(pictures) = &self.pictures else {
-            return div().into_any_element();
-        };
+        let pictures = self
+            .pictures
+            .get_or_insert_with(|| Pictures::new(backdrop, pixels, cx));
         let viewport = window.viewport_size();
         let size = Size {
             width: f32::from(viewport.width),

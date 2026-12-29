@@ -1,8 +1,6 @@
 //! The room intro's data (`Core::room_intro`).
 
-use anyhow::Context;
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
-use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::room::create::RoomCreateEventContent;
 
@@ -15,9 +13,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let room = client
-                .get_room(&RoomId::parse(&room_id)?)
-                .context("unknown room")?;
+            let room = super::membership::find_room(&client, &room_id)?;
             let mut info = RoomIntroInfo::default();
             if let Ok(levels) = room.power_levels().await {
                 info.can_invite = levels.user_can_invite(room.own_user_id());

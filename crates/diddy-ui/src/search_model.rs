@@ -858,9 +858,10 @@ impl SearchList {
         self.highlights.clear();
         self.empty_pages = 0;
         self.generation += 1;
+        let no_rooms = rooms.is_none();
         self.query = MessageSearchQuery {
             term: term.trim().to_owned(),
-            rooms: rooms.clone().unwrap_or_default(),
+            rooms: rooms.unwrap_or_default(),
             order,
             next_batch: None,
         };
@@ -868,7 +869,7 @@ impl SearchList {
             self.status = SearchStatus::Idle;
             return None;
         }
-        if rooms.is_none() {
+        if no_rooms {
             self.status = SearchStatus::End;
             return None;
         }

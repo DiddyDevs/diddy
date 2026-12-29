@@ -5,11 +5,10 @@
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail, ensure};
-use matrix_sdk::ruma::RoomId;
+use matrix_sdk::Room;
 use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::StateEventType;
-use matrix_sdk::{Client, Room, RoomState};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -230,12 +229,7 @@ fn with_global_pack(current: &Value, room: &str, key: &str, enabled: bool) -> Re
     Ok(next)
 }
 
-fn joined_room(client: &Client, id: &str) -> Result<Room> {
-    client
-        .get_room(&RoomId::parse(id)?)
-        .filter(|room| room.state() == RoomState::Joined)
-        .context(diddy_i18n::t!("You are not in this room."))
-}
+use crate::room_settings::joined_room;
 
 async fn can_edit(room: &Room) -> bool {
     room.power_levels_or_default()

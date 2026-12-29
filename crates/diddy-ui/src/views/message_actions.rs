@@ -197,17 +197,6 @@ fn bar_cell(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
 /// pressed; the owner opens the message's menu there.
 pub type MoreHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
 
-/// [`action_bar`] without quick reactions, for a narrow panel.
-pub fn hover_bar_with_more(
-    row: usize,
-    available: Available,
-    handler: &ActionHandler,
-    more: Option<MoreHandler>,
-    theme: &Theme,
-) -> AnyElement {
-    action_bar(row, available, &[], handler, more, theme)
-}
-
 /// The floating toolbar over a hovered message. `row` makes ids unique. Shows
 /// the `quick` reactions, reaction, reply, thread and edit; the rest sits
 /// behind the "more" button when the owner gives a handler for it, and next to
@@ -357,20 +346,7 @@ pub fn reaction_key_element(key: &str, view: Option<EntityId>, cx: &mut App) -> 
 
 /// Reaction chips under a message: emoji and count, highlighted if ours,
 /// with the names in a tooltip. Clicking toggles our reaction.
-pub fn reaction_chips(
-    row: usize,
-    reactions: &[ReactionGroup],
-    handler: &ActionHandler,
-    interactive: bool,
-    theme: &Theme,
-    view: Option<EntityId>,
-    cx: &mut App,
-) -> Option<AnyElement> {
-    reaction_row(row, reactions, handler, interactive, None, theme, view, cx)
-}
-
-/// [`reaction_chips`] with an "Add Reaction" chip after them. `add` says
-/// whether it is visible; it keeps its place, so nothing moves when it shows.
+/// An optional "Add Reaction" chip keeps its place even when hidden.
 #[allow(clippy::too_many_arguments)]
 pub fn reaction_row(
     row: usize,

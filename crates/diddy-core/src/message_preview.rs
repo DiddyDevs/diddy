@@ -33,14 +33,6 @@ pub enum MessagePreview {
     NotJoined,
 }
 
-/// Whether the event, as JSON, was deleted.
-fn is_redacted(event: &Value) -> bool {
-    event
-        .get("unsigned")
-        .and_then(|unsigned| unsigned.get("redacted_because"))
-        .is_some()
-}
-
 impl Core {
     /// Loads one message of a joined room, from the local cache if it is
     /// there, else from the server.
@@ -73,7 +65,8 @@ impl Core {
             };
             let event = crate::encryption_service::with_backed_up_key(&room, event).await;
             let json: Value = event.raw().deserialize_as_unchecked()?;
-            if is_redacted(&json) {
+            let body = event_text(&json, Some(room.own_user_id().as_str()));
+            if matches!(body, PreviewText::Deleted) {
                 return Ok(MessagePreview::Gone);
             }
             if event_expired(&json, core.retention_cutoff(&room).await) {
@@ -98,23 +91,9 @@ impl Core {
                     .get("origin_server_ts")
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
-                body: event_text(&json, Some(room.own_user_id().as_str())),
+                body,
                 trust,
             })
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn redactions_are_noticed() {
-        assert!(is_redacted(&serde_json::json!({
-            "unsigned": { "redacted_because": {} }
-        })));
-        assert!(!is_redacted(&serde_json::json!({ "unsigned": {} })));
-        assert!(!is_redacted(&serde_json::json!({})));
     }
 }

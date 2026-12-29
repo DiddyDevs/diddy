@@ -1,6 +1,6 @@
 //! The shared video of the call you are in, as the UI sees it: the last shared state, and the
-//! session you closed for yourself (it keeps running for the others). Pure state; the actor in
-//! `mod.rs` feeds it and sends what it returns.
+//! session you closed for yourself (it keeps running for the others). The engine updates this state
+//! and the plugin sends the resulting messages.
 
 use crate::protocol::{
     CallDevice, Playback, SharedPatch, SharedWatch, StateMessage, expected_position, from_message,

@@ -110,9 +110,6 @@ pub(crate) struct Calls {
     /// Each room's current-format observation, while one runs.
     #[cfg(any(feature = "livekit", target_family = "wasm"))]
     call_watchers: StdMutex<HashMap<OwnedRoomId, CallWatcher>>,
-    /// The one MatrixRTC client every room's observation shares.
-    #[cfg(any(feature = "livekit", target_family = "wasm"))]
-    observer: StdMutex<Option<diddy_call::observe::CallObserver>>,
     devices: StdMutex<CallDevicePreferences>,
     /// The microphone processing of Settings → Calls.
     voice: StdMutex<VoiceSettings>,
@@ -754,11 +751,6 @@ impl Core {
         {
             watcher.stop();
         }
-        *self
-            .calls()
-            .observer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
@@ -778,19 +770,12 @@ impl Core {
             return;
         }
         watchers.remove(room.room_id());
-        let observer = self
-            .calls()
-            .observer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert_with(|| diddy_call::observe::CallObserver)
-            .clone();
         let room_id = room.room_id().to_owned();
         let core = self.downgrade();
         let room = room.clone();
         let (stop, stopped) = async_channel::bounded(1);
         let task = self.spawn(async move {
-            Core::watch_room_call(core, room, observer, stopped).await;
+            Core::watch_room_call(core, room, stopped).await;
         });
         watchers.insert(room_id, CallWatcher { task, stop });
     }
@@ -805,7 +790,6 @@ impl Core {
     async fn watch_room_call(
         core: crate::service::WeakCore,
         room: Room,
-        observer: diddy_call::observe::CallObserver,
         stop: async_channel::Receiver<()>,
     ) {
         loop {
@@ -813,7 +797,7 @@ impl Core {
                 break;
             }
             // Boxed: every joined room has such a task, and few ever get here.
-            if !Box::pin(Self::forward_room_call(&core, &room, &observer, &stop)).await {
+            if !Box::pin(Self::forward_room_call(&core, &room, &stop)).await {
                 break;
             }
         }
@@ -826,14 +810,13 @@ impl Core {
     async fn forward_room_call(
         core: &crate::service::WeakCore,
         room: &Room,
-        observer: &diddy_call::observe::CallObserver,
         stop: &async_channel::Receiver<()>,
     ) -> bool {
         let (sender, receiver) = async_channel::unbounded();
         let (stop_observe, observe_stopped) = async_channel::bounded(1);
         let sticky = room.sticky_events();
         let mut sticky_updates = sticky.subscribe();
-        let watch = observer.observe_until(room.clone(), sender, observe_stopped);
+        let watch = diddy_call::observe::observe_until(room.clone(), sender, observe_stopped);
         let forward = async {
             let mut members_empty = false;
             let keep_waiting = loop {
@@ -1002,10 +985,6 @@ pub(crate) fn plan_join(
     }
 }
 
-/// The event types a current-format (MSC4143) call membership arrives as:
-/// the stable and the unstable spelling, carried as a sticky event (MSC4354).
-const MEMBERSHIP_EVENT_TYPES: [&str; 2] = ["m.rtc.member", "org.matrix.msc4143.rtc.member"];
-
 /// Whether a sticky event of this type is a current-format call membership,
 /// the one signal `wait_for_call_membership` waits for before starting the
 /// MatrixRTC observation (#594). The pre-2026 membership is room state
@@ -1015,7 +994,7 @@ const MEMBERSHIP_EVENT_TYPES: [&str; 2] = ["m.rtc.member", "org.matrix.msc4143.r
     allow(dead_code)
 )]
 pub(crate) fn is_call_membership(event_type: &str) -> bool {
-    MEMBERSHIP_EVENT_TYPES.contains(&event_type)
+    diddy_rtc::names::MEMBER.is(event_type)
 }
 
 #[cfg(any(feature = "livekit", target_family = "wasm"))]

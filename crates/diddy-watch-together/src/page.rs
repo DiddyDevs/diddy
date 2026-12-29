@@ -17,7 +17,8 @@ pub const PAGE: &str = include_str!("page/player.html");
 pub const EMBED_HOST: &str = "www.youtube-nocookie.com";
 
 /// What the page posts until the frame answers, so that it starts sending events.
-pub const LISTENING_MESSAGE: &str = r#"{"event":"listening","id":1,"channel":"widget"}"#;
+#[cfg(test)]
+const LISTENING_MESSAGE: &str = r#"{"event":"listening","id":1,"channel":"widget"}"#;
 
 /// The events we ask the player for once it is ready.
 pub const LISTENED_EVENTS: [&str; 4] = [

@@ -75,6 +75,7 @@ impl fmt::Debug for Written {
 }
 
 /// What has to be written, for [`Journal::wrote`] afterwards.
+#[derive(Clone, Debug)]
 struct Write {
     content: Value,
     written: Written,

@@ -136,7 +136,7 @@ impl SecurityCenter {
         for input in [&key_input, &passphrase_input, &password_input] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
                 match event {
-                    InputEvent::PressEnter { .. } => this.submit(window, cx),
+                    InputEvent::PressEnter { .. } => this.submit(cx),
                     // As the step's close button: the dialog leaves Escape in
                     // a field to the field's owner.
                     InputEvent::PressEscape
@@ -480,7 +480,7 @@ impl SecurityCenter {
         (!passphrase.is_empty()).then_some(passphrase)
     }
 
-    fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -488,11 +488,10 @@ impl SecurityCenter {
         match self.dialog {
             Some(Dialog::EnterKey) => {
                 let input = self.key_input.read(cx).value().to_owned();
-                self.run(core.recover(input), cx, |this, (), cx| {
+                self.run(core.recover(input), cx, |this, (), _| {
                     this.dialog = Some(Dialog::Recovered);
                     this.from_panel = false;
                     this.reset_form_state();
-                    cx.notify();
                 });
             }
             Some(Dialog::SetupRecovery) => {
@@ -500,34 +499,30 @@ impl SecurityCenter {
                     passphrase: self.passphrase(cx),
                     password: self.password(cx),
                 };
-                self.run(core.setup_recovery(options), cx, |this, key, cx| {
+                self.run(core.setup_recovery(options), cx, |this, key, _| {
                     this.dialog = Some(Dialog::ShowKey {
                         key,
                         changed: false,
                     });
                     this.reset_form_state();
-                    cx.notify();
                 });
             }
             Some(Dialog::ChangeKey) => {
                 let passphrase = self.passphrase(cx);
-                self.run(core.change_recovery_key(passphrase), cx, |this, key, cx| {
+                self.run(core.change_recovery_key(passphrase), cx, |this, key, _| {
                     this.dialog = Some(Dialog::ShowKey { key, changed: true });
                     this.reset_form_state();
-                    cx.notify();
                 });
             }
             Some(Dialog::DisableRecovery) => {
-                self.run(core.disable_recovery(), cx, |this, (), cx| {
+                self.run(core.disable_recovery(), cx, |this, (), _| {
                     this.dialog = Some(Dialog::Panel);
-                    cx.notify();
                 });
             }
             Some(Dialog::ResetIdentity) => {
                 let password = self.password(cx);
-                self.run(core.reset_identity(password), cx, |this, (), cx| {
+                self.run(core.reset_identity(password), cx, |this, (), _| {
                     this.dialog = Some(Dialog::Panel);
-                    cx.notify();
                 });
             }
             _ => {}
@@ -1055,7 +1050,7 @@ impl SecurityCenter {
                 Button::new("enter-key-submit", diddy_i18n::t!("Verify"))
                     .primary()
                     .loading(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
     }
 
@@ -1143,7 +1138,7 @@ impl SecurityCenter {
                     )
                     .primary()
                     .loading(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                 );
             }
             Dialog::ShowKey { key, .. } => {
@@ -1195,7 +1190,7 @@ impl SecurityCenter {
                 Button::new("setup-submit", diddy_i18n::t!("Create recovery key"))
                     .primary()
                     .loading(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
     }
 
@@ -1237,7 +1232,7 @@ impl SecurityCenter {
                 Button::new("change-submit", diddy_i18n::t!("Create new key"))
                     .primary()
                     .loading(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
     }
 
@@ -1255,7 +1250,7 @@ impl SecurityCenter {
                 Button::new("disable-submit", diddy_i18n::t!("Turn off recovery"))
                     .danger()
                     .loading(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
     }
 
@@ -1278,7 +1273,7 @@ impl SecurityCenter {
                 Button::new("reset-submit", diddy_i18n::t!("Reset identity"))
                     .danger()
                     .loading(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
     }
 

@@ -154,7 +154,6 @@ impl Render for ToastHost {
                     .left(px((TOAST_WIDTH - width) / 2.))
                     .w(px(width))
                     .h(px(card_height))
-                    .opacity(place.opacity)
                     // A new or renewed toast comes in from above.
                     .child(motion::appear(
                         focus::control(card, &theme),

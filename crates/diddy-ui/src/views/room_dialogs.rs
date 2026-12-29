@@ -327,17 +327,17 @@ impl RoomDialogs {
                 let reason = reason_of(reason.read(cx).value());
                 let core = self.state.read(cx).core();
                 let request = core.ask_to_join(address.clone(), reason);
-                self.ask(request, cx);
+                self.run(request, Some(Dialog::Asked), cx);
             }
             Some(Dialog::Asked) => self.close(cx),
             Some(Dialog::Create(_)) => self.create(cx),
             Some(Dialog::Leave { room_id, .. }) => {
                 let request = self.state.read(cx).core().leave_room(room_id.clone());
-                self.run(request, cx);
+                self.run(request, None, cx);
             }
             Some(Dialog::Forget { room_id, .. }) => {
                 let request = self.state.read(cx).core().forget_room(room_id.clone());
-                self.run(request, cx);
+                self.run(request, None, cx);
             }
             Some(Dialog::Invite {
                 room_id,
@@ -424,8 +424,13 @@ impl RoomDialogs {
         .detach();
     }
 
-    /// Waits for the request to join to go out, then says what comes next.
-    fn ask(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
+    /// On success show the follow-up dialog, or close this one.
+    fn run(
+        &mut self,
+        request: diddy_core::CoreFuture<()>,
+        next: Option<Dialog>,
+        cx: &mut Context<Self>,
+    ) {
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -437,30 +442,10 @@ impl RoomDialogs {
                     return;
                 }
                 match result {
-                    Ok(()) => this.show(Dialog::Asked, cx),
-                    Err(err) => this.fail(format!("{err:#}"), cx),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Waits for a command: closes the dialog on success, shows the error
-    /// otherwise.
-    fn run(&mut self, request: diddy_core::CoreFuture<()>, cx: &mut Context<Self>) {
-        self.busy = true;
-        self.error = None;
-        cx.notify();
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                match result {
-                    Ok(()) => this.close(cx),
+                    Ok(()) => match next {
+                        Some(dialog) => this.show(dialog, cx),
+                        None => this.close(cx),
+                    },
                     Err(err) => this.fail(format!("{err:#}"), cx),
                 }
             })

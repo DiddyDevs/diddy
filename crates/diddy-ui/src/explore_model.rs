@@ -392,7 +392,6 @@ mod tests {
             avatar_url: None,
             member_count: 0,
             is_space: false,
-            invite_only: false,
             address: RoomAddress {
                 target: id.into(),
                 via: Vec::new(),

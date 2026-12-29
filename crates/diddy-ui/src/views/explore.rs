@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use diddy_core::{AskFirst, PublicRoom, RoomAddress, SessionState};
+use diddy_core::{AskFirst, PublicRoom, RoomAddress};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, Entity, Focusable, FontWeight, Pixels, Point, ScrollHandle,
@@ -263,7 +263,13 @@ impl ExploreView {
             return;
         }
         if self.target == ExploreTarget::Featured {
-            let Some(server) = self.own_server(cx) else {
+            let Some(server) = self
+                .state
+                .read(cx)
+                .own_user_id()
+                .and_then(crate::profile_card_model::server_of)
+                .map(str::to_owned)
+            else {
                 return;
             };
             let target = ExploreTarget::Server(server.clone());
@@ -276,16 +282,6 @@ impl ExploreView {
         }
         if let Some(request) = self.page.search(&term) {
             self.send(request, cx);
-        }
-    }
-
-    fn own_server(&self, cx: &Context<Self>) -> Option<String> {
-        match &self.state.read(cx).session {
-            SessionState::LoggedIn { user_id, .. } => {
-                let (_, server) = user_id.split_once(':')?;
-                Some(server.to_owned())
-            }
-            _ => None,
         }
     }
 

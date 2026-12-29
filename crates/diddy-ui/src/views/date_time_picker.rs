@@ -7,9 +7,7 @@ use jiff::civil::DateTime;
 
 use crate::components::{focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::send_later_model::{
-    PickerRange, clock_of, day_of, days_in_month, hour_12, hour24_from_12,
-};
+use crate::send_later_model::{PickerRange, clock_of, days_in_month, hour_12, hour24_from_12};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Takes the local date and time a click picked.
@@ -192,7 +190,7 @@ pub fn date_columns(
     on_pick: OnPick,
     cx: &App,
 ) -> AnyElement {
-    let (chosen_year, chosen_month, chosen_day) = day_of(range.value);
+    let (chosen_year, chosen_month, chosen_day) = crate::timeline_model::parts(range.value.date());
     let days = (1..=days_in_month(chosen_year, chosen_month))
         .map(|day| {
             pick_chip(

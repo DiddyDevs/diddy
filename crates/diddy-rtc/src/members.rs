@@ -95,6 +95,16 @@ pub fn present(room: &CallRoom, now_ms: u64) -> Present {
         }
     }
     let mut members: Vec<Member> = newest.into_values().collect();
+    order(&mut members);
+    let changes_at_ms = members.iter().filter_map(|m| m.expires_at_ms).min();
+    Present {
+        members,
+        changes_at_ms,
+    }
+}
+
+/// Stable display order, also for members held through a temporary absence.
+pub(crate) fn order(members: &mut [Member]) {
     members.sort_by(|a, b| {
         (a.joined_at_ms, &a.user_id, &a.device_id, &a.id).cmp(&(
             b.joined_at_ms,
@@ -103,11 +113,6 @@ pub fn present(room: &CallRoom, now_ms: u64) -> Present {
             &b.id,
         ))
     });
-    let changes_at_ms = members.iter().filter_map(|m| m.expires_at_ms).min();
-    Present {
-        members,
-        changes_at_ms,
-    }
 }
 
 /// Whether the room's call may be held (PROTOCOL 1.1).

@@ -353,7 +353,7 @@ impl Soundboard {
         // Publish the new list before removing bytes referenced by the previous list.
         self.save(&clips)?;
         let path = self.clip_path(&clip);
-        clip_cache_remove(&path);
+        clip_cache().remove(&path);
         remove_clip_file(&path);
         Ok(())
     }
@@ -396,7 +396,7 @@ impl Soundboard {
             .ok()
             .map(|meta| (meta.len(), meta.modified().ok()));
         if let Some(stamp) = stamp
-            && let Some(cached) = clip_cache_get(&path, stamp)
+            && let Some(cached) = clip_cache().get(&path, stamp)
         {
             return Ok((*cached).clone());
         }
@@ -404,7 +404,7 @@ impl Soundboard {
         let pcm =
             decode::decode(bytes, clip.format.extension()).context("decode soundboard clip")?;
         if let Some(stamp) = stamp {
-            clip_cache_put(path, stamp, std::sync::Arc::new(pcm.clone()));
+            clip_cache().put(path, stamp, std::sync::Arc::new(pcm.clone()));
         }
         Ok(pcm)
     }
@@ -525,30 +525,12 @@ impl ClipCache {
     }
 }
 
-fn clip_cache() -> &'static std::sync::Mutex<ClipCache> {
+fn clip_cache() -> std::sync::MutexGuard<'static, ClipCache> {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<ClipCache>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(Default::default)
-}
-
-fn clip_cache_get(path: &Path, stamp: ClipStamp) -> Option<std::sync::Arc<PcmClip>> {
-    clip_cache()
+    CACHE
+        .get_or_init(Default::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(path, stamp)
-}
-
-fn clip_cache_put(path: PathBuf, stamp: ClipStamp, pcm: std::sync::Arc<PcmClip>) {
-    clip_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .put(path, stamp, pcm);
-}
-
-fn clip_cache_remove(path: &Path) {
-    clip_cache()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(path);
 }
 
 fn read_clip(path: &Path) -> Result<Vec<u8>> {

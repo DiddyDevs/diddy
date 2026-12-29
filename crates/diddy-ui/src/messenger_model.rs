@@ -258,16 +258,8 @@ pub fn fill(theme: &Theme, own: bool) -> Hsla {
 
 /// `color`, made lighter on a dark ground and darker on a light one until it is
 /// readable there. Its hue stays.
-pub fn legible(mut color: Hsla, ground: Hsla, dark: bool) -> Hsla {
-    let step = if dark { 0.02 } else { -0.02 };
-    while contrast_ratio(color, ground) < READABLE {
-        let next = (color.l + step).clamp(0., 1.);
-        if next == color.l {
-            break;
-        }
-        color.l = next;
-    }
-    color
+pub fn legible(color: Hsla, ground: Hsla, dark: bool) -> Hsla {
+    crate::profile_model::readable_on(color, &[ground], dark)
 }
 
 /// `theme` for what is in a bubble. On our own, what is tinted with the accent

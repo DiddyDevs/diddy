@@ -98,7 +98,7 @@ pub fn system_audio_supported() -> bool {
 
 pub use failure::{CallBlock, CallFailure, CallNotice};
 pub use view::{
-    AudioDevice, AudioDevices, CallAudio, CallEndReason, CallEvent, CallMember, CallParticipant,
+    AudioDevices, CallAudio, CallEndReason, CallEvent, CallMember, CallParticipant,
     CallSessionView, CallStatus, ClipAudio, Drawn, FrameSlot, KeyProblem, MediaDevice, MicProblem,
     NoiseSuppressionLevel, ProcessingConfig, ShareSource, SystemSoundState, VideoFrame,
     VideoSource, VideoStream, VoiceSettings,

@@ -87,11 +87,7 @@ impl Token {
 
     /// The kind as a colour code, to carry it through syntect's highlighter.
     fn code(self) -> u8 {
-        Token::ALL
-            .iter()
-            .position(|kind| *kind == self)
-            .unwrap_or(0) as u8
-            + 1
+        self as u8 + 1
     }
 
     fn from_code(code: u8) -> Option<Token> {

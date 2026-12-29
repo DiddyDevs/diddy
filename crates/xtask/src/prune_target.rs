@@ -11,7 +11,6 @@
 //! `relatime`, the Linux default, the next read replaces it, as it is older than the
 //! modification time. Only access times change: Cargo compares modification times.
 
-use std::ffi::OsString;
 use std::fs::{self, File, FileTimes, TryLockError};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -334,12 +333,6 @@ fn reads_update_access_times(target: &Path) -> Result<bool> {
     Ok(fs::metadata(&record)?.accessed()? != mark())
 }
 
-/// `CARGO_TARGET_DIR` when set and not empty, else `<root>/target`.
-fn target_dir(root: &Path, variable: Option<OsString>) -> PathBuf {
-    let dir = variable.filter(|dir| !dir.is_empty());
-    root.join(dir.unwrap_or_else(|| "target".into()))
-}
-
 /// `11 h 05 min`, rounded up to the minute.
 fn hours_and_minutes(duration: Duration) -> String {
     let minutes = duration.as_secs().div_ceil(60);
@@ -353,7 +346,7 @@ pub fn run(root: &Path, dry_run: bool) -> Result<()> {
              times, and macOS and Windows do that differently."
         );
     }
-    let target = target_dir(root, std::env::var_os("CARGO_TARGET_DIR"));
+    let target = crate::target_dir::find(root)?;
     if !target.is_dir() {
         println!("Nothing to prune: there is no {}.", target.display());
         return Ok(());
@@ -450,18 +443,6 @@ mod tests {
         assert_eq!(wait(marked_at, marked_at + 100 * HOUR), None);
         // The clock was set back.
         assert_eq!(wait(marked_at, marked_at - HOUR), Some(MINIMUM_AGE));
-    }
-
-    #[test]
-    fn takes_the_target_directory_from_the_environment() {
-        let root = Path::new("/work");
-        assert_eq!(target_dir(root, None), Path::new("/work/target"));
-        assert_eq!(target_dir(root, Some("".into())), Path::new("/work/target"));
-        assert_eq!(target_dir(root, Some("out".into())), Path::new("/work/out"));
-        assert_eq!(
-            target_dir(root, Some("/shared/target".into())),
-            Path::new("/shared/target")
-        );
     }
 
     #[test]

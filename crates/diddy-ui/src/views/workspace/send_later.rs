@@ -35,7 +35,7 @@ pub(super) const SEND_TOOLTIP: &str = diddy_i18n::t_mark!("Send (right-click: Se
 
 /// What the user is told when a message ended up on this device although the
 /// dialog promised the server.
-pub(super) fn fallback_notice(reason: RouteReason, max_delay_ms: Option<u64>) -> Option<String> {
+pub(super) fn fallback_notice(reason: RouteReason) -> Option<String> {
     matches!(
         reason,
         RouteReason::TooFarForServer | RouteReason::ServerFailed
@@ -48,7 +48,7 @@ pub(super) fn fallback_notice(reason: RouteReason, max_delay_ms: Option<u64>) ->
         };
         diddy_i18n::t!(
             "Scheduled on this device. {{explanation}}",
-            explanation = route_explanation(choice, max_delay_ms).text
+            explanation = route_explanation(choice, None).text
         )
     })
 }
@@ -93,12 +93,11 @@ impl Workspace {
     /// Keeps the bar on the selected room and drops the dialog of another one.
     pub(super) fn sync_send_later(&mut self, cx: &mut Context<Self>) {
         let selected = self.state.read(cx).selected_room.clone();
-        if self.send_later.dialog.is_some()
-            && self
-                .send_later
-                .dialog
-                .as_ref()
-                .is_some_and(|dialog| Some(dialog.read(cx).room_id()) != selected.as_deref())
+        if self
+            .send_later
+            .dialog
+            .as_ref()
+            .is_some_and(|dialog| Some(dialog.read(cx).room_id()) != selected.as_deref())
         {
             self.send_later.dialog = None;
             cx.notify();
@@ -262,7 +261,7 @@ impl Workspace {
                             focus::offer(&this.composer.focus_handle(cx), window, cx);
                         }
                         this.send_later.bar.update(cx, |bar, cx| bar.refresh(cx));
-                        this.notice = fallback_notice(outcome.reason, None).map(Into::into);
+                        this.notice = fallback_notice(outcome.reason).map(Into::into);
                         cx.notify();
                     }
                     (AfterSchedule::InDialog, Err(err)) => {

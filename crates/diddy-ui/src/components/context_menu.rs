@@ -292,7 +292,6 @@ impl ContextMenu {
         self.with_last(|item| item.disabled = disabled)
     }
 
-    /// A hairline between two groups of rows.
     /// Opens upwards from `position`, as menus above the composer do.
     pub fn above(mut self) -> Self {
         self.above = true;
@@ -306,6 +305,7 @@ impl ContextMenu {
         self
     }
 
+    /// A hairline between two groups of rows.
     pub fn separator(mut self) -> Self {
         self.entries.push(Entry::Separator);
         self

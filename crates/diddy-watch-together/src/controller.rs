@@ -35,28 +35,14 @@ pub struct TickResult {
     pub skipped: Option<SkipSegment>,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct ControllerOptions {
-    /// Seek when the player is further than this from the shared position (s).
-    pub drift_limit: f64,
-    /// Ignore player events this long after we commanded the player (ms).
-    pub suppress_ms: u64,
-    /// Do not repeat a play command more often than this (autoplay may be blocked) (ms).
-    pub play_retry_ms: u64,
-    /// How long a player may load before it is told again where to be (ms).
-    pub load_ms: u64,
-}
-
-impl Default for ControllerOptions {
-    fn default() -> Self {
-        Self {
-            drift_limit: 1.5,
-            suppress_ms: 1200,
-            play_retry_ms: 2500,
-            load_ms: 15_000,
-        }
-    }
-}
+/// Seek beyond this drift from the shared position, in seconds.
+const DRIFT_LIMIT: f64 = 1.5;
+/// Ignore player events briefly after a command.
+const SUPPRESS_MS: u64 = 1200;
+/// Limit repeated play commands when autoplay is blocked.
+const PLAY_RETRY_MS: u64 = 2500;
+/// How long to wait for the player to load the requested position.
+const LOAD_MS: u64 = 15_000;
 
 /// The player fetches the video and shows nothing new meanwhile.
 fn is_loading(state: i32) -> bool {
@@ -79,17 +65,9 @@ pub struct WatchController {
     synced: bool,
     /// Segments skipped in this session.
     skipped: HashSet<String>,
-    options: ControllerOptions,
 }
 
 impl WatchController {
-    pub fn new(options: ControllerOptions) -> Self {
-        Self {
-            options,
-            ..Self::default()
-        }
-    }
-
     pub fn set_shared(&mut self, shared: Option<&SharedWatch>) {
         if shared.map(|s| &s.session) != self.shared.as_ref().map(|s| &s.session) {
             self.skipped.clear();
@@ -105,7 +83,7 @@ impl WatchController {
     }
 
     fn commanded(&mut self, now: u64) {
-        self.suppress_until = now + self.options.suppress_ms;
+        self.suppress_until = now + SUPPRESS_MS;
         self.last_sample = None;
         self.synced = false;
     }
@@ -150,7 +128,7 @@ impl WatchController {
         let Some(shared) = self.running().cloned() else {
             return TickResult::default();
         };
-        let limit = self.options.drift_limit;
+        let limit = DRIFT_LIMIT;
         let suppressed = self.is_suppressed(now);
         let last = self.last_sample.replace(sample);
         let loaded = sample.state != player_state::UNSTARTED && sample.state != player_state::CUED;
@@ -208,9 +186,9 @@ impl WatchController {
         if !is_loading(sample.state) {
             self.loading = None;
         }
-        let loads = self.loading.is_some_and(|(since, seq)| {
-            seq == shared.seq && now.saturating_sub(since) < self.options.load_ms
-        });
+        let loads = self
+            .loading
+            .is_some_and(|(since, seq)| seq == shared.seq && now.saturating_sub(since) < LOAD_MS);
         if far && !loads {
             commands.push(Correction::Seek(expected));
         }
@@ -220,7 +198,7 @@ impl WatchController {
         if shared.state == Playback::Playing && !is_running(sample.state) && !(ended && at_end) {
             if self
                 .last_play_command
-                .is_none_or(|at| now.saturating_sub(at) >= self.options.play_retry_ms)
+                .is_none_or(|at| now.saturating_sub(at) >= PLAY_RETRY_MS)
             {
                 commands.push(Correction::Play);
                 self.last_play_command = Some(now);

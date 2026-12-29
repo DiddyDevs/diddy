@@ -252,18 +252,7 @@ pub(super) fn top_bar(
 
 /// What a save of the file says, for the bar.
 pub(super) fn save_status(state: &Option<SaveState>, theme: &Theme) -> Option<(String, Hsla)> {
-    match state {
-        Some(SaveState::Saving) => Some((diddy_i18n::t!("Saving…").to_owned(), ON_DARK_SOFT)),
-        Some(SaveState::Saved(path)) => Some((
-            diddy_i18n::t!("Saved to {{path}}", path = path.display()),
-            theme.success,
-        )),
-        Some(SaveState::Failed(error)) => Some((
-            diddy_i18n::t!("Could not save: {{error}}", error = error),
-            theme.danger,
-        )),
-        None => None,
-    }
+    super::media_message::download_status(state, theme, ON_DARK_SOFT)
 }
 
 /// The original of a picture as far as it is there, and the task that brings
@@ -608,18 +597,11 @@ impl Render for ImageViewer {
         // The original's size in image pixels: decoded, else as the sender
         // declared it (so the box does not jump when it arrives), else that of
         // the preview.
-        let pixels_of = |image: &gpui::RenderImage| {
-            let size = image.size(0);
-            (size.width.0 as f32, size.height.0 as f32)
-        };
-        let declared = match (self.media.width, self.media.height) {
-            (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as f32, h as f32)),
-            _ => None,
-        };
+        use on_phone::{declared, pixels_of};
         let pixels = natural
             .map(|(width, height)| (width as f32, height as f32))
             .or_else(|| full.as_deref().map(pixels_of))
-            .or(declared)
+            .or_else(|| declared(&self.media))
             .or_else(|| preview.as_deref().map(pixels_of));
         let scale = window.scale_factor();
         let natural = pixels.map(|(w, h)| (w / scale, h / scale));

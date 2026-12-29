@@ -18,13 +18,13 @@ use matrix_sdk::encryption::verification::{
     QrVerificationState, SasState, SasVerification, Verification, VerificationRequest,
     VerificationRequestState,
 };
+use matrix_sdk::ruma::DeviceId;
 use matrix_sdk::ruma::api::client::uiaa::{
     AuthData, MatrixUserIdentifier, Password, UiaaInfo, UserIdentifier,
 };
 use matrix_sdk::ruma::events::key::verification::VerificationMethod;
 use matrix_sdk::ruma::events::key::verification::request::ToDeviceKeyVerificationRequestEvent;
 use matrix_sdk::ruma::events::room::message::{MessageType, OriginalSyncRoomMessageEvent};
-use matrix_sdk::ruma::{DeviceId, MilliSecondsSinceUnixEpoch};
 use matrix_sdk::{Client, Room};
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
@@ -949,9 +949,7 @@ impl FlowMeta {
     }
 }
 
-fn now_ms() -> u64 {
-    u64::from(MilliSecondsSinceUnixEpoch::now().get())
-}
+use crate::retention::now_ms;
 
 fn device_can_receive_request(client: &Client, device: &Device) -> bool {
     can_receive_request(

@@ -692,7 +692,7 @@ impl SettingsView {
             Page::Profile => (self.profile_page(None, window, cx), self.profile_header(cx)),
             Page::Account => (self.account_page(window, cx), vec![]),
             Page::Devices => (self.devices_page(window, cx), vec![]),
-            Page::Emojis => (self.emojis_page(window, cx), vec![]),
+            Page::Emojis => (self.emojis_page(cx), vec![]),
             Page::Plugins => (self.plugins_page(window, cx), vec![]),
             Page::Developer => (self.developer_page(window, cx), vec![]),
             Page::About => (self.about_page(window, cx), vec![]),

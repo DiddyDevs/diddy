@@ -236,11 +236,11 @@ impl Grid {
         grid
     }
 
-    fn section_of(&self, kind: Kind) -> Option<usize> {
+    fn section_of(&self, kind: Kind) -> Option<(usize, usize)> {
         self.sections
             .iter()
             .position(|(other, _)| *other == kind)
-            .filter(|section| grid::title_row(&self.rows, *section).is_some())
+            .and_then(|section| grid::title_row(&self.rows, section).map(|row| (section, row)))
     }
 }
 
@@ -452,10 +452,7 @@ impl EmojiPicker {
             self.clear_search(window, cx);
         }
         let grid = self.grid(cx);
-        let Some(section) = grid.section_of(kind) else {
-            return;
-        };
-        let Some(row) = grid::title_row(&grid.rows, section) else {
+        let Some((section, row)) = grid.section_of(kind) else {
             return;
         };
         self.list.scroll_to(ListOffset {
@@ -1021,7 +1018,7 @@ mod tests {
             (Kind::Pack(0), "Room".into(), hand),
         ]);
         assert_eq!(grid.section_of(Kind::Recent), None);
-        assert_eq!(grid.section_of(Kind::Pack(0)), Some(1));
+        assert_eq!(grid.section_of(Kind::Pack(0)), Some((1, 0)));
         assert_eq!(grid.rows, [Row::Title(1), Row::Cells(0..1)]);
         // Search results have no titles.
         let results = Grid::build(vec![(Kind::Results, "".into(), grid.cells.clone())]);

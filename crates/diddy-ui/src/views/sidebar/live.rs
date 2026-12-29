@@ -134,7 +134,7 @@ impl Sidebar {
                 let user = UserRef {
                     id: person.user_id.clone(),
                     name: profile.map_or_else(
-                        || local_part(&person.user_id).to_owned(),
+                        || diddy_core::inbox::localpart(&person.user_id).to_owned(),
                         |profile| profile.name().to_owned(),
                     ),
                     avatar_url: profile.and_then(|profile| profile.avatar_url.clone()),
@@ -224,13 +224,6 @@ impl Sidebar {
                 cx.emit(SidebarEvent::OpenProfile(user.clone()));
             }))
     }
-}
-
-/// The part of a Matrix ID before the colon, without the `@`: the name until
-/// the profile has loaded.
-fn local_part(user_id: &str) -> &str {
-    let id = user_id.strip_prefix('@').unwrap_or(user_id);
-    id.split(':').next().unwrap_or(id)
 }
 
 #[cfg(test)]
@@ -335,6 +328,6 @@ mod tests {
     fn live_badge_counts_people() {
         assert_eq!(live_label(1), "1 Live");
         assert_eq!(live_label(12), "12 Live");
-        assert_eq!(local_part("@anna:example.org"), "anna");
+        assert_eq!(diddy_core::inbox::localpart("@anna:example.org"), "anna");
     }
 }

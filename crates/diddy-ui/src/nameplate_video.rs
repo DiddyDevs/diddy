@@ -8,8 +8,8 @@
 //! `positioned_image` paints with the row's corners.
 //!
 //! The budget lives in [`crate::nameplate_video_model`]: a few videos
-//! decode at once, only those a row painted on screen a moment ago, and a
-//! few more stay open paused. A row whose video does not play (loading,
+//! decode at once, only those a row painted on screen a moment ago.
+//! Paused videos count towards the same limit. A row whose video does not play (loading,
 //! failed, over budget, reduced motion, app in the background) shows the
 //! poster picture.
 
@@ -89,6 +89,19 @@ impl Nameplates {
         }
     }
 
+    fn close_idle(&mut self, now: Instant, keep: usize) {
+        let open: Vec<(String, Duration)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.failed())
+            .map(|(key, entry)| (key.clone(), now - entry.seen))
+            .collect();
+        let seen: Vec<Duration> = open.iter().map(|(_, seen)| *seen).collect();
+        for ix in to_close(&seen, keep) {
+            self.close(&open[ix].0);
+        }
+    }
+
     fn open_count(&self) -> usize {
         self.entries.values().filter(|e| !e.failed()).count()
     }
@@ -162,16 +175,7 @@ pub fn frame(mxc: &str, cx: &mut App) -> Option<Arc<RenderImage>> {
             .filter(|_| shows_video(entry.playing, true, motion));
     }
     // A new video: make room by closing those nobody looks at.
-    let open: Vec<(String, Duration)> = ui
-        .entries
-        .iter()
-        .filter(|(_, entry)| !entry.failed())
-        .map(|(key, entry)| (key.clone(), now - entry.seen))
-        .collect();
-    let seen: Vec<Duration> = open.iter().map(|(_, seen)| *seen).collect();
-    for ix in to_close(&seen, MAX_OPEN - 1) {
-        ui.close(&open[ix].0);
-    }
+    ui.close_idle(now, MAX_OPEN - 1);
     if ui.open_count() >= MAX_OPEN {
         return None;
     }
@@ -327,16 +331,7 @@ fn step(cx: &mut App) -> Option<Duration> {
     ui.entries
         .retain(|_, entry| !matches!(entry.phase, Phase::Failed(at) if retry_due(now - at)));
 
-    let open: Vec<(String, Duration)> = ui
-        .entries
-        .iter()
-        .filter(|(_, entry)| !entry.failed())
-        .map(|(key, entry)| (key.clone(), now - entry.seen))
-        .collect();
-    let seen: Vec<Duration> = open.iter().map(|(_, seen)| *seen).collect();
-    for ix in to_close(&seen, MAX_OPEN) {
-        ui.close(&open[ix].0);
-    }
+    ui.close_idle(now, MAX_OPEN);
 
     let ready: Vec<(String, Candidate)> = ui
         .entries

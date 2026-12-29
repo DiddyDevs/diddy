@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 
-use crate::tasks::task::JoinHandle;
 use anyhow::Context as _;
 use futures_util::StreamExt as _;
 use matrix_sdk::{
@@ -32,22 +31,7 @@ pub(crate) fn can_encrypt_to(blacklisted: bool, deleted: bool, has_key: bool) ->
 }
 
 /// Told about users whose devices changed. Dropping it stops listening.
-pub struct DeviceKeyChanges {
-    receiver: async_channel::Receiver<HashSet<String>>,
-    task: JoinHandle<()>,
-}
-
-impl DeviceKeyChanges {
-    pub fn receiver(&self) -> async_channel::Receiver<HashSet<String>> {
-        self.receiver.clone()
-    }
-}
-
-impl Drop for DeviceKeyChanges {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
+pub type DeviceKeyChanges = super::Subscription<HashSet<String>>;
 
 async fn reachable(client: &Client, devices: Vec<CallDevice>) -> Vec<CallDevice> {
     let encryption = client.encryption();

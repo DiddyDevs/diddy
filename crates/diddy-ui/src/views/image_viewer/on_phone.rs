@@ -816,7 +816,7 @@ fn thumbnail(media: &MediaContent, view: EntityId, cx: &mut App) -> Picture {
 }
 
 /// The size its sender says it has.
-fn declared(media: &MediaContent) -> Option<(f32, f32)> {
+pub(super) fn declared(media: &MediaContent) -> Option<(f32, f32)> {
     match (media.width, media.height) {
         (Some(width), Some(height)) if width > 0 && height > 0 => {
             Some((width as f32, height as f32))
@@ -825,7 +825,7 @@ fn declared(media: &MediaContent) -> Option<(f32, f32)> {
     }
 }
 
-fn pixels_of(image: &RenderImage) -> (f32, f32) {
+pub(super) fn pixels_of(image: &RenderImage) -> (f32, f32) {
     let size = image.size(0);
     (size.width.0 as f32, size.height.0 as f32)
 }

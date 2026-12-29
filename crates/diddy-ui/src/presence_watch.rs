@@ -40,11 +40,7 @@ pub fn tells(presence: &UserPresence) -> bool {
 
 /// Partners of the direct chats in the room list, each once, the latest chat first.
 pub fn direct_partners(rooms: &[RoomSummary]) -> Vec<&str> {
-    let mut chats: Vec<(&str, Option<u64>)> = rooms
-        .iter()
-        .filter(|room| room.is_direct && !room.is_closed)
-        .filter_map(|room| Some((room.dm_user_id.as_deref()?, room.recency)))
-        .collect();
+    let mut chats: Vec<_> = direct_chats(rooms).collect();
     chats.sort_by_key(|(_, recency)| std::cmp::Reverse(*recency));
     let mut seen = HashSet::new();
     chats
@@ -52,6 +48,13 @@ pub fn direct_partners(rooms: &[RoomSummary]) -> Vec<&str> {
         .map(|(user_id, _)| user_id)
         .filter(|user_id| seen.insert(*user_id))
         .collect()
+}
+
+pub fn direct_chats(rooms: &[RoomSummary]) -> impl Iterator<Item = (&str, Option<u64>)> {
+    rooms
+        .iter()
+        .filter(|room| room.is_direct && !room.is_closed)
+        .filter_map(|room| Some((room.dm_user_id.as_deref()?, room.recency)))
 }
 
 #[derive(Clone, Copy, Debug)]
