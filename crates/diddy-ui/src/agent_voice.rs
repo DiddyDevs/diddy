@@ -235,7 +235,11 @@ fn sync(cx: &mut App) {
                             let sender = event.sender;
                             let msg = event.content;
                             if !c.devices.iter().any(|(user, _)| user == &sender)
-                                || !accept(msg.ts, c.remote.get(&sender).map_or(0, |v| v.0), now_ms())
+                                || !accept(
+                                    msg.ts,
+                                    c.remote.get(&sender).map_or(0, |v| v.0),
+                                    now_ms(),
+                                )
                             {
                                 return;
                             }
@@ -300,9 +304,9 @@ pub(crate) fn shown(room: &str, p: &CallParticipant, cx: &App) -> bool {
                 && if p.is_local {
                     c.active
                 } else {
-                    c.remote
-                        .get(&p.user_id)
-                        .is_some_and(|(ts, expiry)| expiry.is_some() && remaining(*ts, now_ms()) > 0)
+                    c.remote.get(&p.user_id).is_some_and(|(ts, expiry)| {
+                        expiry.is_some() && remaining(*ts, now_ms()) > 0
+                    })
                 }
         })
 }
