@@ -18,6 +18,10 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Semaphore;
 
+mod social;
+use social::Source;
+pub use social::{Consent, Embeds};
+
 use crate::media;
 use crate::service::{Core, CoreFuture};
 
@@ -25,11 +29,10 @@ use crate::service::{Core, CoreFuture};
 /// make the app (or the homeserver) fetch dozens of pages.
 pub const MAX_CARDS_PER_MESSAGE: usize = 5;
 
-/// The tags sit in the head. YouTube's head alone is about 800 KB.
+/// Only the head of a page is needed for Open Graph.
 const MAX_PAGE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_POST_BYTES: usize = 1024 * 1024;
-const MAX_REDIRECTS: usize = 5;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const POST_TIMEOUT: Duration = Duration::from_secs(6);
 /// Answers kept for the session so scrolling does not fetch again.
@@ -57,18 +60,21 @@ pub struct LinkPreview {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum XPostMedia {
+pub enum SocialPostMedia {
     Photo { url: String, alt: String },
+    Thumbnail { url: String, link: String },
     Video { url: String, poster: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct XPostContent {
+pub struct SocialPostContent {
+    pub platform: &'static str,
+    pub link: String,
     pub id: String,
     pub author: String,
     pub handle: String,
     pub text: String,
-    pub media: Vec<XPostMedia>,
+    pub media: Vec<SocialPostMedia>,
     /// The author's picture (on X's own picture host).
     pub avatar: Option<String>,
     pub verified: bool,
@@ -81,9 +87,9 @@ pub struct XPostContent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct XPost {
-    pub post: XPostContent,
-    pub quote: Option<XPostContent>,
+pub struct SocialPost {
+    pub post: SocialPostContent,
+    pub quote: Option<SocialPostContent>,
 }
 
 /// What shows under a message for one link.
@@ -92,7 +98,7 @@ pub enum LinkCard {
     Page(LinkPreview),
     /// The link leads to a picture, not to a page.
     Picture(PreviewImage),
-    XPost(Box<XPost>),
+    SocialPost(Box<SocialPost>),
 }
 
 pub fn previews_enabled(encrypted: bool, url_preview: bool, url_preview_encrypted: bool) -> bool {
@@ -309,7 +315,10 @@ pub fn is_fetchable_link(raw: &str) -> bool {
 }
 
 fn allowed_url(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https") && url.host_str().is_some_and(is_public_host)
+    matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str().is_some_and(is_public_host)
 }
 
 /// Short host for the card's top line when the page names no site:
@@ -488,7 +497,7 @@ fn tag_end(html: &str, start: usize) -> Option<usize> {
 fn absolute_http(value: &str, base: &str) -> Option<String> {
     let base = Url::parse(base).ok()?;
     let url = base.join(decode_entities(value.trim()).as_str()).ok()?;
-    allowed_url(&url).then(|| url.to_string())
+    (allowed_url(&url) && Source::of(&url) == Source::Web).then(|| url.to_string())
 }
 
 /// Whether `bytes` contain the end of the head (`</head>`, any case).
@@ -706,11 +715,21 @@ fn is_digits(text: &str, max: usize) -> bool {
 fn trimmed(value: Option<&Value>, limit: usize) -> String {
     value
         .and_then(Value::as_str)
-        .map(|s| s.trim().chars().take(limit).collect())
+        .map(|s| {
+            s.trim()
+                .chars()
+                .filter(|c| {
+                    matches!(c, '\n' | '\t')
+                        || !(c.is_control()
+                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+                })
+                .take(limit)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
-/// Pictures and videos must come from X's own hosts, over https.
+/// Each adapter supplies the exact HTTPS media host it accepts.
 fn media_url(value: Option<&Value>, host: &str) -> Option<String> {
     let text = value?.as_str().filter(|v| v.len() <= 4096)?;
     trusted_media_url(text, host)
@@ -726,7 +745,7 @@ fn trusted_media_url(text: &str, host: &str) -> Option<String> {
     .then(|| url.to_string())
 }
 
-fn parse_post_media(value: Option<&Value>) -> Vec<XPostMedia> {
+fn parse_post_media(value: Option<&Value>) -> Vec<SocialPostMedia> {
     let Some(media) = value.filter(|v| v.is_object()) else {
         return Vec::new();
     };
@@ -742,11 +761,11 @@ fn parse_post_media(value: Option<&Value>) -> Vec<XPostMedia> {
         .into_iter()
         .take(4)
         .filter_map(|entry| match entry.get("type").and_then(Value::as_str)? {
-            "photo" => Some(XPostMedia::Photo {
+            "photo" => Some(SocialPostMedia::Photo {
                 url: media_url(entry.get("url"), "pbs.twimg.com")?,
                 alt: trimmed(entry.get("altText"), 1000),
             }),
-            "video" | "gif" => Some(XPostMedia::Video {
+            "video" | "gif" => Some(SocialPostMedia::Video {
                 url: media_url(entry.get("url"), "video.twimg.com")?,
                 poster: media_url(entry.get("thumbnail_url"), "pbs.twimg.com"),
             }),
@@ -755,7 +774,10 @@ fn parse_post_media(value: Option<&Value>) -> Vec<XPostMedia> {
         .collect()
 }
 
-fn parse_post_content(tweet: &Value) -> Option<XPostContent> {
+fn parse_post_content(tweet: &Value) -> Option<SocialPostContent> {
+    if tweet["possibly_sensitive"] == true || tweet["sensitive"] == true {
+        return None;
+    }
     let id = tweet.get("id")?.as_str()?;
     let author = tweet.get("author")?;
     let handle = author.get("screen_name")?.as_str()?;
@@ -770,7 +792,9 @@ fn parse_post_content(tweet: &Value) -> Option<XPostContent> {
     }
     let name = trimmed(author.get("name"), 100);
     let count = |key: &str| tweet.get(key).and_then(Value::as_u64);
-    Some(XPostContent {
+    Some(SocialPostContent {
+        platform: "X",
+        link: format!("https://x.com/i/status/{id}"),
         id: id.to_owned(),
         handle: handle.to_owned(),
         author: if name.is_empty() {
@@ -794,7 +818,7 @@ fn parse_post_content(tweet: &Value) -> Option<XPostContent> {
 }
 
 /// Reads FxTwitter's answer for the post `requested_id`.
-pub fn parse_x_post(json: &str, requested_id: &str) -> Option<XPost> {
+pub fn parse_x_post(json: &str, requested_id: &str) -> Option<SocialPost> {
     let response: Value = serde_json::from_str(json).ok()?;
     if response.get("code")?.as_i64()? != 200 {
         return None;
@@ -806,7 +830,7 @@ pub fn parse_x_post(json: &str, requested_id: &str) -> Option<XPost> {
     let post = parse_post_content(tweet)?;
     let quote = tweet.get("quote").and_then(parse_post_content);
     (!post.text.is_empty() || !post.media.is_empty() || quote.is_some())
-        .then_some(XPost { post, quote })
+        .then_some(SocialPost { post, quote })
 }
 
 // ---------------------------------------------------------------------------
@@ -877,9 +901,13 @@ fn web_image_request(url: &str) -> MediaRequestParameters {
 }
 
 /// Reads the picture from the store, or downloads and stores it.
-async fn stored_web_image(client: Option<Client>, url: &str) -> Result<Vec<u8>> {
+async fn stored_web_image(client: Option<Client>, url: &str, consent: Consent) -> Result<Vec<u8>> {
     let request = web_image_request(url);
-    media::stored(client.as_ref(), &request, fetch_web_image(url)).await
+    media::stored(client.as_ref(), &request, async {
+        anyhow::ensure!(consent.permits(url), "Preview disabled");
+        fetch_web_image(url).await
+    })
+    .await
 }
 
 #[derive(Default)]
@@ -920,8 +948,16 @@ fn is_unsupported_preview_error(kind: Option<&ErrorKind>, status: Option<u16>) -
         || (kind.is_none() && status == Some(404))
 }
 
-async fn fetch_web_image_cached(client: Option<Client>, url: String) -> Result<Arc<Vec<u8>>> {
-    media::shared_download(format!("web:{url}"), stored_web_image(client, &url)).await
+async fn fetch_web_image_cached(
+    client: Option<Client>,
+    url: String,
+    consent: Consent,
+) -> Result<Arc<Vec<u8>>> {
+    media::shared_download(
+        format!("web:{url}"),
+        stored_web_image(client, &url, consent),
+    )
+    .await
 }
 
 fn kept() -> &'static Mutex<Kept> {
@@ -962,14 +998,13 @@ impl Turns {
 
 static TURNS: Turns = Turns::new(MAX_SERVER_PREVIEWS, MAX_CONCURRENT_LINK_FETCHES);
 
-/// Asks one source after the other until one has a card: X for a post, the
-/// homeserver, the page itself. `None` is a source that must not be asked for
-/// this link. A turn ends with its request, before the next one is waited for.
+/// A post is exclusive. Only ordinary web pages can try the homeserver
+/// first and the site second. Each request releases its own turn.
 /// `known` is what another request for the link found in the meantime.
 async fn make_card(
     turns: &Turns,
     known: impl Fn() -> Option<Option<Arc<LinkCard>>>,
-    post: Option<impl Future<Output = Result<Option<XPost>>>>,
+    post: Option<impl Future<Output = Result<Option<SocialPost>>>>,
     server: Option<impl Future<Output = Result<Option<LinkPreview>>>>,
     page: Option<impl Future<Output = Result<Option<LinkCard>>>>,
 ) -> Result<Option<Arc<LinkCard>>> {
@@ -979,10 +1014,11 @@ async fn make_card(
             return Ok(card);
         }
         match post.await {
-            Ok(Some(post)) => return Ok(Some(Arc::new(LinkCard::XPost(Box::new(post))))),
+            Ok(Some(post)) => return Ok(Some(Arc::new(LinkCard::SocialPost(Box::new(post))))),
             Ok(None) => {}
-            Err(err) => tracing::debug!("reading a post on X failed: {err:#}"),
+            Err(_) => tracing::debug!("social preview unavailable"),
         }
+        return Ok(None);
     }
     if let Some(server) = server {
         let _turn = turns.server.acquire().await?;
@@ -1023,14 +1059,8 @@ fn web_client() -> Result<&'static reqwest::Client> {
         )
         .timeout(PAGE_TIMEOUT)
         .dns_resolver(PublicDnsResolver)
-        // Redirects must stay on public hosts too.
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() < MAX_REDIRECTS && allowed_url(attempt.url()) {
-                attempt.follow()
-            } else {
-                attempt.stop()
-            }
-        }))
+        // A redirect could bypass a provider switch.
+        .redirect(reqwest::redirect::Policy::none())
         .build()?;
     Ok(CLIENT.get_or_init(|| client))
 }
@@ -1043,6 +1073,7 @@ fn post_client() -> Result<&'static reqwest::Client> {
     }
     let client = reqwest::Client::builder()
         .user_agent(POST_USER_AGENT)
+        .dns_resolver(PublicDnsResolver)
         .timeout(POST_TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
@@ -1060,9 +1091,8 @@ async fn read_limited(
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.try_next().await? {
         let searched_from = body.len().saturating_sub(7);
-        body.extend_from_slice(&chunk);
+        body.extend_from_slice(&chunk[..chunk.len().min(limit - body.len())]);
         if body.len() >= limit {
-            body.truncate(limit);
             break;
         }
         if done(&body, searched_from) {
@@ -1119,18 +1149,30 @@ async fn fetch_linked(url: &str) -> Result<Linked> {
     Ok(Linked::Page(String::from_utf8_lossy(&body).into_owned()))
 }
 
-#[cfg(not(target_family = "wasm"))]
-async fn fetch_x_post(id: &str) -> Result<Option<XPost>> {
-    // Only the post ID leaves the app.
-    let response = post_client()?
-        .get(format!("https://api.fxtwitter.com/status/{id}"))
-        .send()
-        .await?;
-    if !response.status().is_success() {
+async fn fetch_post(request: social::Request) -> Result<Option<SocialPost>> {
+    let Some(endpoint) = &request.endpoint else {
+        return Ok(request.parse(&[]));
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let body = {
+        let response = post_client()?.get(endpoint.clone()).send().await?;
+        if !response.status().is_success() {
+            return Ok(None);
+        }
+        read_limited(response, MAX_POST_BYTES + 1, |_, _| false).await?
+    };
+    #[cfg(target_family = "wasm")]
+    let (_, body) = browser::get(
+        endpoint.as_str(),
+        "application/json",
+        MAX_POST_BYTES + 1,
+        POST_TIMEOUT,
+    )
+    .await?;
+    if body.len() > MAX_POST_BYTES {
         return Ok(None);
     }
-    let body = read_limited(response, MAX_POST_BYTES, |_, _| false).await?;
-    Ok(parse_x_post(&String::from_utf8_lossy(&body), id))
+    Ok(request.parse(&body))
 }
 
 /// Only reached on Play. The decoder needs the whole file, so reject
@@ -1178,7 +1220,9 @@ pub async fn fetch_web_image(url: &str) -> Result<Vec<u8>> {
     if !content_type(&response).starts_with("image/") {
         bail!("not a picture");
     }
-    read_limited(response, MAX_IMAGE_BYTES, |_, _| false).await
+    let body = read_limited(response, MAX_IMAGE_BYTES + 1, |_, _| false).await?;
+    anyhow::ensure!(body.len() <= MAX_IMAGE_BYTES, "Image too large");
+    Ok(body)
 }
 
 /// The card of a page that the app reads itself.
@@ -1218,28 +1262,44 @@ impl Core {
     /// The card for one link. In an unencrypted room the homeserver makes it
     /// (the page is read here if the server has nothing); in an encrypted room
     /// only the app reads the page, so the link never reaches the server.
-    /// Links to posts on X use FxTwitter in both. `None` if there is nothing
-    /// worth a card; answers are kept for the session.
+    /// Reserved social URLs only use their selected adapter. A settings
+    /// change invalidates queued requests before they get a network turn.
     pub fn link_card(
         &self,
         url: String,
         timestamp_ms: u64,
         encrypted: bool,
+        consent: Consent,
     ) -> CoreFuture<Option<Arc<LinkCard>>> {
         let core = self.clone();
         self.run(async move {
+            if !consent.permits(&url) {
+                return Ok(None);
+            }
+            let parsed = Url::parse(&url)?;
+            let web = Source::of(&parsed) == Source::Web;
             let key = cache_key(&url, encrypted);
-            if let Some(known) = kept_card(&key) {
+            let known = || {
+                if !consent.current() {
+                    Some(None)
+                } else {
+                    kept_card(&key)
+                }
+            };
+            if let Some(known) = known() {
                 return Ok(known);
             }
             let card = make_card(
                 &TURNS,
-                || kept_card(&key),
-                x_post_id(&url).map(|id| async move { fetch_x_post(&id).await }),
-                (!encrypted).then(|| core.server_preview(&url, timestamp_ms)),
-                is_fetchable_link(&url).then(|| read_page(&url)),
+                known,
+                social::Request::new(&parsed).map(fetch_post),
+                (web && !encrypted).then(|| core.server_preview(&url, timestamp_ms)),
+                (web && is_fetchable_link(&url)).then(|| read_page(&url)),
             )
             .await?;
+            if !consent.current() {
+                return Ok(None);
+            }
             let mut kept = kept().lock().unwrap_or_else(PoisonError::into_inner);
             kept.insert(key, card.clone());
             Ok(card)
@@ -1280,12 +1340,18 @@ impl Core {
     }
 
     /// The bytes of a card's picture.
-    pub fn fetch_link_image(&self, image: PreviewImage) -> CoreFuture<Arc<Vec<u8>>> {
+    pub fn fetch_link_image(
+        &self,
+        image: PreviewImage,
+        consent: Consent,
+    ) -> CoreFuture<Arc<Vec<u8>>> {
         match image {
             PreviewImage::Mxc(uri) => self.fetch_scaled_thumbnail(uri, 800, 600),
             PreviewImage::Http(url) => {
                 let core = self.clone();
-                self.run(async move { fetch_web_image_cached(core.client().await.ok(), url).await })
+                self.run(async move {
+                    fetch_web_image_cached(core.client().await.ok(), url, consent).await
+                })
             }
         }
     }
@@ -1379,18 +1445,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn missing_or_blocked_posts_never_trigger_web_fallback() {
+        let turns = Turns::new(1, 1);
+        for answer in [nothing(), needless()] {
+            let server = async { panic!("sent a social URL to the homeserver") };
+            let page = async { panic!("sent a social URL to the site") };
+            assert!(
+                make_card(&turns, unknown, answer, Some(server), Some(page))
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn nobody_keeps_a_turn_while_waiting_for_another() {
         let turns = Turns::new(1, 1);
         let reading = make_card(
             &turns,
             unknown,
-            nothing(),
+            none(),
             nothing(),
             Some(std::future::pending()),
         );
         tokio::pin!(reading);
         assert!(futures_util::poll!(&mut reading).is_pending());
-        // The post's turn is over, or the page would not have got one.
         assert_eq!(turns.web.available_permits(), 0);
         assert_eq!(turns.server.available_permits(), 1);
 
@@ -1745,7 +1825,7 @@ mod tests {
         assert_eq!(post.post.media.len(), 2);
         assert!(matches!(
             &post.post.media[1],
-            XPostMedia::Video {
+            SocialPostMedia::Video {
                 poster: Some(_),
                 ..
             }
@@ -1813,9 +1893,9 @@ mod tests {
 }
 
 #[cfg(target_family = "wasm")]
-pub(crate) use browser::fetch_post_video;
+use browser::fetch_linked;
 #[cfg(target_family = "wasm")]
-use browser::{fetch_linked, fetch_x_post};
+pub(crate) use browser::fetch_post_video;
 #[cfg(target_family = "wasm")]
 pub use browser::{fetch_music_preview, fetch_web_image};
 
@@ -1836,7 +1916,7 @@ mod browser {
         ) -> Result<Array, JsValue>;
     }
 
-    async fn get(
+    pub(super) async fn get(
         url: &str,
         accept: &str,
         limit: usize,
@@ -1865,17 +1945,6 @@ mod browser {
         }
         anyhow::ensure!(kind.contains("html"), "Not a web page");
         Ok(Linked::Page(String::from_utf8_lossy(&body).into_owned()))
-    }
-
-    pub(super) async fn fetch_x_post(id: &str) -> Result<Option<XPost>> {
-        let (_, body) = get(
-            &format!("https://api.fxtwitter.com/status/{id}"),
-            "application/json",
-            MAX_POST_BYTES,
-            POST_TIMEOUT,
-        )
-        .await?;
-        Ok(parse_x_post(&String::from_utf8_lossy(&body), id))
     }
 
     pub(crate) async fn fetch_post_video(url: &str) -> Result<Vec<u8>> {

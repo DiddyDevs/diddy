@@ -435,6 +435,7 @@ pub struct Settings {
     pub member_sort: MemberSort,
     pub show_hidden_events: bool,
     pub media_auto_load: bool,
+    pub embeds: crate::link_preview::Embeds,
     pub url_preview: bool,
     pub url_preview_encrypted: bool,
     /// Enter inserts a newline, Ctrl+Enter sends.
@@ -607,6 +608,7 @@ impl Default for Settings {
             member_sort: MemberSort::default(),
             show_hidden_events: false,
             media_auto_load: true,
+            embeds: Default::default(),
             url_preview: true,
             url_preview_encrypted: true,
             enter_for_newline: false,
