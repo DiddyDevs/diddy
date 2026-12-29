@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Background, DispatchPhase, ElementId, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Window, canvas, div, linear_color_stop,
-    linear_gradient, px, relative, rgb,
+    AnyElement, App, Background, DispatchPhase, Div, ElementId, Hsla, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, Window, canvas, div,
+    linear_color_stop, linear_gradient, px, relative, rgb,
 };
 
 use super::kit::fs;
@@ -31,6 +31,33 @@ pub fn slider(
     segments: Option<Vec<Background>>,
     on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let surface =
+        surface(cx, window, id, value, (min, max, step), segments, on_change).w(px(SLIDER_WIDTH));
+    h_flex()
+        .gap(px(12.))
+        .child(surface)
+        .child(
+            div()
+                .min_w(px(40.))
+                .text_right()
+                .text_size(fs(12.))
+                .text_color(cx.theme().muted_foreground)
+                .child(label.into()),
+        )
+        .into_any_element()
+}
+
+/// The track and knob of a [`slider`] without its label, as wide as the caller
+/// makes it: for places that are not a settings row.
+pub fn surface(
+    cx: &mut App,
+    window: &mut Window,
+    id: impl Into<ElementId>,
+    value: f32,
+    (min, max, step): (f32, f32, f32),
+    segments: Option<Vec<Background>>,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let id = id.into();
     let dragging = window.use_keyed_state(id.clone(), cx, |_, _| false);
     let theme = cx.theme();
@@ -65,13 +92,12 @@ pub fn slider(
     let surface = div()
         .id(id)
         .relative()
-        .w(px(SLIDER_WIDTH))
         .h(px(28.))
         .rounded(crate::theme::radius::SMALL)
         .flex()
         .items_center()
         .cursor_pointer();
-    let surface = focus::control(surface, theme)
+    focus::control(surface, theme)
         .on_key_down({
             let on_change = on_change.clone();
             move |event, window, cx| {
@@ -142,19 +168,7 @@ pub fn slider(
             )
             .absolute()
             .size_full(),
-        );
-    h_flex()
-        .gap(px(12.))
-        .child(surface)
-        .child(
-            div()
-                .min_w(px(40.))
-                .text_right()
-                .text_size(fs(12.))
-                .text_color(theme.muted_foreground)
-                .child(label.into()),
         )
-        .into_any_element()
 }
 
 /// The value an arrow key, Home or End moves a slider to.

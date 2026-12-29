@@ -2,32 +2,31 @@
 
 use diddy_core::UserRef;
 use gpui::prelude::*;
-use gpui::{
-    AnyElement, DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, canvas,
-    div, px, relative,
-};
+use gpui::{AnyElement, App, Pixels, Point, Window, div, px};
 
 use super::{CallView, CallViewEvent};
-use crate::audio_model::seek_fraction;
 use crate::call_volume_model::{self, MemberVolume, Sound};
-use crate::components::finger::follow_finger;
 use crate::components::{ContextMenu, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::phone_model::TOUCH_TARGET;
 use crate::settings;
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::views::settings::{cells, controls};
 use crate::views::user_menu::user_menu;
 
 impl CallView {
-    pub(super) fn participant_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
+    pub(super) fn participant_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ContextMenu> {
         let (position, user, sound) = self.user_menu.clone()?;
         let is_me = self.state.read(cx).own_user_id() == Some(user.id.as_str());
         let volume = (!is_me).then(|| match sound {
-            Sound::Voice => self.volume_row(&user.id, Sound::Voice, cx),
+            Sound::Voice => self.volume_row(&user.id, Sound::Voice, window, cx),
             Sound::Stream => v_flex()
                 .gap(px(4.))
-                .child(self.volume_row(&user.id, Sound::Stream, cx))
-                .child(self.volume_row(&user.id, Sound::Voice, cx))
+                .child(self.volume_row(&user.id, Sound::Stream, window, cx))
+                .child(self.volume_row(&user.id, Sound::Voice, window, cx))
                 .into_any_element(),
         });
         let (profile_view, dismiss_view) = (cx.weak_entity(), cx.weak_entity());
@@ -86,12 +85,17 @@ impl CallView {
         }
     }
 
-    fn volume_row(&self, user_id: &str, sound: Sound, cx: &mut Context<Self>) -> AnyElement {
+    fn volume_row(
+        &self,
+        user_id: &str,
+        sound: Sound,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let volume = settings::get(cx).call_volumes.of(user_id, sound);
         let silent = volume.is_silent();
-        let (mute_user, slide_user) = (user_id.to_owned(), user_id.to_owned());
-        let view = cx.weak_entity();
+        let mute_user = user_id.to_owned();
         let (hover, muted_bg) = (theme.list_hover, theme.danger.opacity(0.12));
         let mute = div()
             .id(if sound == Sound::Stream {
@@ -130,103 +134,32 @@ impl CallView {
                 cx.stop_propagation();
                 this.change_volume(&mute_user, sound, MemberVolume::toggled, cx);
             }));
-        let fill = volume.effective();
-        let track = div()
-            .relative()
-            .w_full()
-            .h(px(4.))
-            .rounded(px(2.))
-            .bg(theme.border)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .h_full()
-                    .w(relative(fill))
-                    .rounded(px(2.))
-                    .bg(theme.primary),
-            );
-        let slider = div()
-            .id(if sound == Sound::Stream {
-                "call-stream-volume-slider"
-            } else {
-                "call-volume-slider"
+        let percent = (volume.effective() * 100.).round();
+        let view = cx.weak_entity();
+        let slide_user = user_id.to_owned();
+        let on_change = move |value: f32, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| {
+                let level = |v: MemberVolume| v.with_level(value / 100.);
+                this.change_volume(&slide_user, sound, level, cx)
             })
-            .relative()
-            .flex_1()
-            .min_w(px(120.))
-            // Room for a finger.
-            .h(px(if theme.cell.is_some() {
-                TOUCH_TARGET
-            } else {
-                16.
-            }))
-            .flex()
-            .items_center()
-            .cursor_pointer()
-            .child(track)
-            .child(
-                canvas(
-                    |bounds, _, _| bounds,
-                    move |bounds, _, window, _| {
-                        let at = move |x: Pixels| {
-                            seek_fraction(x.into(), bounds.left().into(), bounds.size.width.into())
-                        };
-                        let (down_view, down_user) = (view.clone(), slide_user.clone());
-                        window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Bubble
-                                && event.button == MouseButton::Left
-                                && bounds.contains(&event.position)
-                            {
-                                let level = at(event.position.x);
-                                down_view
-                                    .update(cx, |this, cx| {
-                                        this.change_volume(
-                                            &down_user,
-                                            sound,
-                                            |v| v.with_level(level),
-                                            cx,
-                                        )
-                                    })
-                                    .ok();
-                            }
-                        });
-                        let (touch_view, touch_user) = (view.clone(), slide_user.clone());
-                        let key = format!("volume {sound:?} {slide_user}");
-                        follow_finger(key, bounds, window, move |_, position, _, cx| {
-                            let level = at(position.x);
-                            touch_view
-                                .update(cx, |this, cx| {
-                                    let level = |v: MemberVolume| v.with_level(level);
-                                    this.change_volume(&touch_user, sound, level, cx)
-                                })
-                                .ok();
-                        });
-                        let (drag_view, drag_user) = (view.clone(), slide_user.clone());
-                        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                            if phase == DispatchPhase::Bubble
-                                && event.pressed_button == Some(MouseButton::Left)
-                                && bounds.contains(&event.position)
-                            {
-                                let level = at(event.position.x);
-                                drag_view
-                                    .update(cx, |this, cx| {
-                                        this.change_volume(
-                                            &drag_user,
-                                            sound,
-                                            |v| v.with_level(level),
-                                            cx,
-                                        )
-                                    })
-                                    .ok();
-                            }
-                        });
-                    },
-                )
-                .absolute()
-                .size_full(),
-            );
+            .ok();
+        };
+        let id = if sound == Sound::Stream {
+            "call-stream-volume-slider"
+        } else {
+            "call-volume-slider"
+        };
+        let range = (0., 100., 1.);
+        // The sliders of the settings: a knob to hold on to, and a drag that goes
+        // on when the pointer leaves the track.
+        let slider = if theme.cell.is_some() {
+            cells::slider(cx, window, id, percent, range, None, None, None, on_change)
+        } else {
+            controls::surface(cx, window, id, percent, range, None, on_change)
+                .w_full()
+                .into_any_element()
+        };
+        let slider = div().flex_1().min_w(px(120.)).child(slider);
         v_flex()
             .gap(px(4.))
             .px(px(8.))
