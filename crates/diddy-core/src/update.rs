@@ -762,12 +762,7 @@ mod tests {
     #[tokio::test]
     async fn stable_update_found_on_page_two_after_a_full_page_of_nightlies() {
         let mut second = nightlies(29);
-        second.push(Release {
-            tag_name: "v0.1.5".into(),
-            draft: false,
-            prerelease: false,
-            assets: vec![],
-        });
+        second.extend(published(&["v0.1.5"]));
         let source = MockReleaseSource::new(vec![nightlies(30), second]);
         let releases = fetch_releases(&source, "owner/repo", UpdateChannel::Stable)
             .await
@@ -828,19 +823,9 @@ mod tests {
     async fn both_channels_select_from_their_first_eligible_page() {
         // Nightly has a candidate on page one and does not ask for page two.
         let mut first = nightlies(29);
-        first.push(Release {
-            tag_name: "v0.2.0-nightly100".into(),
-            draft: false,
-            prerelease: true,
-            assets: vec![],
-        });
+        first.extend(published(&["v0.2.0-nightly100"]));
         let mut second = nightlies(29);
-        second.push(Release {
-            tag_name: "v0.1.0".into(),
-            draft: false,
-            prerelease: false,
-            assets: vec![],
-        });
+        second.extend(published(&["v0.1.0"]));
         let nightly_source = MockReleaseSource::new(vec![first.clone(), second.clone()]);
         let nightly = fetch_releases(&nightly_source, "owner/repo", UpdateChannel::Nightly)
             .await
