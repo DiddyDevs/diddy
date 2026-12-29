@@ -32,29 +32,6 @@ pub(super) struct HeaderUi {
     pub(super) switcher_open: bool,
 }
 
-pub fn millify(count: u64) -> String {
-    const UNITS: [&str; 7] = ["", "K", "M", "B", "T", "P", "E"];
-    let mut value = count as f64;
-    let mut unit = 0;
-    while value >= 1000. && unit + 1 < UNITS.len() {
-        value /= 1000.;
-        unit += 1;
-    }
-    // One decimal, halves up like JavaScript's `toFixed`; 999.95K rounds up
-    // to the next unit, as millify does.
-    let mut rounded = (value * 10.).round() / 10.;
-    if rounded >= 1000. && unit + 1 < UNITS.len() {
-        rounded /= 1000.;
-        unit += 1;
-    }
-    let number = if rounded.fract() == 0. {
-        format!("{rounded:.0}")
-    } else {
-        format!("{rounded:.1}")
-    };
-    format!("{number}{}", UNITS[unit])
-}
-
 /// What follows the room name after a "·": the people in the call while it
 /// is shown, the member count of a group, or the presence of the other
 /// person in a direct chat. `None` shows nothing.
@@ -78,7 +55,7 @@ pub fn count_label(
             "{{number}} member",
             "{{number}} members",
             members,
-            number = millify(members)
+            number = crate::explore_model::millify(members)
         )
     })
 }
@@ -745,26 +722,6 @@ mod tests {
         assert!(layout(1079., false, false, true).overlay_chat);
         assert!(!layout(1080., false, false, true).overlay_chat);
         assert!(!layout(1656., false, true, true).overlay_chat);
-    }
-
-    #[test]
-    fn millify_shortens_like_the_previous_client() {
-        let cases = [
-            (0, "0"),
-            (999, "999"),
-            (1000, "1K"),
-            (1234, "1.2K"),
-            (1250, "1.3K"),
-            (15_000, "15K"),
-            (999_949, "999.9K"),
-            (999_999, "1M"),
-            (3_400_000, "3.4M"),
-            (2_000_000_000, "2B"),
-        ];
-        for (count, text) in cases {
-            assert_eq!(millify(count), text, "{count}");
-        }
-        assert_eq!(millify(u64::MAX), "18.4E");
     }
 
     #[test]
