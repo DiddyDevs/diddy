@@ -26,16 +26,15 @@ pub const DATE_PRESETS: [&str; 6] = [
     "",
 ];
 
-/// What "Url Preview" says is contacted: in rooms without encryption the
-/// homeserver, for posts on X FxTwitter.
+/// Room switches limit the services selected locally.
 pub(crate) const URL_PREVIEW_TEXT: &str = diddy_i18n::t_mark!(
-    "Cards and pictures under links. In rooms that are not encrypted your homeserver loads the page. Links to posts on X are loaded from FxTwitter, an outside service."
+    "Allow selected previews in unencrypted rooms. Choose services below on this device."
 );
 
 /// What "Link Previews in Encrypted Rooms" says is contacted. It is on unless
 /// turned off here (or on another device that shares this setting).
 pub(crate) const URL_PREVIEW_ENCRYPTED_TEXT: &str = diddy_i18n::t_mark!(
-    "On unless you turn it off. Diddy loads the linked site itself, so that site sees this device's network address; the link is not sent to your homeserver. Links to posts on X are loaded from FxTwitter, an outside service."
+    "Allow selected previews in encrypted rooms. Requests go directly to the selected services."
 );
 
 /// Today formatted with `pattern`.
@@ -342,6 +341,55 @@ impl SettingsView {
                 .switch("url-preview-enc", s.url_preview_encrypted, |v, _, cx| {
                     prefs::edit(cx, |s| s.url_preview_encrypted = v)
                 }),
+            Setting::EmbedWeb => row
+                .note(diddy_i18n::t!(
+                    "Your homeserver may receive links from unencrypted rooms. Sites and image hosts can see your IP address."
+                ))
+                .switch("embed-web", s.embeds.web, |v, _, cx| {
+                    prefs::edit(cx, |s| s.embeds.web = v)
+                }),
+            Setting::EmbedX => row
+                .note(diddy_i18n::t!(
+                    "FxTwitter receives post IDs. X serves pictures and videos. Both can see your IP address."
+                ))
+                .switch("embed-x", s.embeds.x, |v, _, cx| {
+                    prefs::edit(cx, |s| s.embeds.x = v)
+                }),
+            Setting::EmbedBluesky => row
+                .note(diddy_i18n::t!(
+                    "Bluesky receives the handle and post ID and can see your IP address."
+                ))
+                .switch("embed-bluesky", s.embeds.bluesky, |v, _, cx| {
+                    prefs::edit(cx, |s| s.embeds.bluesky = v)
+                }),
+            Setting::EmbedMastodon => row
+                .note(diddy_i18n::t!(
+                    "Supported instances receive the post ID and can see your IP address."
+                ))
+                .switch("embed-mastodon", s.embeds.mastodon, |v, _, cx| {
+                    prefs::edit(cx, |s| s.embeds.mastodon = v)
+                }),
+            Setting::EmbedYouTube => row
+                .note(diddy_i18n::t!(
+                    "YouTube receives the video ID and can see your IP address when loading titles and thumbnails."
+                ))
+                .switch("embed-youtube", s.embeds.youtube, |v, _, cx| {
+                    prefs::edit(cx, |s| s.embeds.youtube = v)
+                }),
+            Setting::EmbedTikTok => row
+                .note(diddy_i18n::t!(
+                    "TikTok receives the public video link and can see your IP address."
+                ))
+                .switch("embed-tiktok", s.embeds.tiktok, |v, _, cx| {
+                    prefs::edit(cx, |s| s.embeds.tiktok = v)
+                }),
+            Setting::EmbedInstagram => row
+                .note(diddy_i18n::t!(
+                    "Shows a local link card only. No request goes to Instagram."
+                ))
+                .switch("embed-instagram", s.embeds.instagram, |v, _, cx| {
+                    prefs::edit(cx, |s| s.embeds.instagram = v)
+                }),
             Setting::HideMembership => row
                 .note(diddy_i18n::t!("No lines about people joining or leaving."))
                 .switch("hide-membership", s.hide_membership_events, |v, _, cx| {
@@ -443,6 +491,13 @@ impl SettingsView {
                     Setting::NoAutoLoad,
                     Setting::UrlPreview,
                     Setting::UrlPreviewEncrypted,
+                    Setting::EmbedWeb,
+                    Setting::EmbedX,
+                    Setting::EmbedBluesky,
+                    Setting::EmbedMastodon,
+                    Setting::EmbedYouTube,
+                    Setting::EmbedTikTok,
+                    Setting::EmbedInstagram,
                 ][..],
             ),
             (

@@ -171,7 +171,9 @@ pub use incoming_call::{IncomingCall, IncomingCallKind};
 pub use invite_details::InviteDetails;
 pub use key_export::KEY_EXPORT_FILE_NAME;
 pub use latest_message::LatestMessage;
-pub use link_preview::{LinkCard, LinkPreview, PreviewImage, XPost, XPostContent, XPostMedia};
+pub use link_preview::{
+    LinkCard, LinkPreview, PreviewImage, SocialPost, SocialPostContent, SocialPostMedia,
+};
 pub use matrix_id::leading_matrix_id;
 pub use matrix_link::{MatrixLink, RoomLink, is_matrix_link, parse_matrix_link};
 pub use media_message::{

@@ -1,0 +1,13 @@
+[[bug]]
+name = "embed-revoked-work-still-runs"
+file = "link_preview/social.rs"
+find = "self.current() && self.embeds.permits(url)"
+plant = "self.embeds.permits(url)"
+rule = "a revoked preview never sends or publishes"
+
+[[bug]]
+name = "embed-web-implies-x"
+file = "link_preview/social.rs"
+find = "p.x"
+plant = "p.x || p.web"
+rule = "web consent cannot enable X"

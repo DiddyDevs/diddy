@@ -2,8 +2,8 @@ use super::video_message;
 use crate::theme::img;
 use crate::video_player;
 use diddy_core::{
-    EventItem, LinkCard, LinkPreview, MediaSourceRef, PreviewImage, XPost, XPostContent,
-    XPostMedia, link_preview,
+    EventItem, LinkCard, LinkPreview, MediaSourceRef, PreviewImage, SocialPost, SocialPostContent,
+    SocialPostMedia, link_preview,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -45,11 +45,12 @@ pub(super) fn for_urls<V: 'static>(
     let enabled = {
         let store = crate::settings::store(cx).read(cx);
         let settings = store.settings();
-        link_preview::previews_enabled(
-            encrypted,
-            settings.url_preview,
-            settings.url_preview_encrypted,
-        )
+        settings.embeds.any()
+            && link_preview::previews_enabled(
+                encrypted,
+                settings.url_preview,
+                settings.url_preview_encrypted,
+            )
     };
     if !enabled {
         return None;
@@ -78,7 +79,7 @@ pub(super) fn for_urls<V: 'static>(
         // Nothing is left of a picture that cannot be shown.
         CardState::Ready(card) => match &**card {
             LinkCard::Picture(picture) => !link_cache::is_unreadable(picture, cx),
-            LinkCard::Page(_) | LinkCard::XPost(_) => true,
+            LinkCard::Page(_) | LinkCard::SocialPost(_) => true,
         },
     });
     if states.is_empty() {
@@ -353,7 +354,7 @@ fn row_details(
                     .map(|picture| picture.mx(px(12.)).mb(px(12.))),
             )
             .into_any_element(),
-        LinkCard::XPost(post) => v_flex()
+        LinkCard::SocialPost(post) => v_flex()
             .px(px(12.))
             .pt(px(4.))
             .pb(px(12.))
@@ -385,7 +386,7 @@ fn render_card(
                     None => loading_card(id, width, theme),
                 }
             }
-            LinkCard::XPost(post) => post_card(id, key, post, width, theme, view, cx),
+            LinkCard::SocialPost(post) => post_card(id, key, post, width, theme, view, cx),
         },
     }
 }
@@ -611,7 +612,7 @@ const AVATAR_SIZE: f32 = 40.;
 fn post_card(
     id: ElementId,
     key: &str,
-    post: &XPost,
+    post: &SocialPost,
     width: f32,
     theme: &Theme,
     view: Option<EntityId>,
@@ -626,7 +627,7 @@ fn post_card(
                     div()
                         .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .child("X"),
+                        .child(post.post.platform),
                 )
                 .children(post_with_quote(key, post, width, theme, view, cx)),
         )
@@ -636,7 +637,7 @@ fn post_card(
 /// A post and the one it quotes.
 fn post_with_quote(
     key: &str,
-    post: &XPost,
+    post: &SocialPost,
     width: f32,
     theme: &Theme,
     view: Option<EntityId>,
@@ -681,13 +682,13 @@ fn post_with_quote(
 
 fn post_body(
     key: &str,
-    post: &XPostContent,
+    post: &SocialPostContent,
     width: f32,
     theme: &Theme,
     view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
-    let link = format!("https://x.com/i/status/{}", post.id);
+    let link = post.link.clone();
     let media: Vec<AnyElement> = post
         .media
         .iter()
@@ -764,12 +765,14 @@ fn post_body(
                                     )
                                 }),
                         )
-                        .child(
-                            div()
-                                .text_size(fs(font_size::CAPTION))
-                                .text_color(theme.muted_foreground)
-                                .child(SharedString::from(format!("@{}", post.handle))),
-                        ),
+                        .when(!post.handle.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .text_size(fs(font_size::CAPTION))
+                                    .text_color(theme.muted_foreground)
+                                    .child(SharedString::from(post.byline())),
+                            )
+                        }),
                 )
                 .on_click({
                     let link = link.clone();
@@ -806,7 +809,7 @@ fn post_body(
 
 fn post_media(
     key: &str,
-    media: &XPostMedia,
+    media: &SocialPostMedia,
     width: f32,
     theme: &Theme,
     view: Option<EntityId>,
@@ -847,6 +850,9 @@ fn post_media(
                     .h(px(h))
                     .object_fit(ObjectFit::Contain),
             )
+        })
+        .when(matches!(media, SocialPostMedia::Thumbnail { .. }), |el| {
+            el.child(play_badge(48.))
         })
         .map(|el| match video.zip(state) {
             Some((media, state)) if state.error.is_none() => el

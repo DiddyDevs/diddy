@@ -8,8 +8,8 @@ use crate::membership_model::compact_count;
 use crate::timeline_model::{parts, time_in};
 use diddy_core::link_preview::extract_urls;
 use diddy_core::{
-    EventContent, LinkCard, MediaContent, MediaKind, MediaSourceRef, PreviewImage, XPostContent,
-    XPostMedia, link_preview, strip_reply_fallback,
+    EventContent, LinkCard, MediaContent, MediaKind, MediaSourceRef, PreviewImage,
+    SocialPostContent, SocialPostMedia, link_preview, strip_reply_fallback,
 };
 use jiff::tz::TimeZone;
 
@@ -95,10 +95,16 @@ pub fn row_texts(card: Option<&LinkCard>, url: &str) -> (String, String) {
             one_line(page.title.as_deref().unwrap_or(url)),
         ),
         Some(LinkCard::Picture(_)) => (link_preview::display_host(url), url.to_owned()),
-        Some(LinkCard::XPost(x)) => {
+        Some(LinkCard::SocialPost(x)) => {
             let text = one_line(&x.post.text);
             (
-                format!("X · @{}", x.post.handle),
+                if x.post.author == x.post.platform && x.post.handle.is_empty() {
+                    x.post.author.clone()
+                } else if x.post.handle.is_empty() {
+                    format!("{} · {}", x.post.platform, x.post.author)
+                } else {
+                    format!("{} · {}", x.post.platform, x.post.byline())
+                },
                 if text.is_empty() {
                     x.post.author.clone()
                 } else {
@@ -119,9 +125,12 @@ pub fn row_picture(card: &LinkCard) -> (Option<PreviewImage>, bool) {
     match card {
         LinkCard::Page(page) => (page.image.clone(), page.video),
         LinkCard::Picture(picture) => (Some(picture.clone()), false),
-        LinkCard::XPost(x) => {
+        LinkCard::SocialPost(x) => {
             let first = x.post.media.first().map(post_media_sources);
-            let video = first.as_ref().is_some_and(|(_, _, video)| video.is_some());
+            let video = matches!(
+                x.post.media.first(),
+                Some(SocialPostMedia::Thumbnail { .. })
+            ) || first.as_ref().is_some_and(|(_, _, video)| video.is_some());
             let picture = first.and_then(|(shown, ..)| shown).or_else(|| {
                 x.post
                     .avatar
@@ -137,13 +146,13 @@ pub fn row_picture(card: &LinkCard) -> (Option<PreviewImage>, bool) {
 pub fn row_opens(card: &LinkCard) -> bool {
     match card {
         LinkCard::Page(page) => page.description.is_some() || page.image.is_some(),
-        LinkCard::Picture(_) | LinkCard::XPost(_) => true,
+        LinkCard::Picture(_) | LinkCard::SocialPost(_) => true,
     }
 }
 
 /// The videos a card can play, which have to stop when it is closed.
 pub fn card_videos(card: &LinkCard) -> Vec<MediaSourceRef> {
-    let LinkCard::XPost(x) = card else {
+    let LinkCard::SocialPost(x) = card else {
         return Vec::new();
     };
     std::iter::once(&x.post)
@@ -168,11 +177,16 @@ pub fn card_urls(content: &EventContent) -> Vec<String> {
 /// Only the picture or poster is fetched on display. The player gets
 /// the video source on Play and the browser link remains a fallback.
 pub fn post_media_sources(
-    media: &XPostMedia,
+    media: &SocialPostMedia,
 ) -> (Option<PreviewImage>, String, Option<MediaContent>) {
     match media {
-        XPostMedia::Photo { url, .. } => (Some(PreviewImage::Http(url.clone())), url.clone(), None),
-        XPostMedia::Video { url, poster } => (
+        SocialPostMedia::Thumbnail { url, link } => {
+            (Some(PreviewImage::Http(url.clone())), link.clone(), None)
+        }
+        SocialPostMedia::Photo { url, .. } => {
+            (Some(PreviewImage::Http(url.clone())), url.clone(), None)
+        }
+        SocialPostMedia::Video { url, poster } => (
             poster.clone().map(PreviewImage::Http),
             url.clone(),
             Some(MediaContent {
@@ -208,7 +222,7 @@ pub fn post_date_label(tz: &TimeZone, seconds: i64, hour24: bool) -> Option<Stri
 
 /// The counts under a post ("1.3K replies", "1 repost"), in the order of X's
 /// own action bar; counts the API did not send are left out.
-pub fn post_stats(post: &XPostContent) -> Vec<String> {
+pub fn post_stats(post: &SocialPostContent) -> Vec<String> {
     // The number shown is rounded; the plural form goes by the exact one.
     [
         post.replies.map(|n| {
@@ -290,15 +304,17 @@ mod spec;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::{LinkPreview, XPost};
+    use diddy_core::{LinkPreview, SocialPost};
 
     fn post_with(
         replies: Option<u64>,
         reposts: Option<u64>,
         likes: Option<u64>,
         views: Option<u64>,
-    ) -> XPostContent {
-        XPostContent {
+    ) -> SocialPostContent {
+        SocialPostContent {
+            platform: "X",
+            link: "https://x.com/i/status/1".into(),
             id: "1".into(),
             author: "A".into(),
             handle: "a".into(),
@@ -356,10 +372,22 @@ mod tests {
     }
 
     #[test]
+    fn thumbnails_open_the_video_without_loading_a_player() {
+        let media = SocialPostMedia::Thumbnail {
+            url: "https://i.ytimg.com/vi/abcdefghijk/0.jpg".into(),
+            link: "https://www.youtube.com/watch?v=abcdefghijk".into(),
+        };
+        let (image, target, player) = post_media_sources(&media);
+        assert!(image.is_some());
+        assert_eq!(target, "https://www.youtube.com/watch?v=abcdefghijk");
+        assert!(player.is_none());
+    }
+
+    #[test]
     fn post_videos_keep_the_poster_separate_from_playback() {
         let url = "https://video.twimg.com/a.mp4".to_owned();
         let poster = "https://pbs.twimg.com/a.jpg".to_owned();
-        let (shown, target, video) = post_media_sources(&XPostMedia::Video {
+        let (shown, target, video) = post_media_sources(&SocialPostMedia::Video {
             url: url.clone(),
             poster: Some(poster.clone()),
         });
@@ -369,7 +397,7 @@ mod tests {
             video.expect("playable video").source,
             MediaSourceRef::XVideo(url)
         );
-        let (_, _, photo) = post_media_sources(&XPostMedia::Photo {
+        let (_, _, photo) = post_media_sources(&SocialPostMedia::Photo {
             url: poster,
             alt: String::new(),
         });
@@ -435,7 +463,7 @@ mod tests {
         );
         let mut post = post_with(None, None, None, None);
         post.text = "first\n\nsecond".into();
-        let card = |post| LinkCard::XPost(Box::new(XPost { post, quote: None }));
+        let card = |post| LinkCard::SocialPost(Box::new(SocialPost { post, quote: None }));
         assert_eq!(
             row_texts(Some(&card(post.clone())), url),
             ("X · @a".to_owned(), "first second".to_owned())
@@ -463,7 +491,7 @@ mod tests {
 
     #[test]
     fn the_videos_of_a_post_and_its_quote_stop_with_the_row() {
-        let video = |url: &str| XPostMedia::Video {
+        let video = |url: &str| SocialPostMedia::Video {
             url: url.into(),
             poster: None,
         };
@@ -472,7 +500,7 @@ mod tests {
         post.media = vec![video("https://video.twimg.com/a.mp4")];
         let mut quote = post_with(None, None, None, None);
         quote.media = vec![video("https://video.twimg.com/b.mp4")];
-        let card = LinkCard::XPost(Box::new(XPost {
+        let card = LinkCard::SocialPost(Box::new(SocialPost {
             post,
             quote: Some(quote),
         }));

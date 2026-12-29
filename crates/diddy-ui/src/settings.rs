@@ -30,6 +30,7 @@ pub struct GlobalSettings(pub Entity<SettingsStore>);
 impl Global for GlobalSettings {}
 
 pub struct SettingsStore {
+    pub(crate) preview_consent: std::sync::Arc<()>,
     settings: Settings,
     file: SettingsFile,
     #[cfg(not(target_family = "wasm"))]
@@ -47,6 +48,7 @@ impl SettingsStore {
         // With the defaults where the file cannot be used; `problem` says so.
         let (file, settings) = SettingsFile::open(path);
         Self {
+            preview_consent: Default::default(),
             settings,
             file,
             #[cfg(not(target_family = "wasm"))]
@@ -67,6 +69,12 @@ impl SettingsStore {
         change(&mut self.settings);
         if self.settings == before {
             return;
+        }
+        if before.embeds != self.settings.embeds
+            || before.url_preview != self.settings.url_preview
+            || before.url_preview_encrypted != self.settings.url_preview_encrypted
+        {
+            self.preview_consent = Default::default();
         }
         let scope = redraw_scope(&before, &self.settings);
         // Browser storage is synchronous and a tab can close or reload before
@@ -100,6 +108,7 @@ impl SettingsStore {
             // Browser storage is synchronous, so retry writes or rereads
             // immediately instead of waiting for a background task.
             if let Some(stored) = self.file.retry(&self.settings) {
+                self.preview_consent = Default::default();
                 self.settings = stored;
             }
             self.apply_redraw(RedrawScope::ReapplyTheme, cx);
@@ -108,6 +117,7 @@ impl SettingsStore {
         {
             if !self.file.can_save() {
                 if let Some(stored) = self.file.retry(&self.settings) {
+                    self.preview_consent = Default::default();
                     self.settings = stored;
                     self.debounce_task = None;
                     self.saves.reset_persisted();
@@ -274,6 +284,7 @@ fn global_visual_changed(before: &Settings, after: &Settings) -> bool {
         || before.show_profile_frames != after.show_profile_frames
         || before.legacy_username_color != after.legacy_username_color
         || before.media_auto_load != after.media_auto_load
+        || before.embeds != after.embeds
         || before.url_preview != after.url_preview
         || before.url_preview_encrypted != after.url_preview_encrypted
         || before.spell_check != after.spell_check

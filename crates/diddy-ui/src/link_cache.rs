@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use diddy_core::{LinkCard, PreviewImage};
+use diddy_core::{LinkCard, PreviewImage, link_preview::Consent};
 use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
 
 use crate::media_budget::{self, Key};
@@ -105,6 +105,12 @@ pub fn card(
     view: Option<EntityId>,
     cx: &mut App,
 ) -> CardState {
+    let store = crate::settings::store(cx).read(cx);
+    let embeds = store.settings().embeds;
+    if !embeds.permits(url) {
+        return CardState::Empty;
+    }
+    let consent = Consent::new(embeds, &store.preview_consent);
     let key = (url.to_owned(), encrypted);
     let ui = cx.default_global::<LinkUi>();
     if let Some(card) = ui.cards.get(&key) {
@@ -120,11 +126,12 @@ pub fn card(
         return CardState::Loading;
     }
     ui.cards_loading.insert(key.clone());
-    let request =
-        AppState::global(cx)
-            .read(cx)
-            .core()
-            .link_card(url.to_owned(), timestamp_ms, encrypted);
+    let request = AppState::global(cx).read(cx).core().link_card(
+        url.to_owned(),
+        timestamp_ms,
+        encrypted,
+        consent.clone(),
+    );
     cx.spawn(async move |cx| {
         let card = match request.await {
             Ok(card) => card,
@@ -136,7 +143,11 @@ pub fn card(
         cx.update(|cx| {
             let ui = cx.default_global::<LinkUi>();
             let redraw = ui.cards_waiting.arrived(&key);
-            ui.finish_card(key, card);
+            if consent.current() {
+                ui.finish_card(key, card);
+            } else {
+                ui.cards_loading.remove(&key);
+            }
             waiting::redraw(redraw, cx);
         });
     })
@@ -149,6 +160,13 @@ pub fn card(
 /// `view` registers the picture with [`media_budget`] so visible cards never
 /// evict each other and are trimmed once scrolled out of view.
 pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Option<Picture> {
+    let store = crate::settings::store(cx).read(cx);
+    let consent = Consent::new(store.settings().embeds, &store.preview_consent);
+    if let PreviewImage::Http(url) = image
+        && !consent.permits(url)
+    {
+        return None;
+    }
     let budget_key = Key::LinkPicture(image.clone());
     media_budget::draw(&budget_key, view, cx);
     let ui = cx.default_global::<LinkUi>();
@@ -170,7 +188,7 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
     let request = AppState::global(cx)
         .read(cx)
         .core()
-        .fetch_link_image(image.clone());
+        .fetch_link_image(image.clone(), consent);
     let key = image.clone();
     cx.spawn(async move |cx| {
         let result = request.await;

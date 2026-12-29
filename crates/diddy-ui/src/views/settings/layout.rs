@@ -37,6 +37,13 @@ pub enum Setting {
     SpellCheck,
     HideActivity,
     NoAutoLoad,
+    EmbedWeb,
+    EmbedX,
+    EmbedBluesky,
+    EmbedMastodon,
+    EmbedYouTube,
+    EmbedTikTok,
+    EmbedInstagram,
     UrlPreview,
     UrlPreviewEncrypted,
     HideMembership,
@@ -95,7 +102,14 @@ impl Setting {
             Self::SpellCheck => t_mark!("Spell Checking"),
             Self::HideActivity => t_mark!("Hide My Activity"),
             Self::NoAutoLoad => t_mark!("Don’t Load Media Automatically"),
-            Self::UrlPreview => t_mark!("Url Preview"),
+            Self::EmbedWeb => t_mark!("Other websites (Open Graph)"),
+            Self::EmbedX => t_mark!("X via FxTwitter"),
+            Self::EmbedBluesky => t_mark!("Bluesky"),
+            Self::EmbedMastodon => t_mark!("Mastodon"),
+            Self::EmbedYouTube => t_mark!("YouTube"),
+            Self::EmbedTikTok => t_mark!("TikTok"),
+            Self::EmbedInstagram => t_mark!("Instagram"),
+            Self::UrlPreview => t_mark!("Link Previews in Unencrypted Rooms"),
             Self::UrlPreviewEncrypted => t_mark!("Link Previews in Encrypted Rooms"),
             Self::HideMembership => t_mark!("Hide Joins and Leaves"),
             Self::HideProfile => t_mark!("Hide Name and Picture Changes"),
@@ -207,6 +221,7 @@ pub enum Screen {
     AppIcon,
     Pictures,
     Chats,
+    Previews,
     Emojis,
     OwnPack,
     /// The picture of the own pack that is being edited.
@@ -273,6 +288,7 @@ impl Screen {
             Self::AppIcon => t_mark!("App Icon"),
             Self::Pictures => t_mark!("Animated profile pictures"),
             Self::Chats => t_mark!("Chats"),
+            Self::Previews => t_mark!("Link previews"),
             Self::Emojis => t_mark!("Emojis & Stickers"),
             Self::OwnPack => t_mark!("Default Pack"),
             Self::PackImage => t_mark!("Image"),
@@ -627,16 +643,10 @@ impl Screen {
                         notes: &[S::EnterNewline],
                         hint: None,
                     }),
-                    Part::Group(Group {
-                        title: Some(t_mark!("Media & Previews")),
-                        items: &[
-                            Set(S::NoAutoLoad),
-                            Set(S::UrlPreview),
-                            Set(S::UrlPreviewEncrypted),
-                        ],
-                        notes: &[S::UrlPreviewEncrypted],
-                        hint: None,
-                    }),
+                    Part::Group(titled(
+                        t_mark!("Media & Previews"),
+                        &[Set(S::NoAutoLoad), Go(Screen::Previews)],
+                    )),
                     Part::Group(titled(
                         t_mark!("Timeline"),
                         &[
@@ -646,6 +656,24 @@ impl Screen {
                         ],
                     )),
                     Part::Group(noted(&[Set(S::DmsInSpaces)], &[S::DmsInSpaces])),
+                ];
+                PARTS
+            }
+            Self::Previews => {
+                const PARTS: &[Part] = &[
+                    Part::Group(Group {
+                        title: None,
+                        items: &[Set(S::UrlPreview), Set(S::UrlPreviewEncrypted)],
+                        notes: &[S::UrlPreview, S::UrlPreviewEncrypted],
+                        hint: None,
+                    }),
+                    Part::Group(noted(&[Set(S::EmbedWeb)], &[S::EmbedWeb])),
+                    Part::Group(noted(&[Set(S::EmbedX)], &[S::EmbedX])),
+                    Part::Group(noted(&[Set(S::EmbedBluesky)], &[S::EmbedBluesky])),
+                    Part::Group(noted(&[Set(S::EmbedMastodon)], &[S::EmbedMastodon])),
+                    Part::Group(noted(&[Set(S::EmbedYouTube)], &[S::EmbedYouTube])),
+                    Part::Group(noted(&[Set(S::EmbedTikTok)], &[S::EmbedTikTok])),
+                    Part::Group(noted(&[Set(S::EmbedInstagram)], &[S::EmbedInstagram])),
                 ];
                 PARTS
             }

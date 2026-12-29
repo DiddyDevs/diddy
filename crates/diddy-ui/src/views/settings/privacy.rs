@@ -70,7 +70,8 @@ fn scope_of(settings: &Settings, key: &str) -> &'static str {
 /// What the link preview switches say together.
 pub fn link_preview_value(url_preview: bool, in_encrypted_rooms: bool) -> String {
     match (url_preview, in_encrypted_rooms) {
-        (false, _) => diddy_i18n::t!("Off").to_owned(),
+        (false, false) => diddy_i18n::t!("Off").to_owned(),
+        (false, true) => diddy_i18n::t!("Only in encrypted rooms").to_owned(),
         (true, true) => diddy_i18n::t!("On, also in encrypted rooms").to_owned(),
         (true, false) => diddy_i18n::t!("On, not in encrypted rooms").to_owned(),
     }
@@ -143,10 +144,13 @@ pub fn items(settings: &Settings, messages_verified: bool, pending: bool) -> Vec
         Item {
             id: "privacy-link-previews",
             title: diddy_i18n::t!("Link previews"),
-            value: link_preview_value(settings.url_preview, settings.url_preview_encrypted),
-            scope: scope_of(settings, "url_preview"),
+            value: link_preview_value(
+                settings.embeds.any() && settings.url_preview,
+                settings.embeds.any() && settings.url_preview_encrypted,
+            ),
+            scope: scope_of(settings, "embeds"),
             detail: diddy_i18n::t!(
-                "A preview requests the linked page. In unencrypted rooms your homeserver loads it. In encrypted rooms Diddy loads it itself, so the linked site sees this device's network address and the link never reaches your homeserver. Posts on X are loaded from FxTwitter, an outside service."
+                "Only services selected on this device can load previews. They see your IP address and the link or post ID."
             ),
             page: Page::Chat,
         },
@@ -324,7 +328,7 @@ impl SettingsView {
 /// The page of a phone that has the control. `None` for what a phone's store does.
 pub fn screen_for(id: &str) -> Option<Screen> {
     Some(match id {
-        "privacy-link-previews" => Screen::Chats,
+        "privacy-link-previews" => Screen::Previews,
         "privacy-activity" => Screen::Privacy,
         "privacy-notifications" => Screen::Notifications,
         "privacy-message-keys" | "privacy-call-keys" => Screen::Trust,
@@ -414,7 +418,7 @@ mod tests {
 
     #[test]
     fn link_previews_say_where_they_apply() {
-        assert_eq!(link_preview_value(false, true), "Off");
+        assert_eq!(link_preview_value(false, true), "Only in encrypted rooms");
         assert_eq!(
             link_preview_value(true, true),
             "On, also in encrypted rooms"
