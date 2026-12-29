@@ -140,7 +140,7 @@ pub(super) fn convert(frame: &VideoFrame, size: (u32, u32)) -> Option<view::Vide
     let (width, height) = oriented((picture.width, picture.height), frame.rotation);
     let mut bgra = vec![0; picture.bgra.len()];
     let (w, h) = (picture.width as usize, picture.height as usize);
-    for (i, pixel) in picture.bgra.chunks_exact(4).enumerate() {
+    for (i, pixel) in picture.bgra.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i % w, i / w);
         let dest = match frame.rotation {
             VideoRotation::Deg90 => x * h + (h - 1 - y),
