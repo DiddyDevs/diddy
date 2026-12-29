@@ -2354,6 +2354,7 @@ dependencies = [
  "diddy-video",
  "directories",
  "futures-util",
+ "hashlink",
  "heifer",
  "hex",
  "http-body-util",

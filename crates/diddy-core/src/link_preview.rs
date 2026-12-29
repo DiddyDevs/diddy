@@ -16,7 +16,7 @@ use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::Semaphore;
 
 use crate::media;
 use crate::service::{Core, CoreFuture};
@@ -865,8 +865,6 @@ pub(crate) fn clear_cache() {
 /// How long to remember that a homeserver does not support `/preview_url`.
 const UNSUPPORTED_PREVIEW_TTL: Duration = Duration::from_secs(30 * 60);
 
-type InflightImage = Option<std::result::Result<Arc<Vec<u8>>, String>>;
-
 /// Where a picture from the web (`og:image`, X photos and avatars) is in the
 /// account's encrypted media store, next to the Matrix media and under the same
 /// limits, so that it is downloaded once and not each time it left the memory.
@@ -882,12 +880,6 @@ fn web_image_request(url: &str) -> MediaRequestParameters {
 async fn stored_web_image(client: Option<Client>, url: &str) -> Result<Vec<u8>> {
     let request = web_image_request(url);
     media::stored(client.as_ref(), &request, fetch_web_image(url)).await
-}
-
-fn web_image_inflight() -> &'static Mutex<HashMap<String, watch::Receiver<InflightImage>>> {
-    static INFLIGHT: OnceLock<Mutex<HashMap<String, watch::Receiver<InflightImage>>>> =
-        OnceLock::new();
-    INFLIGHT.get_or_init(Mutex::default)
 }
 
 #[derive(Default)]
@@ -929,63 +921,7 @@ fn is_unsupported_preview_error(kind: Option<&ErrorKind>, status: Option<u16>) -
 }
 
 async fn fetch_web_image_cached(client: Option<Client>, url: String) -> Result<Arc<Vec<u8>>> {
-    let key = format!("web:{url}");
-    let inflight = web_image_inflight();
-    let sender = loop {
-        if let Some(bytes) = media::cached(&key) {
-            return Ok(bytes);
-        }
-        let waiter = {
-            let mut map = inflight.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(rx) = map.get(&url) {
-                Some(rx.clone())
-            } else {
-                let (tx, rx) = watch::channel(None);
-                map.insert(url.clone(), rx);
-                break tx;
-            }
-        };
-        if let Some(mut rx) = waiter {
-            let _ = rx.wait_for(Option::is_some).await;
-            if let Some(result) = rx.borrow().clone() {
-                return result.map_err(|msg| anyhow::anyhow!(msg));
-            }
-        }
-    };
-    struct Cleanup<'a> {
-        inflight: &'a Mutex<HashMap<String, watch::Receiver<InflightImage>>>,
-        key: Option<String>,
-    }
-    impl Drop for Cleanup<'_> {
-        fn drop(&mut self) {
-            if let Some(key) = self.key.take() {
-                self.inflight
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .remove(&key);
-            }
-        }
-    }
-    let mut cleanup = Cleanup {
-        inflight,
-        key: Some(url.clone()),
-    };
-    let fetched = stored_web_image(client, &url).await.map(Arc::new);
-    if let Ok(bytes) = &fetched {
-        media::cache(key, bytes.clone());
-    }
-    if let Some(key) = cleanup.key.take() {
-        inflight
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&key);
-    }
-    let shared = match &fetched {
-        Ok(bytes) => Ok(bytes.clone()),
-        Err(err) => Err(err.to_string()),
-    };
-    let _ = sender.send(Some(shared));
-    fetched
+    media::shared_download(format!("web:{url}"), stored_web_image(client, &url)).await
 }
 
 fn kept() -> &'static Mutex<Kept> {
