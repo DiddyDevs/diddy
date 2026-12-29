@@ -63,7 +63,12 @@ enum Action {
 }
 
 fn session(audio: CallAudio) -> CallSessionView {
-    CallSessionView {muted: audio.muted, deafened: audio.deafened, encrypted: false, ..crate::call_state::tests::session("!r", CallStatus::Connected)}
+    CallSessionView {
+        muted: audio.muted,
+        deafened: audio.deafened,
+        encrypted: false,
+        ..crate::call_state::tests::session("!r", CallStatus::Connected)
+    }
 }
 
 fn view(microphone: bool) -> CompanionView {

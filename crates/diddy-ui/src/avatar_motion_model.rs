@@ -103,11 +103,17 @@ mod tests {
     }
 
     fn participant(user_id: &str, speaking: bool) -> CallParticipant {
-        CallParticipant {speaking, ..crate::call_state::tests::person(user_id,false)}
+        CallParticipant {
+            speaking,
+            ..crate::call_state::tests::person(user_id, false)
+        }
     }
 
     fn session(status: CallStatus, participants: Vec<CallParticipant>) -> CallSessionView {
-        CallSessionView {participants, ..crate::call_state::tests::session("!room:x",status)}
+        CallSessionView {
+            participants,
+            ..crate::call_state::tests::session("!room:x", status)
+        }
     }
 
     #[test]

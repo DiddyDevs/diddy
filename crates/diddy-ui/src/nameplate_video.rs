@@ -28,8 +28,8 @@ use gpui::{
 };
 
 use crate::nameplate_video_model::{
-    FRAME_INTERVAL, MAX_FRAME, MAX_OPEN, motion_allowed, next_tick,
-    on_screen, recheck_due, retry_due, shows_video, to_close, too_big, unaffordable,
+    FRAME_INTERVAL, MAX_FRAME, MAX_OPEN, motion_allowed, next_tick, on_screen, recheck_due,
+    retry_due, shows_video, to_close, too_big, unaffordable,
 };
 use crate::state::AppState;
 use crate::video_player::to_image;

@@ -347,11 +347,21 @@ mod tests {
     }
 
     fn person(member: &str, user: &str, device: &str, is_local: bool) -> CallParticipant {
-        CallParticipant {member_id: member.into(), device_id: Some(device.into()), ..crate::call_state::tests::person(user,is_local)}
+        CallParticipant {
+            member_id: member.into(),
+            device_id: Some(device.into()),
+            ..crate::call_state::tests::person(user, is_local)
+        }
     }
 
     fn session(muted: bool, camera_on: bool, deafened: bool) -> CallSessionView {
-        CallSessionView {muted, deafened, camera_on, participants: vec![person("m1", "@me:x", "PC", true)], ..crate::call_state::tests::session("!r",CallStatus::Connected)}
+        CallSessionView {
+            muted,
+            deafened,
+            camera_on,
+            participants: vec![person("m1", "@me:x", "PC", true)],
+            ..crate::call_state::tests::session("!r", CallStatus::Connected)
+        }
     }
 
     #[test]

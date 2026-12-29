@@ -550,7 +550,9 @@ mod tests {
     }
 
     #[test]
-    fn directory_units_stop_at_trillions() {assert_eq!(directory_count(1_000_000_000_000_000), "1000T");}
+    fn directory_units_stop_at_trillions() {
+        assert_eq!(directory_count(1_000_000_000_000_000), "1000T");
+    }
 
     #[test]
     fn member_counts() {

@@ -769,7 +769,9 @@ async fn set_join_rule(
 /// server's current content, so a change that has not synced yet is kept.
 async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Result<()> {
     let failed = t!("The change was not saved.");
-    let mut content = server_content(client, room, POWER_LEVELS_EVENT, "").await.context(failed)?;
+    let mut content = server_content(client, room, POWER_LEVELS_EVENT, "")
+        .await
+        .context(failed)?;
     let current: RoomPowerLevelsEventContent =
         serde_json::from_value(content.clone()).context(failed)?;
 

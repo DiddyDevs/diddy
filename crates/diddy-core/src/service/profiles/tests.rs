@@ -12,7 +12,9 @@ use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::ruma::api::MatrixVersion;
 use matrix_sdk::ruma::{device_id, user_id};
-use matrix_sdk::test_utils::wiremock::{Mock, MockServer, Request, ResponseTemplate, matchers::any};
+use matrix_sdk::test_utils::wiremock::{
+    Mock, MockServer, Request, ResponseTemplate, matchers::any,
+};
 use matrix_sdk::{SessionMeta, SessionTokens};
 
 use super::*;
@@ -461,18 +463,25 @@ struct Profiles {
 
 impl Profiles {
     fn new(kind: RoomKind) -> Self {
-        Self { kind, state: Default::default() }
+        Self {
+            kind,
+            state: Default::default(),
+        }
     }
 
     async fn start(&self) -> MockServer {
         let server = MockServer::start().await;
         let state = self.state.clone();
         let kind = self.kind;
-        Mock::given(any()).respond_with(move |request: &Request| {
-            let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-            let (status, response) = answer(request.method.as_str(), &request.url, body, kind, &state);
-            ResponseTemplate::new(status).set_body_json(response)
-        }).mount(&server).await;
+        Mock::given(any())
+            .respond_with(move |request: &Request| {
+                let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                let (status, response) =
+                    answer(request.method.as_str(), &request.url, body, kind, &state);
+                ResponseTemplate::new(status).set_body_json(response)
+            })
+            .mount(&server)
+            .await;
         server
     }
 
@@ -507,12 +516,7 @@ fn answer(
     state: &Mutex<ServerState>,
 ) -> (u16, Value) {
     let ok = |value| (200, value);
-    let not_found = || {
-        (
-            404,
-            json!({"errcode": "M_NOT_FOUND", "error": "not found"}),
-        )
-    };
+    let not_found = || (404, json!({"errcode": "M_NOT_FOUND", "error": "not found"}));
     let path = percent_decode(target.path());
     let mut state = state.lock().unwrap();
     if path.ends_with("/sync") {
@@ -547,10 +551,7 @@ fn answer(
             if method == "PUT" {
                 state.writes.push(format!("PUT state/{event_type}/{key}"));
                 return if kind.forbid_state {
-                    (
-                        403,
-                        json!({"errcode": "M_FORBIDDEN", "error": "no"}),
-                    )
+                    (403, json!({"errcode": "M_FORBIDDEN", "error": "no"}))
                 } else {
                     ok(json!({"event_id": "$state"}))
                 };
@@ -577,10 +578,7 @@ fn answer(
         }
         return match &state.profile {
             Some(profile) => ok(profile.clone()),
-            None => (
-                403,
-                json!({"errcode": "M_FORBIDDEN", "error": "no"}),
-            ),
+            None => (403, json!({"errcode": "M_FORBIDDEN", "error": "no"})),
         };
     }
     if path.contains("/account_data/") && method == "GET" {
