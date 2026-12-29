@@ -538,20 +538,28 @@ pub(super) fn save_status(
     state: &Option<SaveState>,
     theme: &crate::theme::Theme,
 ) -> Option<(String, gpui::Hsla)> {
-    match (&media.upload, state) {
-        (Some(progress), _) => Some((upload_label(*progress), theme.muted_foreground)),
-        (None, Some(SaveState::Saving)) => {
-            Some((diddy_i18n::t!("Saving…").to_owned(), theme.muted_foreground))
-        }
-        (None, Some(SaveState::Saved(path))) => Some((
+    if let Some(progress) = &media.upload {
+        return Some((upload_label(*progress), theme.muted_foreground));
+    }
+    download_status(state, theme, theme.muted_foreground)
+}
+
+pub(super) fn download_status(
+    state: &Option<SaveState>,
+    theme: &crate::theme::Theme,
+    quiet: gpui::Hsla,
+) -> Option<(String, gpui::Hsla)> {
+    match state {
+        Some(SaveState::Saving) => Some((diddy_i18n::t!("Saving…").to_owned(), quiet)),
+        Some(SaveState::Saved(path)) => Some((
             diddy_i18n::t!("Saved to {{path}}", path = path.display()),
             theme.success,
         )),
-        (None, Some(SaveState::Failed(error))) => Some((
+        Some(SaveState::Failed(error)) => Some((
             diddy_i18n::t!("Could not save: {{error}}", error = error),
             theme.danger,
         )),
-        (None, None) => None,
+        None => None,
     }
 }
 

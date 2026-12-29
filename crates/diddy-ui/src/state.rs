@@ -2331,10 +2331,8 @@ impl AppState {
 /// Keep the signed-in user and the partners of open direct chats, as in
 /// [`presence_watch::direct_partners`].
 fn kept_users<'a>(rooms: &'a [RoomSummary], session: &'a SessionState) -> HashSet<&'a str> {
-    let mut kept: HashSet<_> = rooms
-        .iter()
-        .filter(|room| room.is_direct && !room.is_closed)
-        .filter_map(|room| room.dm_user_id.as_deref())
+    let mut kept: HashSet<_> = presence_watch::direct_chats(rooms)
+        .map(|(id, _)| id)
         .collect();
     if let SessionState::LoggedIn { user_id, .. } = session {
         kept.insert(user_id.as_str());

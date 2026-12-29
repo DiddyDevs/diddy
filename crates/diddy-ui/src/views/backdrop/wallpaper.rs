@@ -43,14 +43,14 @@ fn covering(natural: (u32, u32), screen: (u32, u32)) -> Option<(u32, u32)> {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn decode(path: &str, screen: (u32, u32)) -> anyhow::Result<RenderImage> {
+fn decode(path: &str, screen: (u32, u32)) -> anyhow::Result<(RenderImage, bool)> {
     let size = super::file_metadata(path)?.len();
     anyhow::ensure!(
         size <= MAX_BYTES,
         diddy_i18n::t!("The picture exceeds 64 MiB.")
     );
     let bytes = std::fs::read(path)?;
-    decode_bytes(&bytes, screen)
+    Ok((decode_bytes(&bytes, screen)?, animations::moves(&bytes)))
 }
 fn decode_bytes(bytes: &[u8], screen: (u32, u32)) -> anyhow::Result<RenderImage> {
     let (_, mut picture) = diddy_core::image_limits::decode(bytes).ok_or_else(|| {
@@ -63,12 +63,6 @@ fn decode_bytes(bytes: &[u8], screen: (u32, u32)) -> anyhow::Result<RenderImage>
     }
     let frame = crate::preview_shrink::bgra(picture.into_rgba8());
     Ok(RenderImage::new(vec![frame]))
-}
-
-/// Whether the picture at `path` is a GIF, WebP or APNG that moves.
-#[cfg(not(target_family = "wasm"))]
-fn moves(path: &str) -> bool {
-    std::fs::read(path).is_ok_and(|bytes| animations::moves(&bytes))
 }
 
 /// The pixels of the screen `window` is on, or of the window if it is larger.
@@ -123,10 +117,7 @@ impl BackdropView {
                 .await;
                 #[cfg(not(target_family = "wasm"))]
                 let decoded = cx
-                    .background_spawn(async move {
-                        let image = decode(&source, screen)?;
-                        anyhow::Ok((image, moves(&source)))
-                    })
+                    .background_spawn(async move { decode(&source, screen) })
                     .await;
                 this.update(cx, |this, cx| {
                     let Some(wallpaper) = &mut this.wallpaper else {
@@ -203,7 +194,8 @@ mod tests {
             .save(&path)
             .unwrap();
         let path = path.to_str().unwrap();
-        let image = decode(path, (100, 60)).unwrap();
+        let (image, animated) = decode(path, (100, 60)).unwrap();
+        assert!(!animated);
         let size = image.size(0);
         assert_eq!((size.width.0, size.height.0), (100, 75));
         // BGRA.
@@ -243,8 +235,7 @@ mod tests {
             drop(encoder);
             path.to_str().unwrap().to_owned()
         };
-        assert!(moves(&gif(3)));
-        assert!(!moves(&gif(1)));
-        assert!(!moves("/nowhere"));
+        assert!(decode(&gif(3), (100, 60)).unwrap().1);
+        assert!(!decode(&gif(1), (100, 60)).unwrap().1);
     }
 }

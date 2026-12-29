@@ -1,4 +1,4 @@
-//! Shared device controls for the call panel and Voice & video settings.
+//! Shared device controls for the user menu and Voice & video settings.
 
 use std::collections::{HashMap, HashSet};
 
@@ -7,28 +7,22 @@ use diddy_core::{AudioDevices, CAMERA_CAPTURE_AVAILABLE, MediaDevice};
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Window, div, px};
 
-use crate::components::{Button, h_flex, v_flex};
+use crate::components::{h_flex, v_flex};
 use crate::settings as prefs;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, fs};
 
-const KINDS: [(CallDeviceKind, &str, &str); 3] = [
-    (
-        CallDeviceKind::Microphone,
-        diddy_i18n::t_mark!("Microphone"),
-        diddy_i18n::t_mark!("System default"),
-    ),
-    (
-        CallDeviceKind::Speakers,
-        diddy_i18n::t_mark!("Speakers"),
-        diddy_i18n::t_mark!("System default"),
-    ),
-    (
-        CallDeviceKind::Camera,
-        diddy_i18n::t_mark!("Camera"),
-        diddy_i18n::t_mark!("Default camera"),
-    ),
+const KINDS: [CallDeviceKind; 3] = [
+    CallDeviceKind::Microphone,
+    CallDeviceKind::Speakers,
+    CallDeviceKind::Camera,
 ];
+
+struct DeviceList<'a> {
+    title: &'static str,
+    options: Vec<DeviceOption>,
+    error: Option<&'a str>,
+}
 
 struct Devices {
     audio: Result<AudioDevices, String>,
@@ -49,35 +43,24 @@ impl Devices {
 #[derive(Default)]
 pub(super) struct DevicePicker {
     devices: Option<Devices>,
-    expanded: Option<CallDeviceKind>,
     loading: bool,
     switching: bool,
     error: Option<String>,
-    /// Drawn as rows of the settings card instead of the call panel's list.
-    in_settings: bool,
     /// Drawn as the user panel's menu of this one kind.
     menu: Option<CallDeviceKind>,
 }
 
 impl DevicePicker {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn for_settings(cx: &mut Context<Self>) -> Self {
         cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
             .detach();
         Self::default()
     }
 
-    /// A picker drawn as rows of a settings card.
-    pub fn for_settings(cx: &mut Context<Self>) -> Self {
-        Self {
-            in_settings: true,
-            ..Self::new(cx)
-        }
-    }
-
     pub fn for_menu(kind: CallDeviceKind, cx: &mut Context<Self>) -> Self {
         let mut picker = Self {
             menu: Some(kind),
-            ..Self::new(cx)
+            ..Self::for_settings(cx)
         };
         picker.refresh(cx);
         picker
@@ -88,7 +71,6 @@ impl DevicePicker {
             return;
         }
         self.loading = true;
-        self.expanded = None;
         self.error = None;
         let app = AppState::global(cx);
         let core = app.read(cx).core();
@@ -112,7 +94,6 @@ impl DevicePicker {
     }
 
     pub fn select(&mut self, kind: CallDeviceKind, id: Option<String>, cx: &mut Context<Self>) {
-        self.expanded = None;
         if self.switching || prefs::get(cx).call_devices.device(kind) == id.as_deref() {
             cx.notify();
             return;
@@ -141,120 +122,6 @@ impl DevicePicker {
         .detach();
         cx.notify();
     }
-
-    fn row(
-        &self,
-        group: usize,
-        kind: CallDeviceKind,
-        title: &'static str,
-        default_label: &str,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let settings = prefs::current(cx);
-        let selected = settings.call_devices.device(kind);
-        let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
-        let available = list
-            .as_ref()
-            .and_then(|list| list.as_ref().ok())
-            .copied()
-            .unwrap_or(&[]);
-        let options = device_options(available, default_label);
-        let status = if kind == CallDeviceKind::Camera && !CAMERA_CAPTURE_AVAILABLE {
-            diddy_i18n::t!("Unavailable in this build")
-        } else if self.loading {
-            diddy_i18n::t!("Looking for devices…")
-        } else if matches!(list, Some(Err(_))) {
-            diddy_i18n::t!("Could not list devices")
-        } else {
-            selected_label(&options, selected)
-        };
-        let expanded = self.expanded == Some(kind);
-        v_flex()
-            .id(("device-group", group))
-            .child(
-                h_flex()
-                    .id("device-select")
-                    .min_h(px(34.))
-                    .gap_3()
-                    .px_2()
-                    .rounded_md()
-                    .when(
-                        !self.loading
-                            && !self.switching
-                            && (kind != CallDeviceKind::Camera || CAMERA_CAPTURE_AVAILABLE),
-                        |row| {
-                            row.cursor_pointer()
-                                .hover(|row| row.bg(theme.list_hover))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.expanded = if expanded { None } else { Some(kind) };
-                                    cx.notify();
-                                }))
-                        },
-                    )
-                    .child(div().text_sm().child(diddy_i18n::text(title)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_right()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(status.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(if expanded { "▴" } else { "▾" }),
-                    ),
-            )
-            .when(expanded, |row| {
-                row.child(
-                    v_flex()
-                        .id("device-options")
-                        .max_h(px(150.))
-                        .overflow_y_scroll()
-                        .rounded_md()
-                        .border_1()
-                        .border_color(theme.border)
-                        .children(options.into_iter().enumerate().map(|(index, option)| {
-                            let active = option.id.as_deref() == selected;
-                            div()
-                                .id(("device-option", index))
-                                .px_2()
-                                .py_1()
-                                .text_sm()
-                                .truncate()
-                                .cursor_pointer()
-                                .when(active, |row| row.bg(theme.list_active))
-                                .hover(|row| row.bg(theme.list_hover))
-                                .child(if active {
-                                    format!("✓ {}", option.label)
-                                } else {
-                                    option.label
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select(kind, option.id.clone(), cx)
-                                }))
-                        }))
-                        .when(available.is_empty(), |options| {
-                            options.child(
-                                div()
-                                    .px_2()
-                                    .py_1()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(match list {
-                                        Some(Err(error)) => error.to_owned(),
-                                        _ => diddy_i18n::t!("No devices detected.").to_owned(),
-                                    }),
-                            )
-                        }),
-                )
-            })
-    }
 }
 
 /// The devices of one kind as a choice.
@@ -266,18 +133,30 @@ pub(super) struct DeviceChoice {
 }
 
 impl DevicePicker {
+    fn list(&self, kind: CallDeviceKind) -> DeviceList<'_> {
+        let title = match kind {
+            CallDeviceKind::Microphone => diddy_i18n::t_mark!("Microphone"),
+            CallDeviceKind::Speakers => diddy_i18n::t_mark!("Speakers"),
+            CallDeviceKind::Camera => diddy_i18n::t_mark!("Camera"),
+        };
+        let default = match kind {
+            CallDeviceKind::Camera => diddy_i18n::t_mark!("Default camera"),
+            _ => diddy_i18n::t_mark!("System default"),
+        };
+        let list = self
+            .devices
+            .as_ref()
+            .map_or(Ok(&[][..]), |devices| devices.for_kind(kind));
+        DeviceList {
+            title,
+            options: device_options(list.unwrap_or_default(), default),
+            error: list.err(),
+        }
+    }
+
     /// What the settings of a phone offer, which draw it themselves.
     pub fn options(&self, kind: CallDeviceKind, cx: &App) -> DeviceChoice {
-        let default = KINDS
-            .iter()
-            .find(|(of, _, _)| *of == kind)
-            .map_or("", |(_, _, default)| default);
-        let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
-        let available = match list {
-            Some(Ok(devices)) => devices,
-            _ => &[],
-        };
-        let options = device_options(available, default);
+        let DeviceList { options, error, .. } = self.list(kind);
         let set = prefs::get(cx).call_devices.device(kind);
         DeviceChoice {
             selected: options
@@ -287,25 +166,16 @@ impl DevicePicker {
                 .into_iter()
                 .map(|option| (option.id, option.label))
                 .collect(),
-            error: match list {
-                Some(Err(error)) => Some(error.to_owned()),
-                _ => self.error.clone(),
-            },
+            error: error.map(str::to_owned).or_else(|| self.error.clone()),
         }
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let selected_of = |kind| prefs::get(cx).call_devices.device(kind).map(str::to_owned);
-        let blocks = KINDS.into_iter().enumerate().map(|(group, (kind, title, default))| {
+        let blocks = KINDS.into_iter().enumerate().map(|(group, kind)| {
             let selected = selected_of(kind);
-            let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
-            let available = list
-                .as_ref()
-                .and_then(|list| list.as_ref().ok())
-                .copied()
-                .unwrap_or(&[]);
-            let options = device_options(available, default);
+            let DeviceList { title, options, error } = self.list(kind);
             let description = match kind {
                 CallDeviceKind::Microphone => {
                     diddy_i18n::t!("Used to pick up your voice in calls. Changing it switches the microphone of a running call too.")
@@ -321,7 +191,7 @@ impl DevicePicker {
                 Some(diddy_i18n::t!("Unavailable in this build").to_owned())
             } else if self.loading {
                 Some(diddy_i18n::t!("Looking for devices…").to_owned())
-            } else if let Some(Err(error)) = list {
+            } else if let Some(error) = error {
                 Some(diddy_i18n::t!(
 "Could not list devices: {{error}}",
                 error = error
@@ -411,24 +281,19 @@ impl DevicePicker {
 impl DevicePicker {
     fn render_menu(&self, kind: CallDeviceKind, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (_, title, default) = KINDS
-            .into_iter()
-            .find(|(of, _, _)| *of == kind)
-            .unwrap_or(KINDS[0]);
+        let DeviceList {
+            title,
+            options,
+            error,
+        } = self.list(kind);
         let title = menu_title(kind).unwrap_or(title);
-        let list = self.devices.as_ref().map(|devices| devices.for_kind(kind));
-        let available = list
-            .as_ref()
-            .and_then(|list| list.as_ref().ok())
-            .copied()
-            .unwrap_or(&[]);
-        let options = device_options(available, default);
         let saved = prefs::get(cx).call_devices.device(kind).map(str::to_owned);
         // A saved device that is not plugged in behaves like the default.
-        let effective = saved.filter(|id| available.iter().any(|device| &device.id == id));
+        let effective =
+            saved.filter(|id| options.iter().any(|option| option.id.as_ref() == Some(id)));
         let status = if self.loading {
             Some(diddy_i18n::t!("Looking for devices…").to_owned())
-        } else if let Some(Err(error)) = list {
+        } else if let Some(error) = error {
             Some(diddy_i18n::t!(
                 "Could not list devices: {{error}}",
                 error = error
@@ -511,34 +376,7 @@ impl Render for DevicePicker {
         if let Some(kind) = self.menu {
             return self.render_menu(kind, cx);
         }
-        if self.in_settings {
-            return self.render_settings(cx);
-        }
-        let theme = cx.theme().clone();
-        v_flex()
-            .gap_1()
-            .children(
-                KINDS
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, (kind, title, default))| self.row(i, kind, title, default, cx)),
-            )
-            .children(self.error.as_ref().map(|error| {
-                div()
-                    .px_2()
-                    .text_xs()
-                    .text_color(theme.danger)
-                    .child(error.clone())
-            }))
-            .child(
-                h_flex().justify_end().child(
-                    Button::new("refresh-devices", diddy_i18n::t!("Refresh devices"))
-                        .loading(self.loading)
-                        .disabled(self.switching)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                ),
-            )
-            .into_any_element()
+        self.render_settings(cx)
     }
 }
 
@@ -575,15 +413,6 @@ fn device_options(devices: &[MediaDevice], default_label: &str) -> Vec<DeviceOpt
     options
 }
 
-fn selected_label<'a>(options: &'a [DeviceOption], selected: Option<&str>) -> &'a str {
-    options
-        .iter()
-        .find(|option| option.id.as_deref() == selected)
-        .map_or(diddy_i18n::t!("Saved device unavailable"), |option| {
-            option.label.as_str()
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,15 +436,10 @@ mod tests {
         let options = device_options(&devices, "System default");
         let ids: Vec<_> = options.iter().map(|option| option.id.as_deref()).collect();
         assert_eq!(ids, [None, Some("normal"), Some("other")]);
-        assert_eq!(selected_label(&options, None), "System default");
-        assert_eq!(selected_label(&options, Some("normal")), "USB microphone");
+        let labels: Vec<_> = options.iter().map(|option| option.label.as_str()).collect();
         assert_eq!(
-            selected_label(&options, Some("other")),
-            "USB microphone (2)"
-        );
-        assert_eq!(
-            selected_label(&options, Some("gone")),
-            "Saved device unavailable"
+            labels,
+            ["System default", "USB microphone", "USB microphone (2)"]
         );
     }
 }

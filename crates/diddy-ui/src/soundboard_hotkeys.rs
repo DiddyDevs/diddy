@@ -86,11 +86,11 @@ fn reload(cx: &mut App) {
 /// the system while we are in a call and the user wants them in the
 /// background.
 fn sync(cx: &mut App) {
-    let settings = settings::current(cx);
+    let settings = settings::get(cx);
     let in_call = AppState::global(cx).read(cx).calls.live_audio().is_some();
     let wanted: Vec<Binding> = if in_call && settings.soundboard_hotkeys_background {
         let hotkeys = cx.global::<SoundboardHotkeys>();
-        global_bindings(&hotkeys.bindings, &rivals(&settings))
+        global_bindings(&hotkeys.bindings, &rivals(settings))
     } else {
         Vec::new()
     };

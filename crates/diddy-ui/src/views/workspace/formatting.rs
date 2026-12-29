@@ -509,7 +509,9 @@ fn difference(old: &str, new: &str, selection: Range<usize>) -> Edit {
 }
 
 pub(super) fn is_active(format: Format, value: &str, selection: Range<usize>) -> bool {
-    value.get(selection.clone())?;
+    if value.get(selection.clone()).is_none() {
+        return false;
+    }
     match (format, markers(format)) {
         (_, Some((open, close))) => inline_removal(value, selection, open, close).is_some(),
         (Format::CodeBlock, None) => strip_fence(value, selection).is_some(),
