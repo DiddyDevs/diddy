@@ -48,8 +48,7 @@ pub enum ThemeMode {
     System,
 }
 
-/// Accent presets. The colour values live in the UI, so the stored file only
-/// names a preset and stays valid if the palette changes.
+/// The theme colour, a named preset or the colour in `Settings::own_accent`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Accent {
@@ -58,19 +57,21 @@ pub enum Accent {
     Green,
     Violet,
     Orange,
+    Own,
     #[default]
     #[serde(other)]
     Default,
 }
 
 impl Accent {
-    pub const ALL: [Accent; 6] = [
+    pub const ALL: [Accent; 7] = [
         Accent::Default,
         Accent::Pink,
         Accent::Blue,
         Accent::Green,
         Accent::Violet,
         Accent::Orange,
+        Accent::Own,
     ];
 }
 
@@ -271,6 +272,7 @@ impl CallDevicePreferences {
 /// Id of the "Custom" theme: its colours come from `custom_accent`,
 /// `custom_background` and `custom_text`.
 pub const THEME_CUSTOM: &str = "custom";
+pub const OWN_ACCENT_DEFAULT: &str = "#0D9488";
 pub const CUSTOM_ACCENT_DEFAULT: &str = "#FF4FA3";
 pub const CUSTOM_BACKGROUND_DEFAULT: &str = "#0E0E12";
 pub const CUSTOM_TEXT_DEFAULT: &str = "#F2F2F5";
@@ -365,6 +367,8 @@ pub struct Settings {
     pub light_theme: String,
     pub dark_theme: String,
     pub accent: Accent,
+    /// Last colour chosen in the accent picker, independent of the Custom theme.
+    pub own_accent: String,
     /// Text size in percent of the default size ("Text Size").
     #[serde(deserialize_with = "deserialize_font_scale")]
     pub font_scale: u16,
@@ -562,6 +566,7 @@ impl Default for Settings {
             light_theme: THEME_LIGHT.into(),
             dark_theme: THEME_DARK.into(),
             accent: Accent::default(),
+            own_accent: OWN_ACCENT_DEFAULT.into(),
             font_scale: FONT_SCALE_DEFAULT,
             language: LANGUAGE_SYSTEM.into(),
             matrix_intro_seen: false,

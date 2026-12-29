@@ -3,11 +3,11 @@
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use diddy_core::settings::{Settings, ThemeMode};
+use diddy_core::settings::{Accent, OWN_ACCENT_DEFAULT, Settings, ThemeMode, stored_color};
 use gpui::{App, Global, Hsla, Window, WindowAppearance, rgb};
 
 use crate::background_model::AppBackground;
-use crate::custom_theme_model::{panel_alphas, theme_def};
+use crate::custom_theme_model::{contrast_ratio, mix as mix_rgb, panel_alphas, theme_def};
 use crate::settings;
 use crate::theme_choice_model::active_theme_id;
 use crate::theme_colors;
@@ -20,6 +20,31 @@ const BASE_REM_PX: f32 = 16.;
 /// primary colour follows the theme, see [`Theme::primary`].
 pub fn brand() -> Hsla {
     rgb(0xe5517c).into()
+}
+
+/// None keeps all the colours supplied by the theme itself.
+pub fn accent_color(accent: Accent, settings: &Settings) -> Option<u32> {
+    Some(match accent {
+        Accent::Default => return None,
+        Accent::Pink => 0xe5517c,
+        Accent::Blue => 0x2563eb,
+        Accent::Green => 0x15803d,
+        Accent::Violet => 0x7c3aed,
+        Accent::Orange => 0xea580c,
+        Accent::Own => stored_color(&settings.own_accent, OWN_ACCENT_DEFAULT),
+    })
+}
+
+/// Presets use white. For an arbitrary colour, use the more legible ink.
+pub fn accent_ink(color: u32) -> Hsla {
+    rgb(
+        if contrast_ratio(color, 0) > contrast_ratio(color, 0xffffff) {
+            0
+        } else {
+            0xffffff
+        },
+    )
+    .into()
 }
 
 /// Size of one rem for a font scale in percent. Text sizes are rem based, so
@@ -169,6 +194,7 @@ pub struct Theme {
     pub card_line: Hsla,
     /// Links in text and messages (`Link.Main`, `--tc-link`).
     pub link: Hsla,
+    pub(crate) has_accent: bool,
     pub primary: Hsla,
     pub primary_hover: Hsla,
     pub primary_active: Hsla,
@@ -315,6 +341,7 @@ impl Theme {
             secondary_line: t(SECONDARY + 8),
             card_line: t(SURFACE + 3),
             link: rgb(link).into(),
+            has_accent: accent.is_some(),
             primary,
             primary_hover,
             primary_active,
@@ -454,7 +481,27 @@ impl Theme {
     /// The palette for the user's settings. `appearance` is the OS setting,
     /// used only when the mode is [`ThemeMode::System`].
     pub fn resolve(settings: &Settings, appearance: WindowAppearance) -> Self {
-        let mut theme = Self::from_def(&theme_for(settings, appearance), None);
+        let def = theme_for(settings, appearance);
+        let accent = accent_color(settings.accent, settings);
+        let mut theme = Self::from_def(&def, accent.map(|color| rgb(color).into()));
+        if let Some(color) = accent {
+            let dark = def.dark;
+            theme.primary_container = rgb(mix_rgb(
+                def.tokens[5],
+                color,
+                if dark { 0.30 } else { 0.18 },
+            ))
+            .into();
+            let text = if dark {
+                mix_rgb(color, 0xffffff, 0.78)
+            } else {
+                mix_rgb(color, 0, 0.45)
+            };
+            theme.primary_on_container = rgb(text).into();
+            if settings.accent == Accent::Own {
+                theme.primary_foreground = accent_ink(color);
+            }
+        }
         if settings.monochrome_mode {
             theme = theme.into_monochrome();
         }
@@ -682,6 +729,51 @@ mod tests {
         let violet = Hsla::from(rgb(0x7c3aed));
         for theme in [Theme::light(Some(violet)), Theme::dark(Some(violet))] {
             assert_eq!(theme.primary, violet);
+        }
+    }
+
+    #[test]
+    fn accents_cover_every_theme_and_survive_the_phone_palette() {
+        for def in crate::custom_theme_model::all_themes(&Settings::default()) {
+            let mut s = Settings {
+                theme_mode: ThemeMode::Dark,
+                theme: def.id.into(),
+                ..Settings::default()
+            };
+            for (accent, color) in [
+                (Accent::Pink, 0xe5517c),
+                (Accent::Blue, 0x2563eb),
+                (Accent::Green, 0x15803d),
+                (Accent::Violet, 0x7c3aed),
+                (Accent::Orange, 0xea580c),
+            ] {
+                s.accent = accent;
+                let theme = Theme::resolve(&s, WindowAppearance::Dark);
+                let primary = Hsla::from(rgb(color));
+                assert_eq!(theme.primary, primary);
+                assert_eq!(theme.primary_foreground, Hsla::from(rgb(0xffffff)));
+                assert_eq!(
+                    theme.ring,
+                    primary.opacity(if def.dark { 0.65 } else { 0.55 })
+                );
+                assert_eq!(
+                    theme.selection,
+                    primary.opacity(if def.dark { 0.34 } else { 0.24 })
+                );
+                let expected = mix_rgb(def.tokens[5], color, if def.dark { 0.30 } else { 0.18 });
+                assert_eq!(theme.primary_container, Hsla::from(rgb(expected)));
+            }
+            s.accent = Accent::Own;
+            for (color, ink) in [("#FAED82", 0), ("#151622", 0xffffff)] {
+                s.own_accent = color.into();
+                let theme = Theme::resolve(&s, WindowAppearance::Light);
+                let phone = crate::phone_theme::on_phone(theme.clone());
+                assert_eq!(theme.primary_foreground, Hsla::from(rgb(ink)));
+                assert_eq!(phone.primary_foreground, theme.primary_foreground);
+                assert_eq!(phone.primary_on_container, theme.primary_on_container);
+            }
+            s.monochrome_mode = true;
+            assert_eq!(Theme::resolve(&s, WindowAppearance::Dark).primary.s, 0.);
         }
     }
 

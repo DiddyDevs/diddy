@@ -580,6 +580,7 @@ impl Screen {
                         ],
                         &[S::MatchSystem],
                     )),
+                    Part::Own(Own::Accent),
                     Part::Group(group(&[Go(Screen::AppIcon), Go(Screen::TextSize)])),
                     Part::Group(noted(
                         &[Go(Screen::Pictures), Set(S::ReduceMotion)],
@@ -821,6 +822,7 @@ pub enum Own {
     Soundboard,
     Clip,
     Themes,
+    Accent,
     CustomTheme,
     TextSize,
     AppIcons,
@@ -898,6 +900,7 @@ impl Own {
             Self::RoomOverrides => &[t_mark!("Per-room overrides")],
             Self::Keywords => &[t_mark!("Add Keyword")],
             Self::Soundboard => &[t_mark!("Download synced sounds automatically")],
+            Self::Accent => &[t_mark!("Accent color"), t_mark!("Own color")],
             Self::CustomTheme => &[t_mark!("Accent"), t_mark!("Text"), t_mark!("Reset Colors")],
             Self::PicturePlaces => &[t_mark!("Pictures move in")],
             Self::Packs => &[
@@ -1287,6 +1290,17 @@ mod tests {
         assert_eq!(first("gif").path, [Screen::Appearance]);
         assert!(find("push to talk key", &settings).is_empty());
         assert!(find("  ", &settings).is_empty());
+    }
+
+    #[test]
+    fn accent_is_under_appearance_even_without_a_custom_theme() {
+        for query in ["accent color", "own color"] {
+            assert!(
+                find(query, &Settings::default())
+                    .iter()
+                    .any(|hit| hit.path.last() == Some(&Screen::Appearance))
+            );
+        }
     }
 
     #[test]

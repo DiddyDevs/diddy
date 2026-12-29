@@ -3,11 +3,11 @@
 
 use diddy_core::languages::{self, BrokenFile};
 use diddy_core::settings::{
-    ANIMATED_AVATAR_PLACES, CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT, CUSTOM_TEXT_DEFAULT,
-    FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN, FONT_SCALE_STEP, GRADIENT_ANGLE_MAX,
-    GRADIENT_ANGLE_STEP, GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT, PANEL_OPACITY_MAX,
-    PANEL_OPACITY_MIN, Settings, ThemeMode, clamp_font_scale, clamp_gradient_angle,
-    clamp_panel_opacity, format_hex_color, parse_hex_color, stored_color,
+    ANIMATED_AVATAR_PLACES, Accent, CUSTOM_ACCENT_DEFAULT, CUSTOM_BACKGROUND_DEFAULT,
+    CUSTOM_TEXT_DEFAULT, FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN, FONT_SCALE_STEP,
+    GRADIENT_ANGLE_MAX, GRADIENT_ANGLE_STEP, GRADIENT_FROM_DEFAULT, GRADIENT_TO_DEFAULT,
+    PANEL_OPACITY_MAX, PANEL_OPACITY_MIN, Settings, ThemeMode, clamp_font_scale,
+    clamp_gradient_angle, clamp_panel_opacity, format_hex_color, parse_hex_color, stored_color,
 };
 use diddy_i18n::t;
 use gpui::prelude::*;
@@ -47,7 +47,8 @@ use crate::theme_data::ThemeDef;
 /// A colour the page lets the user pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ColorTarget {
-    Accent,
+    OwnAccent,
+    CustomAccent,
     Background,
     Text,
     GradientStart,
@@ -58,7 +59,11 @@ impl ColorTarget {
     /// The colour in the settings; the default if the stored text is none.
     fn get(self, settings: &Settings) -> u32 {
         match self {
-            Self::Accent => stored_color(&settings.custom_accent, CUSTOM_ACCENT_DEFAULT),
+            Self::OwnAccent => stored_color(
+                &settings.own_accent,
+                diddy_core::settings::OWN_ACCENT_DEFAULT,
+            ),
+            Self::CustomAccent => stored_color(&settings.custom_accent, CUSTOM_ACCENT_DEFAULT),
             Self::Background => {
                 stored_color(&settings.custom_background, CUSTOM_BACKGROUND_DEFAULT)
             }
@@ -71,13 +76,30 @@ impl ColorTarget {
     fn set(self, settings: &mut Settings, color: u32) {
         let hex = format_hex_color(color);
         match self {
-            Self::Accent => settings.custom_accent = hex,
+            Self::OwnAccent => settings.own_accent = hex,
+            Self::CustomAccent => settings.custom_accent = hex,
             Self::Background => settings.custom_background = hex,
             Self::Text => settings.custom_text = hex,
             Self::GradientStart => settings.gradient_from = hex,
             Self::GradientEnd => settings.gradient_to = hex,
         }
     }
+}
+
+fn custom_colors() -> [(ColorTarget, &'static str, &'static str); 3] {
+    [
+        (
+            ColorTarget::CustomAccent,
+            "custom-accent",
+            diddy_i18n::t!("Accent"),
+        ),
+        (
+            ColorTarget::Background,
+            "custom-background",
+            diddy_i18n::t!("Background"),
+        ),
+        (ColorTarget::Text, "custom-text", diddy_i18n::t!("Text")),
+    ]
 }
 
 /// The colour picker below a colour well: the colour as hue (degrees),
@@ -762,26 +784,129 @@ impl SettingsView {
                     .into_any_element(),
             );
         }
+        let title = t!("Accent color");
+        let (choices, selected) = self.accent_choices(cx);
+        let controls = v_flex()
+            .w_full()
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(10.))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .child(div().text_size(fs(14.)).child(title))
+                    .child(selected),
+            )
+            .child(choices);
+        rows.push(kit::marked(cx, title, controls).into_any_element());
+        rows.extend(self.picker_below(ColorTarget::OwnAccent, window, cx));
         section(diddy_i18n::t!("Theme"), vec![card(cx, rows)])
+    }
+
+    fn accent_choices(&self, cx: &Context<Self>) -> (AnyElement, AnyElement) {
+        let settings = prefs::get(cx);
+        let theme = cx.theme();
+        let name = |option| match option {
+            Accent::Default => t!("Theme"),
+            Accent::Pink => t!("Pink"),
+            Accent::Blue => t!("Blue"),
+            Accent::Green => t!("Green"),
+            Accent::Violet => t!("Violet"),
+            Accent::Orange => t!("Orange"),
+            Accent::Own => t!("Own color"),
+        };
+        let options = Accent::ALL.into_iter().enumerate().map(|(index, option)| {
+            let selected = settings.accent == option;
+            let color = theme::accent_color(option, settings);
+            let fill = color.map_or(theme.secondary, |color| gpui::rgb(color).into());
+            let label = name(option);
+            let swatch = div()
+                .size(px(28.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .border_1()
+                .border_color(theme.foreground.opacity(0.16))
+                .bg(fill)
+                .when(option == Accent::Default, |el| {
+                    el.child(icon(Icon::Sun, px(16.)))
+                })
+                .when(option == Accent::Own, |el| {
+                    el.child(
+                        icon(Icon::Pencil, px(15.))
+                            .color(theme::accent_ink(color.unwrap_or_default())),
+                    )
+                });
+            let button = div()
+                .id(("accent-color", index))
+                .size(px(44.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .p(px(2.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(if selected {
+                            theme.foreground
+                        } else {
+                            gpui::transparent_black()
+                        })
+                        .child(swatch),
+                );
+            focus::control(button, theme)
+                .hover(|el| el.bg(theme.list_hover))
+                .active(|el| el.bg(theme.ghost_active))
+                .tooltip(move |_, cx| crate::components::Tooltip::text(label, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    native::haptic(Haptic::Selection, cx);
+                    prefs::edit(cx, |s| s.accent = option);
+                    if option == Accent::Own {
+                        this.toggle_picker(ColorTarget::OwnAccent, window, cx);
+                    } else {
+                        this.appearance.picker = None;
+                        cx.notify();
+                    }
+                }))
+        });
+        let selected = div()
+            .text_size(fs(13.))
+            .text_color(theme.muted_foreground)
+            .child(name(settings.accent));
+        (
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .children(options)
+                .into_any_element(),
+            selected.into_any_element(),
+        )
+    }
+
+    pub(super) fn accent_cells(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Cells {
+        let (choices, selected) = self.accent_choices(cx);
+        Cells::titled(t!("Accent color"))
+            .cell(Cell::own(
+                "accent-choices",
+                v_flex()
+                    .items_center()
+                    .mx(px(-8.))
+                    .child(choices)
+                    .child(selected),
+            ))
+            .cells(self.picker_cell(ColorTarget::OwnAccent, window, cx))
     }
 
     /// "Custom Theme": the three colours of the Custom theme.
     fn custom_theme_section(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let settings = prefs::current(cx);
         let mut rows = Vec::new();
-        for (target, id, title) in [
-            (
-                ColorTarget::Accent,
-                "custom-accent",
-                diddy_i18n::t!("Accent"),
-            ),
-            (
-                ColorTarget::Background,
-                "custom-background",
-                diddy_i18n::t!("Background"),
-            ),
-            (ColorTarget::Text, "custom-text", diddy_i18n::t!("Text")),
-        ] {
+        for (target, id, title) in custom_colors() {
             rows.push(self.color_row(&settings, target, id, title, None, cx));
             rows.extend(self.picker_below(target, window, cx));
         }
@@ -1281,19 +1406,7 @@ impl SettingsView {
     ) -> Vec<Cells> {
         let settings = prefs::current(cx);
         let mut colors = Cells::new();
-        for (target, id, title) in [
-            (
-                ColorTarget::Accent,
-                "custom-accent",
-                diddy_i18n::t!("Accent"),
-            ),
-            (
-                ColorTarget::Background,
-                "custom-background",
-                diddy_i18n::t!("Background"),
-            ),
-            (ColorTarget::Text, "custom-text", diddy_i18n::t!("Text")),
-        ] {
+        for (target, id, title) in custom_colors() {
             let color = target.get(&settings);
             let swatch = div()
                 .size(px(30.))
@@ -1936,7 +2049,8 @@ fn theme_tile(
                         .w(px(30.))
                         .self_end()
                         .rounded(px(3.))
-                        .bg(tok(15)),
+                        .bg(theme::accent_color(prefs::get(cx).accent, prefs::get(cx))
+                            .map_or_else(|| tok(15), |color| gpui::rgb(color).into())),
                 ),
         );
     let tile = v_flex()

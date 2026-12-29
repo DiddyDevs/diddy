@@ -39,15 +39,10 @@ pub fn on_phone(theme: Theme) -> Theme {
     }
     .map(hex);
     // An accent the user chose stays.
-    let standard = if dark {
-        Theme::dark(None)
-    } else {
-        Theme::light(None)
-    };
-    let tint = if theme.primary == standard.primary {
-        accent
-    } else {
+    let tint = if theme.has_accent {
         theme.primary
+    } else {
+        accent
     };
     let line = text.opacity(0.07);
     let fill = text.opacity(0.1);
@@ -72,13 +67,29 @@ pub fn on_phone(theme: Theme) -> Theme {
         primary: tint,
         primary_hover: tint,
         primary_active: tint.opacity(0.7),
-        primary_foreground: hex(0xffffff),
-        primary_container: tint.opacity(0.18),
-        primary_on_container: tint,
+        primary_foreground: if theme.has_accent {
+            theme.primary_foreground
+        } else {
+            hex(0xffffff)
+        },
+        primary_container: if theme.has_accent {
+            chat.blend(tint.opacity(if dark { 0.30 } else { 0.18 }))
+        } else {
+            tint.opacity(0.18)
+        },
+        primary_on_container: if theme.has_accent {
+            theme.primary_on_container
+        } else {
+            tint
+        },
         input_background: input,
         input_border: gpui::transparent_black(),
-        ring: tint,
-        selection: tint.opacity(0.34),
+        ring: if theme.has_accent { theme.ring } else { tint },
+        selection: if theme.has_accent {
+            theme.selection
+        } else {
+            tint.opacity(0.34)
+        },
         danger: red,
         danger_foreground: hex(0xffffff),
         success: green,

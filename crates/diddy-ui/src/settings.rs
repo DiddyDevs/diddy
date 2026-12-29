@@ -87,6 +87,7 @@ fn theme_changed(before: &Settings, after: &Settings) -> bool {
         || before.light_theme != after.light_theme
         || before.dark_theme != after.dark_theme
         || before.accent != after.accent
+        || before.own_accent != after.own_accent
         || before.monochrome_mode != after.monochrome_mode
         || before.custom_accent != after.custom_accent
         || before.custom_background != after.custom_background

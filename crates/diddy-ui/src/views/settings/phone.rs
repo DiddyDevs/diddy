@@ -655,6 +655,7 @@ impl SettingsView {
             (Own::Soundboard, _) => self.soundboard_cells(cx),
             (Own::Clip, Screen::Clip(id)) => self.clip_cells(*id, window, cx),
             (Own::Themes, Screen::Themes(slot)) => self.themes_cells(*slot, cx),
+            (Own::Accent, _) => vec![self.accent_cells(window, cx)],
             (Own::CustomTheme, _) => self.custom_theme_cells(window, cx),
             (Own::TextSize, _) => self.text_size_cells(window, cx),
             (Own::AppIcons, _) => vec![self.icon_cells(cx)],
