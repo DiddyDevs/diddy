@@ -71,14 +71,7 @@ impl Hold {
             }
             held
         });
-        members.sort_by(|a, b| {
-            (a.joined_at_ms, &a.user_id, &a.device_id, &a.id).cmp(&(
-                b.joined_at_ms,
-                &b.user_id,
-                &b.device_id,
-                &b.id,
-            ))
-        });
+        members::order(&mut members);
         (members, again)
     }
 }

@@ -191,13 +191,8 @@ impl DevicePicker {
                 Some(diddy_i18n::t!("Unavailable in this build").to_owned())
             } else if self.loading {
                 Some(diddy_i18n::t!("Looking for devices…").to_owned())
-            } else if let Some(error) = error {
-                Some(diddy_i18n::t!(
-"Could not list devices: {{error}}",
-                error = error
-            ))
             } else {
-                None
+                error.map(|error| diddy_i18n::t!("Could not list devices: {{error}}", error = error))
             };
             let usable = !self.switching && (kind != CallDeviceKind::Camera || CAMERA_CAPTURE_AVAILABLE);
             v_flex()
