@@ -545,9 +545,7 @@ impl SettingsView {
     }
 
     pub(super) fn plugin_name(&self, id: &str, cx: &App) -> Option<String> {
-        let plugins = Self::installed_plugins(cx)?;
-        let plugin = plugins.into_iter().find(|plugin| plugin.id == id)?;
-        Some(plugin.name)
+        Plugins::summary(id, cx).map(|plugin| plugin.name.clone())
     }
 
     pub(super) fn plugins_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
@@ -685,8 +683,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<Cells> {
         let theme = cx.theme().clone();
-        let installed = Self::installed_plugins(cx).unwrap_or_default();
-        let Some(plugin) = installed.into_iter().find(|plugin| plugin.id == id) else {
+        let Some(plugin) = Plugins::summary(id, cx).cloned() else {
             return vec![Cells::new().note(diddy_i18n::t!("This plugin is not installed."))];
         };
         let broken = matches!(plugin.status, PluginStatus::Broken { .. });
