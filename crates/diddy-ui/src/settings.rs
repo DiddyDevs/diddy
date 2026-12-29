@@ -297,7 +297,7 @@ fn redraw_scope(before: &Settings, after: &Settings) -> RedrawScope {
 
 /// Makes a save problem change refresh the windows, which show the notice.
 fn refresh_on_problem(scope: RedrawScope, problem_changed: bool) -> RedrawScope {
-    if problem_changed && matches!(scope, RedrawScope::None | RedrawScope::NotifyOnly) {
+    if problem_changed && scope == RedrawScope::NotifyOnly {
         RedrawScope::RefreshWindows
     } else {
         scope
