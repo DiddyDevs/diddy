@@ -564,6 +564,7 @@ jobs:
       - uses: ./.github/actions/xtask
 
       - name: Commit and push the branch
+        shell: bash
         run: |
           # Only forwards: a re-run of an older release leaves a newer version alone.
           changed="$(xtask set-version "$NEXT_VERSION" --if-newer | sed -n 's/^changed=//p')"

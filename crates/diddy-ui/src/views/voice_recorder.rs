@@ -248,7 +248,10 @@ impl VoiceRecorderButton {
         };
         self.generation += 1;
         let generation = self.generation;
+        #[cfg(not(target_family = "wasm"))]
         let stopping = cx.background_spawn(async move { recorder.stop() });
+        #[cfg(target_family = "wasm")]
+        let stopping = recorder.stop();
         cx.spawn(async move |this, cx| {
             let result = stopping.await;
             this.update(cx, |this, cx| {

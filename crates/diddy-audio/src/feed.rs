@@ -67,6 +67,8 @@ const LIMITS: Limits = Limits {
 
 struct State {
     window: Window,
+    /// Only the newest source can move the decoder.
+    newest: u64,
     /// Where [`PcmFeed::prepare`] was told to start before the format was known.
     prepared: Option<Duration>,
 }
@@ -89,8 +91,6 @@ struct Shared {
     exact: OnceLock<usize>,
     /// The feed is gone: the decoder stops.
     closed: AtomicBool,
-    /// Counts the sources; only the newest tells where the playing is.
-    newest: AtomicU64,
 }
 
 impl Shared {
@@ -101,6 +101,7 @@ impl Shared {
             state: Mutex::new(State {
                 window: Window::new(capacity, 0),
                 prepared: None,
+                newest: 0,
             }),
             wake: Condvar::new(),
             version: AtomicU64::new(0),
@@ -108,7 +109,6 @@ impl Shared {
             header: OnceLock::new(),
             exact: OnceLock::new(),
             closed: AtomicBool::new(false),
-            newest: AtomicU64::new(0),
         }
     }
 
@@ -209,9 +209,12 @@ impl Shared {
 
     /// Where the playing is: the decoder has to be where it goes on from. Only for the newest
     /// source.
-    fn report(&self, position: usize) {
-        self.lock().window.want(position);
-        self.wake.notify_all();
+    fn report(&self, id: u64, position: usize) {
+        let mut state = self.lock();
+        if state.newest == id {
+            state.window.want(position);
+            self.wake.notify_all();
+        }
     }
 }
 
@@ -471,19 +474,21 @@ impl PcmFeed {
     /// A rodio source from `start`. `None` until the format is known.
     pub(crate) fn source(&self, start: Duration) -> Option<FeedSource> {
         let (rate, channels) = self.format()?;
-        let id = self.shared().newest.fetch_add(1, Ordering::AcqRel) + 1;
-        let source = FeedSource {
+        let position = time_to_samples(start, rate, channels);
+        let mut state = self.shared().lock();
+        state.newest += 1;
+        state.window.want(position);
+        self.shared().wake.notify_all();
+        Some(FeedSource {
             feed: self.clone(),
-            id,
+            id: state.newest,
             rate,
             channels,
-            position: time_to_samples(start, rate, channels),
+            position,
             piece: None,
             version: 0,
             quiet: 0,
-        };
-        source.report();
-        Some(source)
+        })
     }
 }
 
@@ -731,22 +736,15 @@ pub(crate) struct FeedSource {
 }
 
 impl FeedSource {
-    fn newest(&self) -> bool {
-        self.feed.shared().newest.load(Ordering::Acquire) == self.id
-    }
-
-    /// Tells the decoder where the playing is.
     fn report(&self) {
-        if self.newest() {
-            self.feed.shared().report(self.position);
-        }
+        self.feed.shared().report(self.id, self.position);
     }
 
     /// Looks for the sound at the position, and tells the decoder where the playing is.
     fn look(&mut self) -> Look {
-        let newest = self.newest();
         let shared = self.feed.shared();
         let mut state = shared.lock();
+        let newest = state.newest == self.id;
         if newest {
             state.window.want(self.position);
         }
@@ -845,6 +843,17 @@ mod tests {
             assert!(Instant::now() < deadline, "took too long");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn a_delayed_report_cannot_move_the_decoder_after_a_seek() {
+        let feed = PcmFeed::default();
+        feed.push(1000, 1, vec![1, 2]).unwrap();
+        let old = feed.source(Duration::ZERO).unwrap();
+        let new = feed.source(Duration::from_secs(60)).unwrap();
+        // The old source had already decided to report when the seek took the lock.
+        feed.shared().report(old.id, old.position);
+        assert_eq!(feed.shared().lock().window.job(), Job::Decode(new.position));
     }
 
     #[test]

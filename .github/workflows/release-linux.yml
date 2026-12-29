@@ -148,10 +148,11 @@ jobs:
       # link"). The installed ones are what this build needs.
       - name: Build the bundle
         env:
+          SOURCE_REF: ${{ inputs.ref }}
           BUNDLE: Diddy-${{ needs.build.outputs.version }}-${{ matrix.arch }}.flatpak
         run: |
           flatpak-builder --repo=repo --disable-rofiles-fuse --force-clean --default-branch=master \
-            --subject="Built from $GITHUB_SHA" build-dir packaging/flatpak/app.diddy.Diddy.yml
+            --subject="Built from $SOURCE_REF" build-dir packaging/flatpak/app.diddy.Diddy.yml
           mkdir -p dist
           flatpak build-bundle repo "dist/$BUNDLE" app.diddy.Diddy master \
             --runtime-repo=https://flathub.org/repo/flathub.flatpakrepo

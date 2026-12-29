@@ -585,7 +585,8 @@ globalThis.diddyRecord = (device, sampleRate, deliver) => {
     if (!recordings.has(id)) return;
     const node = recording.node = new AudioWorkletNode(context, "diddy-recorder", {channelCount:1,channelCountMode:"explicit"});
     node.port.onmessage = ({data}) => {
-      if (recordings.has(id) && !deliver(data, false)) diddyStopRecording(id);
+      if (!recordings.has(id)) return;
+      if (data === null || !deliver(data, false)) diddyStopRecording(id);
     };
     node.onprocessorerror = fail;
     context.createMediaStreamSource(stream).connect(node).connect(context.destination);
@@ -593,11 +594,22 @@ globalThis.diddyRecord = (device, sampleRate, deliver) => {
   })().catch(fail);
   return id;
 };
-globalThis.diddyStopRecording = id => {
+globalThis.diddyStopRecording = async (id, flush = false) => {
   const recording = recordings.get(id);
   if (!recording) return;
+  stopAll(recording.stream);
+  if (flush && recording.node) {
+    // Stop capturing now, but keep the port open until the worklet acknowledges.
+    // A suspended context or a dead processor must not strand the Send button.
+    return new Promise(resolve => {
+      recording.done = resolve;
+      recording.timeout = setTimeout(() => diddyStopRecording(id), 1000);
+      recording.node.port.postMessage("flush");
+    });
+  }
   recordings.delete(id);
+  clearTimeout(recording.timeout);
   recording.node?.port.close();
-  recording.stream?.getTracks().forEach(track => track.stop());
   void recording.context.close();
+  recording.done?.();
 };

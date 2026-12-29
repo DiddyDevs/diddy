@@ -67,11 +67,9 @@ impl CustomSounds {
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         let folder = self.directory.join(sound.id());
-        remove_folder(&folder)?;
-        fs::create_dir_all(&folder)?;
-        file.persist(folder.join(&name))
-            .context(AudioFailure::NoSpace)?;
-        self.names().insert(sound, name);
+        let mut names = self.names();
+        replace(file, &folder, &name)?;
+        names.insert(sound, name);
         Ok(())
     }
 
@@ -88,11 +86,12 @@ impl CustomSounds {
 
     /// Goes back to the built-in sound.
     pub fn reset(&self, sound: AppSound) -> Result<()> {
+        let mut names = self.names();
         #[cfg(target_family = "wasm")]
         crate::browser_storage::remove(&self.directory.join(sound.id()))?;
         #[cfg(not(target_family = "wasm"))]
         remove_folder(&self.directory.join(sound.id()))?;
-        self.names().remove(&sound);
+        names.remove(&sound);
         Ok(())
     }
 
@@ -203,6 +202,34 @@ fn stored_file(directory: &Path, sound: AppSound) -> Option<PathBuf> {
 }
 
 #[cfg(not(target_family = "wasm"))]
+fn replace(file: NamedTempFile, folder: &Path, name: &str) -> Result<()> {
+    // Finish writing the new directory before moving the old one aside.
+    let staging = tempfile::tempdir_in(folder.parent().context(AudioFailure::NoSpace)?)?;
+    let new = staging.path().join("new");
+    fs::create_dir(&new)?;
+    file.persist(new.join(name))
+        .context(AudioFailure::NoSpace)?;
+    let old = staging.path().join("old");
+    let saved = match fs::rename(folder, &old) {
+        Ok(()) => true,
+        Err(err) if err.kind() == ErrorKind::NotFound => false,
+        Err(err) => return Err(err).context(AudioFailure::PreviousSoundStays),
+    };
+    if let Err(err) = fs::rename(&new, folder) {
+        if saved && let Err(restore) = fs::rename(&old, folder) {
+            // Keep the backup even if the filesystem no longer permits a rename.
+            let backup = staging.keep();
+            tracing::warn!(
+                "could not restore sound from {}: {restore}",
+                backup.display()
+            );
+        }
+        return Err(err).context(AudioFailure::NoSpace);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
 fn remove_folder(folder: &Path) -> Result<()> {
     match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != ErrorKind::NotFound => {
@@ -235,6 +262,19 @@ mod tests {
             wav.extend(((index % 200) as i16 * 50).to_le_bytes());
         }
         wav
+    }
+
+    #[test]
+    fn failed_replacement_keeps_the_previous_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("message");
+        fs::create_dir(&folder).unwrap();
+        let old = folder.join("old.wav");
+        fs::write(&old, b"saved").unwrap();
+        let file = NamedTempFile::new_in(dir.path()).unwrap();
+        // The target cannot be written (its parent does not exist).
+        assert!(replace(file, &folder, "missing/new.wav").is_err());
+        assert_eq!(fs::read(old).unwrap(), b"saved");
     }
 
     #[test]

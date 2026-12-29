@@ -1367,6 +1367,19 @@ mod tests {
     }
 
     #[test]
+    fn checks_uri_schemes_after_unrelated_attributes() {
+        use matrix_sdk::ruma::html::sanitize_html;
+        for mode in [HtmlSanitizerMode::Compat, HtmlSanitizerMode::Strict] {
+            let html = sanitize_html(
+                r#"<a class="x" href="invalid:example">link</a><img alt="x" src="https://example.org/">"#,
+                mode,
+                RemoveReplyFallback::No,
+            );
+            assert_eq!(html, "link");
+        }
+    }
+
+    #[test]
     fn caption_is_sanitized_like_a_text_message() {
         let kept = concat!(
             "<a href=\"https://matrix.to/#/@ava:example.org\">Ava</a> ",

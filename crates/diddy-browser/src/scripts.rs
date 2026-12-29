@@ -51,12 +51,33 @@ pub fn font_for(text: &str) -> Option<String> {
     Some(format!("fonts/{name}-Regular.ttf"))
 }
 
+/// GPUI reports a missing glyph only once. Retry transient errors even if
+/// nothing else in this script appears. Back off while the tab is offline.
+#[cfg(any(test, target_family = "wasm"))]
+pub(crate) fn retry_after(status: Option<u16>, attempt: u32) -> Option<std::time::Duration> {
+    if matches!(status, Some(code @ 400..=499) if !matches!(code, 408 | 429)) {
+        return None;
+    }
+    Some(std::time::Duration::from_secs(
+        (1 << attempt.min(6)).min(60),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn retries_missing_fonts_without_another_glyph() {
+        use std::time::Duration;
+        assert_eq!(retry_after(None, 0), Some(Duration::from_secs(1)));
+        assert_eq!(retry_after(Some(503), 100), Some(Duration::from_secs(60)));
+        assert!(retry_after(Some(429), 1).is_some());
+        assert_eq!(retry_after(Some(404), 0), None);
+    }
 
     #[test]
     fn a_character_asks_for_the_font_of_its_script() {

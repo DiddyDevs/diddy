@@ -57,14 +57,30 @@ fn load_fonts_on_demand(cx: &App) {
             if !asked.insert(path.clone()) {
                 continue;
             }
-            cx.spawn(async move |cx| match fetch(&path).await {
-                Ok(font) => cx.update(|cx| {
-                    if let Err(error) = cx.text_system().add_fonts(vec![Cow::Owned(font)]) {
-                        log::warn!("cannot use {path}: {error:#}");
+            cx.spawn(async move |cx| {
+                for attempt in 0.. {
+                    match fetch(&path).await {
+                        Ok(font) => {
+                            cx.update(|cx| {
+                                if let Err(error) =
+                                    cx.text_system().add_fonts(vec![Cow::Owned(font)])
+                                {
+                                    log::warn!("cannot use {path}: {error:#}");
+                                }
+                                cx.refresh_windows();
+                            });
+                            break;
+                        }
+                        Err(error) => {
+                            let status = error.as_f64().map(|code| code as u16);
+                            let Some(delay) = crate::scripts::retry_after(status, attempt) else {
+                                log::warn!("cannot load {path}: {error:?}");
+                                break;
+                            };
+                            cx.background_executor().timer(delay).await;
+                        }
                     }
-                    cx.refresh_windows();
-                }),
-                Err(error) => log::warn!("cannot load {path}: {error:?}"),
+                }
             })
             .detach();
         }

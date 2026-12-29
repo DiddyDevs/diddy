@@ -39,6 +39,8 @@ extern "C" {
     ) -> Result<u32, JsValue>;
     #[wasm_bindgen(js_name=diddyStopRecording)]
     fn release(id: u32);
+    #[wasm_bindgen(js_name=diddyStopRecording)]
+    async fn stop_recording(id: u32, flush: bool);
 }
 struct Recording {
     encoder: OggOpusStream,
@@ -110,9 +112,9 @@ impl VoiceRecorder {
             levels[levels.len().saturating_sub(count)..].to_vec()
         })
     }
-    pub fn stop(self) -> Result<VoiceRecording> {
+    pub async fn stop(self) -> Result<VoiceRecording> {
+        stop_recording(self.0, true).await;
         let duration = self.elapsed();
-        release(self.0);
         let recording = ACTIVE
             .with_borrow_mut(|a| a.remove(&self.0))
             .context(AudioFailure::RecordingFailed)?;

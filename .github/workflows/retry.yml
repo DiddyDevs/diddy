@@ -39,6 +39,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/xtask
       - name: Decide and re-run
+        shell: bash
         run: xtask retry | tee -a "$GITHUB_STEP_SUMMARY"
         env:
           GH_TOKEN: ${{ github.token }}

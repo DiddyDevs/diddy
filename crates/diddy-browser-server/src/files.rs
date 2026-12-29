@@ -50,19 +50,28 @@ pub fn compress(root: &Path) -> anyhow::Result<()> {
             continue;
         }
         let data = fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-        if data.len() <= WORTH_COMPRESSING {
-            continue;
-        }
-        for (encoding, compressed) in [
-            (Encoding::Brotli, brotli(&data)?),
-            (Encoding::Gzip, gzip(&data)?),
+        for (encoding, compress) in [
+            (
+                Encoding::Brotli,
+                brotli as fn(&[u8]) -> anyhow::Result<Vec<u8>>,
+            ),
+            (Encoding::Gzip, gzip),
         ] {
             let Some(target) = variant(&path, encoding) else {
                 continue;
             };
-            if compressed.len() < data.len() {
-                fs::write(&target, compressed)
-                    .with_context(|| format!("cannot write {}", target.display()))?;
+            if data.len() > WORTH_COMPRESSING {
+                let compressed = compress(&data)?;
+                if compressed.len() < data.len() {
+                    fs::write(&target, compressed)
+                        .with_context(|| format!("cannot write {}", target.display()))?;
+                    continue;
+                }
+            }
+            if let Err(error) = fs::remove_file(&target)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(error).with_context(|| format!("cannot remove {}", target.display()));
             }
         }
     }
@@ -83,4 +92,22 @@ fn gzip(data: &[u8]) -> anyhow::Result<Vec<u8>> {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
     encoder.write_all(data)?;
     Ok(encoder.finish()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recompressing_removes_obsolete_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("app.js");
+        fs::write(&script, vec![b' '; 4096]).unwrap();
+        compress(dir.path()).unwrap();
+        let copies = ["app.js.br", "app.js.gz"].map(|name| dir.path().join(name));
+        assert!(copies.iter().all(|path| path.exists()));
+        fs::write(script, "short").unwrap();
+        compress(dir.path()).unwrap();
+        assert!(copies.iter().all(|path| !path.exists()));
+    }
 }
