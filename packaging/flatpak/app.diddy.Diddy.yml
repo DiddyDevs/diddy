@@ -18,15 +18,22 @@ runtime-version: '26.08'
 sdk: org.freedesktop.Sdk
 command: diddy
 finish-args:
-  # Display servers and GPU access.
+  # Display servers. Sharing the screen on Wayland goes through the desktop portal, which needs
+  # no permission.
   - --socket=wayland
   - --socket=fallback-x11
-  - --device=dri
   - --share=ipc
+  # Microphone, speakers and the system sound of a screen share. PipeWire answers on this socket too.
+  - --socket=pulseaudio
+  # The GPU, and the camera: it is opened as /dev/video* (V4L2), and Flatpak has no narrower
+  # permission for that. The camera portal hands out PipeWire streams, which we do not read.
+  - --device=all
   # Homeserver connections.
   - --share=network
   # Desktop notifications.
   - --talk-name=org.freedesktop.Notifications
+  # The tray icon.
+  - --talk-name=org.kde.StatusNotifierWatcher
   # Store passphrase and tokens in the OS keychain.
   - --talk-name=org.freedesktop.secrets
   # Automatic idle on GNOME: the time since the last input anywhere in the session.
