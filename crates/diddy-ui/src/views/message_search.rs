@@ -949,7 +949,7 @@ impl MessageSearchView {
                                 .p(px(16.))
                                 .text_center()
                                 .text_color(theme.muted_foreground)
-                                .child(diddy_i18n::t!("No match found!")),
+                                .child(diddy_i18n::t!("No matching rooms. Try a shorter name.")),
                         )
                     }),
             )

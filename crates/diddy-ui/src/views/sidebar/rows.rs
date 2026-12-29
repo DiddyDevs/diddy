@@ -224,9 +224,7 @@ impl Sidebar {
         };
         EmptyState::new(Icon::Hash, diddy_i18n::t!("No Rooms"))
             .compact()
-            .text(diddy_i18n::t!(
-                "You have not joined a room of this space yet."
-            ))
+            .text(diddy_i18n::t!("Open the lobby to find rooms you can join."))
             .action(
                 Button::new("empty-lobby", diddy_i18n::t!("Open Lobby"))
                     .soft()

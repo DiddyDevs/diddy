@@ -55,6 +55,23 @@ impl Slot {
     }
 }
 
+/// A short first-run selection. The current theme always has a check mark, even for
+/// returning accounts with a custom theme. Preserve automatic light/dark switching.
+pub fn welcome_choices(settings: &Settings, system_dark: bool) -> (Option<Slot>, Vec<ThemeDef>) {
+    let slot = (settings.theme_mode == ThemeMode::System).then(|| Slot::of_system(system_dark));
+    let active = active_theme_id(settings, system_dark);
+    let mut choices: Vec<_> = ["diddy", "light", "butter", "silver", "daaark", "easter"]
+        .map(|id| theme_def(settings, id))
+        .into_iter()
+        .filter(|def| slot.is_none_or(|slot| slot.offers(def)))
+        .collect();
+    if !choices.iter().any(|def| def.id == active) {
+        choices.pop();
+        choices.push(theme_def(settings, active));
+    }
+    (slot, choices)
+}
+
 /// What a theme card of a slot shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileState {
@@ -169,6 +186,29 @@ mod tests {
             dark_theme: dark.into(),
             ..Settings::default()
         }
+    }
+
+    #[test]
+    fn welcome_keeps_the_current_theme_and_only_edits_the_visible_slot() {
+        let mut settings = following("valentine", "green");
+        for dark in [false, true] {
+            let (slot, offered) = welcome_choices(&settings, dark);
+            assert_eq!(slot, Some(Slot::of_system(dark)));
+            assert_eq!(offered.len(), 3);
+            assert!(offered.iter().all(|def| def.dark == dark));
+            assert!(
+                offered
+                    .iter()
+                    .any(|def| def.id == active_theme_id(&settings, dark))
+            );
+        }
+        choose_fixed(&mut settings, THEME_CUSTOM);
+        let (slot, offered) = welcome_choices(&settings, false);
+        assert_eq!(slot, None);
+        assert_eq!(offered.len(), 6);
+        assert!(offered.iter().any(|def| def.id == THEME_CUSTOM));
+        assert!(offered.iter().any(|def| def.dark));
+        assert!(offered.iter().any(|def| !def.dark));
     }
 
     #[test]

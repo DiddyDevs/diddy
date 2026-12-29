@@ -9,7 +9,7 @@ use maud::{DOCTYPE, Html, html};
 use crate::icons::{self, icon};
 use crate::release::{Format, Package, REPOSITORY, Release};
 use crate::rules::{Language, megabytes};
-use crate::texts::Texts;
+use crate::texts::{TAGLINE, Texts};
 
 const SITE: &str = "https://diddy.zip";
 const GITHUB: &str = "https://github.com/DiddyDevs/diddy";
@@ -137,7 +137,9 @@ fn document(assets: &Assets, view: View, page: Page, body: Html) -> String {
                 meta property="og:title" content=(page.title(texts));
                 meta property="og:description" content=(texts.share_text);
                 meta property="og:url" content=(url);
-                meta property="og:image" content={ (SITE) "/og-balloon-" (tag) ".png" };
+                meta property="og:image" content={ (SITE) "/og-yours.png" };
+                meta property="og:image:width" content="1200";
+                meta property="og:image:height" content="630";
                 meta property="og:image:alt" content=(texts.share_image_alt);
                 meta name="twitter:card" content="summary_large_image";
             }
@@ -235,7 +237,7 @@ pub fn home(assets: &Assets, view: View) -> String {
             section.hero aria-labelledby="headline" {
                 div.wrap.stage {
                     div.intro {
-                        h1 #headline { (texts.headline) }
+                        h1 #headline lang="en" { (TAGLINE) }
                         p { (texts.intro) }
                         div.actions {
                             a.button href=(download) { (icon(icons::DOWNLOAD, 20)) (texts.download) }
@@ -526,7 +528,7 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
                 div.panel {
                     h2 { (texts.nix_title) }
                     pre tabindex="0" { code { (NIX) } }
-                    a href={ (GITHUB) "#nix-and-nixos" } { (texts.nix_link) }
+                    a href={ (GITHUB) "/blob/main/docs/install.md#nix-and-nixos" } { (texts.nix_link) }
                 }
                 div.panel {
                     h2 { (texts.browser_title) }
@@ -682,6 +684,21 @@ mod tests {
         let page = download(&Assets::default(), ENGLISH, Some(&picked));
         assert!(!page.contains(".ipa"));
         assert!(!page.contains("iOS 16"));
+    }
+
+    #[test]
+    fn both_languages_share_the_brand_and_link_to_the_guides() {
+        for view in View::ALL {
+            let page = home(&Assets::default(), view);
+            assert!(page.contains(r#"<h1 id="headline" lang="en">Make Matrix yours.</h1>"#));
+            assert!(page.contains("/og-yours.png"));
+            let install = download(&Assets::default(), view, None);
+            assert!(install.contains("/blob/main/docs/install.md#nix-and-nixos"));
+            assert!(install.contains(match view.language {
+                Language::English => "It supports calls, voice messages",
+                Language::German => "Anrufe, Sprachnachrichten",
+            }));
+        }
     }
 
     #[test]

@@ -29,8 +29,12 @@ cargo test -p diddy-web
   response, unknown paths get the landing page with 404. `/healthz` answers `ok`.
 
 `assets/` holds the images, the Latin subsets of Bagel Fat One (headings) and Figtree (text) and
-`licenses.txt`, the third-party notices for the icons and the fonts. `og.png` and `og-rooftop.png`
-are the pictures of older link previews and stay for them.
+`licenses.txt`, the third-party notices for the icons and the fonts. Keep the older `og*.png` files for links already shared. The current preview is a 1200 × 630
+render of [art/share.html](art/share.html) with the site's own fonts and images.
+
+```sh
+chromium --headless --window-size=1200,630 --screenshot=assets/og-yours.png "file://$PWD/art/share.html"
+```
 
 ## Pictures
 
@@ -39,6 +43,7 @@ in a made-up community on a local homeserver; `poker-<language>` is the page of 
 A new theme on the page needs `app-{en,de}-<id>-{1280,2400}.webp`, `balloon-<id>.webp`, an entry in `THEMES`
 (`src/pages.rs`) and its name in `src/texts.rs`, and its colours in `src/style.css`; a test finds a missing one.
 
+The crew image in `assets/brand/crew.webp` at the repository root also welcomes new users in the app.
 The balloon letter and the crew are rendered with Blender (Cycles) from the scripts in `art/`:
 
 ```sh

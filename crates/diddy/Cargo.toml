@@ -1,6 +1,6 @@
 [package]
 name = "diddy"
-description = "Diddy, a Matrix client for Linux, macOS and Windows"
+description = "Matrix chat and calls for Linux, macOS and Windows"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -94,7 +94,7 @@ winresource = "0.1"
 # `cargo xtask notices` (the release workflows download them from release-inputs.yml).
 [package.metadata.deb]
 maintainer = "Lndr2501 <lndr2501@users.noreply.github.com>"
-extended-description = "Diddy is a Matrix client written in pure Rust with a native GPUI front end. It connects to your homeserver, keeps a room list with unread counts and lets you chat with Markdown formatting."
+extended-description = "Make Matrix yours. Sign in with your Matrix account to chat with friends, send voice messages and join video calls. Switch between accounts, choose a theme and set your own chat background."
 # $auto resolves the shared libraries the binary links against (dpkg-shlibdeps).
 # The rest are loaded at runtime through dlopen or as GPU drivers, so the
 # linker never sees them and they must be declared here.

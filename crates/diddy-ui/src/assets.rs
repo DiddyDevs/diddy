@@ -5,6 +5,7 @@ use gpui::{App, AssetSource, SharedString};
 
 /// Monochrome mark, drawn with `currentColor`.
 pub const LOGO_MARK: &str = "brand/diddy-mark.svg";
+pub const CREW: &str = "brand/crew.webp";
 pub const APP_ICON: &str = "brand/diddy-pink-rounded.svg";
 pub const SPINNER: &str = "icons/spinner.svg";
 pub const BELL_OFF: &str = "icons/bell-off.svg";
@@ -42,6 +43,7 @@ const FILES: &[(&str, &[u8])] = &[
         APP_ICON,
         include_bytes!("../../../assets/icons/diddy-pink-rounded.svg"),
     ),
+    (CREW, include_bytes!("../../../assets/brand/crew.webp")),
     (SPINNER, include_bytes!("../../../assets/icons/spinner.svg")),
     (
         BELL_OFF,
@@ -232,12 +234,19 @@ mod tests {
     }
 
     #[test]
-    fn assets_are_svgs() {
+    fn the_crew_is_a_webp_and_the_icons_are_svgs() {
         for (path, _) in all_files() {
             let data = DiddyAssets.load(path).unwrap().expect(path);
-            assert!(data.starts_with(b"<svg"), "{path}");
+            if *path == CREW {
+                assert_eq!(
+                    image::guess_format(&data).unwrap(),
+                    image::ImageFormat::WebP
+                );
+            } else {
+                assert!(data.starts_with(b"<svg"), "{path}");
+            }
         }
-        assert_eq!(DiddyAssets.list("brand/").unwrap().len(), 2);
+        assert_eq!(DiddyAssets.list("brand/").unwrap().len(), 3);
         assert!(DiddyAssets.load("missing.svg").unwrap().is_none());
     }
 }

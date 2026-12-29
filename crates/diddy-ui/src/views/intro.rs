@@ -25,112 +25,70 @@ impl gpui::Global for IntroOpen {}
 /// The widest the introduction's sheet gets.
 const WIDTH: f32 = 540.;
 
-pub(super) const TITLE: &str = t_mark!("Matrix for people coming from Discord");
+pub(super) const TITLE: &str = t_mark!("Getting started");
 
 struct Step {
-    icon: Icon,
+    icon: Option<Icon>,
     title: &'static str,
     lead: &'static str,
     points: &'static [(&'static str, &'static str)],
 }
 
-const STEPS: [Step; 5] = [
+const STEPS: [Step; 3] = [
     Step {
-        icon: Icon::Globe,
-        title: t_mark!("Welcome to Matrix"),
-        lead: t_mark!("An open chat network that works a lot like email."),
+        icon: None,
+        title: super::auth::TAGLINE,
+        lead: t_mark!("Diddy brings your Matrix chats and calls together."),
+        points: &[
+            (
+                t_mark!("Already on Matrix?"),
+                t_mark!(
+                    "Sign in with your usual account. Your friends can keep using their favourite apps."
+                ),
+            ),
+            (
+                t_mark!("New to Matrix?"),
+                t_mark!(
+                    "Choose Create an account on the sign-in screen. Pick a server that accepts new accounts."
+                ),
+            ),
+        ],
+    },
+    Step {
+        icon: Some(Icon::Space),
+        title: t_mark!("Find your people"),
+        lead: t_mark!("Matrix connects people across different servers."),
         points: &[
             (
                 t_mark!("Homeserver"),
-                t_mark!("Your account lives on a server you choose."),
+                t_mark!("For @alex:example.org, choose example.org when signing in."),
             ),
             (
-                t_mark!("Your Matrix ID"),
-                t_mark!("@alex:example.org is alex on example.org."),
+                t_mark!("Direct messages"),
+                t_mark!("Start a conversation with a friend using their full Matrix ID."),
             ),
             (
-                t_mark!("Federation"),
-                t_mark!("You can chat with people on other servers."),
-            ),
-        ],
-    },
-    Step {
-        icon: Icon::Space,
-        title: t_mark!("Discord terms in Matrix"),
-        lead: t_mark!("The things you know, by another name."),
-        points: &[
-            (
-                t_mark!("Discord server → Space"),
-                t_mark!("Groups related rooms."),
-            ),
-            (
-                t_mark!("Channel → Room"),
-                t_mark!("Chat, calls and screen sharing."),
-            ),
-            (
-                t_mark!("DM → Direct message"),
-                t_mark!("A private conversation."),
-            ),
-            (
-                t_mark!("Roles → Permissions"),
-                t_mark!("Power levels per room."),
+                t_mark!("Rooms and spaces"),
+                t_mark!("A room is a group chat. A space keeps related rooms together."),
             ),
         ],
     },
     Step {
-        icon: Icon::ShieldLock,
-        title: t_mark!("Encryption and keys"),
-        lead: t_mark!("Encrypted rooms need keys on your devices."),
+        icon: Some(Icon::ShieldLock),
+        title: t_mark!("Keep your chat history"),
+        lead: t_mark!("You need the right keys to read encrypted messages."),
         points: &[
             (
-                t_mark!("End-to-end encryption"),
-                t_mark!("Only participants can read along, not even the server admin."),
-            ),
-            (
-                t_mark!("Verify new devices"),
-                t_mark!("In Settings → Devices, to get your history back."),
+                t_mark!("Adding a device?"),
+                t_mark!(
+                    "Keep a signed-in device nearby to verify this one and restore your chats."
+                ),
             ),
             (
                 t_mark!("Save your recovery key"),
-                t_mark!("Without it and your verified devices, old messages are lost."),
-            ),
-        ],
-    },
-    Step {
-        icon: Icon::Star,
-        title: t_mark!("What Diddy can do"),
-        lead: t_mark!("Familiar Discord features on Matrix."),
-        points: &[
-            (
-                t_mark!("Calls"),
-                t_mark!("Talk, turn on your camera or share your screen."),
-            ),
-            (
-                t_mark!("Profile"),
-                t_mark!("A banner, badges, a font and a status."),
-            ),
-            (
-                t_mark!("Voice messages"),
-                t_mark!("Record with the microphone next to the message box."),
-            ),
-        ],
-    },
-    Step {
-        icon: Icon::Info,
-        title: t_mark!("What’s different"),
-        lead: t_mark!("Some things depend on your app and server."),
-        points: &[
-            (
-                t_mark!("No Nitro or server boosts"),
-                t_mark!("Matrix has no paid upgrades."),
-            ),
-            (
-                t_mark!("Diddy profiles"),
-                t_mark!("Other apps may show only your name and avatar."),
-            ),
-            (
-                t_mark!("Server rules"),
-                t_mark!("Your server can limit rooms, uploads, calls and who sees you online."),
+                t_mark!(
+                    "Keep it somewhere private. Without it or a verified device, you may lose access to older messages."
+                ),
             ),
         ],
     },
@@ -207,7 +165,7 @@ impl Render for Intro {
                     .flex_none()
                     .items_center()
                     .gap(px(8.))
-                    .child(
+                    .child(if let Some(glyph) = step.icon {
                         div()
                             .flex_none()
                             .size(px(56.))
@@ -216,8 +174,11 @@ impl Render for Intro {
                             .justify_center()
                             .rounded_full()
                             .bg(theme.primary_container)
-                            .child(icon(step.icon, px(28.)).color(theme.primary_on_container)),
-                    )
+                            .child(icon(glyph, px(28.)).color(theme.primary_on_container))
+                            .into_any_element()
+                    } else {
+                        super::welcome::crew().into_any_element()
+                    })
                     .child(
                         div()
                             .text_xl()
@@ -305,12 +266,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_tour_covers_both_ways_in_and_recovery() {
+        assert_eq!(STEPS[0].title, super::super::auth::TAGLINE);
+        assert!(
+            STEPS[0]
+                .points
+                .iter()
+                .any(|(_, text)| text.contains("Create an account"))
+        );
+        assert!(
+            STEPS
+                .last()
+                .unwrap()
+                .points
+                .iter()
+                .any(|(title, _)| title.contains("recovery key"))
+        );
+    }
+
+    #[test]
     fn skipping_and_finishing_close_the_tour() {
         assert_eq!(destination(0, false), None);
-        for i in 0..4 {
+        for i in 0..STEPS.len() - 1 {
             assert_eq!(destination(i, true), Some(i + 1));
             assert_eq!(destination(i + 1, false), Some(i));
         }
-        assert_eq!(destination(4, true), None);
+        assert_eq!(destination(STEPS.len() - 1, true), None);
     }
 }

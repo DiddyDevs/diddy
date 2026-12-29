@@ -13,6 +13,7 @@ on:
     branches: [main]
     # What .dockerignore lets into the image and diddy-web is built from; the same list below.
     paths: &paths
+      - assets/brand/crew.webp
       - crates/diddy-web/**
       - '!crates/diddy-web/**.md'
       - '!crates/diddy-web/art/**'

@@ -2,7 +2,7 @@
 Type=Application
 Name=Diddy
 GenericName=Matrix Client
-Comment=Chat over Matrix
+Comment=Chat, call and share your screen on Matrix
 Exec=diddy %U
 Icon=app.diddy.Diddy
 Terminal=false

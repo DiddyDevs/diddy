@@ -1,118 +1,45 @@
 <div align="center">
 
-<img src="assets/icons/diddy-pink-rounded.svg" width="112" alt="Diddy icon">
+<img src="assets/icons/diddy-pink-rounded.svg" width="88" alt="">
 
 # Diddy
 
-A Matrix client in pure Rust, built with [GPUI](https://www.gpui.rs).
+**Make Matrix yours.**
 
-Linux · macOS · Windows · iPhone and iPad · Browser
+Chat with friends, jump into a call and watch a video together.<br>
+Bring your Matrix account and pick a look that feels like you.
+
+**[Download Diddy](https://diddy.zip/download)** · [Try the themes](https://diddy.zip) · [What's new](https://github.com/DiddyDevs/diddy/releases)
+
+Linux · macOS · Windows · iPhone · iPad · [Self-hosted web preview](crates/diddy-browser-server/README.md)
 
 </div>
 
-A rewrite of [the previous Diddy client](https://github.com/Lndr2501/diddy), without Cinny, web views or Electron/Tauri.
-The UI is plain [GPUI](https://github.com/zed-industries/gpui) with our own components, the protocol is [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk).
-Every platform runs the same app; narrow windows and phones get a layout of their own.
+![Friends in the Night Owls space planning a night under the stars in Diddy](crates/diddy-web/assets/img/app-en-diddy-1280.webp)
 
-## Build
+## A place for your people
 
-```sh
-cargo run --release
-```
+**Catch up on your own time.** Follow a thread, vote in a poll or leave a voice message. Keep several accounts signed in and switch between them.
 
-System packages:
+**Stay for the call.** Share your screen, turn on your camera or watch a video in sync. You can even use your phone as a camera and microphone.
 
-- **Linux**: the packages in [`.github/actions/linux-deps`](.github/actions/linux-deps/action.yml) (what CI installs), including clang 21 or newer for libwebrtc with `CC=clang-21 CXX=clang++-21`
-- **macOS**: Xcode
-- **Windows**: Visual Studio Build Tools with "Desktop development with C++"
+![Six friends on a video call in Diddy](crates/diddy-web/assets/img/call-en-1100.webp)
 
-| Environment variable | Effect |
-|---|---|
-| `DIDDY_LOG` | Log filter, e.g. `debug,matrix_sdk=info` |
-| `DIDDY_PROFILE_DIR` | Use this directory instead of the system data directory |
-| `DIDDY_NO_UPDATE_CHECK` | `1` disables the check for new releases |
+**Pick your colours.** Choose a theme, set a custom background or let Diddy follow your device. Your friends can keep their own look. In spaces with Diddy profiles, other Diddy users can also see your name style, frame and badges.
 
-`diddy --debug-line` (with cargo: `cargo run --release -- --debug-line`) shows the startup time and memory in the bottom-right corner for this run, without changing the settings.
+## Get started
 
-The app for iPhone and iPad builds on macOS with Xcode: `packaging/ios/build-ipa.sh` writes an unsigned `.ipa` to `dist/`.
-The browser client builds with Docker, see [In the browser](#in-the-browser).
+1. [Download Diddy](https://diddy.zip/download). See the [installation guide](docs/install.md) for platform requirements, unsigned installers, iOS sideloading, [Nix](docs/install.md#nix-and-nixos) and [the web preview](docs/install.md#in-the-browser).
+2. Sign in with your Matrix account. For `@alex:example.org`, choose `example.org` as your homeserver. New to [Matrix](https://matrix.org/)? Choose **Create an account** on the sign-in screen.
+3. Keep another signed-in device or your recovery key handy to restore encrypted conversations. You can chat with people on other connected servers, even if they use a different app.
 
-## Installers
+<p align="center"><img src="assets/brand/crew.webp" width="520" alt="The Diddy crew"></p>
 
-Every [release](https://github.com/DiddyDevs/diddy/releases) has installers for:
+## Built with Rust
 
-| System | Files |
-|---|---|
-| Linux, x86_64 and ARM64 | `.deb`, `.rpm`, AppImage, Flatpak |
-| macOS on Apple silicon (Intel Macs are not supported) | `.dmg` |
-| Windows, x64 and ARM64 | `-setup.exe` |
-| iPhone and iPad, iOS 16 or newer | `.ipa`; a nightly has it only when that app changed |
+Diddy is built in Rust with [GPUI](https://www.gpui.rs) and the [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk). The desktop, iOS and web apps share the same interface and Matrix code.
 
-[`release.yml`](.github/workflows/release.yml) explains the channels.
-The macOS and Windows installers are not code-signed, so the OS warns on first start.
-The `.ipa` is not signed either: [AltStore](https://altstore.io), [SideStore](https://sidestore.io), [Sideloadly](https://sideloadly.io) or [xtool](https://xtool.sh) sign it with your own Apple ID and install it. Keep the extension of the app if the tool asks: it records the screen when you share it in a call. With a free Apple ID it has to be signed again every 7 days, and there are no push messages: Diddy stays connected in the background instead (Settings → Notifications).
-
-## In the browser
-
-The browser client is the same app compiled to WebAssembly. You host it yourself: a container serves the files, and the browser talks to the homeserver directly.
-
-```sh
-docker run --rm -p 8080:8080 -e DIDDY_HOMESERVER=example.org --read-only ghcr.io/diddydevs/diddy-browser:nightly
-```
-
-`:nightly` follows the nightlies, `:stable` the stable releases (appears with the first one). To build it yourself:
-
-```sh
-docker build -f crates/diddy-browser-server/Dockerfile -t diddy-browser .
-```
-
-Then open <http://localhost:8080>. Anywhere but on localhost it needs HTTPS and an origin of its own; the [server's README](crates/diddy-browser-server/README.md) says how.
-
-The browser prototype includes MatrixRTC calls, media playback, voice messages, Games and Watch together. The [client's README](crates/diddy-browser/README.md) lists the limits and what the browser stores.
-
-## Nix and NixOS
-
-```sh
-nix run github:DiddyDevs/diddy/channel/nightly --accept-flake-config
-```
-
-| Flake reference | What you get |
-|---|---|
-| `github:DiddyDevs/diddy/channel/nightly` | the newest nightly or stable release |
-| `github:DiddyDevs/diddy/channel/stable` | the newest stable release (appears with the first one) |
-| `github:DiddyDevs/diddy` | main; may compile locally |
-
-The channels move once a release is in the binary cache `diddy.cachix.org` (x86_64 and aarch64), so nothing compiles on your machine. In a system flake:
-
-```nix
-# flake.nix: no `inputs.nixpkgs.follows`, only Diddy's own pin is in the cache
-inputs.diddy.url = "github:DiddyDevs/diddy/channel/nightly";
-
-# configuration.nix
-environment.systemPackages = [ inputs.diddy.packages.${pkgs.stdenv.hostPlatform.system}.default ];
-nix.settings.extra-substituters = [ "https://diddy.cachix.org" ];
-nix.settings.extra-trusted-public-keys = [ "diddy.cachix.org-1:73iFGm9IC5DPpy7NDTOnfL81noA5mkkOmQeJ0qzqMCc=" ];
-```
-
-`nix.settings` takes effect after a switch, so pass `--option extra-substituters https://diddy.cachix.org --option extra-trusted-public-keys diddy.cachix.org-1:73iFGm9IC5DPpy7NDTOnfL81noA5mkkOmQeJ0qzqMCc=` to the first `sudo nixos-rebuild switch`.
-
-Diddy does not check for updates when it comes from Nix (`DIDDY_NO_UPDATE_CHECK=0` turns that back on). Update with the flake input:
-
-```sh
-nix flake update diddy
-sudo nixos-rebuild switch --flake .
-```
-
-Or let NixOS do it, for a system flake in a local git repository:
-
-```nix
-system.autoUpgrade = {
-  enable = true;
-  flake = "/etc/nixos#my-host";
-  flags = [ "--update-input" "diddy" "--commit-lock-file" ];
-  dates = "hourly";
-};
-```
+[Build from source](docs/build.md) · [Translate Diddy](docs/translating.md)
 
 ## License
 

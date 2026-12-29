@@ -1,6 +1,7 @@
 mod about;
 mod account;
 mod appearance;
+pub(super) use appearance::welcome_themes;
 mod calls;
 pub(crate) mod cells;
 mod chat;
