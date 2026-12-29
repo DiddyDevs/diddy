@@ -3,6 +3,37 @@
 
 use rodio::cpal::{self, traits::DeviceTrait, traits::HostTrait};
 
+#[cfg(target_os = "ios")]
+static ACTIVATE: std::sync::OnceLock<fn() -> Result<(), String>> = std::sync::OnceLock::new();
+
+/// iOS owns the audio session. Only activate it when capture is requested.
+#[cfg(target_os = "ios")]
+pub fn set_microphone_activation(activate: fn() -> Result<(), String>) {
+    let _ = ACTIVATE.set(activate);
+}
+
+/// CPAL reads the current route's channel count. An inactive iOS session
+/// can report zero, including after background playback releases the session.
+#[cfg(not(target_family = "wasm"))]
+pub fn microphone_host() -> anyhow::Result<cpal::Host> {
+    #[cfg(target_os = "ios")]
+    let activate = ACTIVATE
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("no iOS audio session"))?;
+    #[cfg(not(target_os = "ios"))]
+    let activate = || Ok(());
+    after_activation(activate, cpal::default_host)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn after_activation<T>(
+    activate: impl FnOnce() -> Result<(), String>,
+    probe: impl FnOnce() -> T,
+) -> anyhow::Result<T> {
+    activate().map_err(anyhow::Error::msg)?;
+    Ok(probe())
+}
+
 /// The microphones of `host`, each with its name.
 pub fn inputs(host: &cpal::Host) -> Result<Vec<(String, cpal::Device)>, cpal::Error> {
     Ok(named(host.input_devices()?.collect()))
@@ -95,6 +126,24 @@ fn plug_device(id: &str) -> Option<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn microphone_probes_only_after_successful_activation() {
+        let active = std::cell::Cell::new(false);
+        let channels = super::after_activation(
+            || {
+                active.set(true);
+                Ok(())
+            },
+            || usize::from(active.get()),
+        );
+        assert_eq!(channels.unwrap(), 1);
+        assert!(
+            super::after_activation(|| Err("busy".into()), || panic!("probed inactive session"))
+                .is_err()
+        );
+    }
+
     use super::*;
 
     fn listed(devices: &[(&str, &str)]) -> Vec<(String, String)> {

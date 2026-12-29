@@ -390,7 +390,7 @@ fn open_input(
     delivered: Arc<AtomicBool>,
     allow_fallback: bool,
 ) -> Result<cpal::Stream> {
-    let host = cpal::default_host();
+    let host = devices::microphone_host()?;
     let device = find_device(
         || devices::inputs(&host).context("no audio input system"),
         wanted,

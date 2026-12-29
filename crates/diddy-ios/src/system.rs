@@ -176,6 +176,14 @@ pub fn prepare_sound() -> Result<(), String> {
     }
 }
 
+/// Background playback may have switched the session to playback only.
+pub fn activate_microphone() -> Result<(), String> {
+    prepare_sound()?;
+    // SAFETY: the shared session can be activated on the capture thread.
+    unsafe { AVAudioSession::sharedInstance().setActive_error(true) }
+        .map_err(|err| err.localizedDescription().to_string())
+}
+
 /// Opens the system's dialog for recording the screen with Diddy's extension chosen. Only its own
 /// button can open it, so that is put into the window, out of sight, and pressed.
 ///

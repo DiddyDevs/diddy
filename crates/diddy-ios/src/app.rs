@@ -64,6 +64,7 @@ pub fn run() {
     if let Err(err) = system::prepare_sound() {
         tracing::warn!("calls may have no sound: {err}");
     }
+    diddy_audio::devices::set_microphone_activation(system::activate_microphone);
     background::before_launch();
     let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
     let (opened, links) = async_channel::unbounded();
