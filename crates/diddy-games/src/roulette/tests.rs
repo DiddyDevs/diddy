@@ -1,3 +1,4 @@
+use crate::random::Random;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::LazyLock;
 
@@ -837,19 +838,6 @@ fn the_view_stays_small() {
     assert!(largest < 12 * 1024, "{largest} bytes");
 }
 
-/// A small generator, so that a failing seed can be played again.
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, n: usize) -> usize {
-        // SplitMix64.
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((z ^ (z >> 31)) % n.max(1) as u64) as usize
-    }
-}
 
 /// A move the public view offers, or something close to it.
 fn some_move(view: &Value, spots: &[Spot], random: &mut Random) -> Value {
