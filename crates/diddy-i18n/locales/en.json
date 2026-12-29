@@ -53,6 +53,7 @@
     "The homeserver address is too long.": "The homeserver address is too long.",
     "The list of connections cannot be read, so it was not changed.": "The list of connections cannot be read, so it was not changed.",
     "Searching": "Searching",
+    "Searching loaded messages on this device only.": "Searching loaded messages on this device only.",
     "Downloading": "Downloading",
     "Now playing": "Now playing",
     "Paused": "Paused",

@@ -171,7 +171,7 @@ impl Workspace {
         if !current {
             let scope = scope.clone();
             self.pages.message_search =
-                Some(cx.new(|cx| MessageSearchView::new(scope, window, cx)));
+                Some(cx.new(|cx| MessageSearchView::new(scope, self.timeline.clone(), window, cx)));
             cx.notify();
         }
     }

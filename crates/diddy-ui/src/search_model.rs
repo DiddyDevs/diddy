@@ -835,6 +835,12 @@ impl SearchList {
         &self.query.term
     }
 
+    /// Requiring a fresh submit prevents a scope change from forwarding
+    /// a term entered in an encrypted chat to the homeserver.
+    pub fn leaving_private_room(&self, picked: &[String], rooms: &[RoomSummary]) -> bool {
+        matches!(self.query.rooms.as_slice(), [id] if picked != self.query.rooms && rooms.iter().any(|room| room.id == *id && room.is_encrypted))
+    }
+
     /// Words to mark in the snippets: what the server matched, else the
     /// words of the term.
     pub fn marks(&self) -> Vec<&str> {
@@ -981,6 +987,20 @@ mod tests {
     use diddy_core::NotificationLevel;
 
     use super::*;
+
+    #[test]
+    fn loaded_search_requires_submit_before_broadening_scope() {
+        let mut private = room("!dm", "Alice");
+        private.is_encrypted = true;
+        let rooms = [private];
+        let mut list = SearchList::default();
+        let picked = vec!["!dm".to_owned()];
+        list.search("private", Some(picked.clone()), SearchOrder::Recent)
+            .unwrap();
+        assert!(!list.leaving_private_room(&picked, &rooms));
+        assert!(list.leaving_private_room(&[], &rooms));
+        assert!(list.leaving_private_room(&["!other".into()], &rooms));
+    }
 
     #[test]
     fn escape_clears_a_search_before_it_leaves_the_page() {

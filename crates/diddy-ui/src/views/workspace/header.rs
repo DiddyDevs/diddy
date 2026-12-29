@@ -345,15 +345,19 @@ impl Workspace {
                 })
         });
         let search = if compact_search {
-            IconButton::new("room-search", Icon::Search, diddy_i18n::t!("Search"))
-                .on_click({
-                    let this = cx.weak_entity();
-                    move |_, window, cx| {
-                        this.update(cx, |this, cx| this.toggle_quick_search(window, cx))
-                            .ok();
-                    }
-                })
-                .into_any_element()
+            IconButton::new(
+                "room-search",
+                Icon::Search,
+                diddy_i18n::t!("Search Messages"),
+            )
+            .on_click({
+                let this = cx.weak_entity();
+                move |_, window, cx| {
+                    this.update(cx, |this, cx| this.find_messages(window, cx))
+                        .ok();
+                }
+            })
+            .into_any_element()
         } else {
             self.search_field(&theme, cx).into_any_element()
         };
@@ -550,7 +554,7 @@ impl Workspace {
             .child(self.render_room_menu_button(cx))
     }
 
-    /// The field that opens the quick search, with its shortcut.
+    /// The field that opens the message search, with its shortcut.
     fn search_field(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let hover = theme.foreground.opacity(0.11);
         let field = h_flex()
@@ -571,15 +575,15 @@ impl Workspace {
                     .truncate()
                     .text_size(fs(font_size::BODY))
                     .text_color(theme.muted_foreground)
-                    .child(diddy_i18n::t!("Search")),
+                    .child(diddy_i18n::t!("Search Messages")),
             )
             .child(kbd(
-                crate::search_model::shortcut_label(cfg!(target_os = "macos")),
+                crate::search_model::find_label(cfg!(target_os = "macos")),
                 theme,
             ));
         focus::control(field, theme)
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_quick_search(window, cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.find_messages(window, cx)))
     }
 
     /// The "⋮" button: "More Options", pressed while its menu is open, which

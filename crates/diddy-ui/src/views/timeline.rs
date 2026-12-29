@@ -224,7 +224,14 @@ pub struct TimelineView {
 impl EventEmitter<MessageIntent> for TimelineView {}
 
 impl TimelineView {
-    /// The room on screen.
+    pub(super) fn loaded_messages(&self, room: &str) -> (&[TimelineItem], &TimelineFilter) {
+        if self.room_id() == Some(room) {
+            (&self.items, &self.filter)
+        } else {
+            (&[], &self.filter)
+        }
+    }
+
     pub fn room_id(&self) -> Option<&str> {
         self.room_id.as_deref()
     }
