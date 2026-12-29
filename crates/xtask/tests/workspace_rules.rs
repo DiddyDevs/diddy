@@ -7,7 +7,8 @@
 //! - One copy each of `matrix-sdk` (the `Client`/`Room` types of two copies differ) and `gpui`.
 //! - One license policy: what CI checks (`deny.toml`) is what the release can attribute
 //!   (`about.toml`).
-//! - No GPL, LGPL or AGPL in what others wrote, from crates.io or from npm.
+//! - Diddy is under Apache-2.0: no GPL, LGPL or AGPL in any crate or npm package it is built
+//!   from.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -243,12 +244,8 @@ fn strings(value: &toml::Value, key: &str) -> Vec<String> {
 fn deny_and_about_agree_on_licenses_and_targets() {
     let deny = read_toml("deny.toml");
     let about = read_toml("about.toml");
-    let mut allowed = strings(&deny["licenses"]["allow"], "license");
-    // For our own crates, which cargo-about has no other way to hear of.
-    allowed.push(OURS.to_owned());
-    allowed.sort();
     assert_eq!(
-        allowed,
+        strings(&deny["licenses"]["allow"], "license"),
         strings(&about["accepted"], "license"),
         "deny.toml (CI) and about.toml (release notices) must accept the same licenses"
     );
@@ -258,9 +255,6 @@ fn deny_and_about_agree_on_licenses_and_targets() {
         "deny.toml and about.toml must look at the same targets"
     );
 }
-
-/// The license of our own crates.
-const OURS: &str = "AGPL-3.0-only";
 
 /// Whether a license expression can be had without the GPL, the LGPL and the AGPL: one side of
 /// an `OR` is free of them.
@@ -282,42 +276,23 @@ fn a_license_is_free_of_the_gpl_if_one_choice_is() {
 }
 
 #[test]
-fn nothing_under_the_gpl_is_allowed_but_our_own_crates() {
+fn nothing_under_the_gpl_is_allowed() {
     let licenses = &read_toml("deny.toml")["licenses"];
-    for license in strings(&licenses["allow"], "license") {
+    let excepted = licenses
+        .get("exceptions")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|exception| strings(&exception["allow"], "license"));
+    for license in strings(&licenses["allow"], "license")
+        .into_iter()
+        .chain(excepted)
+    {
         assert!(without_gpl(&license), "deny.toml allows {license}");
     }
     assert!(
         licenses.get("private").is_none(),
         "deny.toml must not skip crates: a vendored one would pass under any license"
-    );
-    let ours: Vec<String> = std::fs::read_dir(workspace_root().join("crates"))
-        .expect("crates")
-        .map(|entry| entry.expect("a directory").path().join("Cargo.toml"))
-        .filter(|manifest| manifest.is_file())
-        .map(|manifest| {
-            let manifest = manifest.strip_prefix(workspace_root()).unwrap();
-            let manifest = read_toml(manifest.to_str().expect("a plain path"));
-            manifest["package"]["name"]
-                .as_str()
-                .expect("a name")
-                .to_owned()
-        })
-        .collect();
-    let mut excepted = Vec::new();
-    for exception in licenses["exceptions"].as_array().expect("exceptions") {
-        let name = exception["name"].as_str().expect("a name").to_owned();
-        assert_eq!(strings(&exception["allow"], "license"), [OURS], "{name}");
-        excepted.push(name);
-    }
-    let sorted = |mut names: Vec<String>| {
-        names.sort();
-        names
-    };
-    assert_eq!(
-        sorted(excepted),
-        sorted(ours),
-        "the exceptions of deny.toml are the crates in crates/, and nothing else"
     );
 }
 

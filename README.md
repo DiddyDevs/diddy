@@ -43,7 +43,7 @@ Diddy is built in Rust with [GPUI](https://www.gpui.rs) and the [Matrix Rust SDK
 
 ## License
 
-AGPL-3.0-only
+[Apache-2.0](LICENSE). Releases made before the change stay available under AGPL-3.0-only. The files in [`dictionaries/`](dictionaries/README.md) are not part of Diddy and keep their own license.
 
 Every installer and [release](https://github.com/DiddyDevs/diddy/releases) comes with the licenses of the third-party software in Diddy (`cargo xtask notices` writes them; [`deny.toml`](deny.toml) is the dependency policy).
 

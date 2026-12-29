@@ -3,7 +3,7 @@ name = "diddy-plugin-hello"
 description = "Example Diddy plugin: /shrug, /hello and a message counter"
 version = "0.1.0"
 edition = "2024"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 publish = false
 
 # Not part of the Diddy workspace: it targets WebAssembly, and building the

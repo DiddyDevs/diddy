@@ -443,7 +443,7 @@ jobs:
           The browser client is the container image \`ghcr.io/diddydevs/diddy-browser:${TAG#v}\` (x86_64 and
           ARM64), published after this release if its build passed.
 
-          Diddy is licensed under AGPL-3.0-only. Source code of this release:
+          Diddy is licensed under Apache-2.0. Source code of this release:
           [\`${REF:0:12}\`]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$REF) (also as the archives
           below). Third-party licenses are in \`THIRD_PARTY_NOTICES.md\`.
 

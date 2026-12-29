@@ -1,9 +1,9 @@
 # cargo-deny configuration. Run with:
 #   cargo deny --locked check
 # CI (.github/workflows/ci.yml, job "deny") runs the same checks on every PR.
-# The configuration is checked against the whole workspace. No third-party crate
-# may be under the GPL, the LGPL or the AGPL: Diddy moves to Apache-2.0 (#1175),
-# and crates/xtask/tests/workspace_rules.rs keeps them off the lists below.
+# The configuration is checked against the whole workspace. Diddy is under
+# Apache-2.0: no crate may be under the GPL, the LGPL or the AGPL, and
+# crates/xtask/tests/workspace_rules.rs keeps them off the lists below.
 #
 # about.toml (the third-party notices, `cargo xtask notices`) accepts the same
 # licenses for the same targets; crates/xtask/tests/workspace_rules.rs checks that.
@@ -75,32 +75,6 @@ allow = [
     # CDLA-Permissive-2.0: permissive license with a compatibility commitment
     # (webpki-roots).
     "CDLA-Permissive-2.0",
-]
-# Our own crates, until the license changes; then this list goes. Not
-# `private.ignore`, which would also wave through a crate vendored into vendor/.
-exceptions = [
-    { name = "diddy", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-audio", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-browser", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-browser-server", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-call", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-core", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-games", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-games-plugin", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-i18n", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-idle", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-ios", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-plugins", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-rtc", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-spec", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-spell", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-to-device", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-ui", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-video", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-watch-together", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-watch-together-plugin", allow = ["AGPL-3.0-only"] },
-    { name = "diddy-web", allow = ["AGPL-3.0-only"] },
-    { name = "xtask", allow = ["AGPL-3.0-only"] },
 ]
 confidence-threshold = 0.8
 
