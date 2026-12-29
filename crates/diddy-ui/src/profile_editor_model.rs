@@ -41,13 +41,18 @@ impl EditorTab {
     ];
 
     pub fn phone_title(self) -> &'static str {
+        diddy_i18n::text(self.phone_title_key())
+    }
+
+    pub fn phone_title_key(self) -> &'static str {
         match self {
-            Self::Identity => diddy_i18n::t!("Name style"),
-            Self::Avatar => diddy_i18n::t!("Profile effects"),
-            Self::About => diddy_i18n::t!("Details"),
-            Self::Card => diddy_i18n::t!("Header & accent"),
-            Self::Privacy => diddy_i18n::t!("Profile visibility"),
-            _ => self.label(),
+            Self::Identity => t_mark!("Name style"),
+            Self::Avatar => t_mark!("Profile effects"),
+            Self::About => t_mark!("Details"),
+            Self::Card => t_mark!("Header & accent"),
+            Self::Privacy => t_mark!("Profile visibility"),
+            Self::Layout => t_mark!("Layout"),
+            Self::Status => t_mark!("Status"),
         }
     }
 

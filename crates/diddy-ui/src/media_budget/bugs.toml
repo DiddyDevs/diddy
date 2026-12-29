@@ -41,3 +41,10 @@ file = "media_budget.rs"
 find = "self.entries.get_mut(&shown)"
 plant = "self.entries.get_mut(&shown).filter(|_| false)"
 rule = "a room left a moment ago shows its picture at once"
+
+[[bug]]
+name = "budget-keeps-the-later-timer"
+file = "media_budget.rs"
+find = "pending.map_or(next, |old| old.min(next))"
+plant = "pending.unwrap_or(next)"
+rule = "a newly idle texture expires on time"

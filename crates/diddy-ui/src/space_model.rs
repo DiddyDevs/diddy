@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use diddy_core::{ChildEntry, SpaceChild, SpaceChildren};
-use diddy_i18n::t;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LevelStatus {
@@ -380,7 +379,6 @@ pub fn child_action(joined: bool, entry: ChildEntry) -> ChildAction {
 pub fn members_line(count: u64) -> Option<String> {
     match count {
         0 => None,
-        1 => Some(t!("{{count}} Member", count = 1).to_owned()),
         count => Some(crate::explore_model::members_label(count)),
     }
 }

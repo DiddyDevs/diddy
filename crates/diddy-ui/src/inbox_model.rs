@@ -315,6 +315,13 @@ pub fn invite_group(invite: &InviteSummary, details: Option<&InviteDetails>) -> 
     }
 }
 
+/// A room can be invited again by someone else while a lookup is running.
+type InviteKey = (String, Option<String>);
+
+fn invite_key(invite: &InviteSummary) -> InviteKey {
+    (invite.room_id.clone(), invite.inviter_id.clone())
+}
+
 /// The pending invites, their details and the tab of each. Telling spam apart
 /// reads every text of an invite, so that happens when an invite or its details
 /// change, not on every redraw.
@@ -330,25 +337,34 @@ pub struct SortedInvites {
 impl SortedInvites {
     /// Takes over the pending invites. When other rooms invite now, returns
     /// them: their details are to be asked for.
-    pub fn set_invites(&mut self, invites: &[InviteSummary]) -> Option<Vec<String>> {
+    pub fn set_invites(&mut self, invites: &[InviteSummary]) -> Option<Vec<InviteKey>> {
         if self.invites == invites {
             return None;
         }
-        let other_rooms = !self.is_for(invites.iter().map(|invite| &invite.room_id));
+        let keys: Vec<_> = invites.iter().map(invite_key).collect();
+        let other_rooms = !self.is_for(&keys);
+        if other_rooms {
+            let previous: BTreeMap<_, _> = self
+                .invites
+                .iter()
+                .map(|invite| (&invite.room_id, &invite.inviter_id))
+                .collect();
+            let unchanged: HashSet<_> = keys
+                .iter()
+                .filter(|(room, sender)| previous.get(room) == Some(&sender))
+                .map(|(room, _)| room)
+                .collect();
+            self.details.retain(|room, _| unchanged.contains(room));
+        }
         self.invites = invites.to_vec();
         self.sort();
-        other_rooms.then(|| {
-            invites
-                .iter()
-                .map(|invite| invite.room_id.clone())
-                .collect()
-        })
+        other_rooms.then_some(keys)
     }
 
     /// Takes over the details that were asked for `rooms`. An answer for rooms
     /// that changed meanwhile is dropped: the newer request brings its own.
-    pub fn set_details(&mut self, rooms: &[String], details: Vec<InviteDetails>) -> bool {
-        if !self.is_for(rooms.iter()) {
+    pub fn set_details(&mut self, rooms: &[InviteKey], details: Vec<InviteDetails>) -> bool {
+        if !self.is_for(rooms) {
             return false;
         }
         self.details = details
@@ -376,8 +392,11 @@ impl SortedInvites {
         self.details.get(room_id)
     }
 
-    fn is_for<'a>(&self, rooms: impl Iterator<Item = &'a String>) -> bool {
-        self.invites.iter().map(|invite| &invite.room_id).eq(rooms)
+    fn is_for(&self, rooms: &[InviteKey]) -> bool {
+        self.invites
+            .iter()
+            .map(|invite| (&invite.room_id, &invite.inviter_id))
+            .eq(rooms.iter().map(|(room, sender)| (room, sender)))
     }
 
     fn sort(&mut self) {
@@ -799,7 +818,7 @@ mod tests {
         let mut sorted = SortedInvites::default();
         assert_eq!(sorted.set_invites(&[]), None);
         let rooms = sorted.set_invites(std::slice::from_ref(&friend)).unwrap();
-        assert_eq!(rooms, ["!Friends"]);
+        assert_eq!(rooms, [("!Friends".into(), Some("@f:x".into()))]);
         assert_eq!(tabs(&sorted), [0, 1, 0]);
         assert!(sorted.set_details(&rooms, vec![details("!Friends", true, false)]));
         assert_eq!(tabs(&sorted), [1, 0, 0]);
@@ -817,6 +836,18 @@ mod tests {
         assert_eq!(tabs(&sorted), [0, 0, 1]);
         assert!(!sorted.set_details(&[], Vec::new()));
         assert_eq!(tabs(&sorted), [0, 0, 1]);
+    }
+
+    #[test]
+    fn re_inviting_the_same_room_does_not_inherit_the_previous_sender() {
+        let mut page = SortedInvites::default();
+        let first = invite("Friends", InviteKind::Room, Some("@f:x"));
+        let next = invite("Friends", InviteKind::Room, Some("@g:x"));
+        let old = page.set_invites(&[first]).unwrap();
+        page.set_details(&old, vec![details("!Friends", true, true)]);
+        assert!(page.set_invites(&[next]).is_some());
+        assert!(page.details("!Friends").is_none());
+        assert!(!page.set_details(&old, vec![details("!Friends", true, true)]));
     }
 
     #[test]

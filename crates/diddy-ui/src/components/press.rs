@@ -5,6 +5,7 @@
 //! to drag: that is what lights an element here.
 
 use std::cell::Cell;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 use gpui::prelude::*;
@@ -36,9 +37,27 @@ struct Press {
     /// Counts the touches, so that what an earlier one left behind does not end a later one.
     turn: u64,
     lit: bool,
-    /// What the finger is on, by its height on the screen and its size: a screen that slides
-    /// aside takes the light along, and what comes to lie under the finger gets none.
-    on: Option<(Pixels, Size<Pixels>)>,
+    /// The parent path distinguishes equal-sized siblings. A horizontal
+    /// slide keeps the same target even though its x coordinate changes.
+    on: Option<(u64, Pixels, Size<Pixels>)>,
+}
+
+impl Press {
+    fn cancel(self) -> Self {
+        Self {
+            turn: self.turn + 1,
+            lit: false,
+            on: None,
+        }
+    }
+}
+
+fn cancel(window: &mut Window) {
+    let press = PRESS.get();
+    PRESS.set(press.cancel());
+    if press.lit {
+        window.refresh();
+    }
 }
 
 /// Lights what was touched last, or puts the light out, unless there was another touch since.
@@ -76,10 +95,12 @@ pub fn follow_touches() -> impl IntoElement {
                     later(turn, false, FORGOTTEN, window, cx);
                 }
                 // Somebody held on to the touch. If it was a tap, that follows.
-                if phase == DispatchPhase::Capture
-                    && matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled)
-                {
-                    light(PRESS.get().turn, false, window);
+                if phase == DispatchPhase::Capture {
+                    match event.phase {
+                        TouchPhase::Cancelled => cancel(window),
+                        TouchPhase::Ended => light(PRESS.get().turn, false, window),
+                        _ => {}
+                    }
                 }
             });
             window.on_mouse_event(|_: &MouseUpEvent, phase, window, cx| {
@@ -91,21 +112,12 @@ pub fn follow_touches() -> impl IntoElement {
             });
             window.on_mouse_event(|_: &ScrollEvent, phase, window, _| {
                 if phase == DispatchPhase::Capture {
-                    let press = PRESS.get();
-                    // Also takes back a light that is still to come.
-                    if press.lit {
-                        window.refresh();
-                    }
-                    PRESS.set(Press {
-                        turn: press.turn + 1,
-                        lit: false,
-                        on: None,
-                    });
+                    cancel(window);
                 }
             });
             window.on_mouse_event(|event: &LongPressEvent, phase, window, _| {
                 if phase == DispatchPhase::Capture && event.phase == TouchPhase::Started {
-                    light(PRESS.get().turn, false, window);
+                    cancel(window);
                 }
             });
         },
@@ -129,7 +141,12 @@ pub fn rounded_press_mark(radius: Pixels, color: Hsla) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
         move |bounds, hitbox, window, _| {
-            let place = (bounds.top(), bounds.size);
+            let parent = window.with_global_id("press-mark".into(), |id, _| {
+                let mut hash = DefaultHasher::new();
+                id.hash(&mut hash);
+                hash.finish()
+            });
+            let place = (parent, bounds.top(), bounds.size);
             let press = PRESS.get();
             if press.lit && press.on == Some(place) {
                 window.paint_quad(fill(bounds, color).corner_radii(radius));
@@ -153,4 +170,16 @@ pub fn rounded_press_mark(radius: Pixels, color: Hsla) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
+}
+
+#[test]
+fn cancel_before_the_delay_invalidates_the_timer() {
+    let press = Press {
+        turn: 8,
+        lit: false,
+        on: None,
+    };
+    let cancelled = press.cancel();
+    assert_ne!(cancelled.turn, press.turn);
+    assert!(!cancelled.lit);
 }

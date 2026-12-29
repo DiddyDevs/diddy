@@ -1915,6 +1915,7 @@ mod tests {
                 has_user_signing: true,
             },
             other_sessions: false,
+            other_unverified: 0,
             requestable_sessions: 0,
         };
         let rows = status_rows(&status, &good, &bad, &neutral);

@@ -1,7 +1,7 @@
 //! The sheet of a phone: comes up from the bottom edge, follows a finger that pulls it down and
 //! slides out before its owner closes it.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -36,11 +36,27 @@ const DIM_DARK: f32 = 0.55;
 pub(crate) type Close = Rc<dyn Fn(&mut Window, &mut App)>;
 
 thread_local! {
-    /// How many sheets are open.
-    static OPEN: Cell<usize> = const { Cell::new(0) };
+    /// Live sheets in opening order. A lower one may close first.
+    static OPEN: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
     /// The one that is being laid out, counted from the bottom; 0 for the screen under them and
     /// `None` for what is hidden behind a whole screen.
     static LAID_OUT: Cell<Option<usize>> = const { Cell::new(Some(0)) };
+}
+
+#[cfg(test)]
+mod spec;
+
+fn open_sheet(open: &mut Vec<usize>) -> usize {
+    let id = open.last().copied().unwrap_or_default() + 1;
+    open.push(id);
+    id
+}
+
+fn sheet_level(open: &[usize], id: usize) -> usize {
+    open.iter()
+        .position(|sheet| *sheet == id)
+        .expect("a live sheet")
+        + 1
 }
 
 /// Whether something lies over what is being laid out now, with `open` sheets.
@@ -50,7 +66,7 @@ fn is_covered(laid_out: Option<usize>, open: usize) -> bool {
 
 /// Whether a sheet or a whole screen lies over what is being laid out now.
 pub(crate) fn covers_this() -> bool {
-    is_covered(LAID_OUT.get(), OPEN.get())
+    is_covered(LAID_OUT.get(), open())
 }
 
 /// `child` with a whole screen over it if `covered`: it is drawn, but nothing on it moves. `was`
@@ -73,13 +89,12 @@ pub(crate) fn behind_screen(
 
 /// How many sheets wait for an answer.
 pub(crate) fn open() -> usize {
-    OPEN.get()
+    OPEN.with_borrow(Vec::len)
 }
 
 /// Kept as the sheet's element state, so it goes with it.
 struct SheetState {
-    /// Which sheet it is, counted from the bottom.
-    level: usize,
+    id: usize,
     pull: Pull,
     /// What closing it by a button does, once it has slid out.
     then: Option<Close>,
@@ -89,16 +104,16 @@ struct SheetState {
 
 impl SheetState {
     fn new(cx: &mut Context<Self>) -> Self {
-        OPEN.set(OPEN.get() + 1);
+        let id = OPEN.with_borrow_mut(open_sheet);
         phone::layers_changed();
-        cx.on_release(|_, cx| {
-            OPEN.set(OPEN.get().saturating_sub(1));
+        cx.on_release(|sheet, cx| {
+            OPEN.with_borrow_mut(|open| open.retain(|id| *id != sheet.id));
             phone::layers_changed();
             crate::animations::uncovered(cx);
         })
         .detach();
         Self {
-            level: OPEN.get(),
+            id,
             pull: Pull::default(),
             then: None,
             on_bar: Rc::default(),
@@ -196,7 +211,7 @@ pub(crate) fn sheet(
     // On its side a phone has no height for both, but room beside each other.
     let beside = has_preview && phone::on_its_side(window);
     let state = handle.0.clone();
-    let level = state.read(cx).level;
+    let level = OPEN.with_borrow(|open| sheet_level(open, state.read(cx).id));
     let (down, moving, closed) = state.update(cx, |state, _| {
         let (down, moving) = state.pull.frame(Instant::now(), still);
         let closed = state
@@ -538,6 +553,13 @@ impl RenderOnce for PopoverSheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opening_after_a_lower_sheet_closed_keeps_distinct_levels() {
+        let open = [2, 3];
+        assert_eq!(sheet_level(&open, 2), 1);
+        assert_eq!(sheet_level(&open, 3), 2);
+    }
 
     #[test]
     fn only_the_topmost_sheet_is_not_covered() {

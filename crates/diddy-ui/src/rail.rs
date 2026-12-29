@@ -809,11 +809,9 @@ impl UnverifiedShield {
     }
 }
 
-pub fn unverified_shield(
-    status: &EncryptionStatus,
-    other_unverified: usize,
-) -> Option<UnverifiedShield> {
-    if !status.has_identity {
+pub fn unverified_shield(status: &EncryptionStatus) -> Option<UnverifiedShield> {
+    let other_unverified = status.other_unverified;
+    if !status.has_identity || status.device == DeviceVerification::Unknown {
         None
     } else if status.device == DeviceVerification::Unverified {
         Some(UnverifiedShield::ThisDevice)
@@ -857,29 +855,33 @@ mod tests {
 
     #[test]
     fn shield_warns_about_this_session_first() {
-        let status = |has_identity, device| EncryptionStatus {
+        let status = |has_identity, device, other_unverified| EncryptionStatus {
+            other_unverified,
             has_identity,
             device,
             ..EncryptionStatus::default()
         };
-        let verified = status(true, DeviceVerification::Verified);
-        let unverified = status(true, DeviceVerification::Unverified);
-        assert_eq!(unverified_shield(&verified, 0), None);
+        let verified = status(true, DeviceVerification::Verified, 2);
+        let unverified = status(true, DeviceVerification::Unverified, 2);
         assert_eq!(
-            unverified_shield(&verified, 2),
+            unverified_shield(&status(true, DeviceVerification::Verified, 0)),
+            None
+        );
+        assert_eq!(
+            unverified_shield(&verified),
             Some(UnverifiedShield::OtherDevices(2))
         );
         assert_eq!(
-            unverified_shield(&unverified, 2),
+            unverified_shield(&unverified),
             Some(UnverifiedShield::ThisDevice)
         );
         // Still loading, or no cross-signing yet: nothing to warn about.
         assert_eq!(
-            unverified_shield(&status(true, DeviceVerification::Unknown), 0),
+            unverified_shield(&status(true, DeviceVerification::Unknown, 2)),
             None
         );
         assert_eq!(
-            unverified_shield(&status(false, DeviceVerification::Unverified), 3),
+            unverified_shield(&status(false, DeviceVerification::Unverified, 3)),
             None
         );
         assert_eq!(UnverifiedShield::ThisDevice.tooltip(), "Unverified Device");

@@ -11,7 +11,7 @@
 //! active one and, once known, the server and Matrix ID of each. It holds no
 //! secrets: tokens and store passphrases stay in the OS keychain, keyed by
 //! user and device id ([`crate::session`]). A missing file means the original
-//! account only. Loading is forward compatible: unknown keys are ignored, and
+//! account only. Loading is forward compatible: unknown keys are preserved, and
 //! an entry that names no account is not shown but kept in the file.
 //!
 //! Everything here is pure or plain file I/O; the `Core` commands that use it
@@ -97,6 +97,8 @@ pub struct AccountEntry {
     /// entry; [`ConnectionProfile::signed_in`] says whether a session is kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl AccountEntry {
@@ -105,6 +107,7 @@ impl AccountEntry {
             id: id.into(),
             server,
             user_id: None,
+            extra: Default::default(),
         }
     }
 
@@ -118,6 +121,12 @@ impl AccountEntry {
             id: id.to_owned(),
             server: text("server").map(str::to_owned),
             user_id: text("user_id").map(str::to_owned),
+            extra: value
+                .as_object()?
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "id" | "server" | "user_id"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
         })
     }
 
@@ -158,6 +167,8 @@ pub struct Registry {
     /// What the file lists but this version cannot read. Written back as it
     /// was: a save must not be what loses it.
     unread: Vec<serde_json::Value>,
+    version: u32,
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for Registry {
@@ -167,6 +178,8 @@ impl Default for Registry {
             accounts: vec![AccountEntry::new(ORIGINAL_ID, None)],
             active: ORIGINAL_ID.to_owned(),
             unread: Vec::new(),
+            version: VERSION,
+            extra: Default::default(),
         }
     }
 }
@@ -180,6 +193,8 @@ struct RegistryFile {
     /// Kept as raw values so one broken entry does not lose the others.
     #[serde(default)]
     accounts: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Registry {
@@ -218,12 +233,15 @@ impl Registry {
             accounts,
             active,
             unread,
+            version: file.version.max(VERSION),
+            extra: file.extra,
         })
     }
 
     pub fn encode(&self) -> Result<String> {
         let file = RegistryFile {
-            version: VERSION,
+            version: self.version,
+            extra: self.extra.clone(),
             active: Some(self.active.clone()),
             accounts: self
                 .accounts
@@ -600,6 +618,10 @@ mod tests {
             }}"#
         );
         let registry = Registry::decode(&text).unwrap();
+        let saved: serde_json::Value = serde_json::from_str(&registry.encode().unwrap()).unwrap();
+        assert_eq!(saved["version"], 9);
+        assert_eq!(saved["future"], true);
+        assert_eq!(saved["accounts"][1]["colour"], "red");
         // The original comes first, the unreadable and duplicate entries are
         // not listed.
         assert_eq!(ids(&registry), [ORIGINAL_ID, A, B]);

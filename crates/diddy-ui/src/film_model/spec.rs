@@ -7,7 +7,7 @@ use super::*;
 
 /// Longer than two frames, so that a stop is possible.
 const END_MS: u64 = 60;
-const STEP_MS: u64 = 10;
+const STEP_MS: u64 = 8;
 /// A frame's delay; more than [`SHORTEST_DELAY_MS`].
 const DELAY_MS: u32 = 20;
 

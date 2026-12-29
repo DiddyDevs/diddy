@@ -60,6 +60,14 @@ pub fn category(code: &str, n: u64) -> Category {
     };
     match base_language(code).to_ascii_lowercase().as_str() {
         "ja" | "zh" | "ko" | "th" | "vi" | "id" | "ms" | "lo" | "my" | "km" => Other,
+        "pt" if code
+            .split(['-', '_'])
+            .nth(1)
+            .is_some_and(|region| region.eq_ignore_ascii_case("PT"))
+            && n == 0 =>
+        {
+            Other
+        }
         "fr" | "pt" | "hi" | "bn" | "fa" | "hy" | "kab" | "gu" | "kn" | "zu" | "am" => {
             if n <= 1 {
                 One
@@ -161,6 +169,17 @@ pub fn categories(code: &str) -> Vec<Category> {
 mod tests {
     use super::Category::*;
     use super::*;
+
+    #[test]
+    fn european_portuguese_uses_the_plural_for_zero() {
+        for code in ["pt-PT", "pt_pt", "PT-pt"] {
+            assert_eq!(category(code, 0), Other);
+            assert_eq!(category(code, 1), One);
+        }
+        for code in ["pt", "pt-BR"] {
+            assert_eq!(category(code, 0), One);
+        }
+    }
 
     #[test]
     fn english_and_german_have_one_and_other() {

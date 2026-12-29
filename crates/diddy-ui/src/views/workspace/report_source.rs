@@ -94,6 +94,7 @@ impl Workspace {
         ) {
             return;
         }
+        let dialog = pending.reason.entity_id();
         pending.status = ReportStatus::Reporting;
         let request =
             self.state
@@ -106,13 +107,24 @@ impl Workspace {
             if let Err(err) = &result {
                 tracing::warn!("reporting the message failed: {err:#}");
             }
-            this.update(cx, |this, cx| this.finish_report(result.is_ok(), cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.finish_report(dialog, result.is_ok(), cx)
+            })
+            .ok();
         })
         .detach();
     }
 
-    fn finish_report(&mut self, reported: bool, cx: &mut Context<Self>) {
+    fn finish_report(&mut self, dialog: gpui::EntityId, reported: bool, cx: &mut Context<Self>) {
+        if !super::actions::same_dialog(
+            self.message_ui
+                .report
+                .as_ref()
+                .map(|pending| pending.reason.entity_id()),
+            dialog,
+        ) {
+            return;
+        }
         if let Some(pending) = self.message_ui.report.as_mut() {
             pending.status = if reported {
                 ReportStatus::Reported

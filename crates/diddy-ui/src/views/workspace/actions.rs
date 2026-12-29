@@ -416,6 +416,7 @@ impl Workspace {
         if pending.deleting {
             return;
         }
+        let dialog = pending.reason.entity_id();
         pending.deleting = true;
         pending.failed = false;
         let reason = pending.reason.read(cx).value().trim().to_owned();
@@ -431,14 +432,25 @@ impl Workspace {
             if let Err(err) = &result {
                 tracing::warn!("deleting the message failed: {err:#}");
             }
-            this.update(cx, |this, cx| this.finish_delete(result.is_ok(), cx))
-                .ok();
+            this.update(cx, |this, cx| {
+                this.finish_delete(dialog, result.is_ok(), cx)
+            })
+            .ok();
         })
         .detach();
     }
 
     /// Closes the dialog after a successful delete, or shows the error in it.
-    fn finish_delete(&mut self, deleted: bool, cx: &mut Context<Self>) {
+    fn finish_delete(&mut self, dialog: gpui::EntityId, deleted: bool, cx: &mut Context<Self>) {
+        if !same_dialog(
+            self.message_ui
+                .delete
+                .as_ref()
+                .map(|pending| pending.reason.entity_id()),
+            dialog,
+        ) {
+            return;
+        }
         if deleted {
             self.message_ui.delete = None;
         } else if let Some(pending) = self.message_ui.delete.as_mut() {
@@ -614,4 +626,16 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// A replacement dialog can refer to the very same message.
+pub(super) fn same_dialog<T: Eq>(open: Option<T>, submitted: T) -> bool {
+    open == Some(submitted)
+}
+
+#[test]
+fn closing_and_reopening_discards_the_old_result() {
+    assert!(!same_dialog(Some(2), 1));
+    assert!(!same_dialog(None, 1));
+    assert!(same_dialog(Some(1), 1));
 }

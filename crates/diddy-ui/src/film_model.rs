@@ -82,7 +82,7 @@ impl<F: Clone> Film<F> {
         {
             let late = now_ms - due;
             // Keeps its pace over a late draw, but does not hurry after a stop.
-            self.since_ms = if late < u64::from(next.1) {
+            self.since_ms = if late <= u64::from(next.1) / 2 {
                 due
             } else {
                 on_the_beat(now_ms, next.1)
@@ -114,6 +114,17 @@ mod spec;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_late_draw_does_not_flash_a_frame_for_one_millisecond() {
+        let mut film = Film::new('a', 20, 0);
+        film.play(0);
+        film.arrived('b', 20, 1);
+        film.play(39);
+        film.arrived('c', 20, 39);
+        assert!(film.play(40).over.is_none());
+        assert_eq!(film.shown(), &'b');
+    }
 
     #[test]
     fn tiny_delays_play_at_the_browser_default() {

@@ -67,23 +67,7 @@ pub fn server_list(own: &str, added: &[String]) -> Vec<ServerEntry> {
 /// The server name in what was typed into "Add Server": without a scheme,
 /// path slash or spaces around it.
 pub fn server_input(input: &str) -> Result<String, &'static str> {
-    let input = input.trim();
-    let name = input
-        .strip_prefix("https://")
-        .or_else(|| input.strip_prefix("http://"))
-        .unwrap_or(input)
-        .trim_end_matches('/');
-    let valid = !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':' | '[' | ']'));
-    if valid {
-        Ok(name.to_owned())
-    } else {
-        Err(diddy_i18n::t!(
-            "That is not a server name, e.g. matrix.org."
-        ))
-    }
+    diddy_core::directory::parse_directory_server(input).map(|name| name.to_string())
 }
 
 /// The user's servers after viewing `server`: added at the end unless it is
@@ -179,7 +163,7 @@ pub fn millify(count: u64) -> String {
 pub fn members_label(count: u64) -> String {
     // The number shown is rounded; the plural form goes by the exact one.
     diddy_i18n::tn!(
-        "{{number}} Members",
+        "{{number}} Member",
         "{{number}} Members",
         count,
         number = millify(count)
@@ -494,6 +478,9 @@ mod tests {
             Ok("matrix.org".into())
         );
         assert_eq!(server_input("localhost:8448"), Ok("localhost:8448".into()));
+        assert!(server_input("[").is_err());
+        assert!(server_input("example.org:abc").is_err());
+        assert!(server_input("[::1]:8448").is_ok());
         assert!(server_input("").is_err());
         assert!(server_input("not a server").is_err());
         assert!(server_input("@me:matrix.org").is_err());
@@ -542,6 +529,7 @@ mod tests {
         assert_eq!(millify(10_500), "10.5K");
         assert_eq!(millify(999_960), "1M");
         assert_eq!(millify(2_500_000), "2.5M");
+        assert_eq!(members_label(1), "1 Member");
         assert_eq!(members_label(1234), "1.2K Members");
     }
 

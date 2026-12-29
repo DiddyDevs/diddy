@@ -197,7 +197,8 @@ impl ArgumentMatch {
     pub fn hint(&self) -> String {
         let mut hint = String::new();
         if !self.option.required {
-            hint.push_str("optional · ");
+            hint.push_str(diddy_i18n::t!("optional"));
+            hint.push_str(" · ");
         }
         hint.push_str(&self.option.name);
         if let Some(description) = &self.option.description {

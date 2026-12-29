@@ -202,13 +202,16 @@ impl SegmentedControl {
                     .child(div().flex_1().min_w_0().child(label))
                     .children(selected.then(|| icon(Icon::Check, px(18.)).color(theme.primary)))
                     .when_some(handler, |el, handler| {
-                        el.child(press_mark(&theme)).on_click(move |_, window, cx| {
-                            cx.stop_propagation();
-                            if !selected {
-                                haptic(Haptic::Selection, cx);
-                                handler(index, window, cx);
-                            }
-                        })
+                        focus::control(el, &theme)
+                            .cursor_pointer()
+                            .child(press_mark(&theme))
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                if !selected {
+                                    haptic(Haptic::Selection, cx);
+                                    handler(index, window, cx);
+                                }
+                            })
                     })
             }))
     }

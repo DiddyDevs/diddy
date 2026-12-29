@@ -332,11 +332,7 @@ pub fn toggle(track: &Track, cx: &mut App) {
     if ui.loading.contains(&track.key) {
         return;
     }
-    let resumed_from = ui
-        .put_away
-        .take_if(|(source, _)| *source == track.key)
-        .map(|(_, pos)| pos);
-    start_at(track, None, resumed_from, cx);
+    start_at(track, None, cx);
 }
 
 /// Jumps to `fraction` of the track, starting it if it is not playing.
@@ -356,7 +352,7 @@ pub fn seek(track: &Track, fraction: f32, cx: &mut App) {
     if ui.loading.contains(&track.key) {
         return;
     }
-    start_at(track, Some(fraction), None, cx);
+    start_at(track, Some(fraction), cx);
 }
 
 /// Steps the speed of voice messages: 1×, 1.5×, 2×.
@@ -395,7 +391,12 @@ fn apply_volume(ui: &TrackUi) {
 /// owns decoded samples, and only a window of them around the playing (at
 /// most 128 MiB for a file that does not say how long it is, 32 MiB else).
 /// Replay decodes from the media cache on disk, so finished tracks pin none.
-fn start_at(track: &Track, fraction: Option<f32>, resume_at: Option<Duration>, cx: &mut App) {
+fn start_at(track: &Track, fraction: Option<f32>, cx: &mut App) {
+    let resume_at = crate::media_model::take_resume(
+        &mut cx.default_global::<TrackUi>().put_away,
+        &track.key,
+        fraction.is_some(),
+    );
     let source = track.key.clone();
     let core = AppState::global(cx).read(cx).core();
     let hint = track.hint.clone();

@@ -258,12 +258,28 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         freed
     }
 
+    fn deadline(&self, now: Duration, pending: Option<Duration>) -> Option<Duration> {
+        let next = self.next_sweep(now).map(|wait| now + wait)?;
+        Some(pending.map_or(next, |old| old.min(next)))
+    }
+
     /// When [`Self::sweep`] next has something to do; `None` if nothing ages.
     fn next_sweep(&self, now: Duration) -> Option<Duration> {
         self.entries
             .iter()
-            .filter(|(key, entry)| !entry.small() && !self.shown(key))
-            .map(|(_, entry)| {
+            .filter(|(key, _)| !self.shown(key))
+            .filter_map(|(_, entry)| {
+                let over = if entry.small() {
+                    self.small_bytes > MAX_SMALL_BYTES
+                } else {
+                    self.bytes > MAX_BYTES
+                };
+                if over {
+                    return Some((entry.drawn + DRAWN_NOW).saturating_sub(now));
+                }
+                if entry.small() {
+                    return None;
+                }
                 let keep = if self.hidden {
                     Duration::ZERO
                 } else if entry.texture {
@@ -271,7 +287,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
                 } else {
                     KEEP_PIXELS
                 };
-                (entry.seen + keep).saturating_sub(now)
+                Some((entry.seen + keep).saturating_sub(now))
             })
             .min()
     }
@@ -281,7 +297,7 @@ struct Media {
     ledger: Ledger<Key, EntityId>,
     images: HashMap<Key, Vec<Arc<RenderImage>>>,
     started: Instant,
-    sweeper: Option<Task<()>>,
+    sweeper: Option<(Duration, Task<()>)>,
 }
 
 impl Default for Media {
@@ -348,7 +364,10 @@ pub fn begin<V: 'static>(cx: &mut Context<V>) {
     let first = !media.ledger.visible.contains_key(&view);
     media.ledger.clear_view(&view, now);
     media.ledger.visible.entry(view).or_default();
-    let sweeping = media.sweeper.is_some();
+    let sweeping = media
+        .sweeper
+        .as_ref()
+        .is_some_and(|(due, _)| *due <= now + KEEP_TEXTURE);
     let over = media.ledger.over_budget();
     if over {
         cx.defer(trim);
@@ -496,26 +515,28 @@ fn sweep(cx: &mut App) {
 /// Sweeps when the next picture is due; no timer runs when none ages.
 fn schedule(cx: &mut App) {
     let media = cx.default_global::<Media>();
-    if media.sweeper.is_some() {
-        return;
-    }
     let now = media.now();
-    let Some(wait) = media.ledger.next_sweep(now) else {
+    let pending = media.sweeper.as_ref().map(|(due, _)| *due);
+    let Some(due) = media.ledger.deadline(now, pending) else {
+        media.sweeper = None;
         return;
     };
+    if pending == Some(due) {
+        return;
+    }
     // Together with what is due soon after.
-    let wait = wait + Duration::from_secs(1);
+    let wait = due.saturating_sub(now) + Duration::from_secs(1);
     let timer = cx.spawn(async move |cx| {
         cx.background_executor().timer(wait).await;
         cx.update(|cx| {
             // Not from inside its own drop.
-            if let Some(done) = cx.default_global::<Media>().sweeper.take() {
+            if let Some((_, done)) = cx.default_global::<Media>().sweeper.take() {
                 done.detach();
             }
             sweep(cx);
         });
     });
-    cx.default_global::<Media>().sweeper = Some(timer);
+    cx.default_global::<Media>().sweeper = Some((due, timer));
 }
 
 fn drop_images(images: Option<Vec<Arc<RenderImage>>>, cx: &mut App) {
@@ -637,6 +658,28 @@ mod tests {
         }
         ledger.draw(&0, None, NOW);
         assert_eq!(ledger.trim(later(5)), [1]);
+    }
+
+    #[test]
+    fn a_burst_of_avatars_gets_trimmed_after_the_grace_period() {
+        let mut ledger = Ledger::<_, usize>::default();
+        for i in 0..=MAX_SMALL_BYTES / SMALL_BYTES {
+            ledger.insert(i, SMALL_BYTES, NOW);
+        }
+        assert!(ledger.trim(NOW).is_empty());
+        assert_eq!(ledger.next_sweep(NOW), Some(DRAWN_NOW));
+        assert_eq!(ledger.sweep(NOW + DRAWN_NOW).len(), 1);
+        assert_eq!(ledger.next_sweep(NOW + DRAWN_NOW), None);
+    }
+
+    #[test]
+    fn a_newly_idle_texture_preempts_a_pending_pixel_sweep() {
+        let mut ledger = Ledger::<_, usize>::default();
+        ledger.insert("first", PHOTO, NOW);
+        ledger.sweep(later(10));
+        let pending = ledger.next_sweep(later(10)).map(|d| later(10) + d);
+        ledger.insert("other", PHOTO, later(20));
+        assert_eq!(ledger.deadline(later(20), pending), Some(later(30)));
     }
 
     #[test]

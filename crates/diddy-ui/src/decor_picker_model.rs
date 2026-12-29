@@ -15,10 +15,18 @@ pub struct PickerCopy {
     pub own: &'static str,
 }
 
+pub fn picker_title_key(slot: Slot) -> &'static str {
+    match slot {
+        Slot::Nameplate => diddy_i18n::t_mark!("Nameplate"),
+        Slot::Effect => diddy_i18n::t_mark!("Profile effect"),
+        Slot::Frame => diddy_i18n::t_mark!("Profile frame"),
+    }
+}
+
 pub fn picker_copy(slot: Slot) -> PickerCopy {
     match slot {
         Slot::Nameplate => PickerCopy {
-            title: diddy_i18n::t!("Nameplate"),
+            title: diddy_i18n::text(picker_title_key(slot)),
             description: diddy_i18n::t!(
                 "The background other people see behind your name in member lists and direct messages."
             ),
@@ -28,7 +36,7 @@ pub fn picker_copy(slot: Slot) -> PickerCopy {
             own: diddy_i18n::t!("your own nameplate"),
         },
         Slot::Effect => PickerCopy {
-            title: diddy_i18n::t!("Profile effect"),
+            title: diddy_i18n::text(picker_title_key(slot)),
             description: diddy_i18n::t!("An animated overlay on your profile card."),
             import_hint: diddy_i18n::t!(
                 "Import a ZIP with konfiguration.json and its layers (up to 4), or one PNG, WebP or GIF laid over the whole card."
@@ -36,7 +44,7 @@ pub fn picker_copy(slot: Slot) -> PickerCopy {
             own: diddy_i18n::t!("your own effect"),
         },
         Slot::Frame => PickerCopy {
-            title: diddy_i18n::t!("Profile frame"),
+            title: diddy_i18n::text(picker_title_key(slot)),
             description: diddy_i18n::t!("A decorative frame around your profile card."),
             import_hint: diddy_i18n::t!(
                 "Import a ZIP with konfiguration.json and its layers (Ebenen/), a ZIP with a top and a bottom picture, or one PNG or WebP laid over the whole card. Up to 4 layers."

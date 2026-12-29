@@ -660,7 +660,11 @@ pub fn trim_number(value: f64) -> String {
 
 /// Bar width of a chart value, as a fraction of the largest (at least 2 %).
 pub fn chart_fraction(value: f64, max: f64) -> f64 {
-    (value / max.max(1.)).clamp(0.02, 1.)
+    if max > 0. {
+        (value / max).clamp(0.02, 1.)
+    } else {
+        0.02
+    }
 }
 
 /// A command that a card button sent for you (`!pause`, `!seek 1:23`): Diddy
@@ -898,6 +902,8 @@ mod tests {
         assert_eq!(more_line(2., 2), None);
         assert_eq!(trim_number(12.), "12");
         assert_eq!(trim_number(3.46), "3.5");
+        assert_eq!(chart_fraction(0.25, 0.25), 1.);
+        assert_eq!(chart_fraction(0., 0.), 0.02);
         assert!((chart_fraction(0., 10.) - 0.02).abs() < 1e-9);
         assert!((chart_fraction(5., 10.) - 0.5).abs() < 1e-9);
     }

@@ -1148,7 +1148,7 @@ fn queue_body(card: &bot_card::QueueCard, theme: &Theme) -> Vec<AnyElement> {
 
 /// One chart of a stats card: label and value on a line, the bar under it.
 fn bar_chart(chart: &Chart, theme: &Theme) -> AnyElement {
-    let max = chart.items.iter().map(|item| item.value).fold(1., f64::max);
+    let max = chart.items.iter().map(|item| item.value).fold(0., f64::max);
     v_flex()
         .gap(px(6.))
         .child(section_title(&chart.title))

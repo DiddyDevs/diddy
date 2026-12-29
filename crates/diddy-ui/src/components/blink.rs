@@ -14,8 +14,8 @@ use gpui::{Context, Task};
 /// Whether a field's cursor blinks: only while it has focus in the active
 /// window. Every blink repaints the window, so an inactive window keeps none
 /// running (#533).
-pub fn should_blink(focused: bool, window_active: bool) -> bool {
-    focused && window_active
+pub fn should_blink(focused: bool, window_active: bool, read_only: bool) -> bool {
+    focused && window_active && !read_only
 }
 
 /// Whether a field draws its cursor in this frame: focused, editable, in the
@@ -27,7 +27,7 @@ pub fn caret_shown(
     read_only: bool,
     blink_hidden: bool,
 ) -> bool {
-    focused && window_active && !read_only && !blink_hidden
+    should_blink(focused, window_active, read_only) && !blink_hidden
 }
 
 /// How long the cursor stays visible, then hidden.
@@ -97,10 +97,11 @@ mod tests {
 
     #[test]
     fn only_a_focused_field_in_the_active_window_blinks() {
-        assert!(should_blink(true, true));
-        assert!(!should_blink(true, false));
-        assert!(!should_blink(false, true));
-        assert!(!should_blink(false, false));
+        assert!(!should_blink(true, true, true));
+        assert!(should_blink(true, true, false));
+        assert!(!should_blink(true, false, false));
+        assert!(!should_blink(false, true, false));
+        assert!(!should_blink(false, false, false));
     }
 
     #[test]

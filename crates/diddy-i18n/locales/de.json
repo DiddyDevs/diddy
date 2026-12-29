@@ -551,7 +551,6 @@
     "This key types text, so it plays only while no text field has focus.": "Diese Taste gibt Text ein, deshalb spielt sie nur ab, wenn kein Textfeld den Fokus hat.",
     "This key works only in the window. For the background, add Ctrl, Alt or Super, or use a key such as F13 to F24.": "Diese Taste funktioniert nur im Fenster. Für den Hintergrund füge Ctrl, Alt oder Super hinzu oder nutze eine Taste wie F13 bis F24.",
     "Could not download “{{name}}”: {{error}}": "„{{name}}“ konnte nicht heruntergeladen werden: {{error}}",
-    "{{count}} Member": "{{count}} Mitglied",
     "Unnamed": "Unbenannt",
     "Started in {{duration}}": "Gestartet in {{duration}}",
     "{{started}} · {{mb}} MB RAM": "{{started}} · {{mb}} MB RAM",
@@ -909,7 +908,6 @@
     "Save": "Speichern",
     "Type name...": "Name eingeben …",
     "Bot": "Bot",
-    "{{joined}} Members": "{{joined}} Mitglieder",
     "The server could not be reached; this list may be incomplete.": "Der Server war nicht erreichbar; diese Liste kann unvollständig sein.",
     "Copy text": "Text kopieren",
     "Loading…": "Laden…",
@@ -3222,7 +3220,8 @@
     "The server is limiting requests. Please wait {{count}} minutes.": {
       "one": "Der Server bremst gerade Anfragen. Bitte warte {{count}} Minute.",
       "other": "Der Server bremst gerade Anfragen. Bitte warte {{count}} Minuten."
-    }
+    },
+    "optional": "optional"
   },
   "contexts": {
     "button": {

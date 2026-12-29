@@ -18,6 +18,7 @@ struct Sorting;
 enum Name {
     Friendly,
     Rude,
+    OtherSender,
 }
 
 #[derive(Clone, Debug)]
@@ -26,7 +27,7 @@ struct State {
     pending: [Option<Name>; ROOMS],
     page: SortedInvites,
     /// The rooms of the requests for details not answered yet.
-    requests: Vec<Vec<String>>,
+    requests: Vec<Vec<InviteKey>>,
     changes: u8,
 }
 
@@ -54,25 +55,25 @@ fn summaries(pending: &[Option<Name>; ROOMS]) -> Vec<InviteSummary> {
             Some(InviteSummary {
                 room_id: room_id(room),
                 name: match (*name)? {
-                    Name::Friendly => "Friends".to_owned(),
+                    Name::Friendly | Name::OtherSender => "Friends".to_owned(),
                     Name::Rude => "shit posting".to_owned(),
                 },
                 avatar_url: None,
                 kind: InviteKind::Room,
-                inviter_id: None,
+                inviter_id: (*name == Some(Name::OtherSender)).then(|| "@other:x".into()),
                 inviter_name: None,
             })
         })
         .collect()
 }
 
-fn answer(rooms: &[String]) -> Vec<InviteDetails> {
+fn answer(rooms: &[InviteKey]) -> Vec<InviteDetails> {
     rooms
         .iter()
-        .map(|room| InviteDetails {
+        .map(|(room, sender)| InviteDetails {
             room_id: room.clone(),
             shares_room: true,
-            sender_banned: *room == room_id(BANNED),
+            sender_banned: *room == room_id(BANNED) || sender.is_some(),
             ..InviteDetails::default()
         })
         .collect()
@@ -100,10 +101,15 @@ impl Model for Sorting {
         if s.changes < MOST_CHANGES {
             for (room, name) in s.pending.iter().enumerate() {
                 actions.extend(
-                    [None, Some(Name::Friendly), Some(Name::Rude)]
-                        .into_iter()
-                        .filter(|to| to != name)
-                        .map(|to| Action::Change { room, to }),
+                    [
+                        None,
+                        Some(Name::Friendly),
+                        Some(Name::Rude),
+                        Some(Name::OtherSender),
+                    ]
+                    .into_iter()
+                    .filter(|to| to != name)
+                    .map(|to| Action::Change { room, to }),
                 );
             }
         }
@@ -156,13 +162,8 @@ impl Model for Sorting {
                     let Action::Answer(ix) = action else {
                         return true;
                     };
-                    let rooms: Vec<&String> = before
-                        .page
-                        .invites
-                        .iter()
-                        .map(|invite| &invite.room_id)
-                        .collect();
-                    before.requests[*ix].iter().collect::<Vec<_>>() == rooms
+                    let rooms: Vec<_> = before.page.invites.iter().map(invite_key).collect();
+                    before.requests[*ix] == rooms
                         || format!("{:?}", before.page) == format!("{:?}", after.page)
                 },
             ),
@@ -176,7 +177,7 @@ impl Model for Sorting {
                         .iter()
                         .enumerate()
                         .filter(|(room, name)| {
-                            name.is_some() && (*name == &Some(Name::Rude) || *room == BANNED)
+                            name.is_some() && (*name != &Some(Name::Friendly) || *room == BANNED)
                         })
                         .count();
                     spam == want
