@@ -4,6 +4,20 @@
 use rodio::cpal::{self, traits::DeviceTrait, traits::HostTrait};
 
 #[cfg(target_os = "ios")]
+static ROUTE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A route can change while both CPAL streams still appear healthy.
+#[cfg(target_os = "ios")]
+pub fn route_changed() {
+    ROUTE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[cfg(target_os = "ios")]
+pub fn route_revision() -> usize {
+    ROUTE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(target_os = "ios")]
 static ACTIVATE: std::sync::OnceLock<fn() -> Result<(), String>> = std::sync::OnceLock::new();
 
 /// iOS owns the audio session. Only activate it when capture is requested.

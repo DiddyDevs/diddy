@@ -1,0 +1,34 @@
+[[bug]]
+name = "keep-speaker-override"
+file = "routing.rs"
+find = "uid.is_some() && !built_in"
+plant = "uid.is_none() && !built_in"
+rule = "an external microphone releases the built-in output"
+
+[[bug]]
+name = "keep-missing-headset"
+file = "routing.rs"
+find = "!present"
+plant = "present"
+rule = "a missing headset is forgotten"
+
+[[bug]]
+name = "forget-session-after-interruption"
+file = "routing.rs"
+find = "self.restore = true;"
+plant = "self.restore = false;"
+rule = "a suspended session restores preferences on activation"
+
+[[bug]]
+name = "undo-control-center-route"
+file = "routing.rs"
+find = "self.restore = false;"
+plant = "self.restore = true;"
+rule = "stream restarts respect system changes"
+
+[[bug]]
+name = "let-background-playback-overwrite-call-choices"
+file = "routing.rs"
+find = "return;"
+plant = "()"
+rule = "playback notifications preserve suspended call choices"

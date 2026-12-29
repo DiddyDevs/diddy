@@ -3,6 +3,8 @@
 #[cfg(target_os = "ios")]
 mod app;
 #[cfg(target_os = "ios")]
+mod audio;
+#[cfg(target_os = "ios")]
 mod background;
 #[cfg(any(target_os = "ios", test))]
 mod form;
@@ -12,6 +14,8 @@ mod form_fields;
 mod glass;
 #[cfg(any(target_os = "ios", test))]
 mod keep_alive;
+#[cfg(any(target_os = "ios", test))]
+mod routing;
 #[cfg(target_os = "ios")]
 mod share;
 #[cfg(any(target_os = "ios", test))]

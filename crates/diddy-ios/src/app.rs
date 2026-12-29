@@ -61,10 +61,10 @@ pub fn run() {
     core.preload();
     #[cfg(feature = "test-control")]
     settings_for_test(&root);
-    if let Err(err) = system::prepare_sound(crate::sound::Sound::default()) {
+    if let Err(err) = crate::audio::prepare(crate::sound::Sound::default()) {
         tracing::warn!("playback may have no sound: {err}");
     }
-    diddy_audio::devices::set_microphone_activation(system::activate_microphone);
+    diddy_audio::devices::set_microphone_activation(crate::audio::activate);
     background::before_launch();
     let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
     let (opened, links) = async_channel::unbounded();

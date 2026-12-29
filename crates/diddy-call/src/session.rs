@@ -129,6 +129,8 @@ pub async fn join(
     let (frames_tx, frames_rx) = async_channel::bounded(50);
     // Opening them can take a second, which the connection needs as well. Whatever the call
     // comes to, they are closed again when nobody takes them.
+    #[cfg(target_os = "ios")]
+    let route_revision = diddy_audio::devices::route_revision();
     let devices = tokio::task::spawn_blocking({
         let (input, output) = (options.input_device.clone(), options.output_device.clone());
         let (processing, frames) = (processing.clone(), frames_tx.clone());
@@ -220,6 +222,8 @@ pub async fn join(
         ping_ms: None,
         ping: None,
         processing,
+        #[cfg(target_os = "ios")]
+        route_revision,
         input_device: options.input_device,
         output_device: options.output_device,
         frames_tx,
@@ -318,6 +322,8 @@ struct Actor {
     /// A measurement under way.
     ping: Option<JoinHandle<Option<u32>>>,
     processing: Processing,
+    #[cfg(target_os = "ios")]
+    route_revision: usize,
     input_device: Option<String>,
     output_device: Option<String>,
     frames_tx: async_channel::Sender<AudioFrame>,
@@ -411,6 +417,19 @@ impl Actor {
                 }
                 () = video_changed.notified() => self.ask_for_video(),
                 _ = device_check.tick() => {
+                    #[cfg(target_os = "ios")]
+                    {
+                        let current = diddy_audio::devices::route_revision();
+                        if current != self.route_revision {
+                            // One change may replace both RemoteIO formats.
+                            self.route_revision = current;
+                            let now = Instant::now();
+                            self.mic_watchdog = Watchdog::new(now);
+                            self.speaker_watchdog = Watchdog::new(now);
+                            self.reopen_microphone();
+                            self.reopen_speakers();
+                        }
+                    }
                     self.check_microphone();
                     self.check_speakers();
                 }
@@ -550,6 +569,10 @@ impl Actor {
         if !self.speaker_watchdog.reopen_due(now) {
             return;
         }
+        self.reopen_speakers();
+    }
+
+    fn reopen_speakers(&mut self) {
         info!("opening the speakers again");
         self.playback = None;
         match Playback::start(self.output_device.as_deref(), self.processing.clone(), true) {
