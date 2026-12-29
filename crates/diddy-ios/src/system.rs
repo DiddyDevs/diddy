@@ -3,6 +3,7 @@
 
 use std::cell::Cell;
 
+use crate::sound::Sound;
 use block2::RcBlock;
 use diddy_ui::native::{FieldKind, Haptic, IconAnswer, Native, Notice};
 use diddy_ui::phone_alerts::Access;
@@ -12,7 +13,7 @@ use objc2::runtime::AnyClass;
 use objc2::{MainThreadMarker, msg_send, sel};
 use objc2_avf_audio::{
     AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord,
-    AVAudioSessionModeDefault,
+    AVAudioSessionCategoryPlayback, AVAudioSessionModeDefault,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -153,32 +154,31 @@ fn hour24() -> bool {
     pattern.is_some_and(|pattern| !pattern.to_string().contains('a'))
 }
 
-/// Lets Diddy record and play at once, on the loudspeaker unless something is connected, and
-/// beside the music of other apps. iOS asks for the microphone when it is first used.
-pub fn prepare_sound() -> Result<(), String> {
+/// Keep other apps' music in stereo unless we need the microphone.
+pub fn prepare_sound(sound: Sound) -> Result<(), String> {
     // SAFETY: constants of AVFAudio and calls that are allowed on every thread.
     unsafe {
-        let (Some(category), Some(mode)) = (
-            AVAudioSessionCategoryPlayAndRecord,
-            AVAudioSessionModeDefault,
-        ) else {
+        let mut options = AVAudioSessionCategoryOptions::MixWithOthers;
+        let category = match sound {
+            Sound::Playback => AVAudioSessionCategoryPlayback,
+            Sound::Microphone => {
+                options |= AVAudioSessionCategoryOptions::DefaultToSpeaker
+                    | AVAudioSessionCategoryOptions::AllowBluetoothHFP;
+                AVAudioSessionCategoryPlayAndRecord
+            }
+        };
+        let (Some(category), Some(mode)) = (category, AVAudioSessionModeDefault) else {
             return Err("this system has no audio session".into());
         };
         AVAudioSession::sharedInstance()
-            .setCategory_mode_options_error(
-                category,
-                mode,
-                AVAudioSessionCategoryOptions::DefaultToSpeaker
-                    | AVAudioSessionCategoryOptions::AllowBluetoothHFP
-                    | AVAudioSessionCategoryOptions::MixWithOthers,
-            )
+            .setCategory_mode_options_error(category, mode, options)
             .map_err(|err| err.localizedDescription().to_string())
     }
 }
 
 /// Background playback may have switched the session to playback only.
 pub fn activate_microphone() -> Result<(), String> {
-    prepare_sound()?;
+    prepare_sound(Sound::Microphone)?;
     // SAFETY: the shared session can be activated on the capture thread.
     unsafe { AVAudioSession::sharedInstance().setActive_error(true) }
         .map_err(|err| err.localizedDescription().to_string())

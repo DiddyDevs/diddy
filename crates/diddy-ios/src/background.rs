@@ -13,9 +13,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2::{AnyThread, MainThreadMarker, msg_send};
 use objc2_avf_audio::{
-    AVAudioPlayer, AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayback,
-    AVAudioSessionInterruptionNotification, AVAudioSessionInterruptionTypeKey,
-    AVAudioSessionMediaServicesWereResetNotification, AVAudioSessionModeDefault,
+    AVAudioPlayer, AVAudioSession, AVAudioSessionInterruptionNotification,
+    AVAudioSessionInterruptionTypeKey, AVAudioSessionMediaServicesWereResetNotification,
     AVAudioSessionRouteChangeNotification, AVAudioSessionSetActiveOptions,
 };
 use objc2_foundation::{
@@ -25,6 +24,7 @@ use objc2_foundation::{
 use objc2_ui_kit::{UIApplication, UIBackgroundTaskIdentifier, UIBackgroundTaskInvalid};
 
 use crate::keep_alive::{Event, KeepAlive, Order};
+use crate::sound::Sound;
 use crate::system;
 
 // Only used through the runtime: the bindings have no crate for it here.
@@ -99,6 +99,11 @@ pub fn init(cx: &mut App) {
 }
 
 fn needed(needs: phone_alerts::Background) {
+    if let Some(sound) = Sound::for_alerts(needs.sound_in_use)
+        && let Err(err) = system::prepare_sound(sound)
+    {
+        tracing::warn!("cannot restore playback: {err}");
+    }
     feed(Event::InUse(needs.sound_in_use));
     feed(Event::Wanted(needs.connected));
 }
@@ -135,22 +140,12 @@ fn feed(event: Event) {
 /// category, headphones would play the music of other apps like a phone call.
 fn play() -> Result<(), String> {
     let told = |err: Retained<objc2_foundation::NSError>| err.localizedDescription().to_string();
-    // SAFETY: constants of AVFAudio and calls that are allowed on the main thread.
+    system::prepare_sound(Sound::Playback)?;
+    // SAFETY: audio session and player calls allowed on the main thread.
     unsafe {
-        let (Some(category), Some(mode)) =
-            (AVAudioSessionCategoryPlayback, AVAudioSessionModeDefault)
-        else {
-            return Err("this system has no audio session".into());
-        };
-        let session = AVAudioSession::sharedInstance();
-        session
-            .setCategory_mode_options_error(
-                category,
-                mode,
-                AVAudioSessionCategoryOptions::MixWithOthers,
-            )
+        AVAudioSession::sharedInstance()
+            .setActive_error(true)
             .map_err(told)?;
-        session.setActive_error(true).map_err(told)?;
         // A player iOS has stopped may not fit the sound any more, so always a new one.
         let sound = NSData::with_bytes(&silence());
         let player =
@@ -182,9 +177,6 @@ fn stop(release: bool) {
         if let Err(err) = released {
             tracing::warn!("the sound was not let go: {}", err.localizedDescription());
         }
-    }
-    if let Err(err) = system::prepare_sound() {
-        tracing::warn!("calls may have no sound: {err}");
     }
     tracing::info!("no longer staying connected in the background");
 }
