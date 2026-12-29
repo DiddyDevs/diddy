@@ -163,7 +163,11 @@ mod tests {
         );
         let shared = Shared::from_content(&content);
         // The accent and the way to swipe are ours alone.
-        assert_eq!(shared.values.len(), SYNCED_KEYS.len() - 2);
+        let missing: Vec<_> = SYNCED_KEYS
+            .into_iter()
+            .filter(|key| !shared.values.contains_key(*key))
+            .collect();
+        assert_eq!(missing, ["accent", "own_accent", "reply_swipe"]);
         assert!(shared.at.values().all(|ts| *ts == 50));
 
         // Each is stored as it is, and none was the default already.
