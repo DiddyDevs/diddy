@@ -372,3 +372,51 @@ fn we_are_in_the_list_from_the_start_and_only_once() {
     table.tell(Input::Room(encrypted(vec![ben, ours])));
     assert_eq!(names(&table), expected);
 }
+
+#[test]
+#[ignore = "manual timing of a full round of demand identity lookups"]
+fn time_identity_lookups() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    for size in [2, 16, 64, 128] {
+        let events = (0..size)
+            .map(|i| {
+                membership(
+                    &format!("@user{i}:example.org"),
+                    "DEVICE",
+                    &format!("$e{i}"),
+                )
+            })
+            .collect();
+        let call = Table::sit(Format::State, CallKind::Group, false, encrypted(events)).call;
+        assert_eq!(call.members.len(), size);
+        let scan = |id: &str| {
+            call.members
+                .iter()
+                .filter(|m| m.id == id)
+                .flat_map(crate::identity::candidates)
+                .collect::<Vec<_>>()
+        };
+        for m in &call.members {
+            assert_eq!(scan(&m.id), call.identities_of(&m.id));
+        }
+        let rounds = 1_000;
+        let time = |lookup: &dyn Fn(&str)| {
+            let start = Instant::now();
+            for _ in 0..rounds {
+                for member in &call.members {
+                    lookup(black_box(&member.id));
+                }
+            }
+            start.elapsed() / rounds
+        };
+        let before = time(&|id| {
+            black_box(scan(id));
+        });
+        let after = time(&|id| {
+            black_box(call.identities_of(id));
+        });
+        println!("{size} members: scan {before:?}, indexed {after:?}");
+    }
+}

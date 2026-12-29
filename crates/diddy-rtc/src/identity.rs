@@ -1,5 +1,7 @@
 //! Which participant of a media server is which member (PROTOCOL 4.5).
 
+use std::collections::BTreeMap;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use serde_json::json;
@@ -36,6 +38,18 @@ pub fn candidates(member: &Member) -> Vec<String> {
         }
     }
     all
+}
+
+/// Member ids need not be unique. Keep every candidate in roster order.
+pub(crate) fn by_member(members: &[Member]) -> BTreeMap<String, Vec<String>> {
+    let mut names = BTreeMap::new();
+    for member in members {
+        names
+            .entry(member.id.clone())
+            .or_insert_with(Vec::new)
+            .extend(candidates(member));
+    }
+    names
 }
 
 #[cfg(test)]
@@ -96,6 +110,18 @@ mod tests {
             intent: None,
             key_type,
         }
+    }
+
+    #[test]
+    fn shared_member_ids_keep_both_sets_of_names_in_order() {
+        let first = member(Format::Sticky, true, false, names::STATE_KEY);
+        let mut second = first.clone();
+        second.user_id = "@bob:example.com".into();
+        let expected = [candidates(&first), candidates(&second)].concat();
+        assert_eq!(
+            by_member(&[first, second]).get("memberABC"),
+            Some(&expected)
+        );
     }
 
     #[test]

@@ -252,8 +252,12 @@ impl<M: Media> Driver<M> {
                         self.tell(Input::Wish(id, wish));
                     }
                     Ok(Command::Demand(member, kind, demand)) => {
-                        self.demands.insert((member, kind), (demand, Vec::new()));
-                        self.pass_demands_on();
+                        // Only session inputs can change the names of other members.
+                        let mut known = Vec::new();
+                        forward(self.session.identities_of(&member), &mut known, |identity| {
+                            self.media.set_demand(identity, kind, demand);
+                        });
+                        self.demands.insert((member, kind), (demand, known));
                     }
                     // Whoever dropped the call wants out of it as well.
                     Ok(Command::Leave) | Err(_) => {
@@ -343,12 +347,18 @@ impl<M: Media> Driver<M> {
     /// A member may get another name on the media servers, or come only now.
     fn pass_demands_on(&mut self) {
         for ((member, kind), (demand, known)) in &mut self.demands {
-            for identity in self.session.identities_of(member) {
-                if !known.contains(&identity) {
-                    self.media.set_demand(&identity, *kind, *demand);
-                    known.push(identity);
-                }
-            }
+            forward(self.session.identities_of(member), known, |identity| {
+                self.media.set_demand(identity, *kind, *demand);
+            });
+        }
+    }
+}
+
+fn forward(identities: &[String], known: &mut Vec<String>, mut send: impl FnMut(&str)) {
+    for identity in identities {
+        if !known.contains(identity) {
+            send(identity);
+            known.push(identity.clone());
         }
     }
 }
@@ -360,7 +370,12 @@ fn look(session: &Session, publish_on: Option<LinkId>, streams_changed: u64) -> 
         identities: participants
             .iter()
             .filter(|it| !it.is_local)
-            .map(|it| (it.member_id.clone(), session.identities_of(&it.member_id)))
+            .map(|it| {
+                (
+                    it.member_id.clone(),
+                    session.identities_of(&it.member_id).to_vec(),
+                )
+            })
             .collect(),
         participants,
         publish_on,
@@ -382,4 +397,15 @@ fn name_of(request: &Request) -> &'static str {
         Request::Transports => "asking for media servers",
         Request::Hands { .. } => "asking for raised hands",
     }
+}
+
+#[test]
+fn pending_demand_reaches_each_new_name_once() {
+    let mut known = Vec::new();
+    let mut sent = Vec::new();
+    let mut send = |id: &str| sent.push(id.to_owned());
+    forward(&[], &mut known, &mut send);
+    forward(&["a".into(), "a".into()], &mut known, &mut send);
+    forward(&["a".into(), "b".into()], &mut known, &mut send);
+    assert_eq!(sent, ["a", "b"]);
 }
