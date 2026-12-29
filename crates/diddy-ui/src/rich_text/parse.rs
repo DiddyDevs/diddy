@@ -450,7 +450,11 @@ fn parse_inline_node(
             if let Some(script) = inherited.style.script {
                 text = script.write(&text).unwrap_or(text);
             }
-            out.extend(inherited_with_colors(inherited, color, background).runs(&text));
+            for mut run in linkify(&text, inherited) {
+                run.style.foreground = color.clone();
+                run.style.background = background.clone();
+                out.push(run);
+            }
         }
         NodeData::Element(_) => {
             let t = tag(node).unwrap_or_default();
@@ -554,31 +558,6 @@ fn parse_inline_node(
             }
         }
         _ => {}
-    }
-}
-
-fn inherited_with_colors(i: Inherited, fg: Option<String>, bg: Option<String>) -> InheritedColors {
-    InheritedColors {
-        inherited: i,
-        fg,
-        bg,
-    }
-}
-struct InheritedColors {
-    inherited: Inherited,
-    fg: Option<String>,
-    bg: Option<String>,
-}
-impl InheritedColors {
-    fn runs(self, text: &str) -> Vec<InlineRun> {
-        linkify(text, self.inherited)
-            .into_iter()
-            .map(|mut r| {
-                r.style.foreground = self.fg.clone();
-                r.style.background = self.bg.clone();
-                r
-            })
-            .collect()
     }
 }
 
