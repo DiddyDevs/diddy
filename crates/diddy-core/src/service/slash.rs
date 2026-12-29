@@ -464,7 +464,7 @@ async fn own_member_content(room: &Room) -> Result<RoomMemberEventContent> {
 /// Asked from the server: sync does not bring this event, so the store has no
 /// list even in a room with one, and a change would replace the real list.
 async fn read_acl(room: &Room) -> Result<Option<ServerAcl>> {
-    let content = server_content(&room.client(), room, SERVER_ACL_EVENT)
+    let content = server_content(&room.client(), room, SERVER_ACL_EVENT, "")
         .await
         .context(diddy_i18n::t!(
             "Could not load the server list of the room."

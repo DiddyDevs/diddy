@@ -6,8 +6,6 @@ use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use matrix_sdk::Room;
-use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
-use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::StateEventType;
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -238,16 +236,7 @@ async fn can_edit(room: &Room) -> bool {
 }
 
 pub(crate) async fn fetch_pack(room: &Room, key: &str) -> Result<Value> {
-    let request = get_state_event_for_key::v3::Request::new(
-        room.room_id().to_owned(),
-        ROOM_EMOTES.into(),
-        key.to_owned(),
-    );
-    match room.client().send(request).await {
-        Ok(response) => Ok(serde_json::from_str(response.into_content().json().get())?),
-        Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(Value::Null),
-        Err(err) => Err(crate::tasks::error(err)),
-    }
+    crate::room_settings::server_content(&room.client(), room, ROOM_EMOTES, key).await
 }
 
 impl Core {
