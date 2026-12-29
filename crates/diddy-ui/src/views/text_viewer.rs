@@ -55,9 +55,9 @@ impl Focusable for TextViewer {
 
 fn too_big() -> String {
     diddy_i18n::t!(
-                    "This file is too big to open here (more than {{kib}} KiB). Download it instead.",
-                    kib = MAX_TEXT_BYTES / 1024
-                )
+        "This file is too big to open here (more than {{kib}} KiB). Download it instead.",
+        kib = MAX_TEXT_BYTES / 1024
+    )
 }
 
 impl TextViewer {
@@ -65,10 +65,7 @@ impl TextViewer {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let load = if text_too_big(media.size) {
-            Load::Failed(
-                too_big()
-                .into(),
-            )
+            Load::Failed(too_big().into())
         } else {
             Load::Loading
         };
@@ -93,9 +90,9 @@ impl TextViewer {
                 Ok(bytes) if bytes.len() as u64 > MAX_TEXT_BYTES => Err(too_big()),
                 Ok(bytes) => Ok(cx.background_spawn(async move { text_page(&bytes) }).await),
                 Err(err) => Err(diddy_i18n::t!(
-                "The file could not be loaded: {{error}}",
-                error = format!("{:#}", err)
-            )),
+                    "The file could not be loaded: {{error}}",
+                    error = format!("{:#}", err)
+                )),
             };
             this.update(cx, |this, cx| {
                 this.load = match result {

@@ -212,7 +212,10 @@ fn one_matrix_sdk_and_one_gpui() {
             .filter(|pkg| pkg["name"].as_str() == Some(name))
             .collect();
         assert_eq!(copies.len(), 1, "expected one copy of {name}");
-        assert!(copies[0].get("source").is_some(), "expected upstream {name}");
+        assert!(
+            copies[0].get("source").is_some(),
+            "expected upstream {name}"
+        );
     }
 }
 
