@@ -160,7 +160,6 @@ impl RoomDialogs {
             |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
                     this.edited(cx);
-                    cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.add_typed_founder(window, cx),
                 InputEvent::PressEscape => this.close(cx),

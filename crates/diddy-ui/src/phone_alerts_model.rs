@@ -22,18 +22,16 @@ pub struct Moment {
     /// The chats are listed, so it is clear what there is to be notified of.
     pub chats_listed: bool,
     pub in_front: bool,
-    pub dialog_open: bool,
 }
 
-/// Whether the system asks now. It does so only once, so not before the sign-in and not over
-/// something else the user is asked.
+/// Whether the system can ask for permission once the chats are visible.
+/// The caller checks whether another dialog is open.
 pub fn asks_now(access: Access, show_notifications: bool, moment: Moment) -> bool {
     access == Access::NotAsked
         && show_notifications
         && moment.signed_in
         && moment.chats_listed
         && moment.in_front
-        && !moment.dialog_open
 }
 
 /// Whether the app plays its own sounds for what arrives. In the background of a phone the
@@ -102,7 +100,6 @@ mod tests {
         signed_in: true,
         chats_listed: true,
         in_front: true,
-        dialog_open: false,
     };
 
     #[test]
@@ -123,10 +120,6 @@ mod tests {
             },
             Moment {
                 in_front: false,
-                ..READY
-            },
-            Moment {
-                dialog_open: true,
                 ..READY
             },
         ] {

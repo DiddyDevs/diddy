@@ -18,7 +18,7 @@ use crate::inbox_model::{
 use crate::saved_store::{self, SavedStore};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
-use crate::timeline_model::local_message_time_label;
+use crate::timeline_model::local_header_time_label;
 use crate::views::page_kit::{
     Tone, error_state, list_card, list_row, note, page_body, page_column, page_header,
     skeleton_rows,
@@ -147,7 +147,7 @@ impl SavedView {
                 ..
             }) => (
                 saved_heading(Some(sender_name), &room_name, is_direct),
-                Some(local_message_time_label(*timestamp_ms)),
+                Some(local_header_time_label(*timestamp_ms)),
                 Some(saved_preview(&body.to_plain())),
                 Some((sender_id.clone(), sender_name.clone())),
             ),

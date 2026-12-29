@@ -497,29 +497,19 @@ fn rooms_below<'a>(
     below
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EmptyList {
-    /// "No Rooms", with Create Room and Explore Community Rooms.
-    Home,
-}
-
-/// Which empty state the list for `selection` shows, if any. Spaces keep
-/// their plain line, and invites are only offered while there are any.
+/// Whether Home shows "No Rooms" with actions for finding a first room.
 pub fn empty_list(
     selection: &RailSelection,
     rooms: &[RoomSummary],
     spaces: &[SpaceSummary],
-) -> Option<EmptyList> {
-    match selection {
-        RailSelection::Home => {
-            let known = known_spaces(spaces);
-            let empty = !rooms.iter().any(|room| {
-                is_listed_dm(room) || is_home_favourite(room) || is_home_room(room, &known)
-            });
-            empty.then_some(EmptyList::Home)
-        }
-        RailSelection::Space(_) | RailSelection::Inbox => None,
+) -> bool {
+    if *selection != RailSelection::Home {
+        return false;
     }
+    let known = known_spaces(spaces);
+    !rooms
+        .iter()
+        .any(|room| is_listed_dm(room) || is_home_favourite(room) || is_home_room(room, &known))
 }
 
 /// The rooms that make the badge of a rail entry. Home has the direct chats
@@ -1056,26 +1046,23 @@ mod tests {
     fn empty_states_follow_the_old_client() {
         let (rooms, spaces) = fixture();
         // Rooms exist: no empty state anywhere.
-        assert_eq!(empty_list(&RailSelection::Home, &rooms, &spaces), None);
+        assert!(!empty_list(&RailSelection::Home, &rooms, &spaces));
         // Only rooms inside spaces: Home is empty, unless there are DMs.
         let in_spaces: Vec<_> = rooms
             .iter()
             .filter(|room| !room.parent_space_ids.is_empty())
             .cloned()
             .collect();
-        assert_eq!(empty_list(&RailSelection::Home, &in_spaces, &spaces), None);
+        assert!(!empty_list(&RailSelection::Home, &in_spaces, &spaces));
         let no_dms: Vec<_> = in_spaces
             .into_iter()
             .filter(|room| !room.is_direct)
             .collect();
-        assert_eq!(
-            empty_list(&RailSelection::Home, &no_dms, &spaces),
-            Some(EmptyList::Home)
-        );
+        assert!(empty_list(&RailSelection::Home, &no_dms, &spaces));
         // A space keeps its own line; invites are hidden when there are none.
         let space = RailSelection::Space("!top".into());
-        assert_eq!(empty_list(&space, &[], &spaces), None);
-        assert_eq!(empty_list(&RailSelection::Inbox, &[], &[]), None);
+        assert!(!empty_list(&space, &[], &spaces));
+        assert!(!empty_list(&RailSelection::Inbox, &[], &[]));
     }
 
     #[test]
@@ -1203,7 +1190,7 @@ mod tests {
             .filter(|room| room.id == "!c")
             .cloned()
             .collect();
-        assert_eq!(empty_list(&RailSelection::Home, &only_c, &spaces), None);
+        assert!(!empty_list(&RailSelection::Home, &only_c, &spaces));
     }
 
     #[test]
@@ -1357,7 +1344,7 @@ mod tests {
             ["!dm-in-space", "!fav-quiet"]
         );
         // The favourite direct chats keep Home from looking empty.
-        assert_eq!(empty_list(&RailSelection::Home, &rooms[6..], &spaces), None);
+        assert!(!empty_list(&RailSelection::Home, &rooms[6..], &spaces));
     }
 
     #[test]
@@ -1394,7 +1381,7 @@ mod tests {
             room.is_replaced = true;
         }
         assert_eq!((listed(&rooms), counted(&rooms)), (0, 0));
-        assert_eq!(empty_list(&home, &rooms, &spaces), Some(EmptyList::Home));
+        assert!(empty_list(&home, &rooms, &spaces));
     }
 
     #[test]
@@ -1426,11 +1413,8 @@ mod tests {
         );
         // Only closed chats: Home has nothing to show.
         assert!(!shows_home_direct(&rooms[..1]));
-        assert_eq!(
-            empty_list(&RailSelection::Home, &rooms[..1], &[]),
-            Some(EmptyList::Home)
-        );
-        assert_eq!(empty_list(&RailSelection::Home, &rooms, &[]), None);
+        assert!(empty_list(&RailSelection::Home, &rooms[..1], &[]));
+        assert!(!empty_list(&RailSelection::Home, &rooms, &[]));
     }
 
     #[test]

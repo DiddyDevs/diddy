@@ -19,10 +19,6 @@ use crate::views::phone;
 /// Width of an [`Alert`].
 const ALERT_WIDTH: Pixels = px(320.);
 
-/// The key context of [`super::TextInput`], which answers Escape and Enter
-/// itself (its owner hears them as input events).
-const TEXT_INPUT_CONTEXT: &str = "TextInput";
-
 /// A button of a [`Modal`]'s footer, which makes it a pill: a [`Button`] or
 /// one of the settings kit.
 pub trait FooterButton {
@@ -218,7 +214,7 @@ fn on_dialog_keys(
             let in_text_input = window
                 .context_stack()
                 .iter()
-                .any(|context| context.contains(TEXT_INPUT_CONTEXT));
+                .any(|context| context.contains(super::text_input::CONTEXT));
             let modifiers = &event.keystroke.modifiers;
             let modified =
                 modifiers.control || modifiers.platform || modifiers.alt || modifiers.shift;

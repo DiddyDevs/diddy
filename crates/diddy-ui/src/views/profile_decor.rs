@@ -498,22 +498,6 @@ pub fn frame_room(frame: Option<&ProfileFrame>, width: f32) -> FramePixels {
 // Effects
 // ---------------------------------------------------------------------------
 
-/// How a preset's particles move.
-#[derive(Clone, Copy, PartialEq)]
-enum Track {
-    Fixed,
-    Fall,
-    Rise,
-}
-
-fn track(preset: EffectPreset) -> Track {
-    match preset {
-        EffectPreset::Sparkles | EffectPreset::Aurora => Track::Fixed,
-        EffectPreset::Petals | EffectPreset::Snow => Track::Fall,
-        EffectPreset::Embers | EffectPreset::Hearts => Track::Rise,
-    }
-}
-
 fn tints(preset: EffectPreset) -> &'static [u32] {
     match preset {
         EffectPreset::Sparkles => &[0xffe9a8ff, 0xc9b8ffff, 0x9fe8ffff],
@@ -581,7 +565,7 @@ fn particle(preset: EffectPreset, ix: usize, p: EffectParticle, animate: bool) -
                     linear_color_stop(tint.opacity(0.), 1.),
                 )),
             _ => {
-                let travel = if track(preset) == Track::Fall {
+                let travel = if matches!(preset, EffectPreset::Petals | EffectPreset::Snow) {
                     -0.12 + 1.16 * at
                 } else {
                     1.04 - 1.16 * at

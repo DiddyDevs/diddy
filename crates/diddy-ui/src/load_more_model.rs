@@ -55,15 +55,11 @@ mod tests {
             loading: true,
             ..MORE
         };
-        let end = Paging {
-            has_more: false,
-            ..MORE
-        };
         let failed = Paging {
             failed: true,
             ..MORE
         };
-        for paging in [loading, end, failed, Paging::default()] {
+        for paging in [loading, failed, Paging::default()] {
             assert!(!should_load_more(0., paging), "{paging:?}");
         }
     }

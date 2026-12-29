@@ -23,7 +23,7 @@ use crate::inbox_model::{
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
-use crate::timeline_model::local_message_time_label;
+use crate::timeline_model::local_header_time_label;
 use crate::views::page_kit::{Tone, card, chip, note, page_body, page_column, page_header};
 
 // A bulk action of the Public or Spam tab.
@@ -384,7 +384,7 @@ impl InvitesView {
         let time = details
             .and_then(|details| details.invited_at_ms)
             .filter(|ms| *ms != 0)
-            .map(local_message_time_label);
+            .map(local_header_time_label);
         let reason = details
             .and_then(|details| details.reason.as_deref())
             .map(invite_reason);

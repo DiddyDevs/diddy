@@ -331,14 +331,8 @@ pub fn build(runs: &[InlineRun], context: &FlowContext) -> Flow {
         context,
         spoilers: 0,
     };
-    builder.runs(runs, &Group::default());
+    builder.runs(runs, false);
     builder.flow
-}
-
-/// What the runs being laid out are inside of.
-#[derive(Clone, Default)]
-struct Group {
-    hidden: bool,
 }
 
 struct Builder<'a> {
@@ -377,21 +371,21 @@ impl Builder<'_> {
         self.push(&PAD.to_string(), look)
     }
 
-    fn runs(&mut self, runs: &[InlineRun], group: &Group) {
+    fn runs(&mut self, runs: &[InlineRun], hidden_by_parent: bool) {
         let mut index = 0;
         while index < runs.len() {
             let run = &runs[index];
             let rest = &runs[index..];
             let taken = if run.style.spoiler {
-                self.spoiler(rest, group)
+                self.spoiler(rest, hidden_by_parent)
             } else if let Some(LinkTarget::Mention(mention)) = &run.link {
-                self.mention(rest, mention, group)
+                self.mention(rest, mention, hidden_by_parent)
             } else if run.style.code && run.image.is_none() {
-                self.code(rest, group)
+                self.code(rest, hidden_by_parent)
             } else if let Some(LinkTarget::Url(url)) = &run.link {
-                self.link(rest, url, group)
+                self.link(rest, url, hidden_by_parent)
             } else {
-                self.plain(run, group, false);
+                self.plain(run, hidden_by_parent, false);
                 1
             };
             index += taken.max(1);
@@ -399,7 +393,7 @@ impl Builder<'_> {
     }
 
     /// A spoiler: the consecutive spoiler runs, boxed, hidden until revealed.
-    fn spoiler(&mut self, runs: &[InlineRun], group: &Group) -> usize {
+    fn spoiler(&mut self, runs: &[InlineRun], hidden_by_parent: bool) -> usize {
         let count = runs
             .iter()
             .take_while(|run| run.style.spoiler)
@@ -410,16 +404,14 @@ impl Builder<'_> {
         let hidden = !(self.context.revealed)(ordinal);
         let start = self.flow.text.len();
         self.pad(BoxKind::Spoiler, hidden);
-        let inner = Group {
-            hidden: group.hidden || hidden,
-        };
+        let inner = hidden_by_parent || hidden;
         // Inside the spoiler the runs are laid out as usual, without opening another.
         let mut stripped: Vec<InlineRun> = runs[..count].to_vec();
         for run in &mut stripped {
             run.style.spoiler = false;
         }
         let (boxes, targets) = (self.flow.boxes.len(), self.flow.targets.len());
-        self.runs(&stripped, &inner);
+        self.runs(&stripped, inner);
         self.pad(BoxKind::Spoiler, hidden);
         let range = start..self.flow.text.len();
         if hidden {
@@ -441,7 +433,7 @@ impl Builder<'_> {
     }
 
     /// A mention pill: the consecutive runs of one `matrix.to` link, as one label.
-    fn mention(&mut self, runs: &[InlineRun], mention: &Mention, group: &Group) -> usize {
+    fn mention(&mut self, runs: &[InlineRun], mention: &Mention, hidden_by_parent: bool) -> usize {
         let count = runs
             .iter()
             .take_while(|run| {
@@ -458,20 +450,20 @@ impl Builder<'_> {
         let label = self.context.mentions.label_of(mention, &written);
         let first = &runs[0];
         let start = self.flow.text.len();
-        self.pad(kind, group.hidden);
+        self.pad(kind, hidden_by_parent);
         self.push(
             &label,
             Look {
                 bold: first.style.bold,
                 italic: first.style.italic,
                 strike: first.style.strike,
-                hidden: group.hidden,
+                hidden: hidden_by_parent,
                 boxed: Some(kind),
                 ..Look::default()
             },
         );
         let shown = start + PAD.len_utf8()..self.flow.text.len();
-        self.pad(kind, group.hidden);
+        self.pad(kind, hidden_by_parent);
         let range = start..self.flow.text.len();
         self.flow.boxes.push(BoxSpan {
             range: range.clone(),
@@ -482,7 +474,7 @@ impl Builder<'_> {
             range,
             action: Action::Mention(mention.clone()),
         });
-        if !group.hidden && parse_matrix_link(&written).as_ref() == Some(mention) {
+        if !hidden_by_parent && parse_matrix_link(&written).as_ref() == Some(mention) {
             self.flow.written_links.push(Edit {
                 range: shown,
                 with: written,
@@ -492,18 +484,18 @@ impl Builder<'_> {
     }
 
     /// Inline code: the consecutive code runs, in one chip.
-    fn code(&mut self, runs: &[InlineRun], group: &Group) -> usize {
+    fn code(&mut self, runs: &[InlineRun], hidden_by_parent: bool) -> usize {
         let count = runs
             .iter()
             .take_while(|run| run.style.code && run.image.is_none() && !run.style.spoiler)
             .count()
             .max(1);
         let start = self.flow.text.len();
-        self.pad(BoxKind::Code, group.hidden);
+        self.pad(BoxKind::Code, hidden_by_parent);
         for run in &runs[..count] {
-            self.plain(run, group, true);
+            self.plain(run, hidden_by_parent, true);
         }
-        self.pad(BoxKind::Code, group.hidden);
+        self.pad(BoxKind::Code, hidden_by_parent);
         let range = start..self.flow.text.len();
         self.flow.boxes.push(BoxSpan {
             range: range.clone(),
@@ -521,7 +513,7 @@ impl Builder<'_> {
     }
 
     /// A link: the consecutive runs of the same address are one click target.
-    fn link(&mut self, runs: &[InlineRun], url: &str, group: &Group) -> usize {
+    fn link(&mut self, runs: &[InlineRun], url: &str, hidden_by_parent: bool) -> usize {
         let same = |run: &InlineRun| {
             run.link == Some(LinkTarget::Url(url.to_owned()))
                 && !run.style.spoiler
@@ -530,7 +522,7 @@ impl Builder<'_> {
         let count = runs.iter().take_while(|run| same(run)).count().max(1);
         let start = self.flow.text.len();
         for run in &runs[..count] {
-            self.plain(run, group, false);
+            self.plain(run, hidden_by_parent, false);
         }
         let range = start..self.flow.text.len();
         if !range.is_empty() {
@@ -543,7 +535,7 @@ impl Builder<'_> {
     }
 
     /// One run as a part, or a slot for an emoji or a note.
-    fn plain(&mut self, run: &InlineRun, group: &Group, in_chip: bool) {
+    fn plain(&mut self, run: &InlineRun, hidden_by_parent: bool, in_chip: bool) {
         if run.style.muted && !run.text.is_empty() {
             // A note is smaller than the text around it, which one text cannot do:
             // it gets room in the line and is drawn on top.
@@ -552,7 +544,7 @@ impl Builder<'_> {
             let range = self.push(
                 &spaces,
                 Look {
-                    hidden: group.hidden,
+                    hidden: hidden_by_parent,
                     ..Look::default()
                 },
             );
@@ -573,7 +565,7 @@ impl Builder<'_> {
             let range = self.push(
                 &spaces,
                 Look {
-                    hidden: group.hidden,
+                    hidden: hidden_by_parent,
                     ..Look::default()
                 },
             );
@@ -599,7 +591,7 @@ impl Builder<'_> {
                 background: style.background.clone(),
                 link: matches!(run.link, Some(LinkTarget::Url(_))),
                 hovered: false,
-                hidden: group.hidden,
+                hidden: hidden_by_parent,
                 boxed,
             },
         );

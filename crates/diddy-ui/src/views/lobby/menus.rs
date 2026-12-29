@@ -191,22 +191,17 @@ impl LobbyView {
         })
         .align_end();
         match &open.kind {
-            MenuKind::AddRoom(space_id) => {
-                for entry in ADD_ROOM {
+            MenuKind::AddRoom(space_id) | MenuKind::AddSpace(space_id) => {
+                let entries = if matches!(open.kind, MenuKind::AddRoom(_)) {
+                    ADD_ROOM.as_slice()
+                } else {
+                    ADD_SPACE.as_slice()
+                };
+                for &entry in entries {
                     let view = cx.weak_entity();
                     let space_id = space_id.clone();
                     let beta = (entry == AddEntry::VoiceRoom).then(|| t!("Beta").into());
                     menu = menu.item(entry.label(), beta, false, move |_, window, cx| {
-                        view.update(cx, |this, cx| this.add(entry, space_id.clone(), window, cx))
-                            .ok();
-                    });
-                }
-            }
-            MenuKind::AddSpace(space_id) => {
-                for entry in ADD_SPACE {
-                    let view = cx.weak_entity();
-                    let space_id = space_id.clone();
-                    menu = menu.item(entry.label(), None, false, move |_, window, cx| {
                         view.update(cx, |this, cx| this.add(entry, space_id.clone(), window, cx))
                             .ok();
                     });

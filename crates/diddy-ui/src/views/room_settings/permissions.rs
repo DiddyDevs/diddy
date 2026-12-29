@@ -189,14 +189,12 @@ impl RoomSettingsDialog {
         let theme = cx.theme().clone();
         let reset = if self.busy.is_some() {
             disabled_button(
-                cx,
                 "room-permissions-reset",
                 diddy_i18n::t!("Reset"),
                 Tone::Secondary,
             )
         } else {
             button(
-                cx,
                 "room-permissions-reset",
                 diddy_i18n::t!("Reset"),
                 Tone::Secondary,
@@ -219,10 +217,9 @@ impl RoomSettingsDialog {
             } else {
                 apply_label
             };
-            disabled_button(cx, "room-permissions-apply", label, Tone::Primary)
+            disabled_button("room-permissions-apply", label, Tone::Primary)
         } else {
             button(
-                cx,
                 "room-permissions-apply",
                 apply_label,
                 Tone::Primary,
@@ -299,7 +296,7 @@ impl RoomSettingsDialog {
             PickerRow::Action(..) => roles.threshold_label(level),
         };
         let control = if !may_edit || locked.is_some() || self.busy.is_some() {
-            disabled_button(cx, id, label(value), Tone::Secondary).into_any_element()
+            disabled_button(id, label(value), Tone::Secondary).into_any_element()
         } else {
             let levels: Vec<i64> = roles.assignable().iter().map(|role| role.level).collect();
             let labels: Vec<SharedString> =
@@ -563,7 +560,6 @@ impl RoomSettingsDialog {
         let denial = settings.access.denial(RoomSetting::Roles);
         if let Some(denial) = denial {
             let create = disabled_button(
-                cx,
                 "room-role-create",
                 diddy_i18n::t!("Create"),
                 Tone::Secondary,
@@ -577,7 +573,6 @@ impl RoomSettingsDialog {
         }
         if self.permissions.form != Some(RoleForm::New) {
             let create = button(
-                cx,
                 "room-role-create",
                 diddy_i18n::t!("Create"),
                 Tone::Secondary,
@@ -639,7 +634,6 @@ impl RoomSettingsDialog {
             .gap(px(8.))
             .children((state.icon.as_deref()).map(|key| role_icon(key, Some(cx.entity_id()), cx)))
             .child(button(
-                cx,
                 "room-role-icon",
                 diddy_i18n::t!("Choose"),
                 Tone::Secondary,
@@ -647,14 +641,12 @@ impl RoomSettingsDialog {
             ))
             .child(if state.icon_uploading {
                 disabled_button(
-                    cx,
                     "room-role-icon-file",
                     diddy_i18n::t!("Uploading…"),
                     Tone::Secondary,
                 )
             } else {
                 button(
-                    cx,
                     "room-role-icon-file",
                     diddy_i18n::t!("Upload"),
                     Tone::Secondary,
@@ -663,7 +655,6 @@ impl RoomSettingsDialog {
             })
             .children(state.icon.is_some().then(|| {
                 button(
-                    cx,
                     "room-role-no-icon",
                     diddy_i18n::t!("Remove"),
                     Tone::Quiet,
@@ -685,18 +676,12 @@ impl RoomSettingsDialog {
             picker.render(close, cx)
         });
         let save = if self.busy.is_some() {
-            disabled_button(
-                cx,
-                "room-role-save",
-                diddy_i18n::t!("Saving…"),
-                Tone::Primary,
-            )
+            disabled_button("room-role-save", diddy_i18n::t!("Saving…"), Tone::Primary)
         } else if state.icon_uploading {
             // Saved now, the role would not get the picture.
-            disabled_button(cx, "room-role-save", diddy_i18n::t!("Save"), Tone::Primary)
+            disabled_button("room-role-save", diddy_i18n::t!("Save"), Tone::Primary)
         } else {
             button(
-                cx,
                 "room-role-save",
                 diddy_i18n::t!("Save"),
                 Tone::Primary,
@@ -704,7 +689,6 @@ impl RoomSettingsDialog {
             )
         };
         let cancel = button(
-            cx,
             "room-role-cancel",
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
@@ -729,7 +713,6 @@ impl RoomSettingsDialog {
                 let id = "room-role-remove";
                 Some(if usable && self.busy.is_none() {
                     button(
-                        cx,
                         id,
                         label,
                         Tone::CriticalSoft,
@@ -738,7 +721,7 @@ impl RoomSettingsDialog {
                         }),
                     )
                 } else {
-                    disabled_button(cx, id, label, Tone::CriticalSoft)
+                    disabled_button(id, label, Tone::CriticalSoft)
                 })
             }
             _ => None,

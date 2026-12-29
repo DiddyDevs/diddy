@@ -44,12 +44,8 @@ pub fn picker(languages: &[Language], active: &str, pref: &str) -> Picker {
         labels.push(label(language));
         prefs.push(language.code.clone());
     }
-    let selected = if pref == SYSTEM {
-        0
-    } else {
-        let row = |code: &str| prefs.iter().position(|p| p.eq_ignore_ascii_case(code));
-        row(pref).or_else(|| row(active)).unwrap_or(0)
-    };
+    let row = |code: &str| prefs.iter().position(|p| p.eq_ignore_ascii_case(code));
+    let selected = row(pref).or_else(|| row(active)).unwrap_or(0);
     Picker {
         labels,
         prefs,

@@ -58,7 +58,6 @@ impl<K: Eq + Hash, V: Copy + PartialEq> Waiting<K, V> {
         match self.keys.remove(key) {
             None => Redraw::Nothing,
             Some(waiters) if waiters.anyone => Redraw::Windows,
-            Some(waiters) if waiters.views.is_empty() => Redraw::Nothing,
             Some(waiters) => Redraw::Views(waiters.views),
         }
     }

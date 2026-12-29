@@ -1,7 +1,7 @@
 //! The quick switcher over the workspace and the ways into message search.
 
 use gpui::prelude::*;
-use gpui::{Entity, Focusable, Window};
+use gpui::{Focusable, Window};
 
 use super::Workspace;
 use crate::components::{cover_tooltips, focus};
@@ -52,10 +52,5 @@ impl Workspace {
         self.state.update(cx, |state, cx| state.open_page(page, cx));
         self.sync_pages(window, cx);
         self.focus_message_search(window, cx);
-    }
-
-    /// The open quick switcher, drawn over everything else.
-    pub(super) fn quick_search_view(&self) -> Option<Entity<QuickSearch>> {
-        self.quick_search.clone()
     }
 }

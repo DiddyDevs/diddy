@@ -195,10 +195,9 @@ impl TextLayout {
             let from = range.start.max(start);
             let to = range.end.min(end);
             let covers_break = row.last && range.start <= end && range.end > end && end < text_len;
-            if from >= to && !(covers_break && from <= end) {
+            if from >= to && !covers_break {
                 continue;
             }
-            let from = from.min(end);
             let x0 = self.x_in_row(*row, from - base);
             let mut x1 = self.x_in_row(*row, to.max(from) - base);
             if covers_break {

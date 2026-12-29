@@ -473,15 +473,7 @@ fn parse_inline_node(
                 }
                 _ => {}
             }
-            if t == "font" {
-                fg = attr(node, "data-mx-color")
-                    .filter(|v| valid_color(v))
-                    .or(fg);
-                bg = attr(node, "data-mx-bg-color")
-                    .filter(|v| valid_color(v))
-                    .or(bg);
-            }
-            if t == "span" {
+            if t == "font" || t == "span" {
                 fg = attr(node, "data-mx-color")
                     .filter(|v| valid_color(v))
                     .or(fg);

@@ -250,17 +250,15 @@ impl SettingsView {
             cx.notify();
         });
         let usage = kit::segmented(
-            cx,
             "pack-image-usage",
             &PackUsage::LABELS.map(diddy_i18n::text),
             edit.usage.index(),
             on_usage,
         );
         let save = if self.emojis.busy {
-            disabled_button(cx, "pack-image-save", diddy_i18n::t!("Save"), Tone::Primary)
+            disabled_button("pack-image-save", diddy_i18n::t!("Save"), Tone::Primary)
         } else {
             button(
-                cx,
                 "pack-image-save",
                 diddy_i18n::t!("Save"),
                 Tone::Primary,
@@ -280,10 +278,9 @@ impl SettingsView {
     fn pack_editor(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.emojis.busy;
         let upload = if busy {
-            disabled_button(cx, "pack-upload", diddy_i18n::t!("Upload"), Tone::Primary)
+            disabled_button("pack-upload", diddy_i18n::t!("Upload"), Tone::Primary)
         } else {
             button(
-                cx,
                 "pack-upload",
                 diddy_i18n::t!("Upload"),
                 Tone::Primary,
@@ -304,7 +301,6 @@ impl SettingsView {
             cx.notify();
         });
         let usage = kit::segmented(
-            cx,
             "personal-pack-usage",
             &PackUsage::LABELS.map(diddy_i18n::text),
             self.emojis.usage.index(),
@@ -346,11 +342,10 @@ impl SettingsView {
                         (diddy_i18n::t!("Remove"), Tone::CriticalSoft)
                     };
                     let remove = if busy {
-                        disabled_button(cx, ("pack-remove", index), label, tone)
+                        disabled_button(("pack-remove", index), label, tone)
                     } else {
                         let shortcode = image.shortcode.clone();
                         button(
-                            cx,
                             ("pack-remove", index),
                             label,
                             tone,
@@ -379,11 +374,10 @@ impl SettingsView {
                         diddy_i18n::t!("Edit")
                     };
                     let edit = if busy {
-                        disabled_button(cx, ("pack-edit", index), label, Tone::Secondary)
+                        disabled_button(("pack-edit", index), label, Tone::Secondary)
                     } else {
                         let (image, open) = (image.clone(), open.is_some());
                         button(
-                            cx,
                             ("pack-edit", index),
                             label,
                             Tone::Secondary,
@@ -445,7 +439,6 @@ impl SettingsView {
             Err(err) => return vec![error_line(cx, err.clone()).into_any_element()],
         };
         let browse = button(
-            cx,
             "pack-browse",
             if self.emojis.search.is_some() {
                 diddy_i18n::t!("Close")
@@ -487,7 +480,6 @@ impl SettingsView {
                 rows.push(hint(cx, diddy_i18n::t!("Loading…")));
             } else if let Some((id, room)) = &self.emojis.browsed {
                 let back = button(
-                    cx,
                     "pack-back",
                     diddy_i18n::t!("Back"),
                     Tone::Secondary,
@@ -508,14 +500,12 @@ impl SettingsView {
                     let key = pack.key.clone();
                     let add = if chosen {
                         disabled_button(
-                            cx,
                             ("pack-add", index),
                             diddy_i18n::t!("Added"),
                             Tone::Secondary,
                         )
                     } else {
                         button(
-                            cx,
                             ("pack-add", index),
                             diddy_i18n::t!("Add"),
                             Tone::Primary,
@@ -564,7 +554,6 @@ impl SettingsView {
                 for (index, (name, id)) in choices.into_iter().enumerate() {
                     let room_id = id.clone();
                     let view = button(
-                        cx,
                         ("pack-choose", index),
                         diddy_i18n::t!("View"),
                         Tone::Secondary,
@@ -586,14 +575,12 @@ impl SettingsView {
             let key = pack.state_key.clone();
             let remove = if self.emojis.busy {
                 disabled_button(
-                    cx,
                     ("pack-unfavorite", index),
                     diddy_i18n::t!("Remove"),
                     Tone::Quiet,
                 )
             } else {
                 button(
-                    cx,
                     ("pack-unfavorite", index),
                     diddy_i18n::t!("Remove"),
                     Tone::Quiet,
@@ -630,7 +617,6 @@ impl SettingsView {
 
         let pack_name = default_pack_name(user_pack);
         let view = button(
-            cx,
             "view-user-pack",
             if self.emojis.editing {
                 diddy_i18n::t!("Hide")
@@ -642,9 +628,7 @@ impl SettingsView {
                 this.emojis.editing = !this.emojis.editing;
                 this.leave_pack_image();
                 if this.emojis.editing {
-                    this.emojis.images = None;
-                    let state = this.state.clone();
-                    this.emojis.load_images(&state, cx);
+                    this.enter_own_pack(cx);
                 }
                 cx.notify();
             }),

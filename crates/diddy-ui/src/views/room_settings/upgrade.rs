@@ -6,7 +6,7 @@
 //! [`diddy_core::room_upgrade`].
 
 use diddy_core::room_access::via_servers;
-use diddy_core::{RoomAddress, RoomSetting, RoomSettings, RoomVersions};
+use diddy_core::{RoomAddress, RoomSetting, RoomSettings};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, SharedString, div, px};
 
@@ -64,7 +64,6 @@ impl RoomSettingsDialog {
                 let current = settings.room_id.clone();
                 if self.upgrade.joining {
                     kit::disabled_button(
-                        cx,
                         "room-upgrade-open",
                         diddy_i18n::t!("Joining…"),
                         Tone::Secondary,
@@ -72,7 +71,6 @@ impl RoomSettingsDialog {
                     .into_any_element()
                 } else {
                     kit::button(
-                        cx,
                         "room-upgrade-open",
                         label,
                         Tone::Primary,
@@ -100,16 +98,10 @@ impl RoomSettingsDialog {
             None => current_version_text(settings.room_version.as_deref()),
         };
         let control = if denial.is_some() || self.busy.is_some() {
-            kit::disabled_button(
-                cx,
-                "room-upgrade",
-                diddy_i18n::t!("Upgrade"),
-                Tone::Secondary,
-            )
-            .into_any_element()
+            kit::disabled_button("room-upgrade", diddy_i18n::t!("Upgrade"), Tone::Secondary)
+                .into_any_element()
         } else {
             kit::button(
-                cx,
                 "room-upgrade",
                 diddy_i18n::t!("Upgrade"),
                 Tone::Secondary,
@@ -279,7 +271,6 @@ impl RoomSettingsDialog {
                     };
                     let chosen = option.clone();
                     kit::button(
-                        cx,
                         SharedString::from(format!("room-upgrade-version-{option}")),
                         option.clone(),
                         tone,
@@ -338,7 +329,6 @@ impl RoomSettingsDialog {
         };
 
         let cancel = kit::button(
-            cx,
             "room-upgrade-cancel",
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
@@ -355,14 +345,13 @@ impl RoomSettingsDialog {
         };
         let confirm = if can_upgrade {
             kit::button(
-                cx,
                 "room-upgrade-confirm",
                 label,
                 Tone::Critical,
                 cx.listener(|this, _, _, cx| this.upgrade_to(cx)),
             )
         } else {
-            kit::disabled_button(cx, "room-upgrade-confirm", label, Tone::Critical)
+            kit::disabled_button("room-upgrade-confirm", label, Tone::Critical)
         };
         Some(
             Modal::new("room-upgrade-dialog", dialog_title(is_space))
@@ -378,10 +367,4 @@ impl RoomSettingsDialog {
                 .into_any_element(),
         )
     }
-}
-
-/// The versions on offer, for the tests of the model.
-#[allow(dead_code)]
-fn offered(versions: &RoomVersions) -> Vec<String> {
-    version_options(versions)
 }

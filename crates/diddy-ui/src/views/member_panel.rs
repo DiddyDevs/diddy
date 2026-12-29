@@ -29,7 +29,6 @@ use crate::membership_model::{
     no_members_label, reads_at_once, role_note, rows_show, waiting_requests,
 };
 use crate::native::FieldKind;
-use crate::phone_model::drawer_width;
 use crate::profile_model::shown_presence;
 use crate::sender_model::sender_color;
 use crate::settings as prefs;
@@ -1081,7 +1080,7 @@ impl Render for MemberPanel {
         let requests = self.render_requests(&theme, cx);
 
         v_flex()
-            .w(drawer_width(phone::screen_width(window, cx), PANEL_WIDTH))
+            .w(phone::screen_width(window, cx).unwrap_or(PANEL_WIDTH))
             .h_full()
             .flex_none()
             // Rightmost child of the card: its fill must follow the card's corner.

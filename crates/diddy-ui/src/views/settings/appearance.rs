@@ -20,9 +20,7 @@ use std::sync::Arc;
 
 use super::SettingsView;
 use super::cells::{self, Cell, Cells, End};
-use super::controls::{
-    self, color_well, gradient_segments, hue_segments, picker_column, picker_row,
-};
+use super::controls::{self, color_well, gradient_segments, hue_segments, picker_row};
 use super::kit::{
     self, Tone, button, card, disabled_button, fs, row, row_with, section, switch_row,
 };
@@ -501,14 +499,12 @@ impl SettingsView {
             },
         );
         let template = button(
-            cx,
             "translation-export",
             t!("Export template"),
             Tone::Secondary,
             cx.listener(|this, _, _, cx| this.export_template(cx)),
         );
         let load = button(
-            cx,
             "translation-load",
             t!("Load language file…"),
             Tone::Secondary,
@@ -517,7 +513,6 @@ impl SettingsView {
         let remove = language_model::removable(&languages, &active).map(|language| {
             let code = language.code.clone();
             button(
-                cx,
                 "translation-remove",
                 t!("Remove language file"),
                 Tone::Secondary,
@@ -583,7 +578,6 @@ impl SettingsView {
                         .child(t!("Remove Diddy's copy of this file?")),
                 )
                 .child(button(
-                    cx,
                     ("broken-language-keep", index),
                     t!("Cancel"),
                     Tone::Secondary,
@@ -593,7 +587,6 @@ impl SettingsView {
                     }),
                 ))
                 .child(button(
-                    cx,
                     ("broken-language-remove", index),
                     t!("Remove"),
                     Tone::Critical,
@@ -604,7 +597,6 @@ impl SettingsView {
                 ))
         } else {
             h_flex().child(button(
-                cx,
                 ("broken-language-uninstall", index),
                 t!("Remove language file"),
                 Tone::CriticalSoft,
@@ -808,7 +800,6 @@ impl SettingsView {
             Some(diddy_i18n::t!("Go back to the default custom colors.").into()),
             Some(
                 button(
-                    cx,
                     "custom-reset",
                     diddy_i18n::t!("Reset"),
                     Tone::Secondary,
@@ -975,7 +966,7 @@ impl SettingsView {
                 .w_full()
                 .px(px(16.))
                 .pb(px(14.))
-                .child(picker_column(vec![
+                .child(v_flex().gap(px(10.)).children([
                     picker_row(cx, diddy_i18n::t!("Hex"), hex_field.into_any_element()),
                     picker_row(cx, diddy_i18n::t!("Hue"), hue_slider),
                     picker_row(cx, diddy_i18n::t!("Saturation"), saturation_slider),
@@ -999,7 +990,6 @@ impl SettingsView {
             .map(|name| name.to_string_lossy().into_owned());
         let view = cx.weak_entity();
         let choose = button(
-            cx,
             "background-choose",
             diddy_i18n::t!("Choose File…"),
             Tone::Secondary,
@@ -1066,7 +1056,6 @@ impl SettingsView {
                 h_flex()
                     .gap(px(8.))
                     .child(button(
-                        cx,
                         "background-clear",
                         diddy_i18n::t!("Remove"),
                         Tone::Quiet,
@@ -1736,10 +1725,9 @@ fn text_size_row(cx: &gpui::App, scale: u16) -> AnyElement {
         }
     };
     let reset = if scale == FONT_SCALE_DEFAULT {
-        disabled_button(cx, "text-size-reset", diddy_i18n::t!("Reset"), Tone::Quiet)
+        disabled_button("text-size-reset", diddy_i18n::t!("Reset"), Tone::Quiet)
     } else {
         button(
-            cx,
             "text-size-reset",
             diddy_i18n::t!("Reset"),
             Tone::Quiet,

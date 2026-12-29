@@ -632,7 +632,7 @@ impl ProfileCard {
             effect_tick: None,
             scroll: ScrollHandle::new(),
         };
-        this.load_moderation(cx);
+        this.read_moderation(None, cx);
         if !own {
             this.load_mutual_rooms(cx);
             this.load_ignored(cx);
@@ -668,10 +668,6 @@ impl ProfileCard {
             .and_then(|p| p.display_name.clone())
             .filter(|name| !name.trim().is_empty())
             .unwrap_or_else(|| self.user.name.clone())
-    }
-
-    fn load_moderation(&mut self, cx: &mut Context<Self>) {
-        self.read_moderation(None, cx);
     }
 
     /// Reads where the member stands again after the card changed them, until

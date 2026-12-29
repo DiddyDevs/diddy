@@ -250,9 +250,7 @@ impl RenderOnce for Button {
         h_flex()
             .id(self.id)
             .flex_none()
-            .h(if phone_sheet {
-                fs(46.)
-            } else if self.pill || self.tall {
+            .h(if self.pill || self.tall {
                 fs(40.)
             } else if self.large {
                 fs(48.)

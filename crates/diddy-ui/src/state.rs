@@ -183,7 +183,6 @@ pub struct AppState {
     threads: Option<(String, Rc<RoomThreads>)>,
 }
 
-/// How many invitations `now` has that `before` did not.
 /// A space as the room it also is, for its "Event Timeline".
 fn space_as_room(space: &SpaceSummary) -> RoomSummary {
     RoomSummary {
@@ -194,6 +193,7 @@ fn space_as_room(space: &SpaceSummary) -> RoomSummary {
     }
 }
 
+/// How many invitations `now` has that `before` did not.
 fn new_invite_count(before: &[InviteSummary], now: &[InviteSummary]) -> usize {
     now.iter()
         .filter(|invite| before.iter().all(|old| old.room_id != invite.room_id))
@@ -2016,17 +2016,7 @@ impl AppState {
                 // Joined by the upkeep in the background: tell, do not ask.
                 if !self.session_expired {
                     let (title, body) = toast_model::diddy_room_joined(space_name);
-                    self.push_toast(
-                        Toast {
-                            key: toast_model::DIDDY_ROOM_KEY.to_owned(),
-                            room_id: None,
-                            title,
-                            body,
-                            highlight: false,
-                            stamp: 0,
-                        },
-                        cx,
-                    );
+                    self.show_notice(toast_model::DIDDY_ROOM_KEY, title, body, cx);
                 }
                 // The guide's room list marks the room as joined.
                 cx.emit(event);
@@ -2041,17 +2031,7 @@ impl AppState {
                 {
                     let (title, body) = invite_notification(new);
                     if self.window_focused {
-                        self.push_toast(
-                            Toast {
-                                key: toast_model::INVITES_KEY.to_owned(),
-                                room_id: None,
-                                title,
-                                body,
-                                highlight: false,
-                                stamp: 0,
-                            },
-                            cx,
-                        );
+                        self.show_notice(toast_model::INVITES_KEY, title, body, cx);
                     } else {
                         let id = self.core.account_id();
                         desktop::show_invite_notification(&id, title, body, false, cx);

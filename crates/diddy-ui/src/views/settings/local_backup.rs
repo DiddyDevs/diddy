@@ -304,7 +304,6 @@ impl SettingsView {
                     ))
                 });
             let submit = submit_button(
-                cx,
                 "export-keys",
                 diddy_i18n::t!("Export"),
                 backup.exporting,
@@ -362,7 +361,6 @@ impl SettingsView {
         };
         let import_form = backup.file.as_ref().map(|_| {
             let submit = submit_button(
-                cx,
                 "import-keys-decrypt",
                 diddy_i18n::t!("Decrypt"),
                 backup.importing,
@@ -575,13 +573,12 @@ fn password_field(
 
 /// The button that sends a form; a spinner and no clicks while it runs.
 fn submit_button(
-    cx: &App,
     id: &'static str,
     label: &'static str,
     busy: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    button(cx, id, label, Tone::Primary, on_click)
+    button(id, label, Tone::Primary, on_click)
         .loading(busy)
         .into_any_element()
 }

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use diddy_core::private_file::{self, Stored};
 use diddy_core::{CoreFuture, PrivateQuote, ScheduledDraft, VoiceClip};
@@ -303,15 +303,6 @@ impl Drafts {
 const WRITE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
 impl Workspace {
-    /// Where the drafts of the account on screen are kept.
-    fn drafts_path(&self, cx: &Context<Self>) -> PathBuf {
-        self.state.read(cx).core().drafts_file()
-    }
-
-    pub(super) fn load_drafts(path: &Path) -> Drafts {
-        Drafts::load(path)
-    }
-
     /// Keeps what the composer holds as the draft of the room it belongs to.
     /// Cheap to call often: nothing happens unless the draft changed.
     pub(super) fn sync_draft(&mut self, cx: &mut Context<Self>) {
@@ -548,7 +539,7 @@ impl Workspace {
         let Some(json) = self.drafts.take_json() else {
             return;
         };
-        let path = self.drafts_path(cx);
+        let path = self.state.read(cx).core().drafts_file();
         let write = cx.background_spawn(async move { private_file::write(&path, json) });
         cx.spawn(async move |this, cx| {
             if let Err(err) = write.await {

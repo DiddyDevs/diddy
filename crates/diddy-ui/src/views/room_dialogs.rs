@@ -255,7 +255,6 @@ impl RoomDialogs {
                     *invited = None;
                 }
                 this.edited(cx);
-                cx.notify();
             }
             PeopleEvent::Submit => this.submit(cx),
             PeopleEvent::Escape => this.close(cx),

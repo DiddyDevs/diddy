@@ -404,7 +404,6 @@ impl SettingsView {
         // Push to talk.
         let ptt = s.input_mode == InputMode::PushToTalk;
         let mode = segmented(
-            cx,
             "input-mode",
             &[
                 diddy_i18n::t!("Voice activity"),
@@ -441,7 +440,6 @@ impl SettingsView {
         if ptt {
             let recording = self.recording == Some(HotkeyTarget::PushToTalk);
             let key = hotkey_button(
-                cx,
                 "ptt-key",
                 &s.push_to_talk_key,
                 recording,
@@ -485,7 +483,7 @@ impl SettingsView {
                 cx,
                 diddy_i18n::t!("Release delay"),
                 Some(diddy_i18n::t!("How long the microphone stays open after you let go, so the end of a word is not cut off.").into()),
-                Some(segmented(cx, "release-delay", &labels, nearest, |index, _, cx| {
+                Some(segmented("release-delay", &labels, nearest, |index, _, cx| {
                     prefs::edit(cx, |s| s.push_to_talk_release_ms = DELAYS[index])
                 })),
             ));
@@ -596,7 +594,6 @@ impl SettingsView {
                     .into(),
                 ),
                 Some(hotkey_button(
-                    cx,
                     "agent-key",
                     &s.agent_voice_hotkey,
                     recording,
@@ -617,7 +614,6 @@ impl SettingsView {
                 diddy_i18n::t!("Hotkey works like"),
                 None,
                 Some(segmented(
-                    cx,
                     "agent-mode",
                     &[
                         diddy_i18n::t!("Hold"),
@@ -652,7 +648,6 @@ impl SettingsView {
                 diddy_i18n::t!("Mute in the call meanwhile"),
                 Some(mute_hint.into()),
                 Some(segmented(
-                    cx,
                     "agent-mute",
                     &[
                         diddy_i18n::t!("Off"),
@@ -782,7 +777,6 @@ impl SettingsView {
 
 /// The button that shows a hotkey and records a new one when clicked.
 fn hotkey_button(
-    cx: &gpui::App,
     id: &'static str,
     key: &str,
     recording: bool,
@@ -797,7 +791,6 @@ fn hotkey_button(
         format_hotkey(key)
     };
     button(
-        cx,
         id,
         label,
         if recording {
@@ -1022,7 +1015,6 @@ fn sound_row(
         },
     );
     let replace = button(
-        cx,
         (id.0, id.1 + 2000),
         diddy_i18n::t!("Replace"),
         Tone::Secondary,
@@ -1030,7 +1022,6 @@ fn sound_row(
     );
     let reset = has_custom.then(|| {
         button(
-            cx,
             (id.0, id.1 + 3000),
             diddy_i18n::t!("Reset"),
             Tone::Quiet,
@@ -1048,7 +1039,7 @@ fn sound_row(
                 .child(replace)
                 .children(reset)
                 .child(div().w(px(4.)))
-                .child(switch(cx, id, enabled, move |value, _, cx| {
+                .child(switch(id, enabled, move |value, _, cx| {
                     prefs::edit(cx, |s| s.set_sound_enabled(app_sound.id(), value))
                 }))
                 .into_any_element(),

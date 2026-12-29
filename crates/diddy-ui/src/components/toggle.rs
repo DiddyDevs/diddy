@@ -82,11 +82,7 @@ impl RenderOnce for Toggle {
         let (track, track_hover, knob) = if checked {
             (
                 if phone { theme.success } else { theme.primary },
-                if phone {
-                    theme.success
-                } else {
-                    theme.primary_hover
-                },
+                theme.primary_hover,
                 if phone {
                     gpui::white()
                 } else {

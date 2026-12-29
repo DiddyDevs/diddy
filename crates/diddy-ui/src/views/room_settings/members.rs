@@ -312,7 +312,6 @@ impl RoomSettingsDialog {
             return vec![match self.members.failed.clone() {
                 Some(error) => {
                     let retry = kit::button(
-                        cx,
                         "room-members-retry",
                         diddy_i18n::t!("Retry"),
                         Tone::Secondary,
@@ -365,7 +364,6 @@ impl RoomSettingsDialog {
                     .py(px(12.))
                     .justify_center()
                     .child(kit::button(
-                        cx,
                         "room-members-more",
                         label,
                         Tone::Secondary,
@@ -411,7 +409,6 @@ impl RoomSettingsDialog {
             let busy = self.members.unbanning.as_deref() == Some(member.user_id.as_str());
             if busy || self.members.unbanning.is_some() {
                 kit::disabled_button(
-                    cx,
                     SharedString::from(format!("room-member-unban-{}", member.user_id)),
                     if busy {
                         diddy_i18n::t!("Unbanning…")
@@ -423,7 +420,6 @@ impl RoomSettingsDialog {
                 .into_any_element()
             } else {
                 kit::button(
-                    cx,
                     SharedString::from(format!("room-member-unban-{}", member.user_id)),
                     diddy_i18n::t!("Unban"),
                     Tone::Secondary,

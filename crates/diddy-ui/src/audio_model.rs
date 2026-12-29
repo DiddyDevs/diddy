@@ -39,10 +39,8 @@ pub fn waveform_bars(waveform: &[u16], count: usize) -> Vec<f32> {
     (0..count)
         .map(|i| {
             let from = i * waveform.len() / count;
-            let to = ((i + 1) * waveform.len() / count)
-                .max(from + 1)
-                .min(waveform.len());
-            let part = &waveform[from.min(to - 1)..to];
+            let to = ((i + 1) * waveform.len() / count).max(from + 1);
+            let part = &waveform[from..to];
             let average = part.iter().map(|v| f32::from(*v)).sum::<f32>() / part.len() as f32;
             (average / WAVEFORM_MAX).clamp(0.08, 1.)
         })
@@ -75,11 +73,7 @@ pub fn voice_time(position: Duration, duration: Duration, started: bool) -> Stri
 
 /// The time of an audio file: `0:12 / 1:03`.
 pub fn audio_time(position: Duration, duration: Duration) -> String {
-    format!(
-        "{} / {}",
-        clock(position.min(duration.max(position))),
-        clock(duration)
-    )
+    format!("{} / {}", clock(position), clock(duration))
 }
 
 /// A position as a share of the length, 0..1.
@@ -285,7 +279,6 @@ mod tests {
         let stated = |length| Some(SoundLength::Stated(s(length)));
         assert_eq!(track_length(message(30), None, s(2)), s(30));
         assert_eq!(track_length(None, None, s(2)), s(2));
-        // The message can be wrong; the header is better and the sound decides.
         assert_eq!(track_length(message(30), stated(29), s(2)), s(30));
         assert_eq!(track_length(None, stated(29), s(2)), s(29));
         assert_eq!(track_length(message(30), exact(29), s(2)), s(29));

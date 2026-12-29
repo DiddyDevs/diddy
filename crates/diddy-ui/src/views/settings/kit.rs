@@ -421,12 +421,11 @@ pub fn switch_row(
         cx,
         title,
         description.map(|d| d.to_owned().into()),
-        Some(switch(cx, id, on, on_change)),
+        Some(switch(id, on, on_change)),
     )
 }
 
 pub fn switch(
-    _: &App,
     id: impl Into<ElementId>,
     on: bool,
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
@@ -459,7 +458,6 @@ fn toned(button: Button, tone: Tone) -> Button {
 }
 
 pub fn button(
-    _: &App,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     tone: Tone,
@@ -469,7 +467,6 @@ pub fn button(
 }
 
 pub fn disabled_button(
-    _: &App,
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     tone: Tone,
@@ -478,7 +475,6 @@ pub fn disabled_button(
 }
 
 pub fn segmented(
-    _: &App,
     id: &'static str,
     options: &[&str],
     selected: usize,

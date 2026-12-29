@@ -824,17 +824,13 @@ impl TimelineView {
             }
             MessageAction::ScrollTo(target) => self.scroll_to_event(&target, cx),
             MessageAction::ViewSource => {
-                if let Some(event_id) = event.event_id.clone() {
-                    cx.emit(MessageIntent::ViewSource {
-                        event_id,
-                        thread_root: None,
-                    });
-                }
+                cx.emit(MessageIntent::ViewSource {
+                    event_id,
+                    thread_root: None,
+                });
             }
             MessageAction::Report => {
-                if let Some(event_id) = event.event_id.clone() {
-                    cx.emit(MessageIntent::Report { event_id });
-                }
+                cx.emit(MessageIntent::Report { event_id });
             }
             MessageAction::Vote(answers) => self.vote(event_id, answers, cx),
             MessageAction::EndPoll => self.end_poll(event_id, cx),
@@ -1215,10 +1211,6 @@ impl TimelineView {
         self.unseen.look(&self.items, self.at_bottom, &self.filter);
     }
 
-    fn marker_index(&self) -> Option<usize> {
-        self.index.marker_index()
-    }
-
     /// Scrolls to the "New Messages" marker, loading older messages until it
     /// is there.
     fn jump_to_unread(&mut self, cx: &mut Context<Self>) {
@@ -1233,7 +1225,7 @@ impl TimelineView {
         if !self.jumping_to_unread {
             return;
         }
-        if let Some(ix) = self.marker_index() {
+        if let Some(ix) = self.index.marker_index() {
             self.jumping_to_unread = false;
             self.reveal(ix);
             cx.notify();
@@ -2593,7 +2585,7 @@ impl Render for TimelineView {
         let unread_chips = visible
             && unread_chips_visible(
                 self.drawn_unread,
-                || self.marker_index(),
+                || self.index.marker_index(),
                 self.first_visible,
             );
         let latest_chip = visible && !self.at_bottom && (!phone || self.is_far_from_latest());

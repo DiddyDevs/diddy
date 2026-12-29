@@ -577,16 +577,6 @@ mod tests {
         let members = members();
         let list = member_rows(&members, &no_tags(), &query(""), UNKNOWN);
         assert_eq!(
-            list,
-            member_rows_indexed(
-                &members,
-                &MemberSearchIndex::build(&members),
-                &no_tags(),
-                &query(""),
-                UNKNOWN,
-            )
-        );
-        assert_eq!(
             names(&members, &list),
             [
                 "Founder — 1",

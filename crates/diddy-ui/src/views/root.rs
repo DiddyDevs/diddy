@@ -37,7 +37,6 @@ const KEEP_SETTINGS: Duration = Duration::from_secs(20);
 
 pub struct DiddyRoot {
     state: Entity<AppState>,
-    /// Has the keyboard while nothing better does.
     /// Has the keyboard when nothing else on the screen can.
     focus: FocusHandle,
     /// Whether the last frame had the workspace, and not the sign-in or the

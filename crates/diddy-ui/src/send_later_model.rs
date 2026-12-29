@@ -1,6 +1,6 @@
+use jiff::ToSpan as _;
 use jiff::civil::{Date, DateTime, date};
 use jiff::tz::{AmbiguousOffset, TimeZone};
-use jiff::{ToSpan as _, ZonedDateTime};
 
 use crate::timeline_model::{clock_label_with, time_in};
 
@@ -36,7 +36,7 @@ pub struct QuickPick {
 }
 
 pub(crate) fn local(ms: u64, tz: &TimeZone) -> Option<DateTime> {
-    Some(datetime_of(ms, tz)?.datetime())
+    Some(time_in(ms, tz)?.datetime())
 }
 
 pub(crate) fn to_ms(local: DateTime, tz: &TimeZone) -> Option<u64> {
@@ -72,7 +72,6 @@ pub fn quick_picks(now: u64, tz: &TimeZone) -> Vec<QuickPick> {
     }];
     if let Some(evening) = at_local_hour(now, 0, EVENING_HOUR, tz)
         && evening.saturating_sub(now) >= EVENING_MIN_LEAD_MS
-        && evening > now
     {
         picks.push(QuickPick {
             id: QuickPickId::Evening,
@@ -120,7 +119,7 @@ pub(crate) fn days_between(from: Date, to: Date) -> i64 {
 /// (`Mon 17 Nov`, `09:00`), with the year when it is not this one.
 pub fn send_at_parts(at: u64, now: u64, hour24: bool, tz: &TimeZone) -> (String, String) {
     let (Some(when), Some(today), Some(day), Some(now_day)) = (
-        datetime_of(at, tz),
+        time_in(at, tz),
         local(now, tz),
         day_index(at, tz),
         day_index(now, tz),
@@ -149,7 +148,7 @@ pub fn format_send_at(at: u64, now: u64, hour24: bool, tz: &TimeZone) -> String 
 }
 
 /// A time in the picker's own clock: 12 hours with a period, or 24 hours.
-fn hour24_from_12(hour: u32, pm: bool) -> u32 {
+pub(crate) fn hour24_from_12(hour: u32, pm: bool) -> u32 {
     hour % 12 + if pm { 12 } else { 0 }
 }
 
@@ -274,11 +273,6 @@ impl PickerRange {
         self.clamped(time.map_or(self.value, |time| self.value.date().to_datetime(time)))
     }
 
-    /// An hour of the 12 hour clock keeps the period of the choice.
-    pub fn with_hour_12(&self, hour: u32) -> DateTime {
-        self.with_hour(hour24_from_12(hour, clock_of(self.value).0 >= 12))
-    }
-
     pub fn with_minute(&self, minute: u32) -> DateTime {
         let time = i8::try_from(minute.min(59))
             .ok()
@@ -289,16 +283,6 @@ impl PickerRange {
     pub fn with_period(&self, pm: bool) -> DateTime {
         self.with_hour(hour24_from_12(hour_12(clock_of(self.value).0), pm))
     }
-}
-
-/// The picked local date and time as milliseconds since the epoch.
-pub fn picked_ms(picked: DateTime, tz: &TimeZone) -> Option<u64> {
-    to_ms(picked, tz)
-}
-
-/// For the views: see [`time_in`].
-pub fn datetime_of(ms: u64, tz: &TimeZone) -> Option<ZonedDateTime> {
-    time_in(ms, tz)
 }
 
 /// What a button of a scheduled message does.
@@ -406,19 +390,14 @@ mod tests {
 
     /// 2026-12-10 at the given time in UTC, as milliseconds.
     fn at(day: i8, hour: i8, minute: i8) -> u64 {
-        in_utc(
-            date(2026, 12, 1)
-                .at(0, 0, 0, 0)
-                .with()
-                .day(day)
-                .hour(hour)
-                .minute(minute)
-                .build(),
-        )
-    }
-
-    fn in_utc(time: Result<DateTime, jiff::Error>) -> u64 {
-        to_ms(time.unwrap(), &TimeZone::UTC).unwrap()
+        ms(date(2026, 12, 1)
+            .at(0, 0, 0, 0)
+            .with()
+            .day(day)
+            .hour(hour)
+            .minute(minute)
+            .build()
+            .unwrap())
     }
 
     /// The zone `seconds` east of UTC.
@@ -438,7 +417,7 @@ mod tests {
     }
 
     fn ms(naive: DateTime) -> u64 {
-        picked_ms(naive, &TimeZone::UTC).unwrap()
+        to_ms(naive, &TimeZone::UTC).unwrap()
     }
 
     #[test]
@@ -615,12 +594,10 @@ mod tests {
         let picker = range(at(12, 9, 15));
         assert_eq!(ms(picker.with_hour(17)), at(12, 17, 15));
         assert_eq!(ms(picker.with_minute(50)), at(12, 9, 50));
-        // 12 hour clock: 9 AM, pick 4 stays AM; then PM.
-        assert_eq!(ms(picker.with_hour_12(4)), at(12, 4, 15));
+        // Changing the period keeps the hour on the 12 hour clock.
         assert_eq!(ms(picker.with_period(true)), at(12, 21, 15));
         let evening = range(at(12, 21, 15));
         assert_eq!(ms(evening.with_period(false)), at(12, 9, 15));
-        assert_eq!(ms(evening.with_hour_12(12)), at(12, 12, 15));
     }
 
     #[test]

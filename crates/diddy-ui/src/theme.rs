@@ -458,7 +458,7 @@ impl Theme {
         if settings.monochrome_mode {
             theme = theme.into_monochrome();
         }
-        if app_background(settings).is_shown() {
+        if AppBackground::from_settings(settings).is_shown() {
             theme = theme.over_background(settings.panel_opacity);
         }
         theme
@@ -541,11 +541,6 @@ pub fn is_dark(mode: ThemeMode, appearance: WindowAppearance) -> bool {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         ),
     }
-}
-
-/// What the settings draw behind the app.
-pub fn app_background(settings: &Settings) -> AppBackground {
-    AppBackground::from_settings(settings)
 }
 
 /// Rebuilds the global palette. Windows must be redrawn afterwards.

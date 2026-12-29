@@ -356,7 +356,7 @@ pub fn seek(track: &Track, fraction: f32, cx: &mut App) {
     if ui.loading.contains(&track.key) {
         return;
     }
-    start(track, Some(fraction), cx);
+    start_at(track, Some(fraction), None, cx);
 }
 
 /// Steps the speed of voice messages: 1×, 1.5×, 2×.
@@ -395,10 +395,6 @@ fn apply_volume(ui: &TrackUi) {
 /// owns decoded samples, and only a window of them around the playing (at
 /// most 128 MiB for a file that does not say how long it is, 32 MiB else).
 /// Replay decodes from the media cache on disk, so finished tracks pin none.
-fn start(track: &Track, fraction: Option<f32>, cx: &mut App) {
-    start_at(track, fraction, None, cx);
-}
-
 fn start_at(track: &Track, fraction: Option<f32>, resume_at: Option<Duration>, cx: &mut App) {
     let source = track.key.clone();
     let core = AppState::global(cx).read(cx).core();

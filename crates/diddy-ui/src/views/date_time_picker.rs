@@ -7,7 +7,9 @@ use jiff::civil::DateTime;
 
 use crate::components::{focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
-use crate::send_later_model::{PickerRange, clock_of, day_of, days_in_month, hour_12};
+use crate::send_later_model::{
+    PickerRange, clock_of, day_of, days_in_month, hour_12, hour24_from_12,
+};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Takes the local date and time a click picked.
@@ -276,7 +278,7 @@ pub fn time_columns(
             let hour24 = if hour24_clock {
                 hour
             } else {
-                hour % 12 + if pm { 12 } else { 0 }
+                hour24_from_12(hour, pm)
             };
             pick_chip(
                 ("hour", hour as usize),
@@ -284,13 +286,7 @@ pub fn time_columns(
                 hour == shown_hour,
                 range.hour_disabled(hour24),
                 &on_pick,
-                move || {
-                    if hour24_clock {
-                        range.with_hour(hour)
-                    } else {
-                        range.with_hour_12(hour)
-                    }
-                },
+                move || range.with_hour(hour24),
                 cx,
             )
         })

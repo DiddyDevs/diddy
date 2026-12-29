@@ -21,7 +21,7 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::send_later_model::{
     PickerRange, QuickPick, RowAction, default_custom_time, failed_detail, format_send_at,
-    picked_ms, queue_detail, quick_picks, row_actions, send_at_parts,
+    queue_detail, quick_picks, row_actions, send_at_parts, to_ms,
 };
 use crate::settings;
 use crate::state::AppState;
@@ -180,7 +180,7 @@ impl SendLaterDialog {
 
     /// Applies a change of the picker: the new local date and time.
     fn pick(&mut self, picked: DateTime, cx: &mut Context<Self>) {
-        if let Some(at) = picked_ms(picked, &TimeZone::system()) {
+        if let Some(at) = to_ms(picked, &TimeZone::system()) {
             self.set_custom(at, cx);
         }
     }
@@ -539,7 +539,6 @@ impl ScheduledBar {
         self.busy = Some(key.clone());
         self.error = None;
         let core = self.state.read(cx).core().clone();
-        let edit = matches!(action, RowAction::Edit);
         let (cancel_or_send, take) = match action {
             RowAction::Edit => (None, Some(core.take_scheduled_for_edit(key.clone()))),
             RowAction::SendNow | RowAction::Retry => {
@@ -562,7 +561,7 @@ impl ScheduledBar {
                 this.busy = None;
                 if let Err(err) = result {
                     this.error = Some(format!("{err:#}").into());
-                } else if let Some(draft) = draft.filter(|_| edit) {
+                } else if let Some(draft) = draft {
                     cx.emit(ScheduledBarEvent::Edit { room_id, draft });
                 }
                 this.refresh(cx);

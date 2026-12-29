@@ -220,10 +220,9 @@ impl RoomSettingsDialog {
                         let target = (!is_main).then(|| alias.to_owned());
                         let id = ("room-address-main", index);
                         if self.busy.is_some() {
-                            disabled_button(cx, id, label, Tone::Quiet)
+                            disabled_button(id, label, Tone::Quiet)
                         } else {
                             button(
-                                cx,
                                 id,
                                 label,
                                 Tone::Secondary,
@@ -272,7 +271,6 @@ impl RoomSettingsDialog {
     fn local_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
         let expanded = self.general.addresses.expanded;
         let toggle = button(
-            cx,
             "room-addresses-expand",
             if expanded {
                 diddy_i18n::t!("Collapse")
@@ -307,7 +305,6 @@ impl RoomSettingsDialog {
                     .gap(px(8.))
                     .child(div().flex_1().child(kit::error_line(cx, error.clone())))
                     .child(button(
-                        cx,
                         "room-addresses-retry",
                         diddy_i18n::t!("Retry"),
                         Tone::Secondary,
@@ -390,13 +387,12 @@ impl RoomSettingsDialog {
             let (label, change) = bulk_change(selected, &settings.addresses);
             match change.filter(|_| idle) {
                 Some(change) => button(
-                    cx,
                     "room-addresses-publish",
                     label,
                     Tone::Primary,
                     cx.listener(move |this, _, _, cx| this.change_addresses(change.clone(), cx)),
                 ),
-                None => disabled_button(cx, "room-addresses-publish", label, Tone::Secondary),
+                None => disabled_button("room-addresses-publish", label, Tone::Secondary),
             }
         });
         let (label, tone) = if self.general.addresses.confirm_delete {
@@ -406,7 +402,6 @@ impl RoomSettingsDialog {
         };
         let delete = if idle {
             button(
-                cx,
                 "room-addresses-delete",
                 label,
                 tone,
@@ -421,7 +416,7 @@ impl RoomSettingsDialog {
                 }),
             )
         } else {
-            disabled_button(cx, "room-addresses-delete", label, tone)
+            disabled_button("room-addresses-delete", label, tone)
         };
         h_flex()
             .gap(px(8.))
@@ -452,19 +447,13 @@ impl RoomSettingsDialog {
         let typed = !state.input.read(cx).value().trim().is_empty();
         let save = if typed && !state.working {
             button(
-                cx,
                 "room-address-add",
                 diddy_i18n::t!("Save"),
                 Tone::Primary,
                 cx.listener(|this, _, window, cx| this.add_address(window, cx)),
             )
         } else {
-            disabled_button(
-                cx,
-                "room-address-add",
-                diddy_i18n::t!("Save"),
-                Tone::Secondary,
-            )
+            disabled_button("room-address-add", diddy_i18n::t!("Save"), Tone::Secondary)
         };
         v_flex()
             .gap(px(6.))

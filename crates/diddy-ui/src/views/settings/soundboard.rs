@@ -139,7 +139,6 @@ fn missing_row(sound: &SyncedSound, cx: &mut Context<SettingsView>) -> AnyElemen
     } else {
         let path = sound.path.clone();
         button(
-            cx,
             SharedString::from(format!("clip-download-{}", sound.path)),
             diddy_i18n::t!("Download"),
             Tone::Secondary,
@@ -269,7 +268,6 @@ impl SettingsView {
 
     pub(super) fn soundboard_section(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let add = button(
-            cx,
             "clip-add",
             diddy_i18n::t!("Add sound"),
             Tone::Primary,
@@ -277,7 +275,6 @@ impl SettingsView {
         )
         .disabled(self.soundboard.busy);
         let import = button(
-            cx,
             "clip-myinstants",
             diddy_i18n::t!("Import from MyInstants"),
             Tone::Secondary,
@@ -289,7 +286,6 @@ impl SettingsView {
         let download_all = (missing.len() > 1).then(|| {
             let paths: Vec<String> = missing.iter().map(|sound| sound.path.clone()).collect();
             button(
-                cx,
                 "clip-download-all",
                 diddy_i18n::t!("Download all ({{count}})", count = missing.len()),
                 Tone::Secondary,
@@ -396,7 +392,6 @@ impl SettingsView {
         )];
         if self.soundboard.confirm_auto_download {
             let confirm = button(
-                cx,
                 "soundboard-auto-download-confirm",
                 diddy_i18n::t!("Turn on"),
                 Tone::Primary,
@@ -408,7 +403,6 @@ impl SettingsView {
                 }),
             );
             let cancel = button(
-                cx,
                 "soundboard-auto-download-cancel",
                 diddy_i18n::t!("Cancel"),
                 Tone::Quiet,
@@ -476,7 +470,6 @@ impl SettingsView {
         );
         let recording = self.recording == Some(HotkeyTarget::Clip(id));
         let key = button(
-            cx,
             ("clip-key", id.as_u128() as u64),
             match clip.hotkey.as_deref() {
                 _ if recording => diddy_i18n::t!("Press a key…").to_owned(),
@@ -496,21 +489,18 @@ impl SettingsView {
             }),
         );
         let rename = button(
-            cx,
             ("clip-rename", id.as_u128() as u64),
             diddy_i18n::t!("Rename"),
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| this.start_rename(id, name.clone(), window, cx)),
         );
         let emoji = button(
-            cx,
             ("clip-emoji", id.as_u128() as u64),
             diddy_i18n::t!("Emoji"),
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| this.pick_emoji(id, window, cx)),
         );
         let delete = button(
-            cx,
             ("clip-delete", id.as_u128() as u64),
             diddy_i18n::t!("Delete"),
             Tone::Quiet,
@@ -563,7 +553,6 @@ impl SettingsView {
     fn key_recording(&mut self, clip: &Clip, cx: &mut Context<Self>) -> AnyElement {
         let id = clip.id;
         let cancel = button(
-            cx,
             "clip-key-cancel",
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
@@ -574,7 +563,6 @@ impl SettingsView {
         );
         let remove = clip.hotkey.is_some().then(|| {
             button(
-                cx,
                 "clip-key-remove",
                 diddy_i18n::t!("Remove key"),
                 Tone::Secondary,
@@ -602,7 +590,6 @@ impl SettingsView {
     fn clip_edit(&self, clip: &Clip, cx: &mut Context<Self>) -> Option<AnyElement> {
         let id = clip.id;
         let cancel = button(
-            cx,
             "clip-edit-cancel",
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
@@ -616,7 +603,6 @@ impl SettingsView {
             Edit::Rename(target, input) if *target == id => {
                 let value = input.clone();
                 let save = button(
-                    cx,
                     "clip-rename-save",
                     diddy_i18n::t!("Save"),
                     Tone::Primary,
@@ -634,7 +620,6 @@ impl SettingsView {
             Edit::Emoji(target, picker) if *target == id => {
                 let remove = clip.emoji.is_some().then(|| {
                     button(
-                        cx,
                         "clip-emoji-remove",
                         diddy_i18n::t!("Remove emoji"),
                         Tone::Secondary,
@@ -652,7 +637,6 @@ impl SettingsView {
             Edit::Delete(target) if *target == id => {
                 let source = clip.myinstants.clone();
                 let confirm = button(
-                    cx,
                     "clip-delete-confirm",
                     diddy_i18n::t!("Delete"),
                     Tone::Critical,

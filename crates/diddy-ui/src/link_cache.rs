@@ -63,11 +63,6 @@ impl LinkUi {
 
     fn finish_card(&mut self, key: (String, bool), card: Option<Arc<LinkCard>>) {
         self.cards_loading.remove(&key);
-        if self.cards.contains_key(&key) {
-            self.cards.insert(key.clone(), card);
-            self.touch_card(&key);
-            return;
-        }
         while self.cards.len() >= MAX_CARDS {
             let Some(oldest) = self.card_order.pop_front() else {
                 break;
