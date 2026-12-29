@@ -400,11 +400,7 @@ impl SettingsView {
                     cx,
                     &plugin.permissions,
                     &[],
-                    Sites {
-                        hosts: &plugin.hosts,
-                        frame_hosts: &plugin.frame_hosts,
-                        page_in_browser: !embedding_available(),
-                    },
+                    Sites::new(&plugin.hosts, &plugin.frame_hosts),
                 )
             }))
             .children(plugin.commands.iter().map(|command| {
@@ -495,11 +491,7 @@ impl SettingsView {
                 cx,
                 &manifest.permissions,
                 &added,
-                Sites {
-                    hosts: &manifest.hosts,
-                    frame_hosts: &manifest.frame_hosts,
-                    page_in_browser: !embedding_available(),
-                },
+                Sites::new(&manifest.hosts, &manifest.frame_hosts),
             ))
             .child(buttons)
             .into_any_element();
@@ -636,11 +628,7 @@ impl SettingsView {
         let lines = permission_lines(
             &manifest.permissions,
             &added,
-            Sites {
-                hosts: &manifest.hosts,
-                frame_hosts: &manifest.frame_hosts,
-                page_in_browser: !embedding_available(),
-            },
+            Sites::new(&manifest.hosts, &manifest.frame_hosts),
         );
         let old = candidate.replaces.as_ref();
         let title = candidate_title(
@@ -727,11 +715,7 @@ impl SettingsView {
             groups.push(Cells::titled(diddy_i18n::t!("Commands")).cells(commands));
         }
         if !broken {
-            let sites = Sites {
-                hosts: &plugin.hosts,
-                frame_hosts: &plugin.frame_hosts,
-                page_in_browser: !embedding_available(),
-            };
+            let sites = Sites::new(&plugin.hosts, &plugin.frame_hosts);
             let lines = permission_lines(&plugin.permissions, &[], sites);
             groups.push(
                 lines
@@ -972,6 +956,12 @@ pub struct Sites<'a> {
     /// The page opens in the browser (no webview on this platform), where Diddy cannot keep it
     /// on these sites (#760).
     pub page_in_browser: bool,
+}
+
+impl<'a> Sites<'a> {
+    fn new(hosts: &'a [String], frame_hosts: &'a [String]) -> Self {
+        Self { hosts, frame_hosts, page_in_browser: !embedding_available() }
+    }
 }
 
 fn permission_description(permission: Permission) -> &'static str {

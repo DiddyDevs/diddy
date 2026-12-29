@@ -2317,10 +2317,7 @@ impl SettingsView {
             .enumerate()
             .map(|(ix, badge)| {
                 let shown = self.profile.shown_badges.contains(&badge.id);
-                let label = match &badge.emoji {
-                    Some(emoji) => format!("{emoji} {}", badge.label()),
-                    None => badge.label().to_owned(),
-                };
+                let label = badges::label(&badge);
                 let id = badge.id;
                 div()
                     .id(ElementId::named_usize("badge-toggle", ix))
