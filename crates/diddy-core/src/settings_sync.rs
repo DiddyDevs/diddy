@@ -15,7 +15,7 @@ mod previous;
 pub const SETTINGS_SYNC_TYPE: &str = "app.diddy.settings";
 
 /// The shared settings, by their key in `settings.json`.
-pub const SYNCED_KEYS: [&str; 22] = [
+pub const SYNCED_KEYS: [&str; 23] = [
     // Theme
     "theme_mode",
     "theme",
