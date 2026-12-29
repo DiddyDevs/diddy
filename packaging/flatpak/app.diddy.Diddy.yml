@@ -1,6 +1,6 @@
 # Flatpak manifest for Diddy. It packs an already built release binary instead of compiling
 # one: the release pipeline builds the binary once on Ubuntu 22.04 for the .deb, .rpm and
-# AppImage, and the runtime below has every library it links (GLib/GIO, ALSA, xcb,
+# AppImage, and the runtime below has every library it links (WebKitGTK 4.1, GLib/GIO, ALSA, xcb,
 # xkbcommon; Vulkan and Wayland are loaded at run time).
 #
 # Build and run locally (from the repository root):
@@ -13,9 +13,9 @@
 # with flatpak-cargo-generator, libwebrtc as a source (its build script downloads it, and
 # flatpak-builder has no network) and clang 21 from the llvm21 SDK extension.
 app-id: app.diddy.Diddy
-runtime: org.freedesktop.Platform
-runtime-version: '26.08'
-sdk: org.freedesktop.Sdk
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
 command: diddy
 finish-args:
   # Display servers. Sharing the screen on Wayland goes through the desktop portal, which needs

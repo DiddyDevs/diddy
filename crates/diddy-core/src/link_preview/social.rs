@@ -562,3 +562,39 @@ mod tests {
         }
     }
 }
+
+/// Only the validated ID enters the player. Never use provider HTML or
+/// forward a message's query string, account name or timestamp.
+pub fn player_url(raw: &str) -> Option<String> {
+    let request = Request::new(&Url::parse(raw).ok()?)?;
+    let id = request.id;
+    match request.source {
+        Source::YouTube => Some(format!(
+            "https://www.youtube-nocookie.com/embed/{id}?autoplay=1&controls=1&playsinline=1"
+        )),
+        Source::TikTok => Some(format!(
+            "https://www.tiktok.com/player/v1/{id}?autoplay=1&controls=1"
+        )),
+        _ => None,
+    }
+}
+
+#[test]
+fn players_accept_only_canonical_video_ids() {
+    assert_eq!(
+        player_url("https://youtu.be/M7lc1UVf-VE?origin=attacker").unwrap(),
+        "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?autoplay=1&controls=1&playsinline=1"
+    );
+    assert_eq!(
+        player_url("https://www.tiktok.com/@a/video/12345?share=secret").unwrap(),
+        "https://www.tiktok.com/player/v1/12345?autoplay=1&controls=1"
+    );
+    for url in [
+        "https://youtube.com.evil/embed/M7lc1UVf-VE",
+        "https://youtube.com/watch?v=M7lc1UVf-V%22",
+        "https://tiktok.com/@a/video/12%2f3",
+        "https://x.com/a/status/123",
+    ] {
+        assert_eq!(player_url(url), None);
+    }
+}

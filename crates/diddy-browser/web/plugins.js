@@ -161,3 +161,27 @@ globalThis.diddyPluginGet = async (url, max) => {
   }
   return JSON.stringify({status:response.status,body:text+decoder.decode()});
 };
+
+// Only Rust's validated player URL is used. No message HTML or plugin bridge.
+let chatPlayer;
+globalThis.diddyChatPlayer = (url, x, y, width, height) => {
+  if (!url || chatPlayer?.src !== url) {
+    chatPlayer?.remove();
+    chatPlayer = undefined;
+  }
+  if (!url) return;
+  if (!chatPlayer) {
+    const frame = document.createElement("iframe");
+    frame.title = "Chat video";
+    frame.referrerPolicy = "strict-origin";
+    frame.sandbox = "allow-scripts allow-same-origin allow-presentation";
+    frame.allow = "autoplay; fullscreen; encrypted-media";
+    frame.src = url;
+    frame.style.cssText = "position:fixed;border:0;z-index:2";
+    document.body.append(frame);
+    chatPlayer = frame;
+  }
+  Object.assign(chatPlayer.style, {
+    left: x+"px", top: y+"px", width: width+"px", height: height+"px",
+  });
+};

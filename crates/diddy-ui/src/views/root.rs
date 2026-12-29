@@ -655,6 +655,9 @@ impl Render for DiddyRoot {
             }
             SessionState::Restoring => auth::splash(cx).into_any_element(),
         };
+        if !workspace_shown {
+            crate::chat_player::stop(cx);
+        }
         if std::mem::replace(&mut self.workspace_shown, workspace_shown) != workspace_shown
             && workspace_shown
             && self.focus.is_focused(window)

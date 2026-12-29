@@ -99,8 +99,8 @@ extended-description = "Make Matrix yours. Sign in with your Matrix account to c
 # The rest are loaded at runtime through dlopen or as GPU drivers, so the
 # linker never sees them and they must be declared here.
 depends = ["$auto", "libxkbcommon-x11-0", "libvulkan1", "libfontconfig1"]
-# Emoji are drawn from the system's colour emoji font.
-recommends = "fonts-noto-color-emoji"
+# System emoji fonts and WebKitGTK media decoders are discovered at runtime.
+recommends = "fonts-noto-color-emoji, gstreamer1.0-libav, gstreamer1.0-plugins-bad"
 assets = [
     ["target/release/diddy", "usr/bin/diddy", "755"],
     ["../../packaging/linux/app.diddy.Diddy.desktop", "usr/share/applications/app.diddy.Diddy.desktop", "644"],
@@ -124,6 +124,8 @@ assets = [
 libxkbcommon-x11 = "*"
 vulkan-loader = "*"
 fontconfig = "*"
-# Emoji are drawn from the system's colour emoji font.
+# System emoji fonts and WebKitGTK media decoders are discovered at runtime.
 [package.metadata.generate-rpm.recommends]
 google-noto-color-emoji-fonts = "*"
+gstreamer1-plugin-libav = "*"
+gstreamer1-plugins-bad-free = "*"

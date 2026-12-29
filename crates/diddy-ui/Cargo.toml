@@ -60,13 +60,14 @@ blurhash = "0.2"
 # them and the session bus to close them. Both are already built for GPUI, the
 # tray and the idle time.
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+gpui_platform_linux = "0.3.0"
+wry = { version = "0.58", default-features = false, features = ["os-webview", "x11"] }
 notify-rust = "4"
 zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
 
-# Watch together (#89): the YouTube player page in a child webview of the call view. Only where
-# the system provides a webview without extra libraries (WebView2 on Windows, WKWebView on
-# macOS); on Linux it would be WebKitGTK, so the player opens in the browser there. Without the
-# default features nothing of GTK is built on any platform.
+# WebView2 and WKWebView also host Watch together (#89). On Linux and
+# iOS only the chat player uses the native webview.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.58", default-features = false }
 
@@ -80,6 +81,8 @@ sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 # `keyring` chooses no store on iOS; this is the one its other systems choose for Apple's.
 [target.'cfg(target_os = "ios")'.dependencies]
+objc2-core-foundation = "0.3"
+wry = { version = "0.58", default-features = false }
 keyring-core = "1"
 apple-native-keyring-store = { version = "1", default-features = false, features = ["protected"] }
 

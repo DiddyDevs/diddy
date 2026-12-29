@@ -75,6 +75,7 @@ impl SettingsStore {
             || before.url_preview_encrypted != self.settings.url_preview_encrypted
         {
             self.preview_consent = Default::default();
+            crate::chat_player::stop(cx);
         }
         let scope = redraw_scope(&before, &self.settings);
         // Browser storage is synchronous and a tab can close or reload before
@@ -109,6 +110,7 @@ impl SettingsStore {
             // immediately instead of waiting for a background task.
             if let Some(stored) = self.file.retry(&self.settings) {
                 self.preview_consent = Default::default();
+                crate::chat_player::stop(cx);
                 self.settings = stored;
             }
             self.apply_redraw(RedrawScope::ReapplyTheme, cx);
@@ -118,6 +120,7 @@ impl SettingsStore {
             if !self.file.can_save() {
                 if let Some(stored) = self.file.retry(&self.settings) {
                     self.preview_consent = Default::default();
+                    crate::chat_player::stop(cx);
                     self.settings = stored;
                     self.debounce_task = None;
                     self.saves.reset_persisted();

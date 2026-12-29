@@ -1,0 +1,6 @@
+[[bug]]
+name = "chat-player-ignores-room"
+file = "chat_player.rs"
+find = "same_room && room_enabled && consent.permits(link)"
+plant = "same_room && (room_enabled || same_room) && consent.permits(link)"
+rule = "only a clicked video in the permitted room can play"

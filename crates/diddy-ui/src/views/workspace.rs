@@ -240,7 +240,7 @@ impl Workspace {
             || self.quick_search.is_some()
             || self.readers.is_some()
             || self.add_menu.is_some();
-        if overlay {
+        if overlay || self.settings_open {
             crate::plugin_page::cover();
         }
         if !call_page {

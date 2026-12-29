@@ -91,6 +91,12 @@
       libraries = pkgs: with pkgs; [
         wayland
         libxkbcommon
+        webkitgtk_4_1
+        gst_all_1.gstreamer
+        gst_all_1.gst-plugins-base
+        gst_all_1.gst-libav
+        gst_all_1.gst-plugins-bad
+        gst_all_1.gst-plugins-good
         vulkan-loader
         fontconfig
         freetype
@@ -177,6 +183,7 @@
             postFixup = ''
               wrapProgram $out/bin/diddy \
                 --set-default DIDDY_NO_UPDATE_CHECK 1 \
+                --prefix GST_PLUGIN_PATH_1_0 : "${pkgs.lib.makeSearchPath "lib/gstreamer-1.0" runtimeLibs}" \
                 --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath runtimeLibs}
             '';
 

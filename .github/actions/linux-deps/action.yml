@@ -37,7 +37,7 @@ runs:
         done
         # shellcheck disable=SC2086 # EXTRA_PACKAGES is a space separated list.
         sudo apt-get install -y -qq --no-install-recommends clang-21 cmake pkg-config \
-          libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+          libwebkit2gtk-4.1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
           libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-xfixes0-dev \
           libfontconfig-dev libfreetype-dev libssl-dev libasound2-dev libglib2.0-dev \
           $EXTRA_PACKAGES

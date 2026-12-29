@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 
 mod social;
 use social::Source;
-pub use social::{Consent, Embeds};
+pub use social::{Consent, Embeds, player_url};
 
 use crate::media;
 use crate::service::{Core, CoreFuture};

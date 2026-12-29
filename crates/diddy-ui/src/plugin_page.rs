@@ -52,6 +52,7 @@ pub(crate) fn begin_frame() {
 /// Painted after everything else of the workspace: a frame without the player area takes the
 /// webview off the screen, whatever removed the area (a view that forgot [`hide_player`]).
 pub(crate) fn end_frame(cx: &mut App) {
+    crate::chat_player::end_frame(COVERED.load(Ordering::Relaxed), cx);
     if !PLACED.load(Ordering::Relaxed) {
         hide_player(cx);
     }
