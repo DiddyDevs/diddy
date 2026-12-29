@@ -359,8 +359,7 @@ export class BrowserCall {
     return () => !this.closed && this.requests[kind] === token;
   }
 
-  async camera(on) {
-    const current = this.request("camera");
+  async camera(on, current = this.request("camera")) {
     if (!on) {
       this.dropEarly();
       return this.end("camera");
@@ -380,10 +379,13 @@ export class BrowserCall {
     this.dropEarly();
     this.cameraId = id;
     if (!this.own.camera) return;
-    await this.camera(false);
+    const current = this.request("camera");
+    await this.camera(false, current);
+    if (!current()) return;
     try {
-      await this.camera(true);
+      await this.camera(true, current);
     } catch (error) {
+      if (!current()) throw error;
       this.cameraId = old;
       await this.camera(true).catch(() => {});
       throw error;

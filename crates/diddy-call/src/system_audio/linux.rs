@@ -205,6 +205,7 @@ enum Request {
     /// The output device of a stream, for the name of its monitor.
     Device {
         stream: u32,
+        device: u32,
     },
     Recording {
         stream: u32,
@@ -361,7 +362,7 @@ impl Recorder {
                 let client: protocol::ClientInfo = read(reader, version)?;
                 self.consider(&stream, Some(&client.props))?;
             }
-            Request::Device { stream } => {
+            Request::Device { stream, .. } => {
                 let device: protocol::SinkInfo = read(reader, version)?;
                 self.record(stream, device)?;
             }
@@ -391,7 +392,14 @@ impl Recorder {
             Request::Stream => {}
             Request::Client(stream) => self.consider(&stream, None)?,
             // One application that cannot be recorded must not end the rest.
-            Request::Device { stream } | Request::Recording { stream, .. } => {
+            Request::Device { stream, device } | Request::Recording { stream, device } => {
+                if !self
+                    .recordings
+                    .get(&stream)
+                    .is_some_and(|r| r.device == device && r.channel.is_none())
+                {
+                    return Ok(());
+                }
                 self.recordings.remove(&stream);
                 let failures = self.failures.entry(stream).or_default();
                 *failures += 1;
@@ -459,7 +467,10 @@ impl Recorder {
                 index: Some(stream.sink_index),
                 name: None,
             }),
-            Request::Device { stream: index },
+            Request::Device {
+                stream: index,
+                device: stream.sink_index,
+            },
         )
     }
 
@@ -606,6 +617,45 @@ impl Processes for Proc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_refusal_leaves_the_new_recording_alone() {
+        let (socket, _peer) = UnixStream::pair().unwrap();
+        let mut recorder = Recorder::new(Server {
+            socket,
+            version: 35,
+            sequence: 0,
+            incoming: vec![],
+        });
+        recorder.recordings.insert(
+            1,
+            Recording {
+                device: 3,
+                channel: None,
+                samples: Jitter::default(),
+            },
+        );
+        recorder
+            .refused(
+                Request::Recording {
+                    stream: 1,
+                    device: 2,
+                },
+                PulseError::AccessDenied,
+            )
+            .unwrap();
+        recorder
+            .refused(
+                Request::Device {
+                    stream: 1,
+                    device: 2,
+                },
+                PulseError::AccessDenied,
+            )
+            .unwrap();
+        assert!(recorder.recordings.contains_key(&1));
+        assert!(recorder.failures.is_empty());
+    }
 
     fn message(channel: u32, payload: &[u8]) -> Vec<u8> {
         let mut bytes = Vec::new();

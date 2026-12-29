@@ -9,6 +9,8 @@ pub mod matrix;
 pub mod native;
 pub mod receive;
 pub mod roster;
+#[cfg(feature = "livekit")]
+mod streams;
 
 use anyhow::{Context as _, Result};
 use diddy_rtc::members::Format;

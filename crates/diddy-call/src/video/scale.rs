@@ -82,18 +82,17 @@ impl Taps {
                 }
             }
             let sum: f64 = line.iter().sum();
-            let mut rounded: Vec<u32> = line
-                .iter()
-                .map(|weight| (weight / sum * f64::from(one)).round() as u32)
-                .collect();
-            // What rounding took or added goes to the largest one.
-            let total: u32 = rounded.iter().sum();
-            if let Some(largest) = rounded.iter_mut().max() {
-                *largest = *largest + one - total;
+            // Round boundaries, so even a wide footprint shares the rounding
+            // error and no sample has to absorb more than its own weight.
+            let mut covered = 0.;
+            let mut previous = 0;
+            for weight in line {
+                covered += weight;
+                let boundary = (covered / sum * f64::from(one)).round() as u32;
+                weights.push((boundary - previous) as u16);
+                previous = boundary;
             }
             first.push(begin);
-            // At most `one`.
-            weights.extend(rounded.into_iter().map(|weight| weight as u16));
         }
         Self {
             count,
@@ -174,6 +173,14 @@ fn weighted(weights: &[u16], samples: &[u16]) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn thumbnail_rows_share_rounding_error() {
+        let taps = Taps::new(1080, 36, ROW);
+        for row in taps.weights.chunks_exact(taps.count) {
+            assert_eq!(row.iter().copied().sum::<u16>(), ROW as u16);
+            assert!(row.iter().all(|w| matches!(w, 0 | 8 | 9)));
+        }
+    }
 
     fn plane(data: &[u8], width: usize) -> Plane<'_> {
         Plane {

@@ -1,0 +1,6 @@
+[[bug]]
+name = "replacement-races-reconnect"
+file = "rtc/streams.rs"
+find = "self.turn(options.kind).await"
+plant = "self.turn(StreamKind::Microphone).await"
+rule = "one publication per kind at a time"

@@ -175,15 +175,15 @@ impl Drop for Event {
 /// Signals the event once Windows has made the audio client. Agile: Windows
 /// may call it on any thread.
 #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
-struct Completion(HANDLE);
+struct Completion(Event);
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for Completion_Impl {
     fn ActivateCompleted(
         &self,
         _operation: Ref<'_, IActivateAudioInterfaceAsyncOperation>,
     ) -> windows::core::Result<()> {
-        // SAFETY: the activation waits on this handle before closing it.
-        unsafe { SetEvent(self.0) }
+        // SAFETY: the handler owns the event even after a timeout.
+        unsafe { SetEvent(self.0.0) }
     }
 }
 
@@ -217,7 +217,8 @@ fn activate(process: u32) -> Result<IAudioClient> {
         },
     });
     let done = Event::new()?;
-    let handler: IActivateAudioInterfaceCompletionHandler = Completion(done.0).into();
+    let handle = done.0;
+    let handler: IActivateAudioInterfaceCompletionHandler = Completion(done).into();
     // SAFETY: `blob` and what it points to live until the call has returned,
     // which is when Windows has read them.
     let operation = unsafe {
@@ -229,8 +230,8 @@ fn activate(process: u32) -> Result<IAudioClient> {
         )
     }
     .context("could not ask for the system sound")?;
-    // SAFETY: `done` is open.
-    if unsafe { WaitForSingleObject(done.0, 10_000) } != WAIT_OBJECT_0 {
+    // SAFETY: `handler` keeps the event open while we wait.
+    if unsafe { WaitForSingleObject(handle, 10_000) } != WAIT_OBJECT_0 {
         bail!("the Windows audio service did not answer");
     }
     let mut result = HRESULT(0);

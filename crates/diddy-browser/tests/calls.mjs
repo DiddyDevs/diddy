@@ -575,3 +575,19 @@ test("small rules", () => {
   assert.equal(roundTrip(undefined), undefined);
   assert.equal(decoded([{type:"inbound-rtp", framesDecoded:3}, {type:"codec"}]), 3);
 });
+
+test("a failed camera switch respects a later off request", async t => {
+  browser(t);
+  const {call} = start();
+  await call.camera(true);
+  const pending = Promise.withResolvers();
+  const open = call.openCamera.bind(call);
+  call.openCamera = id => id === "missing" ? pending.promise : open(id);
+  const switching = call.cameraDevice("missing");
+  await turn();
+  await call.camera(false);
+  pending.reject(new Error("unplugged"));
+  await assert.rejects(switching);
+  assert.equal(call.own.camera, undefined);
+  await call.stop();
+});
