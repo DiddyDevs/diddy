@@ -17,7 +17,7 @@ use crate::private_reply::{PrivateQuote, with_quote};
 use crate::service::{Core, CoreFuture, via_for};
 
 /// A person or room named in a message.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Mention {
     /// The text in the message, e.g. `@Alice` or `#general`.
     pub label: String,

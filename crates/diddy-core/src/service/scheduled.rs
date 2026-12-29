@@ -495,7 +495,7 @@ impl Core {
                 content,
                 draft: ScheduledDraft {
                     text: request.composer_text,
-                    mentions: request.message.mentions.iter().map(Into::into).collect(),
+                    mentions: request.message.mentions.clone(),
                     reply: request.reply,
                 },
                 reason: Some(reason),
