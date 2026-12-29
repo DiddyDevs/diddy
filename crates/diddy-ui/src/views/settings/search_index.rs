@@ -127,6 +127,8 @@ pub const INDEX: [Entry; 12] = [
             t_mark!("Match System Appearance"),
             t_mark!("Light Appearance"),
             t_mark!("Dark Appearance"),
+            t_mark!("Accent color"),
+            t_mark!("Own color"),
             t_mark!("Custom Theme"),
             t_mark!("Accent"),
             t_mark!("Text"),

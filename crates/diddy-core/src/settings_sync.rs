@@ -22,6 +22,7 @@ pub const SYNCED_KEYS: [&str; 22] = [
     "light_theme",
     "dark_theme",
     "accent",
+    "own_accent",
     "monochrome_mode",
     "direct_messages_in_spaces",
     // Message layout
@@ -335,6 +336,23 @@ mod tests {
         assert!(apply_values(&taken, &on).url_preview_encrypted);
         // What a device with it off shares is that off.
         assert_eq!(synced_values(&taken)["url_preview_encrypted"], json!(false));
+    }
+
+    #[test]
+    fn own_accent_syncs_independently_of_the_custom_theme() {
+        let local = Settings::default();
+        let other = Settings {
+            accent: crate::settings::Accent::Own,
+            own_accent: "#FADF88".into(),
+            ..local.clone()
+        };
+        let shared = synced_values(&other);
+        assert_eq!(shared["accent"], "own");
+        assert_eq!(apply_values(&local, &shared), other);
+        assert_eq!(
+            apply_values(&other, &values(json!({"accent":"future"}))),
+            other
+        );
     }
 
     #[test]
