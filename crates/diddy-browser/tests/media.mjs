@@ -229,3 +229,32 @@ test("a failed startup releases the browser tab lock", {timeout:2000}, async t =
   assert.ok(held);
   await held;
 });
+
+test("chat player moves without restarting and is removed on revocation", t => {
+  const frames = new Set();
+  globalThis.document = {
+    createElement(tag) {
+      assert.equal(tag, "iframe");
+      return {style:{}, remove() {frames.delete(this);}};
+    },
+    body:{append(frame) {frames.add(frame);}},
+  };
+  t.after(() => {
+    diddyChatPlayer("", 0, 0, 0, 0);
+    delete globalThis.document;
+  });
+  const youtube = "https://www.youtube-nocookie.com/embed/M7lc1UVf-VE?autoplay=1&controls=1&playsinline=1";
+  const tiktok = "https://www.tiktok.com/player/v1/6718335390845095173?autoplay=1&controls=1";
+  diddyChatPlayer(youtube, 10, 20, 400, 225);
+  const [first] = frames;
+  assert.equal(first.referrerPolicy, "strict-origin");
+  assert.doesNotMatch(first.sandbox, /allow-popups|allow-top-navigation/);
+  diddyChatPlayer(youtube, 10, 55, 400, 225);
+  assert.deepEqual([...frames], [first]);
+  assert.equal(first.style.top, "55px");
+  diddyChatPlayer(tiktok, 10, 55, 400, 225);
+  assert.equal(frames.has(first), false);
+  assert.equal(frames.size, 1);
+  diddyChatPlayer("", 0, 0, 0, 0);
+  assert.equal(frames.size, 0);
+});

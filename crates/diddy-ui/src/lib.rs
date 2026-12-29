@@ -68,6 +68,7 @@ mod media_decoder {
         }
     }
 }
+mod chat_player;
 pub mod media_model;
 pub mod members_page_model;
 pub mod membership_model;

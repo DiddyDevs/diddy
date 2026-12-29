@@ -1,4 +1,5 @@
 use super::video_message;
+use crate::chat_player::Ticket;
 use crate::theme::img;
 use crate::video_player;
 use diddy_core::{
@@ -73,8 +74,8 @@ pub(super) fn for_urls<V: 'static>(
             )
         })
         .collect();
-    states.retain(|(_, state)| match state {
-        CardState::Empty => false,
+    states.retain(|(url, state)| match state {
+        CardState::Empty => Ticket::new(&key, url, cx).is_some(),
         CardState::Loading => true,
         // Nothing is left of a picture that cannot be shown.
         CardState::Ready(card) => match &**card {
@@ -209,6 +210,9 @@ fn link_row(
     view: Option<EntityId>,
     cx: &mut App,
 ) -> AnyElement {
+    if matches!(state, CardState::Empty) {
+        return render_card(key, url, state, width, theme, view, cx);
+    }
     let card = match state {
         CardState::Ready(card) => Some(&**card),
         CardState::Loading | CardState::Empty => None,
@@ -244,7 +248,9 @@ fn link_row(
             ),
             None => el.child(SharedString::from(initial)),
         })
-        .when(video, |el| el.child(play_badge(24.)));
+        .when(video && link_preview::player_url(url).is_none(), |el| {
+            el.child(play_badge(24.))
+        });
     let arrow = card.filter(|card| row_opens(card)).map(|card| {
         let message = message.to_owned();
         let url = url.to_owned();
@@ -375,8 +381,10 @@ fn render_card(
 ) -> AnyElement {
     let id = ElementId::Name(SharedString::from(format!("card-{key}")));
     match state {
-        // Nothing to show: the caller leaves these out.
-        CardState::Empty => div().into_any_element(),
+        // The official player also works without oEmbed metadata.
+        CardState::Empty => div()
+            .children(player(key, url, None, width, theme, view, cx))
+            .into_any_element(),
         CardState::Loading => loading_card(id, width, theme),
         CardState::Ready(card) => match &**card {
             LinkCard::Page(preview) => page_card(key, url, preview, width, theme, view, cx),
@@ -689,10 +697,16 @@ fn post_body(
     cx: &mut App,
 ) -> AnyElement {
     let link = post.link.clone();
+    let poster = post.media.iter().find_map(|m| match m {
+        SocialPostMedia::Thumbnail { url, .. } => Some(url),
+        _ => None,
+    });
+    let inline = player(key, &link, poster, width, theme, view, cx);
     let media: Vec<AnyElement> = post
         .media
         .iter()
         .enumerate()
+        .filter(|(_, media)| !matches!(media, SocialPostMedia::Thumbnail { .. }))
         .map(|(ix, media)| post_media(&format!("{key}-{ix}"), media, width, theme, view, cx))
         .collect();
     let avatar = post
@@ -786,6 +800,7 @@ fn post_body(
                     .child(SharedString::from(post.text.clone())),
             )
         })
+        .children(inline)
         .children(media)
         .when_some(date, |el, date| {
             el.child(
@@ -851,9 +866,6 @@ fn post_media(
                     .object_fit(ObjectFit::Contain),
             )
         })
-        .when(matches!(media, SocialPostMedia::Thumbnail { .. }), |el| {
-            el.child(play_badge(48.))
-        })
         .map(|el| match video.zip(state) {
             Some((media, state)) if state.error.is_none() => el
                 .when_some(state.frame.clone(), |el, frame| {
@@ -896,4 +908,102 @@ fn post_media(
                 .on_click(move |_, _, cx| cx.open_url(&target)),
         })
         .into_any_element()
+}
+
+fn player(
+    key: &str,
+    link: &str,
+    poster: Option<&String>,
+    width: f32,
+    theme: &Theme,
+    view: Option<EntityId>,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let ticket = Ticket::new(key, link, cx)?;
+    let active = ticket.selected(cx);
+    let failed = ticket.failed(cx) || width < 200.;
+    let target = link.to_owned();
+    let mut column = v_flex().gap(px(6.)).w(px(width));
+    if !failed {
+        let height = (width * 9. / 16.).round().max(200.);
+        let surface = div()
+            .relative()
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .bg(gpui::black());
+        column = column.child(if active {
+            let paint = ticket.clone();
+            surface
+                .child(
+                    gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, _, window, cx| paint.paint(bounds, window, cx),
+                    )
+                    .size_full(),
+                )
+                .into_any_element()
+        } else {
+            let click = ticket.clone();
+            let picture = poster
+                .and_then(|url| link_cache::picture(&PreviewImage::Http(url.clone()), view, cx));
+            surface
+                .id(SharedString::from(format!("play-{key}")))
+                .cursor_pointer()
+                .when_some(picture, |el, picture| {
+                    el.child(
+                        img(ImageSource::from(picture.image))
+                            .size_full()
+                            .object_fit(ObjectFit::Contain),
+                    )
+                })
+                .child(play_badge(48.))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    click.clone().toggle(cx)
+                })
+                .into_any_element()
+        });
+    }
+    let label = if failed {
+        diddy_i18n::t!("Player unavailable")
+    } else if active {
+        diddy_i18n::t!("Close player")
+    } else {
+        diddy_i18n::t!("Play in chat")
+    };
+    Some(
+        column
+            .child(
+                h_flex()
+                    .justify_between()
+                    .text_size(fs(13.))
+                    .text_color(theme.link)
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("toggle-{key}")))
+                            .child(label)
+                            .when(!failed, |el| {
+                                el.cursor_pointer().hover(|s| s.underline()).on_click(
+                                    move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        ticket.clone().toggle(cx)
+                                    },
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("external-{key}")))
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child(diddy_i18n::t!("Open link ↗"))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                cx.open_url(&target)
+                            }),
+                    ),
+            )
+            .into_any_element(),
+    )
 }

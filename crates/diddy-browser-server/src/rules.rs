@@ -229,7 +229,7 @@ pub const SECURITY_HEADERS: &[(&str, &str)] = &[
         "content-security-policy",
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' \
          'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' https: \
-         http: wss:; worker-src 'self'; frame-src 'self'; media-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+         http: wss:; worker-src 'self'; frame-src 'self' https://www.youtube-nocookie.com/embed/ https://www.tiktok.com/player/v1/; media-src 'self' blob:; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
     ),
     ("x-content-type-options", "nosniff"),
     ("referrer-policy", "no-referrer"),
