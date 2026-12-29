@@ -2,19 +2,19 @@
 <component type="desktop-application">
   <id>app.diddy.Diddy</id>
   <name>Diddy</name>
-  <summary>Chat over Matrix, built with GPUI</summary>
+  <summary>Chat, call and share your screen on Matrix</summary>
   <description>
     <p>
-      Diddy is a Matrix client written in pure Rust with a native GPUI front end.
-      It connects to your homeserver, keeps a room list with unread counts and
-      lets you chat with Markdown formatting.
+      Make Matrix yours. Sign in with your Matrix account to chat with friends,
+      send voice messages and join video calls. Switch between accounts,
+      choose a theme and set your own chat background.
     </p>
     <p>
       Diddy is free and open software, licensed under AGPL-3.0-only.
     </p>
   </description>
   <launchable type="desktop-id">app.diddy.Diddy.desktop</launchable>
-  <url type="homepage">https://github.com/DiddyDevs/diddy</url>
+  <url type="homepage">https://diddy.zip</url>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-only</project_license>
   <developer_name>Lndr2501</developer_name>

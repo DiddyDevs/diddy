@@ -237,16 +237,7 @@ impl SettingsView {
                 .switch(
                     "match-system",
                     s.theme_mode == ThemeMode::System,
-                    |value, window, cx| {
-                        let system_dark = theme::is_dark(ThemeMode::System, window.appearance());
-                        prefs::edit(cx, |s| {
-                            if value {
-                                follow_system(s);
-                            } else {
-                                stop_following_system(s, system_dark);
-                            }
-                        })
-                    },
+                    match_system,
                 ),
             Setting::ReduceMotion => row
                 .note(diddy_i18n::t!(
@@ -1828,6 +1819,60 @@ fn in_use_badge(cx: &gpui::App) -> AnyElement {
         .text_color(theme.primary_on_container)
         .child(icon(Icon::Check, px(14.)))
         .child(diddy_i18n::t!("In use now"))
+        .into_any_element()
+}
+
+fn match_system(value: bool, window: &mut Window, cx: &mut gpui::App) {
+    let system_dark = theme::is_dark(ThemeMode::System, window.appearance());
+    prefs::edit(cx, |s| {
+        if value {
+            follow_system(s);
+        } else {
+            stop_following_system(s, system_dark);
+        }
+    })
+}
+
+/// Use the same switch, previews and saved choices as Settings → Appearance.
+pub(in crate::views) fn welcome_themes(window: &Window, cx: &gpui::App) -> AnyElement {
+    let settings = prefs::get(cx);
+    let dark = theme::is_dark(ThemeMode::System, window.appearance());
+    let (slot, choices) = choice::welcome_choices(settings, dark);
+    let active = choice::active_theme_id(settings, dark);
+    let tiles = choices.iter().map(|def| {
+        let state = if def.id == active {
+            TileState::InUse
+        } else {
+            TileState::Plain
+        };
+        theme_tile(cx, "welcome-theme", def, state, move |id, cx| {
+            native::haptic(Haptic::Selection, cx);
+            prefs::edit(cx, |s| match slot {
+                Some(slot) => choose_for_slot(s, slot, id),
+                None => choose_fixed(s, id),
+            })
+        })
+    });
+    v_flex()
+        .items_center()
+        .gap(px(8.))
+        .child(div().w_full().max_w(px(360.)).child(switch_row(
+            cx,
+            "welcome-match-system",
+            Setting::MatchSystem.title(),
+            slot.map(Slot::title),
+            slot.is_some(),
+            match_system,
+        )))
+        .child(
+            h_flex()
+                .w_full()
+                .max_w(px(360.))
+                .justify_center()
+                .flex_wrap()
+                .gap(px(4.))
+                .children(tiles),
+        )
         .into_any_element()
 }
 

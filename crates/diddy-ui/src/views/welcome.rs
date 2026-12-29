@@ -39,6 +39,16 @@ pub(crate) fn releases_url() -> String {
     format!("{REPO_URL}/releases")
 }
 
+/// The same group of friends as on the website, scaled down for narrow windows.
+pub(super) fn crew() -> impl IntoElement {
+    crate::theme::img(crate::assets::CREW)
+        .w_full()
+        .max_w(px(400.))
+        .h(px(86.))
+        .flex_none()
+        .object_fit(gpui::ObjectFit::Contain)
+}
+
 pub struct HomePage {
     state: Entity<AppState>,
     dialogs: Entity<RoomDialogs>,
@@ -677,9 +687,7 @@ impl Render for HomePage {
             .px(px(10.))
             .gap(px(20.))
             .when(fresh, |el| el.items_center().text_center())
-            .when(fresh, |el| {
-                el.child(crate::theme::img(crate::assets::APP_ICON).size(px(72.)))
-            })
+            .when(fresh, |el| el.child(crew()))
             .child(greeting)
             .child(self.render_actions(&theme, cx).w_full().text_left());
         div()

@@ -47,52 +47,52 @@ pub(crate) struct Step {
 
 pub(crate) const STEPS: [Step; 4] = [
     Step {
-        icon: Icon::Star,
-        title: t_mark!("Welcome to Diddy"),
-        intro: Some(t_mark!("A Matrix client with a few extras on top.")),
+        icon: Icon::Sun,
+        title: t_mark!("Choose a theme"),
+        intro: Some(t_mark!(
+            "Select a look to apply it now. Find more in Settings → Appearance."
+        )),
+        bullets: &[],
+        notice: None,
+        profile_button: None,
+    },
+    Step {
+        icon: Icon::Space,
+        title: t_mark!("Your spaces"),
+        intro: Some(t_mark!(
+            "Your Matrix account is all you need to get started."
+        )),
         bullets: &[
             (
-                Icon::User,
-                t_mark!("Profiles with style"),
-                t_mark!("Name fonts, colors, effects and badges that other Diddy users can see."),
+                Icon::Message,
+                t_mark!("New Message"),
+                t_mark!("Find a friend by their full Matrix ID, like @alex:example.org."),
             ),
             (
-                Icon::Headphone,
-                t_mark!("Soundboard and better calls"),
-                t_mark!(
-                    "Play sounds in calls, share your screen and pick your devices more easily."
-                ),
+                Icon::Link,
+                t_mark!("Join with Address"),
+                t_mark!("Paste a room address to join a conversation."),
             ),
             (
-                Icon::Sun,
-                t_mark!("Themes"),
-                t_mark!("Make the app look the way you like."),
+                Icon::Plus,
+                t_mark!("Create Room"),
+                t_mark!("Give your group a room of its own and invite friends."),
             ),
         ],
         notice: None,
         profile_button: None,
     },
     Step {
-        icon: Icon::Server,
-        title: t_mark!("Join a Diddy server"),
-        intro: Some(t_mark!(
-            "Diddy servers have a hidden room called Diddy Options. Ask your admin, \
-             or create it in Settings > Profile."
-        )),
-        bullets: &[],
-        notice: None,
-        profile_button: Some(t_mark!("Open Profile settings")),
-    },
-    Step {
         icon: Icon::Smile,
-        title: t_mark!("Make it yours"),
-        intro: None,
+        title: t_mark!("Your profile"),
+        intro: Some(t_mark!(
+            "Choose a display name and avatar for your Matrix account."
+        )),
         bullets: &[],
         notice: Some(t_mark!(
-            "Name style and status are shared through a Diddy room. Join a Diddy server \
-             first, then come back or open Settings > Profile."
+            "Name styles and badges are optional. Other Diddy users can see them in spaces with a Diddy Options room."
         )),
-        profile_button: None,
+        profile_button: Some(t_mark!("Open Profile settings")),
     },
     Step {
         icon: Icon::Headphone,
@@ -134,11 +134,13 @@ const BODY_MIN_HEIGHT: f32 = 360.;
 
 pub(crate) const LAST_STEP: usize = STEPS.len() - 1;
 
-/// "Join a Diddy server", which lists the Diddy rooms.
-pub(crate) const JOIN_SERVER: usize = 1;
+const THEME: usize = 0;
 
-/// "Make it yours", which has the small profile editor.
-pub(crate) const MAKE_IT_YOURS: usize = 2;
+/// When available, list the spaces that share Diddy profiles.
+pub(crate) const SPACES: usize = 1;
+
+/// The profile editor or a link to the regular Matrix profile.
+pub(crate) const PROFILE: usize = 2;
 
 /// The step after Back.
 pub(crate) fn back(step: usize) -> usize {
@@ -192,9 +194,7 @@ pub(crate) fn guide_visible(state: Option<&Onboarding>, closed_for_session: bool
 }
 
 pub(crate) const JOIN_TEXT: &str = t_mark!(
-    "This server uses Diddy features. Diddy joins its Diddy room \
-     by itself, to show profiles, name styles and badges of other Diddy users. A room you \
-     left stays left."
+    "Diddy automatically joins the Diddy Options rooms in these spaces to show shared profiles and badges. If you leave one, Diddy won’t rejoin it."
 );
 
 /// The word at the end of a room's row. Diddy uses a Diddy room as soon as
@@ -235,7 +235,7 @@ pub struct OnboardingGuide {
     scanning: bool,
     /// A space changed or a join completed during the scan.
     rescan: bool,
-    /// The own profile for the "Make it yours" editor, once read.
+    /// The signed-in user’s profile, once loaded for editing.
     mine: Option<UserProfile>,
     loading_mine: bool,
     /// The editor is saving a change.
@@ -433,10 +433,10 @@ impl OnboardingGuide {
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
         self.step = step.min(LAST_STEP);
         // Sync may have brought more rooms since the last look.
-        if self.step == JOIN_SERVER {
+        if self.step == SPACES {
             self.scan(cx);
         }
-        if self.step == MAKE_IT_YOURS {
+        if self.step == PROFILE {
             self.load_mine(cx);
         }
         cx.notify();
@@ -548,7 +548,7 @@ impl OnboardingGuide {
         .detach();
     }
 
-    /// "Make it yours" with a Diddy room: name font, name colour and status,
+    /// With a Diddy room: name font, name colour and status,
     /// each saved as soon as it is picked.
     fn mini_editor(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let soft = theme.foreground.opacity(0.75);
@@ -642,7 +642,7 @@ impl OnboardingGuide {
         v_flex()
             .gap(px(12.))
             .child(header(
-                &STEPS[MAKE_IT_YOURS],
+                &STEPS[PROFILE],
                 t!(
                     "Pick a font and color for your name. You can change both later in \
                  Settings > Profile."
@@ -678,10 +678,21 @@ impl Render for OnboardingGuide {
         }
         let theme = cx.theme().clone();
         let step = self.step;
-        let content = if step == JOIN_SERVER && !self.found.is_empty() {
+        let content = if step == THEME {
+            let first = &STEPS[THEME];
+            v_flex()
+                .gap(px(16.))
+                .child(header(
+                    first,
+                    diddy_i18n::text(first.intro.unwrap_or_default()),
+                    &theme,
+                ))
+                .child(super::settings::welcome_themes(window, cx))
+                .into_any_element()
+        } else if step == SPACES && !self.found.is_empty() {
             let rooms = self.found.clone();
             self.join_panel(&rooms, &theme)
-        } else if step == MAKE_IT_YOURS && shows_editor(&self.found) {
+        } else if step == PROFILE && shows_editor(&self.found) {
             self.mini_editor(&theme, cx)
         } else {
             step_body(&STEPS[step], &theme)
@@ -915,7 +926,7 @@ impl OnboardingGuide {
         ));
         v_flex()
             .gap(px(12.))
-            .child(header(&STEPS[1], diddy_i18n::text(JOIN_TEXT), theme))
+            .child(header(&STEPS[SPACES], diddy_i18n::text(JOIN_TEXT), theme))
             .child(list)
             .when(all_joined, |el| {
                 el.child(
@@ -923,7 +934,9 @@ impl OnboardingGuide {
                         .py(px(12.))
                         .px(px(16.))
                         .text_size(fs(13.))
-                        .child(t!("Connected: profiles of other Diddy users will show up")),
+                        .child(t!(
+                            "You can now see other Diddy users’ profiles in these spaces."
+                        )),
                 )
             })
             .into_any_element()
@@ -1193,11 +1206,11 @@ mod tests {
     }
 
     #[test]
-    fn the_room_list_words_it_like_the_previous_client() {
-        assert!(JOIN_TEXT.starts_with("This server uses Diddy features."));
+    fn the_room_list_explains_automatic_membership() {
+        assert!(JOIN_TEXT.contains("Diddy Options"));
         // The text tells that Diddy joins by itself, and that leaving sticks.
-        assert!(JOIN_TEXT.contains("joins its Diddy room by itself"));
-        assert!(JOIN_TEXT.contains("stays left"));
+        assert!(JOIN_TEXT.contains("automatically joins"));
+        assert!(JOIN_TEXT.contains("won’t rejoin"));
         let rooms = [
             diddy_room("!a:x.org", "!s:x.org", true),
             diddy_room("!b:x.org", "!s:x.org", false),
@@ -1207,8 +1220,23 @@ mod tests {
     }
 
     #[test]
+    fn a_regular_account_gets_actions_without_a_diddy_room() {
+        assert!(STEPS[THEME].intro.unwrap().contains("Appearance"));
+        assert_eq!(
+            STEPS[SPACES]
+                .bullets
+                .iter()
+                .map(|(_, title, _)| *title)
+                .collect::<Vec<_>>(),
+            ["New Message", "Join with Address", "Create Room"]
+        );
+        assert!(STEPS[PROFILE].notice.unwrap().contains("optional"));
+        assert!(STEPS[PROFILE].profile_button.is_some());
+    }
+
+    #[test]
     fn the_places_named_in_the_steps_exist() {
-        assert_eq!(STEPS[MAKE_IT_YOURS].title, "Make it yours");
+        assert_eq!(STEPS[PROFILE].title, "Your profile");
         // The calls tip names the settings page as the navigation does.
         let calls_tip = STEPS[LAST_STEP].bullets[0].2;
         let page = format!("Settings > {} ", Page::Calls.name());

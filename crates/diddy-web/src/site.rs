@@ -100,6 +100,7 @@ fn gzip(data: &[u8]) -> Vec<u8> {
 const PUBLIC: &[(&str, &[u8])] = &[
     ("/favicon.svg", include_bytes!("../assets/favicon.svg")),
     ("/licenses.txt", include_bytes!("../assets/licenses.txt")),
+    ("/og-yours.png", include_bytes!("../assets/og-yours.png")),
     ("/og.png", include_bytes!("../assets/og.png")),
     (
         "/og-rooftop.png",
@@ -164,7 +165,10 @@ const HASHED: &[(&str, &[u8])] = &[
     asset!("call-de-1100.webp", "img/call-de-1100.webp"),
     asset!("call-de-2000.webp", "img/call-de-2000.webp"),
     asset!("poker-de.webp", "img/poker-de.webp"),
-    asset!("crew.webp", "img/crew.webp"),
+    (
+        "crew.webp",
+        include_bytes!("../../../assets/brand/crew.webp"),
+    ),
     asset!("face-juno.webp", "img/face-juno.webp"),
     asset!("face-mochi.webp", "img/face-mochi.webp"),
     asset!("face-luna.webp", "img/face-luna.webp"),

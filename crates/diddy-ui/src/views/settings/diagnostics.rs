@@ -14,7 +14,7 @@ use diddy_i18n::{t, t_mark};
 
 /// What the Diagnostics section says about the log files.
 pub const HELP: &str = t_mark!(
-    "Logs stay on this device. Diddy keeps the current log (app.log) and the one before it (app.log.old); each file is replaced when it reaches 2 MB, so only the most recent events are kept. They hold technical events and errors, no message texts, but also server names, room and user IDs and web addresses. Anyone who can open a file you attach to a public issue can read it. \"Save diagnostic report…\" writes a copy in which these details are replaced by placeholders, and shows it first. Verbose logging (DIDDY_LOG, see the README) writes more detail: look at the report before you share it."
+    "Logs stay on this device. Diddy keeps the current log (app.log) and the one before it (app.log.old); each file is replaced when it reaches 2 MB, so only the most recent events are kept. They hold technical events and errors, no message texts, but also server names, room and user IDs and web addresses. Anyone who can open a file you attach to a public issue can read it. \"Save diagnostic report…\" writes a copy in which these details are replaced by placeholders, and shows it first. Verbose logging (DIDDY_LOG, see the build guide) writes more detail: look at the report before you share it."
 );
 
 /// What the dialog says when the details are kept in the report.

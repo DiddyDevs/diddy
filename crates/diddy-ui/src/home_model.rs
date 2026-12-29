@@ -102,7 +102,8 @@ pub fn summary(state: HomeState, unread: usize) -> String {
     match state {
         HomeState::Loading => diddy_i18n::t!("Getting your conversations…").to_owned(),
         HomeState::Fresh => {
-            diddy_i18n::t!("Write to somebody you know, or find a community to join.").to_owned()
+            diddy_i18n::t!("Start a conversation with a Matrix ID or join a room with its address.")
+                .to_owned()
         }
         HomeState::Rooms if unread == 0 => diddy_i18n::t!("You are all caught up.").to_owned(),
         HomeState::Rooms => diddy_i18n::tn!(
@@ -179,6 +180,8 @@ mod tests {
         let second = Duration::from_secs(1);
         assert_eq!(home_state(0, 0, second), HomeState::Loading);
         assert_eq!(home_state(0, 0, FIRST_SYNC), HomeState::Fresh);
+        let hint = summary(HomeState::Fresh, 0);
+        assert!(hint.contains("Matrix ID") && hint.contains("address"));
         assert_eq!(home_state(1, 0, second), HomeState::Rooms);
         assert_eq!(home_state(0, 1, second), HomeState::Rooms);
     }

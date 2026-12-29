@@ -286,9 +286,8 @@ a {
   position: relative;
   z-index: 1;
 }
-/* German needs more letters for the same line. */
-.hero h1:lang(de) {
-  font-size: clamp(2.7rem, 4.7vw, 4.4rem);
+.hero h1 {
+  font-size: clamp(3.2rem, 7vw, 6.5rem);
 }
 .intro p {
   margin-top: 22px;
@@ -711,7 +710,7 @@ a {
 @media (max-width: 700px) {
   /* Leaves room for the long words of German. */
   h1,
-  .hero h1:lang(de) {
+  .hero h1 {
     font-size: clamp(2.1rem, 11.4vw, 3.6rem);
   }
   h2 {

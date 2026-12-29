@@ -27,7 +27,7 @@ fn main() {
         );
     }
     resource.set("ProductName", "Diddy");
-    resource.set("FileDescription", "Diddy, a Matrix client");
+    resource.set("FileDescription", "Diddy — Matrix chat and calls");
     resource.set("OriginalFilename", "diddy.exe");
     resource.set("InternalName", "diddy");
     if let Err(error) = resource.compile() {

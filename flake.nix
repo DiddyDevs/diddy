@@ -35,7 +35,7 @@
 # Only Linux is covered; macOS would need the Apple SDK, a different libwebrtc
 # archive and the app bundle step, none of which is done here.
 {
-  description = "Diddy, a Matrix client in pure Rust with a GPUI front end";
+  description = "Diddy — Make Matrix yours.";
 
   # Release pushes nightly and stable builds to Cachix. Follow a `channel/*`
   # branch for cache hits. Nix asks once, or accepts with --accept-flake-config.
@@ -191,8 +191,8 @@
             '';
 
             meta = with pkgs.lib; {
-              description = "Matrix client built with GPUI";
-              homepage = "https://github.com/DiddyDevs/diddy";
+              description = "Chat, call and share your screen on Matrix";
+              homepage = "https://diddy.zip";
               license = licenses.agpl3Only;
               mainProgram = "diddy";
               platforms = systems;

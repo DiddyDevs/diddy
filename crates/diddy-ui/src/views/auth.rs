@@ -2,20 +2,19 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, Focusable as _, FontWeight, Hsla,
     MouseButton, ParentElement, Pixels, SharedString, Stateful, Styled, Window, canvas, div, fill,
-    point, px, size, svg,
+    point, px, size,
 };
 
 use super::connections::OpenConnectionsMenu;
 use super::{phone, titlebar};
-use crate::assets::LOGO_MARK;
 use crate::components::{Button, FieldFrame, Spinner, TextInput, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 pub use crate::register_form_model::Field;
 use crate::theme::{self, ActiveTheme as _, fs};
 
-/// What Diddy says about itself under the sign-in card, on the welcome page
+/// What Diddy says about itself under the sign-in card, in the introduction
 /// and in About.
-pub const TAGLINE: &str = diddy_i18n::t_mark!("Pure Rust. Blazing Fast. No Rug.");
+pub const TAGLINE: &str = diddy_i18n::t_mark!("Make Matrix yours.");
 
 /// Width of the sign-in card.
 pub const CARD_WIDTH: Pixels = px(400.);
@@ -149,21 +148,10 @@ fn card(cx: &App, title: impl Into<SharedString>, content: Div) -> Div {
         .child(content)
 }
 
-pub fn logo() -> Div {
-    div()
+pub fn logo() -> impl IntoElement {
+    theme::img(crate::assets::APP_ICON)
         .flex_none()
         .size(px(56.))
-        .rounded_full()
-        .bg(gpui::rgb(0xf0439c))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            svg()
-                .path(LOGO_MARK)
-                .size(px(32.))
-                .text_color(gpui::rgb(0xffffff)),
-        )
 }
 
 /// The whole page: the centred card with the footer under it, on the dots.
@@ -499,6 +487,13 @@ pub fn login_problem(error: &str, server: &str) -> Problem {
             Field::Username,
             diddy_i18n::t!("This account is deactivated. Ask the server’s administrator."),
         )
+    } else if error.contains("M_USER_LOCKED") || error.contains("M_USER_SUSPENDED") {
+        Problem::new(
+            Field::Username,
+            diddy_i18n::t!(
+                "Your homeserver has restricted this account. Contact its administrator for help."
+            ),
+        )
     } else if error.contains("M_FORBIDDEN") {
         Problem::new(
             Field::Password,
@@ -556,6 +551,15 @@ mod tests {
             login_problem("[403 / M_USER_DEACTIVATED] gone", "example.org").field,
             Field::Username
         );
+    }
+
+    #[test]
+    fn a_restricted_account_needs_help_from_the_homeserver() {
+        for code in ["M_USER_LOCKED", "M_USER_SUSPENDED"] {
+            let problem = login_problem(code, "example.org");
+            assert_eq!(problem.field, Field::Username);
+            assert!(problem.message.contains("administrator"));
+        }
     }
 
     #[test]

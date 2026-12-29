@@ -91,7 +91,7 @@ Root: HKA; Subkey: "Software\Classes\{#MyLinkId}\DefaultIcon"; ValueType: string
 Root: HKA; Subkey: "Software\Classes\{#MyLinkId}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 Root: HKA; Subkey: "Software\{#MyAppName}"; Flags: uninsdeletekeyifempty
 Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Chat over Matrix"
+Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Chat, call and share your screen on Matrix"
 Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities\URLAssociations"; ValueType: string; ValueName: "matrix"; ValueData: "{#MyLinkId}"
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\{#MyAppName}\Capabilities"; Flags: uninsdeletevalue
 ; Who opens them as long as nobody has chosen. Another client that is there already keeps them.

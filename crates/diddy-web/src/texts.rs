@@ -5,6 +5,8 @@ use crate::rules::Language;
 /// A heading with its text.
 pub type Entry = (&'static str, &'static str);
 
+pub const TAGLINE: &str = "Make Matrix yours.";
+
 pub struct Texts {
     pub share_text: &'static str,
     pub share_image_alt: &'static str,
@@ -22,7 +24,6 @@ pub struct Texts {
     pub source_code: &'static str,
     pub licenses: &'static str,
 
-    pub headline: &'static str,
     pub intro: &'static str,
     pub download: &'static str,
     pub theme_legend: &'static str,
@@ -82,10 +83,10 @@ impl Language {
 }
 
 static ENGLISH: Texts = Texts {
-    share_text: "A free Matrix chat app for Linux, macOS, Windows, iPhone and iPad, with calls, card games and themes.",
-    share_image_alt: "The Diddy logo as a glossy pink balloon letter wearing headphones, standing on the app’s window.",
-    home_title: "Diddy, a Matrix chat app for Linux, macOS, Windows and iPhone",
-    home_description: "A free, open-source Matrix chat app for Linux, macOS, Windows, iPhone and iPad with encrypted rooms, calls, card games and fifteen themes.",
+    share_text: "Make Matrix yours. Chat with friends, share your screen and watch videos together in Diddy.",
+    share_image_alt: "Diddy — Make Matrix yours. A pink balloon wearing headphones above a group chat.",
+    home_title: "Diddy — Make Matrix yours.",
+    home_description: "A free, open-source Matrix app for chats and video calls. Use your own account, customise your theme and stay in touch on Linux, macOS, Windows, iPhone and iPad.",
     download_title: "Download Diddy for Windows, macOS, Linux and iPhone",
     download_description: "Get the official Diddy installers and SHA-256 checksums for Windows, macOS, Linux, iPhone and iPad.",
 
@@ -98,10 +99,9 @@ static ENGLISH: Texts = Texts {
     source_code: "Source code",
     licenses: "Licenses",
 
-    headline: "Matrix chat with calls, card games and fifteen themes",
-    intro: "Diddy is a free app for Linux, macOS, Windows, iPhone and iPad. Sign in with any Matrix account.",
+    intro: "Bring your Matrix account. Chat with friends, share your screen or watch a video together. Free on Linux, macOS, Windows, iPhone and iPad.",
     download: "Download",
-    theme_legend: "Try a theme on this page",
+    theme_legend: "Pick a theme to preview Diddy",
     themes: [
         "Diddy",
         "DAAARK",
@@ -123,7 +123,7 @@ static ENGLISH: Texts = Texts {
         ("Bring your phone", "It can be your camera and microphone."),
     ],
 
-    features_title: "What else is in it",
+    features_title: "Your chats, your way",
     features: [
         (
             "Messages",
@@ -131,11 +131,11 @@ static ENGLISH: Texts = Texts {
         ),
         (
             "Profiles",
-            "A status, a nameplate, a frame and effects for your profile. Several accounts side by side, without signing out.",
+            "Use several Matrix accounts side by side. In spaces with Diddy profiles, other Diddy users can see your name style, frame and badges.",
         ),
         (
-            "The app itself",
-            "Written in Rust and drawn on the graphics card. Fifteen built-in themes, or your own colours, gradient, picture or video behind the chat.",
+            "Themes",
+            "Pick one of fifteen themes or choose your own colours. Put a photo, gradient or video behind your chats.",
         ),
     ],
 
@@ -182,7 +182,7 @@ static ENGLISH: Texts = Texts {
     ios_version: "iOS 16 or newer",
     ios_warning: "The app is not signed. AltStore, SideStore or Sideloadly sign it with your Apple ID and install it. With a free Apple ID it has to be signed again every 7 days.",
     browser_title: "In your browser",
-    browser_text: "Diddy also runs in a browser, from a server you host yourself. This version is a prototype: it signs in with a password only and has no calls, sound or plugins.",
+    browser_text: "Host the web preview yourself and try it with a test account. It supports calls, voice messages and shared videos. Sign-in options and screen sharing depend on your server and browser.",
     browser_link: "How to host it",
     nix_title: "Nix and NixOS",
     nix_link: "How to add it to your system flake",
@@ -191,10 +191,10 @@ static ENGLISH: Texts = Texts {
 };
 
 static GERMAN: Texts = Texts {
-    share_text: "Eine kostenlose Matrix-Chat-App für Linux, macOS, Windows, iPhone und iPad, mit Anrufen, Kartenspielen und Themes.",
-    share_image_alt: "Das Diddy-Logo als glänzender rosa Ballonbuchstabe mit Kopfhörern, der auf dem Fenster der App steht.",
-    home_title: "Diddy, eine Matrix-Chat-App für Linux, macOS, Windows und iPhone",
-    home_description: "Eine kostenlose Open-Source-App für Matrix unter Linux, macOS, Windows, iPhone und iPad, mit verschlüsselten Räumen, Anrufen, Kartenspielen und fünfzehn Themes.",
+    share_text: "Make Matrix yours. Chatte mit Freunden, teile deinen Bildschirm und sieh dir mit anderen Videos in Diddy an.",
+    share_image_alt: "Diddy — Make Matrix yours. Ein rosa Ballon mit Kopfhörern über einem Gruppenchat.",
+    home_title: "Diddy — Make Matrix yours.",
+    home_description: "Deine kostenlose Open-Source-App für Matrix. Chatte und telefoniere mit deinem Konto auf Linux, macOS, Windows, iPhone und iPad. Such dir dein Theme aus.",
     download_title: "Diddy für Windows, macOS, Linux und iPhone herunterladen",
     download_description: "Die offiziellen Installationsdateien von Diddy und ihre SHA-256-Prüfsummen für Windows, macOS, Linux, iPhone und iPad.",
 
@@ -207,10 +207,9 @@ static GERMAN: Texts = Texts {
     source_code: "Quellcode",
     licenses: "Lizenzen",
 
-    headline: "Matrix-Chat mit Anrufen, Kartenspielen und fünfzehn Themes",
-    intro: "Diddy ist eine kostenlose App für Linux, macOS, Windows, iPhone und iPad. Melde dich mit jedem Matrix-Konto an.",
+    intro: "Melde dich mit deinem Matrix-Konto an. Chatte mit Freunden, teile deinen Bildschirm oder schau mit anderen ein Video. Kostenlos für Linux, macOS, Windows, iPhone und iPad.",
     download: "Herunterladen",
-    theme_legend: "Probier ein Theme auf dieser Seite aus",
+    theme_legend: "So sieht Diddy mit deinem Theme aus",
     themes: [
         "Diddy",
         "DAAARK",
@@ -238,7 +237,7 @@ static GERMAN: Texts = Texts {
         ("Nimm dein Handy dazu", "Als Kamera und Mikrofon."),
     ],
 
-    features_title: "Was sonst noch drin ist",
+    features_title: "Dein Chat, dein Stil",
     features: [
         (
             "Nachrichten",
@@ -246,11 +245,11 @@ static GERMAN: Texts = Texts {
         ),
         (
             "Profile",
-            "Ein Status, ein Namensschild, ein Rahmen und Effekte für dein Profil. Mehrere Konten nebeneinander, ohne dich abzumelden.",
+            "Nutze mehrere Matrix-Konten nebeneinander. In Spaces mit Diddy-Profilen sehen andere Diddy-Nutzer deinen Namensstil, Rahmen und deine Abzeichen.",
         ),
         (
-            "Die App selbst",
-            "In Rust geschrieben und von der Grafikkarte gezeichnet. Fünfzehn fertige Themes, oder eigene Farben, ein Verlauf, ein Bild oder ein Video hinter dem Chat.",
+            "Themes",
+            "Wähle eines von fünfzehn Themes oder deine eigenen Farben. Lege ein Foto, einen Farbverlauf oder ein Video hinter deine Chats.",
         ),
     ],
 
@@ -297,7 +296,7 @@ static GERMAN: Texts = Texts {
     ios_version: "ab iOS 16",
     ios_warning: "Die App ist nicht signiert. AltStore, SideStore oder Sideloadly signieren sie mit deiner Apple-ID und installieren sie. Mit einer kostenlosen Apple-ID muss sie alle 7 Tage neu signiert werden.",
     browser_title: "Im Browser",
-    browser_text: "Diddy läuft auch im Browser, auf einem Server, den du selbst betreibst. Diese Version ist ein Prototyp: Die Anmeldung geht nur mit Passwort, und Anrufe, Ton und Plugins fehlen.",
+    browser_text: "Betreibe die Web-Vorschau selbst und probiere sie mit einem Testkonto aus. Anrufe, Sprachnachrichten und gemeinsame Videos sind dabei. Anmeldeverfahren und Bildschirmfreigabe hängen von Server und Browser ab.",
     browser_link: "So richtest du ihn ein",
     nix_title: "Nix und NixOS",
     nix_link: "So kommt es in deinen System-Flake",
