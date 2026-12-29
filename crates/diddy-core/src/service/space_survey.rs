@@ -7,7 +7,6 @@ use matrix_sdk::ruma::api::client::membership::joined_rooms;
 use matrix_sdk::ruma::{OwnedDeviceId, OwnedRoomId, OwnedUserId, RoomId};
 use matrix_sdk::{Client, Room, RoomState};
 use tracing::debug;
-use web_time::UNIX_EPOCH;
 
 use crate::profile::is_options_room;
 use crate::space_survey::{OpenChild, SpaceSurvey};

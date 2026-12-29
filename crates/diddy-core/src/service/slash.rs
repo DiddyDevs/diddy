@@ -18,7 +18,7 @@ use matrix_sdk::ruma::events::room::member::{MembershipState, RoomMemberEventCon
 use matrix_sdk::ruma::events::room::server_acl::RoomServerAclEventContent;
 use matrix_sdk::ruma::events::{AnyGlobalAccountDataEventContent, StateEventType, SyncStateEvent};
 use matrix_sdk::ruma::serde::Raw;
-use matrix_sdk::ruma::{EventId, OwnedMxcUri, RoomId, UInt, UserId};
+use matrix_sdk::ruma::{EventId, OwnedMxcUri, UInt, UserId};
 use matrix_sdk::{Client, Room, RoomMemberships};
 use tracing::warn;
 
@@ -581,7 +581,7 @@ mod tests {
         let server = MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
         let room = server
-            .sync_find_room(&client, room_id!("!r:example.org"))
+            .sync_joined_room(&client, room_id!("!r:example.org"))
             .await;
         let event = StateEventType::RoomServerAcl;
         {

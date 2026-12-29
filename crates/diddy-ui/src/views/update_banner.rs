@@ -11,7 +11,7 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::update_model::{Installed, Notice, Phase};
 
 /// What the card says: the headline's bold part, the rest of it and the line
-/// below. `current` is the running version.
+/// below.
 #[derive(Debug, PartialEq, Eq)]
 struct Wording {
     name: String,
@@ -19,6 +19,7 @@ struct Wording {
     detail: String,
 }
 
+/// `current` is the running version.
 fn wording(phase: &Phase, version: &str, current: &str) -> Wording {
     let name = diddy_i18n::t!("Diddy {{version}}", version = version);
     let you_have = diddy_i18n::t!("You have {{current}}.", current = current);

@@ -695,7 +695,6 @@ impl SettingsView {
             &theme,
             cx.listener(|this, _, window, cx| this.add_keyword(window, cx)),
         );
-        let error = self.notifications.error.as_ref();
         let field = Cells::new()
             .cell(cells::field(
                 "keyword",
@@ -838,16 +837,4 @@ fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
                 .child("1"),
         )
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_name_in_a_user_id() {
-        assert_eq!(diddy_core::inbox::localpart("@ava:example.org"), "ava");
-        assert_eq!(diddy_core::inbox::localpart("ava"), "ava");
-        assert_eq!(diddy_core::inbox::localpart(""), "");
-    }
 }

@@ -13,7 +13,6 @@ use matrix_sdk::ruma::room::{JoinRuleSummary, RoomType};
 use matrix_sdk::ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, UInt};
 use matrix_sdk::{Client, RoomState};
 use tracing::{debug, warn};
-use web_time::UNIX_EPOCH;
 
 use crate::service::{Core, CoreFuture};
 

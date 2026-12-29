@@ -1,8 +1,6 @@
 //! The room intro's data (`Core::room_intro`).
 
-use anyhow::Context;
 use matrix_sdk::deserialized_responses::SyncOrStrippedState;
-use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::SyncStateEvent;
 use matrix_sdk::ruma::events::room::create::RoomCreateEventContent;
 

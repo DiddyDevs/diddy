@@ -8,7 +8,6 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use web_time::UNIX_EPOCH;
 
 use diddy_core::{
     CoreEvent, EventContent, ItemKind, MessageStyle, SendState, SessionState, TimelineDiff,

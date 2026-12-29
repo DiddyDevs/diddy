@@ -758,6 +758,7 @@ mod tests {
         }
         assert_eq!(localpart("@bob:example.org"), "bob");
         assert_eq!(localpart("odd"), "odd");
+        assert_eq!(localpart(""), "");
     }
 
     #[test]

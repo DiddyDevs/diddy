@@ -36,7 +36,6 @@ pub(crate) struct Step {
     pub icon: Icon,
     pub title: &'static str,
     pub intro: Option<&'static str>,
-    /// Numbered rows: a short title and a line under it.
     /// A title and a line each, with the sign a phone puts beside them.
     pub bullets: &'static [(Icon, &'static str, &'static str)],
     /// A framed note instead of a list.

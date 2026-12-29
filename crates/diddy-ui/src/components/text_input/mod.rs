@@ -1309,7 +1309,11 @@ impl TextInput {
 
     /// What one can do with the text now: cut, copy, paste, select a word, select everything.
     fn edits(&self, cx: &App) -> [bool; 5] {
-        let [_, _, can_paste, _, _] = self.edits(cx);
+        let can_paste = cfg!(target_family = "wasm")
+            || cx.read_from_clipboard().is_some_and(|item| {
+                item.text().is_some_and(|text| !text.is_empty())
+                    || (self.accepts_attachments && holds_attachments(&item))
+            });
         let all = self.selected_range == (0..self.content.len());
         [
             !self.read_only && self.can_copy(),

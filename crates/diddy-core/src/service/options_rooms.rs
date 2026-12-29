@@ -2,8 +2,6 @@
 //! reads the account's room lists, joins the options room of every joined
 //! space and creates one, once, in the user's own spaces.
 
-use web_time::UNIX_EPOCH;
-
 use anyhow::{Context, Result};
 use matrix_sdk::ruma::api::client::space::get_hierarchy;
 use matrix_sdk::ruma::events::{

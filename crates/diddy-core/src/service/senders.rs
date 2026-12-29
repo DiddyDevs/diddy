@@ -1,8 +1,6 @@
 //! Reads what the timeline shows next to a sender's name: see [`crate::senders`].
 
-use anyhow::Context;
 use matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState;
-use matrix_sdk::ruma::RoomId;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::{Room, RoomMemberships};
 use serde_json::Value;

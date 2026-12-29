@@ -123,7 +123,7 @@ pub struct Workspace {
     membership: membership::MembershipUi,
     /// Notification and settings entries of the room menus, and their dialogs.
     room_menu: Entity<RoomMenu>,
-    /// The last "not implemented yet" message of a planned feature.
+    /// The latest send, voice or command error shown below the composer.
     notice: Option<SharedString>,
     /// The formatting toolbar above the composer is open.
     toolbar_open: bool,
@@ -821,7 +821,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Shows the error of a planned feature (`diddy_core::planned`) under the composer.
+    /// Shows an error under the composer if the request fails.
     fn show_notice_on_error<T: Send + 'static>(
         &mut self,
         request: diddy_core::CoreFuture<T>,

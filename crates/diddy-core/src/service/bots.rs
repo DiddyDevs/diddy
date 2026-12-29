@@ -3,7 +3,6 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use matrix_sdk::ruma::RoomId;
 use matrix_sdk::{Client, Room, RoomState};
 use tokio::sync::watch;
 

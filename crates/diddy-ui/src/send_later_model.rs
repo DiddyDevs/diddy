@@ -1,5 +1,5 @@
 use jiff::ToSpan as _;
-use jiff::civil::{Date, DateTime, date};
+use jiff::civil::{Date, DateTime};
 use jiff::tz::{AmbiguousOffset, TimeZone};
 
 use crate::timeline_model::{clock_label_with, time_in};
@@ -340,6 +340,7 @@ pub fn queue_detail(time: &str, route: &str, encrypted: bool, own: bool) -> Stri
 
 #[cfg(test)]
 mod tests {
+    use jiff::civil::date;
     use jiff::tz::Offset;
 
     use super::*;

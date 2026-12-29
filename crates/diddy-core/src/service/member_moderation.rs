@@ -3,12 +3,12 @@
 //! and what the user may do to them, power level changes, and the rooms
 //! shared with somebody. The rules are in `crate::member_moderation`.
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use matrix_sdk::Client;
 use matrix_sdk::ruma::api::client::membership::get_mutual_rooms;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::room::member::MembershipState;
-use matrix_sdk::ruma::{Int, OwnedUserId, UserId};
+use matrix_sdk::ruma::{Int, UserId};
 use tracing::debug;
 
 use super::membership::{find_room, power_level};

@@ -156,12 +156,12 @@ impl Button {
         self
     }
 
-    /// Shows a spinner and ignores clicks.
     pub fn success_soft(mut self) -> Self {
         self.variant = ButtonVariant::SuccessSoft;
         self
     }
 
+    /// Shows a spinner and ignores clicks.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
         self

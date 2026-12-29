@@ -224,7 +224,7 @@ impl PhoneRoleSheet {
                 theme.success,
             )
         };
-        let button = |id: &'static str, glyph: Icon, label: &'static str, on: bool| {
+        let button = |glyph: Icon, label: &'static str, on: bool| {
             v_flex()
                 .flex_1()
                 .items_center()
@@ -232,7 +232,6 @@ impl PhoneRoleSheet {
                 .when(work.waiting, |el| el.opacity(0.4))
                 .child(
                     h_flex()
-                        .id(id)
                         .size(px(72.))
                         .justify_center()
                         .rounded_full()
@@ -257,7 +256,6 @@ impl PhoneRoleSheet {
             .items_start()
             .child(
                 button(
-                    "phone-role-switch-camera",
                     if camera {
                         Icon::VideoCamera
                     } else {
@@ -271,7 +269,6 @@ impl PhoneRoleSheet {
             )
             .child(
                 button(
-                    "phone-role-switch-microphone",
                     if microphone { Icon::Mic } else { Icon::MicMute },
                     diddy_i18n::t!("Microphone"),
                     microphone,
