@@ -16,7 +16,7 @@ impl Core {
             let client = core.client().await?;
             let mut rooms = Vec::new();
             for room in options_rooms(&client, &core.inner.profiles.light_rooms()) {
-                rooms.push((*core.room_badges(&room).await).clone());
+                rooms.push(core.room_badges(&room).await);
             }
             Ok(badges::library(&rooms))
         })
