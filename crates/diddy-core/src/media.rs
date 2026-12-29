@@ -35,35 +35,24 @@ static INFLIGHT: OnceLock<StdMutex<HashMap<String, watch::Receiver<InflightResul
     OnceLock::new();
 
 struct Entry {
-    key: String,
     value: Arc<Vec<u8>>,
     used: Instant,
-    prev: Option<usize>,
-    next: Option<usize>,
 }
 
-/// O(1) bounded LRU byte cache backed by an indexed doubly-linked slab.
-pub(crate) struct ByteLru {
-    index: HashMap<String, usize>,
-    nodes: Vec<Option<Entry>>,
-    free: Vec<usize>,
-    head: Option<usize>,
-    tail: Option<usize>,
+/// The front of the map is the file used longest ago. The byte limit
+/// counts the allocated buffers, including any unused capacity.
+struct ByteLru {
+    entries: hashlink::LinkedHashMap<String, Entry>,
     bytes: usize,
     max_bytes: usize,
     max_entries: usize,
-    /// The largest value that is kept.
     max_value: usize,
 }
 
 impl ByteLru {
-    pub(crate) fn new(max_bytes: usize, max_entries: usize) -> Self {
+    fn new(max_bytes: usize, max_entries: usize) -> Self {
         Self {
-            index: HashMap::new(),
-            nodes: Vec::new(),
-            free: Vec::new(),
-            head: None,
-            tail: None,
+            entries: Default::default(),
             bytes: 0,
             max_bytes,
             max_entries,
@@ -76,145 +65,57 @@ impl ByteLru {
         self
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.index.len()
+    fn len(&self) -> usize {
+        self.entries.len()
     }
 
-    pub(crate) fn bytes(&self) -> usize {
+    fn bytes(&self) -> usize {
         self.bytes
     }
 
-    pub(crate) fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
-        let id = *self.index.get(key)?;
-        self.move_to_tail(id);
-        self.nodes[id].as_mut().map(|node| {
-            node.used = Instant::now();
-            node.value.clone()
-        })
+    fn get(&mut self, key: &str) -> Option<Arc<Vec<u8>>> {
+        let entry = self.entries.to_back(key)?;
+        entry.used = Instant::now();
+        Some(entry.value.clone())
     }
 
-    /// Drops what was not used since `limit`. The oldest are at the head.
+    fn evict_oldest(&mut self) {
+        let (_, entry) = self.entries.pop_front().expect("nonempty cache");
+        self.bytes -= entry.value.capacity();
+    }
+
     fn drop_unused_since(&mut self, limit: Instant) {
-        while let Some(oldest) = self.head
-            && self.nodes[oldest]
-                .as_ref()
-                .is_some_and(|node| node.used <= limit)
+        while self
+            .entries
+            .front()
+            .is_some_and(|(_, oldest)| oldest.used <= limit)
         {
-            if let Some(entry) = self.remove_node(oldest) {
-                self.index.remove(&entry.key);
-            }
+            self.evict_oldest();
         }
-        if self.index.is_empty() {
-            // Also the slab and the index themselves.
-            *self = Self::new(self.max_bytes, self.max_entries).largest(self.max_value);
+        if self.entries.is_empty() {
+            self.entries = Default::default();
         }
     }
 
-    pub(crate) fn insert(&mut self, key: String, value: Arc<Vec<u8>>) {
-        if let Some(id) = self.index.remove(&key) {
-            self.remove_node(id);
+    fn insert(&mut self, key: String, value: Arc<Vec<u8>>) {
+        if let Some(old) = self.entries.remove(&key) {
+            self.bytes -= old.value.capacity();
         }
         let size = value.capacity();
-        if size > self.max_value || self.max_entries == 0 {
+        if size > self.max_value.min(self.max_bytes) || self.max_entries == 0 {
             return;
         }
-        while self.index.len() >= self.max_entries || self.bytes + size > self.max_bytes {
-            let Some(oldest) = self.head else {
-                break;
-            };
-            if let Some(entry) = self.remove_node(oldest) {
-                self.index.remove(&entry.key);
-            }
+        while self.len() >= self.max_entries || self.bytes > self.max_bytes - size {
+            self.evict_oldest();
         }
-        let id = if let Some(slot) = self.free.pop() {
-            self.nodes[slot] = Some(Entry {
-                key: key.clone(),
+        self.entries.insert(
+            key,
+            Entry {
                 value,
                 used: Instant::now(),
-                prev: self.tail,
-                next: None,
-            });
-            slot
-        } else {
-            let slot = self.nodes.len();
-            self.nodes.push(Some(Entry {
-                key: key.clone(),
-                value,
-                used: Instant::now(),
-                prev: self.tail,
-                next: None,
-            }));
-            slot
-        };
-        if let Some(tail) = self.tail {
-            if let Some(node) = self.nodes[tail].as_mut() {
-                node.next = Some(id);
-            }
-        } else {
-            self.head = Some(id);
-        }
-        self.tail = Some(id);
+            },
+        );
         self.bytes += size;
-        self.index.insert(key, id);
-    }
-
-    fn move_to_tail(&mut self, id: usize) {
-        if self.tail == Some(id) {
-            return;
-        }
-        let (prev, next) = match self.nodes[id].as_ref() {
-            Some(node) => (node.prev, node.next),
-            None => return,
-        };
-        match prev {
-            Some(prev_id) => {
-                if let Some(node) = self.nodes[prev_id].as_mut() {
-                    node.next = next;
-                }
-            }
-            None => self.head = next,
-        }
-        if let Some(next_id) = next
-            && let Some(node) = self.nodes[next_id].as_mut()
-        {
-            node.prev = prev;
-        }
-        let old_tail = self.tail;
-        if let Some(tail_id) = old_tail
-            && let Some(node) = self.nodes[tail_id].as_mut()
-        {
-            node.next = Some(id);
-        } else {
-            self.head = Some(id);
-        }
-        if let Some(node) = self.nodes[id].as_mut() {
-            node.prev = old_tail;
-            node.next = None;
-        }
-        self.tail = Some(id);
-    }
-
-    fn remove_node(&mut self, id: usize) -> Option<Entry> {
-        let entry = self.nodes[id].take()?;
-        self.bytes -= entry.value.capacity();
-        match entry.prev {
-            Some(prev_id) => {
-                if let Some(node) = self.nodes[prev_id].as_mut() {
-                    node.next = entry.next;
-                }
-            }
-            None => self.head = entry.next,
-        }
-        match entry.next {
-            Some(next_id) => {
-                if let Some(node) = self.nodes[next_id].as_mut() {
-                    node.prev = entry.prev;
-                }
-            }
-            None => self.tail = entry.prev,
-        }
-        self.free.push(id);
-        Some(entry)
     }
 }
 
@@ -224,7 +125,7 @@ fn media_cache() -> &'static StdMutex<ByteLru> {
     })
 }
 
-pub(crate) fn cached(key: &str) -> Option<Arc<Vec<u8>>> {
+fn cached(key: &str) -> Option<Arc<Vec<u8>>> {
     media_cache()
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -233,7 +134,7 @@ pub(crate) fn cached(key: &str) -> Option<Arc<Vec<u8>>> {
 
 /// Keeps `bytes` for a while. Call within the runtime: a task drops what is not
 /// used any more, and ends with the last entry.
-pub(crate) fn cache(key: String, bytes: Arc<Vec<u8>>) {
+fn cache(key: String, bytes: Arc<Vec<u8>>) {
     static SWEEPING: AtomicBool = AtomicBool::new(false);
     let mut cache = media_cache().lock().unwrap_or_else(PoisonError::into_inner);
     cache.insert(key, bytes);
@@ -478,84 +379,102 @@ impl Core {
         format: MediaFormat,
     ) -> Result<Arc<Vec<u8>>> {
         let scoped_key = format!("{}:{key}", self.account_id());
-        if let Some(bytes) = cached(&scoped_key) {
-            return Ok(bytes);
-        }
+        shared_download(scoped_key, async {
+            let client = self.client().await?;
+            media_content(&client, &MediaRequestParameters { source, format }).await
+        })
+        .await
+    }
+}
 
-        let inflight = INFLIGHT.get_or_init(|| StdMutex::new(HashMap::new()));
-        let sender = loop {
-            if let Some(bytes) = cached(&scoped_key) {
+/// Matrix media and web pictures use distinct cache keys. Only the leader
+/// polls its download. If it is cancelled a waiter takes its place.
+pub(crate) async fn shared_download(
+    key: String,
+    fetch: impl Future<Output = Result<Vec<u8>>>,
+) -> Result<Arc<Vec<u8>>> {
+    let inflight = INFLIGHT.get_or_init(StdMutex::default);
+    let sender = loop {
+        let mut waiter = {
+            let mut map = inflight.lock().unwrap_or_else(PoisonError::into_inner);
+            // Check while electing, so a download cannot finish between the
+            // cache miss and the next request for the same key.
+            if let Some(bytes) = cached(&key) {
                 return Ok(bytes);
             }
-            let waiter = {
-                let mut map = inflight
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(rx) = map.get(&scoped_key) {
-                    Some(rx.clone())
-                } else {
-                    let (tx, rx) = watch::channel(None);
-                    map.insert(scoped_key.clone(), rx);
-                    break tx;
-                }
-            };
-            if let Some(mut rx) = waiter {
-                let _ = rx.wait_for(Option::is_some).await;
-                if let Some(result) = rx.borrow().clone() {
-                    return result.map_err(|msg| anyhow::anyhow!(msg));
-                }
-                // The leader was cancelled before sending; retry election.
+            if let Some(rx) = map.get(&key) {
+                rx.clone()
+            } else {
+                let (tx, rx) = watch::channel(None);
+                map.insert(key.clone(), rx);
+                break tx;
             }
         };
-
-        struct Cleanup<'a> {
-            inflight: &'a StdMutex<HashMap<String, watch::Receiver<InflightResult>>>,
-            key: Option<String>,
+        let _ = waiter.wait_for(Option::is_some).await;
+        if let Some(result) = waiter.borrow().clone() {
+            return result.map_err(anyhow::Error::msg);
         }
-        impl Drop for Cleanup<'_> {
-            fn drop(&mut self) {
-                if let Some(key) = self.key.take() {
-                    self.inflight
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .remove(&key);
-                }
-            }
-        }
-        let mut cleanup = Cleanup {
-            inflight,
-            key: Some(scoped_key.clone()),
-        };
+    };
 
-        let request = MediaRequestParameters { source, format };
-        let fetched = match self.client().await {
-            Ok(client) => media_content(&client, &request).await.map(Arc::new),
-            Err(err) => Err(err),
-        };
-
-        if let Ok(bytes) = &fetched {
-            cache(scoped_key.clone(), bytes.clone());
-        }
-        // Remove the registry entry before notifying waiters; `Cleanup::drop`
-        // guarantees removal even if this task is cancelled mid-download.
-        if let Some(key) = cleanup.key.take() {
-            inflight
+    // Remove the entry before closing the channel, including on cancellation.
+    struct Leader(String);
+    impl Drop for Leader {
+        fn drop(&mut self) {
+            INFLIGHT
+                .get()
+                .expect("leader registered")
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&key);
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&self.0);
         }
-        let shared = match &fetched {
-            Ok(bytes) => Ok(bytes.clone()),
-            Err(err) => Err(err.to_string()),
-        };
-        let _ = sender.send(Some(shared));
-        fetched
     }
+    let leader = Leader(key);
+    let fetched = fetch.await.map(Arc::new);
+    if let Ok(bytes) = &fetched {
+        cache(leader.0.clone(), bytes.clone());
+    }
+    drop(leader);
+    let _ = sender.send(Some(fetched.as_ref().cloned().map_err(ToString::to_string)));
+    fetched
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn concurrent_downloads_share_success_or_failure() {
+        for success in [false, true] {
+            let key = format!("test-shared-{success}");
+            let leader = shared_download(key.clone(), async move {
+                tokio::task::yield_now().await;
+                if success {
+                    Ok(vec![42])
+                } else {
+                    bail!("no image")
+                }
+            });
+            let waiter = shared_download(key, async { panic!("second download") });
+            let (a, b) = tokio::join!(biased; leader, waiter);
+            if success {
+                assert!(Arc::ptr_eq(&a.unwrap(), &b.unwrap()));
+            } else {
+                assert_eq!(a.unwrap_err().to_string(), "no image");
+                assert_eq!(b.unwrap_err().to_string(), "no image");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_waiter_takes_over_a_cancelled_download() {
+        let key = "test-cancelled";
+        let mut leader = Box::pin(shared_download(key.into(), std::future::pending()));
+        let mut waiter = Box::pin(shared_download(key.into(), async { Ok(vec![42]) }));
+        assert!(futures_util::poll!(&mut leader).is_pending());
+        assert!(futures_util::poll!(&mut waiter).is_pending());
+        drop(leader);
+        assert_eq!(waiter.await.unwrap().as_slice(), [42]);
+    }
+
     #[test]
     fn lru_is_bounded_and_evicts_oldest_access() {
         let mut lru = ByteLru::new(CACHE_LIMIT, CACHE_ENTRIES);

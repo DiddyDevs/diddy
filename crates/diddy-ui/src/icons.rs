@@ -1,1371 +1,156 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Icon {
-    Alphabet,
-    AlphabetUnderline,
-    ArrowBottom,
-    ArrowGoLeft,
-    ArrowGoRight,
-    ArrowGoRightCross,
-    ArrowGoRightPlus,
-    ArrowLeft,
-    ArrowRight,
-    ArrowTop,
+//! One entry per icon. The optional suffix names a separate filled SVG.
+
+macro_rules! icons {
+    ($($(#[$attr:meta])* $icon:ident => $path:literal $(, $suffix:literal)?;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum Icon {
+            $($(#[$attr])* $icon,)*
+        }
+
+        impl Icon {
+            /// Asset path to hand to `gpui::svg().path(..)`.
+            pub const fn path(self) -> &'static str {
+                match self { $(Self::$icon => concat!("icons/", $path, ".svg"),)* }
+            }
+
+            /// The filled variant, used for active states.
+            pub const fn path_filled(self) -> &'static str {
+                match self { $(Self::$icon => concat!("icons/", $path, $($suffix,)? ".svg"),)* }
+            }
+        }
+
+        pub(crate) const ICON_FILES: &[(&str, &[u8])] = &[
+            $(
+                (Icon::$icon.path(), include_bytes!(concat!("../../../assets/icons/", $path, ".svg"))),
+                $((Icon::$icon.path_filled(), include_bytes!(concat!("../../../assets/icons/", $path, $suffix, ".svg"))),)?
+            )*
+        ];
+    };
+}
+
+icons! {
+    Alphabet => "diddy/alphabet", "-filled";
+    AlphabetUnderline => "folds/alphabet-underline", "-filled";
+    ArrowBottom => "diddy/arrow-bottom", "-filled";
+    ArrowGoLeft => "diddy/arrow-go-left", "-filled";
+    ArrowGoRight => "diddy/arrow-go-right", "-filled";
+    ArrowGoRightCross => "folds/arrow-go-right-cross", "-filled";
+    ArrowGoRightPlus => "folds/arrow-go-right-plus", "-filled";
+    ArrowLeft => "diddy/arrow-left", "-filled";
+    ArrowRight => "diddy/arrow-right", "-filled";
+    ArrowTop => "diddy/arrow-top", "-filled";
     /// The way back in the bars of a phone, as bold as the system's.
-    Back,
-    Ball,
-    Bell,
-    BellMute,
-    BellPing,
-    BellRing,
-    BlockCode,
-    BlockQuote,
-    Bold,
-    Bookmark,
-    Bulb,
-    Category,
-    Check,
-    CheckTwice,
-    ChevronBottom,
-    ChevronLeft,
-    ChevronRight,
-    ChevronTop,
-    Clock,
-    Code,
-    Cross,
-    Cup,
-    Delete,
-    Dice,
-    Download,
-    Explore,
-    External,
-    Eye,
-    EyeBlind,
-    File,
-    Filter,
-    Flag,
-    Fullscreen,
-    FullscreenExit,
-    Globe,
-    Hash,
-    HashGlobe,
-    HashLock,
-    Heading1,
-    Heading2,
-    Heading3,
-    Headphone,
-    HeadphoneMute,
-    Heart,
-    Home,
-    HorizontalDots,
-    Inbox,
-    Info,
-    Italic,
-    Leaf,
-    Link,
-    Lock,
-    Mail,
-    Markdown,
-    Mention,
-    Message,
-    MessageUnread,
-    Mic,
-    MicMute,
-    Minus,
-    Monitor,
-    NoEntry,
-    OrderList,
-    Pause,
-    Peace,
-    Pencil,
-    Phone,
-    PhoneDown,
-    Photo,
-    Pin,
-    Play,
-    Plus,
-    PlusCircle,
-    Power,
-    Prohibited,
-    RecentClock,
-    Reload,
-    ReplyArrow,
-    ScreenShare,
-    Search,
-    Send,
-    Server,
-    Setting,
-    Share,
-    ShieldLock,
-    ShieldUser,
-    Smile,
-    SmilePlus,
-    Sort,
-    Space,
-    SpaceGlobe,
-    SpaceLock,
-    Star,
-    Sticker,
-    Strike,
-    Sun,
-    Terminal,
-    Thread,
-    ThreadPlus,
-    Underline,
-    UnorderList,
-    User,
-    UserPlus,
-    VerticalDots,
-    VideoCamera,
-    VideoCameraMute,
-    Vlc,
-    VolumeHigh,
-    VolumeHighGlobe,
-    VolumeMute,
-    Warning,
-    ZoomIn,
-    ZoomOut,
+    Back => "diddy/back";
+    Ball => "diddy/ball", "-filled";
+    Bell => "diddy/bell", "-filled";
+    BellMute => "diddy/bell-mute", "-filled";
+    BellPing => "diddy/bell-ping", "-filled";
+    BellRing => "diddy/bell-ring", "-filled";
+    BlockCode => "folds/block-code", "-filled";
+    BlockQuote => "folds/block-quote", "-filled";
+    Bold => "folds/bold", "-filled";
+    Bookmark => "diddy/bookmark", "-filled";
+    Bulb => "diddy/bulb", "-filled";
+    Category => "diddy/category", "-filled";
+    Check => "diddy/check", "-filled";
+    CheckTwice => "diddy/check-twice", "-filled";
+    ChevronBottom => "diddy/chevron-bottom", "-filled";
+    ChevronLeft => "diddy/chevron-left", "-filled";
+    ChevronRight => "diddy/chevron-right", "-filled";
+    ChevronTop => "diddy/chevron-top", "-filled";
+    Clock => "diddy/clock", "-filled";
+    Code => "diddy/code", "-filled";
+    Cross => "diddy/cross", "-filled";
+    Cup => "diddy/cup", "-filled";
+    Delete => "diddy/delete", "-filled";
+    Dice => "diddy/dice", "-filled";
+    Download => "diddy/download", "-filled";
+    Explore => "diddy/explore", "-filled";
+    External => "diddy/external", "-filled";
+    Eye => "diddy/eye", "-filled";
+    EyeBlind => "diddy/eye-blind", "-filled";
+    File => "diddy/file", "-filled";
+    Filter => "diddy/filter", "-filled";
+    Flag => "diddy/flag", "-filled";
+    Fullscreen => "diddy/fullscreen", "-filled";
+    FullscreenExit => "diddy/fullscreen-exit", "-filled";
+    Globe => "diddy/globe", "-filled";
+    Hash => "diddy/hash", "-filled";
+    HashGlobe => "diddy/hash-globe", "-filled";
+    HashLock => "diddy/hash-lock", "-filled";
+    Heading1 => "folds/heading1", "-filled";
+    Heading2 => "folds/heading2", "-filled";
+    Heading3 => "folds/heading3", "-filled";
+    Headphone => "diddy/headphone", "-filled";
+    HeadphoneMute => "diddy/headphone-mute", "-filled";
+    Heart => "diddy/heart", "-filled";
+    Home => "diddy/home", "-filled";
+    HorizontalDots => "diddy/horizontal-dots", "-filled";
+    Inbox => "diddy/inbox", "-filled";
+    Info => "diddy/info", "-filled";
+    Italic => "folds/italic", "-filled";
+    Leaf => "diddy/leaf", "-filled";
+    Link => "diddy/link", "-filled";
+    Lock => "diddy/lock", "-filled";
+    Mail => "diddy/mail", "-filled";
+    Markdown => "folds/markdown", "-filled";
+    Mention => "diddy/mention", "-filled";
+    Message => "diddy/message", "-filled";
+    MessageUnread => "folds/message-unread", "-filled";
+    Mic => "diddy/mic", "-filled";
+    MicMute => "diddy/mic-mute", "-filled";
+    Minus => "diddy/minus", "-filled";
+    Monitor => "diddy/monitor", "-filled";
+    NoEntry => "folds/no-entry", "-filled";
+    OrderList => "folds/order-list", "-filled";
+    Pause => "diddy/pause", "-filled";
+    Peace => "diddy/peace", "-filled";
+    Pencil => "diddy/pencil", "-filled";
+    Phone => "diddy/phone", "-filled";
+    PhoneDown => "diddy/phone-down", "-filled";
+    Photo => "diddy/photo", "-filled";
+    Pin => "diddy/pin", "-filled";
+    Play => "diddy/play", "-filled";
+    Plus => "diddy/plus", "-filled";
+    PlusCircle => "diddy/plus-circle", "-filled";
+    Power => "diddy/power", "-filled";
+    Prohibited => "folds/prohibited", "-filled";
+    RecentClock => "diddy/recent-clock", "-filled";
+    Reload => "diddy/reload", "-filled";
+    ReplyArrow => "diddy/reply-arrow", "-filled";
+    ScreenShare => "diddy/screen-share", "-filled";
+    Search => "diddy/search", "-filled";
+    Send => "diddy/send", "-filled";
+    Server => "diddy/server", "-filled";
+    Setting => "diddy/setting", "-filled";
+    Share => "diddy/share", "-filled";
+    ShieldLock => "folds/shield-lock", "-filled";
+    ShieldUser => "folds/shield-user", "-filled";
+    Smile => "diddy/smile", "-filled";
+    SmilePlus => "folds/smile-plus", "-filled";
+    Sort => "diddy/sort", "-filled";
+    Space => "folds/space", "-filled";
+    SpaceGlobe => "folds/space-globe", "-filled";
+    SpaceLock => "folds/space-lock", "-filled";
+    Star => "diddy/star", "-filled";
+    Sticker => "diddy/sticker", "-filled";
+    Strike => "folds/strike", "-filled";
+    Sun => "folds/sun", "-filled";
+    Terminal => "diddy/terminal", "-filled";
+    Thread => "folds/thread", "-filled";
+    ThreadPlus => "folds/thread-plus", "-filled";
+    Underline => "folds/underline", "-filled";
+    UnorderList => "folds/unorder-list", "-filled";
+    User => "diddy/user", "-filled";
+    UserPlus => "diddy/user-plus", "-filled";
+    VerticalDots => "diddy/vertical-dots", "-filled";
+    VideoCamera => "diddy/video-camera", "-filled";
+    VideoCameraMute => "diddy/video-camera-mute", "-filled";
+    Vlc => "folds/vlc", "-filled";
+    VolumeHigh => "diddy/volume-high", "-filled";
+    VolumeHighGlobe => "diddy/volume-high-globe", "-filled";
+    VolumeMute => "diddy/volume-mute", "-filled";
+    Warning => "diddy/warning", "-filled";
+    ZoomIn => "diddy/zoom-in", "-filled";
+    ZoomOut => "diddy/zoom-out", "-filled";
 }
-
-impl Icon {
-    /// Asset path to hand to `gpui::svg().path(..)`.
-    pub const fn path(self) -> &'static str {
-        match self {
-            Icon::Alphabet => "icons/diddy/alphabet.svg",
-            Icon::AlphabetUnderline => "icons/folds/alphabet-underline.svg",
-            Icon::ArrowBottom => "icons/diddy/arrow-bottom.svg",
-            Icon::ArrowGoLeft => "icons/diddy/arrow-go-left.svg",
-            Icon::ArrowGoRight => "icons/diddy/arrow-go-right.svg",
-            Icon::ArrowGoRightCross => "icons/folds/arrow-go-right-cross.svg",
-            Icon::ArrowGoRightPlus => "icons/folds/arrow-go-right-plus.svg",
-            Icon::ArrowLeft => "icons/diddy/arrow-left.svg",
-            Icon::ArrowRight => "icons/diddy/arrow-right.svg",
-            Icon::ArrowTop => "icons/diddy/arrow-top.svg",
-            Icon::Back => "icons/diddy/back.svg",
-            Icon::Ball => "icons/diddy/ball.svg",
-            Icon::Bell => "icons/diddy/bell.svg",
-            Icon::BellMute => "icons/diddy/bell-mute.svg",
-            Icon::BellPing => "icons/diddy/bell-ping.svg",
-            Icon::BellRing => "icons/diddy/bell-ring.svg",
-            Icon::BlockCode => "icons/folds/block-code.svg",
-            Icon::BlockQuote => "icons/folds/block-quote.svg",
-            Icon::Bold => "icons/folds/bold.svg",
-            Icon::Bookmark => "icons/diddy/bookmark.svg",
-            Icon::Bulb => "icons/diddy/bulb.svg",
-            Icon::Category => "icons/diddy/category.svg",
-            Icon::Check => "icons/diddy/check.svg",
-            Icon::CheckTwice => "icons/diddy/check-twice.svg",
-            Icon::ChevronBottom => "icons/diddy/chevron-bottom.svg",
-            Icon::ChevronLeft => "icons/diddy/chevron-left.svg",
-            Icon::ChevronRight => "icons/diddy/chevron-right.svg",
-            Icon::ChevronTop => "icons/diddy/chevron-top.svg",
-            Icon::Clock => "icons/diddy/clock.svg",
-            Icon::Code => "icons/diddy/code.svg",
-            Icon::Cross => "icons/diddy/cross.svg",
-            Icon::Cup => "icons/diddy/cup.svg",
-            Icon::Delete => "icons/diddy/delete.svg",
-            Icon::Dice => "icons/diddy/dice.svg",
-            Icon::Download => "icons/diddy/download.svg",
-            Icon::Explore => "icons/diddy/explore.svg",
-            Icon::External => "icons/diddy/external.svg",
-            Icon::Eye => "icons/diddy/eye.svg",
-            Icon::EyeBlind => "icons/diddy/eye-blind.svg",
-            Icon::File => "icons/diddy/file.svg",
-            Icon::Filter => "icons/diddy/filter.svg",
-            Icon::Flag => "icons/diddy/flag.svg",
-            Icon::Fullscreen => "icons/diddy/fullscreen.svg",
-            Icon::FullscreenExit => "icons/diddy/fullscreen-exit.svg",
-            Icon::Globe => "icons/diddy/globe.svg",
-            Icon::Hash => "icons/diddy/hash.svg",
-            Icon::HashGlobe => "icons/diddy/hash-globe.svg",
-            Icon::HashLock => "icons/diddy/hash-lock.svg",
-            Icon::Heading1 => "icons/folds/heading1.svg",
-            Icon::Heading2 => "icons/folds/heading2.svg",
-            Icon::Heading3 => "icons/folds/heading3.svg",
-            Icon::Headphone => "icons/diddy/headphone.svg",
-            Icon::HeadphoneMute => "icons/diddy/headphone-mute.svg",
-            Icon::Heart => "icons/diddy/heart.svg",
-            Icon::Home => "icons/diddy/home.svg",
-            Icon::HorizontalDots => "icons/diddy/horizontal-dots.svg",
-            Icon::Inbox => "icons/diddy/inbox.svg",
-            Icon::Info => "icons/diddy/info.svg",
-            Icon::Italic => "icons/folds/italic.svg",
-            Icon::Leaf => "icons/diddy/leaf.svg",
-            Icon::Link => "icons/diddy/link.svg",
-            Icon::Lock => "icons/diddy/lock.svg",
-            Icon::Mail => "icons/diddy/mail.svg",
-            Icon::Markdown => "icons/folds/markdown.svg",
-            Icon::Mention => "icons/diddy/mention.svg",
-            Icon::Message => "icons/diddy/message.svg",
-            Icon::MessageUnread => "icons/folds/message-unread.svg",
-            Icon::Mic => "icons/diddy/mic.svg",
-            Icon::MicMute => "icons/diddy/mic-mute.svg",
-            Icon::Minus => "icons/diddy/minus.svg",
-            Icon::Monitor => "icons/diddy/monitor.svg",
-            Icon::NoEntry => "icons/folds/no-entry.svg",
-            Icon::OrderList => "icons/folds/order-list.svg",
-            Icon::Pause => "icons/diddy/pause.svg",
-            Icon::Peace => "icons/diddy/peace.svg",
-            Icon::Pencil => "icons/diddy/pencil.svg",
-            Icon::Phone => "icons/diddy/phone.svg",
-            Icon::PhoneDown => "icons/diddy/phone-down.svg",
-            Icon::Photo => "icons/diddy/photo.svg",
-            Icon::Pin => "icons/diddy/pin.svg",
-            Icon::Play => "icons/diddy/play.svg",
-            Icon::Plus => "icons/diddy/plus.svg",
-            Icon::PlusCircle => "icons/diddy/plus-circle.svg",
-            Icon::Power => "icons/diddy/power.svg",
-            Icon::Prohibited => "icons/folds/prohibited.svg",
-            Icon::RecentClock => "icons/diddy/recent-clock.svg",
-            Icon::Reload => "icons/diddy/reload.svg",
-            Icon::ReplyArrow => "icons/diddy/reply-arrow.svg",
-            Icon::ScreenShare => "icons/diddy/screen-share.svg",
-            Icon::Search => "icons/diddy/search.svg",
-            Icon::Send => "icons/diddy/send.svg",
-            Icon::Server => "icons/diddy/server.svg",
-            Icon::Setting => "icons/diddy/setting.svg",
-            Icon::Share => "icons/diddy/share.svg",
-            Icon::ShieldLock => "icons/folds/shield-lock.svg",
-            Icon::ShieldUser => "icons/folds/shield-user.svg",
-            Icon::Smile => "icons/diddy/smile.svg",
-            Icon::SmilePlus => "icons/folds/smile-plus.svg",
-            Icon::Sort => "icons/diddy/sort.svg",
-            Icon::Space => "icons/folds/space.svg",
-            Icon::SpaceGlobe => "icons/folds/space-globe.svg",
-            Icon::SpaceLock => "icons/folds/space-lock.svg",
-            Icon::Star => "icons/diddy/star.svg",
-            Icon::Sticker => "icons/diddy/sticker.svg",
-            Icon::Strike => "icons/folds/strike.svg",
-            Icon::Sun => "icons/folds/sun.svg",
-            Icon::Terminal => "icons/diddy/terminal.svg",
-            Icon::Thread => "icons/folds/thread.svg",
-            Icon::ThreadPlus => "icons/folds/thread-plus.svg",
-            Icon::Underline => "icons/folds/underline.svg",
-            Icon::UnorderList => "icons/folds/unorder-list.svg",
-            Icon::User => "icons/diddy/user.svg",
-            Icon::UserPlus => "icons/diddy/user-plus.svg",
-            Icon::VerticalDots => "icons/diddy/vertical-dots.svg",
-            Icon::VideoCamera => "icons/diddy/video-camera.svg",
-            Icon::VideoCameraMute => "icons/diddy/video-camera-mute.svg",
-            Icon::Vlc => "icons/folds/vlc.svg",
-            Icon::VolumeHigh => "icons/diddy/volume-high.svg",
-            Icon::VolumeHighGlobe => "icons/diddy/volume-high-globe.svg",
-            Icon::VolumeMute => "icons/diddy/volume-mute.svg",
-            Icon::Warning => "icons/diddy/warning.svg",
-            Icon::ZoomIn => "icons/diddy/zoom-in.svg",
-            Icon::ZoomOut => "icons/diddy/zoom-out.svg",
-        }
-    }
-
-    /// The filled variant, used for active states.
-    pub const fn path_filled(self) -> &'static str {
-        match self {
-            Icon::Alphabet => "icons/diddy/alphabet-filled.svg",
-            Icon::AlphabetUnderline => "icons/folds/alphabet-underline-filled.svg",
-            Icon::ArrowBottom => "icons/diddy/arrow-bottom-filled.svg",
-            Icon::ArrowGoLeft => "icons/diddy/arrow-go-left-filled.svg",
-            Icon::ArrowGoRight => "icons/diddy/arrow-go-right-filled.svg",
-            Icon::ArrowGoRightCross => "icons/folds/arrow-go-right-cross-filled.svg",
-            Icon::ArrowGoRightPlus => "icons/folds/arrow-go-right-plus-filled.svg",
-            Icon::ArrowLeft => "icons/diddy/arrow-left-filled.svg",
-            Icon::ArrowRight => "icons/diddy/arrow-right-filled.svg",
-            Icon::ArrowTop => "icons/diddy/arrow-top-filled.svg",
-            Icon::Back => "icons/diddy/back.svg",
-            Icon::Ball => "icons/diddy/ball-filled.svg",
-            Icon::Bell => "icons/diddy/bell-filled.svg",
-            Icon::BellMute => "icons/diddy/bell-mute-filled.svg",
-            Icon::BellPing => "icons/diddy/bell-ping-filled.svg",
-            Icon::BellRing => "icons/diddy/bell-ring-filled.svg",
-            Icon::BlockCode => "icons/folds/block-code-filled.svg",
-            Icon::BlockQuote => "icons/folds/block-quote-filled.svg",
-            Icon::Bold => "icons/folds/bold-filled.svg",
-            Icon::Bookmark => "icons/diddy/bookmark-filled.svg",
-            Icon::Bulb => "icons/diddy/bulb-filled.svg",
-            Icon::Category => "icons/diddy/category-filled.svg",
-            Icon::Check => "icons/diddy/check-filled.svg",
-            Icon::CheckTwice => "icons/diddy/check-twice-filled.svg",
-            Icon::ChevronBottom => "icons/diddy/chevron-bottom-filled.svg",
-            Icon::ChevronLeft => "icons/diddy/chevron-left-filled.svg",
-            Icon::ChevronRight => "icons/diddy/chevron-right-filled.svg",
-            Icon::ChevronTop => "icons/diddy/chevron-top-filled.svg",
-            Icon::Clock => "icons/diddy/clock-filled.svg",
-            Icon::Code => "icons/diddy/code-filled.svg",
-            Icon::Cross => "icons/diddy/cross-filled.svg",
-            Icon::Cup => "icons/diddy/cup-filled.svg",
-            Icon::Delete => "icons/diddy/delete-filled.svg",
-            Icon::Dice => "icons/diddy/dice-filled.svg",
-            Icon::Download => "icons/diddy/download-filled.svg",
-            Icon::Explore => "icons/diddy/explore-filled.svg",
-            Icon::External => "icons/diddy/external-filled.svg",
-            Icon::Eye => "icons/diddy/eye-filled.svg",
-            Icon::EyeBlind => "icons/diddy/eye-blind-filled.svg",
-            Icon::File => "icons/diddy/file-filled.svg",
-            Icon::Filter => "icons/diddy/filter-filled.svg",
-            Icon::Flag => "icons/diddy/flag-filled.svg",
-            Icon::Fullscreen => "icons/diddy/fullscreen-filled.svg",
-            Icon::FullscreenExit => "icons/diddy/fullscreen-exit-filled.svg",
-            Icon::Globe => "icons/diddy/globe-filled.svg",
-            Icon::Hash => "icons/diddy/hash-filled.svg",
-            Icon::HashGlobe => "icons/diddy/hash-globe-filled.svg",
-            Icon::HashLock => "icons/diddy/hash-lock-filled.svg",
-            Icon::Heading1 => "icons/folds/heading1-filled.svg",
-            Icon::Heading2 => "icons/folds/heading2-filled.svg",
-            Icon::Heading3 => "icons/folds/heading3-filled.svg",
-            Icon::Headphone => "icons/diddy/headphone-filled.svg",
-            Icon::HeadphoneMute => "icons/diddy/headphone-mute-filled.svg",
-            Icon::Heart => "icons/diddy/heart-filled.svg",
-            Icon::Home => "icons/diddy/home-filled.svg",
-            Icon::HorizontalDots => "icons/diddy/horizontal-dots-filled.svg",
-            Icon::Inbox => "icons/diddy/inbox-filled.svg",
-            Icon::Info => "icons/diddy/info-filled.svg",
-            Icon::Italic => "icons/folds/italic-filled.svg",
-            Icon::Leaf => "icons/diddy/leaf-filled.svg",
-            Icon::Link => "icons/diddy/link-filled.svg",
-            Icon::Lock => "icons/diddy/lock-filled.svg",
-            Icon::Mail => "icons/diddy/mail-filled.svg",
-            Icon::Markdown => "icons/folds/markdown-filled.svg",
-            Icon::Mention => "icons/diddy/mention-filled.svg",
-            Icon::Message => "icons/diddy/message-filled.svg",
-            Icon::MessageUnread => "icons/folds/message-unread-filled.svg",
-            Icon::Mic => "icons/diddy/mic-filled.svg",
-            Icon::MicMute => "icons/diddy/mic-mute-filled.svg",
-            Icon::Minus => "icons/diddy/minus-filled.svg",
-            Icon::Monitor => "icons/diddy/monitor-filled.svg",
-            Icon::NoEntry => "icons/folds/no-entry-filled.svg",
-            Icon::OrderList => "icons/folds/order-list-filled.svg",
-            Icon::Pause => "icons/diddy/pause-filled.svg",
-            Icon::Peace => "icons/diddy/peace-filled.svg",
-            Icon::Pencil => "icons/diddy/pencil-filled.svg",
-            Icon::Phone => "icons/diddy/phone-filled.svg",
-            Icon::PhoneDown => "icons/diddy/phone-down-filled.svg",
-            Icon::Photo => "icons/diddy/photo-filled.svg",
-            Icon::Pin => "icons/diddy/pin-filled.svg",
-            Icon::Play => "icons/diddy/play-filled.svg",
-            Icon::Plus => "icons/diddy/plus-filled.svg",
-            Icon::PlusCircle => "icons/diddy/plus-circle-filled.svg",
-            Icon::Power => "icons/diddy/power-filled.svg",
-            Icon::Prohibited => "icons/folds/prohibited-filled.svg",
-            Icon::RecentClock => "icons/diddy/recent-clock-filled.svg",
-            Icon::Reload => "icons/diddy/reload-filled.svg",
-            Icon::ReplyArrow => "icons/diddy/reply-arrow-filled.svg",
-            Icon::ScreenShare => "icons/diddy/screen-share-filled.svg",
-            Icon::Search => "icons/diddy/search-filled.svg",
-            Icon::Send => "icons/diddy/send-filled.svg",
-            Icon::Server => "icons/diddy/server-filled.svg",
-            Icon::Setting => "icons/diddy/setting-filled.svg",
-            Icon::Share => "icons/diddy/share-filled.svg",
-            Icon::ShieldLock => "icons/folds/shield-lock-filled.svg",
-            Icon::ShieldUser => "icons/folds/shield-user-filled.svg",
-            Icon::Smile => "icons/diddy/smile-filled.svg",
-            Icon::SmilePlus => "icons/folds/smile-plus-filled.svg",
-            Icon::Sort => "icons/diddy/sort-filled.svg",
-            Icon::Space => "icons/folds/space-filled.svg",
-            Icon::SpaceGlobe => "icons/folds/space-globe-filled.svg",
-            Icon::SpaceLock => "icons/folds/space-lock-filled.svg",
-            Icon::Star => "icons/diddy/star-filled.svg",
-            Icon::Sticker => "icons/diddy/sticker-filled.svg",
-            Icon::Strike => "icons/folds/strike-filled.svg",
-            Icon::Sun => "icons/folds/sun-filled.svg",
-            Icon::Terminal => "icons/diddy/terminal-filled.svg",
-            Icon::Thread => "icons/folds/thread-filled.svg",
-            Icon::ThreadPlus => "icons/folds/thread-plus-filled.svg",
-            Icon::Underline => "icons/folds/underline-filled.svg",
-            Icon::UnorderList => "icons/folds/unorder-list-filled.svg",
-            Icon::User => "icons/diddy/user-filled.svg",
-            Icon::UserPlus => "icons/diddy/user-plus-filled.svg",
-            Icon::VerticalDots => "icons/diddy/vertical-dots-filled.svg",
-            Icon::VideoCamera => "icons/diddy/video-camera-filled.svg",
-            Icon::VideoCameraMute => "icons/diddy/video-camera-mute-filled.svg",
-            Icon::Vlc => "icons/folds/vlc-filled.svg",
-            Icon::VolumeHigh => "icons/diddy/volume-high-filled.svg",
-            Icon::VolumeHighGlobe => "icons/diddy/volume-high-globe-filled.svg",
-            Icon::VolumeMute => "icons/diddy/volume-mute-filled.svg",
-            Icon::Warning => "icons/diddy/warning-filled.svg",
-            Icon::ZoomIn => "icons/diddy/zoom-in-filled.svg",
-            Icon::ZoomOut => "icons/diddy/zoom-out-filled.svg",
-        }
-    }
-}
-
-/// Every icon file, for the asset source.
-pub(crate) const ICON_FILES: &[(&str, &[u8])] = &[
-    (
-        "icons/diddy/dice.svg",
-        include_bytes!("../../../assets/icons/diddy/dice.svg"),
-    ),
-    (
-        "icons/diddy/dice-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/dice-filled.svg"),
-    ),
-    (
-        "icons/diddy/fullscreen.svg",
-        include_bytes!("../../../assets/icons/diddy/fullscreen.svg"),
-    ),
-    (
-        "icons/diddy/fullscreen-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/fullscreen-filled.svg"),
-    ),
-    (
-        "icons/diddy/fullscreen-exit.svg",
-        include_bytes!("../../../assets/icons/diddy/fullscreen-exit.svg"),
-    ),
-    (
-        "icons/diddy/fullscreen-exit-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/fullscreen-exit-filled.svg"),
-    ),
-    (
-        "icons/diddy/zoom-in.svg",
-        include_bytes!("../../../assets/icons/diddy/zoom-in.svg"),
-    ),
-    (
-        "icons/diddy/zoom-in-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/zoom-in-filled.svg"),
-    ),
-    (
-        "icons/diddy/zoom-out.svg",
-        include_bytes!("../../../assets/icons/diddy/zoom-out.svg"),
-    ),
-    (
-        "icons/diddy/zoom-out-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/zoom-out-filled.svg"),
-    ),
-    (
-        "icons/diddy/alphabet.svg",
-        include_bytes!("../../../assets/icons/diddy/alphabet.svg"),
-    ),
-    (
-        "icons/diddy/alphabet-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/alphabet-filled.svg"),
-    ),
-    (
-        "icons/folds/alphabet-underline.svg",
-        include_bytes!("../../../assets/icons/folds/alphabet-underline.svg"),
-    ),
-    (
-        "icons/folds/alphabet-underline-filled.svg",
-        include_bytes!("../../../assets/icons/folds/alphabet-underline-filled.svg"),
-    ),
-    (
-        "icons/diddy/arrow-bottom.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-bottom.svg"),
-    ),
-    (
-        "icons/diddy/arrow-bottom-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-bottom-filled.svg"),
-    ),
-    (
-        "icons/diddy/arrow-go-left.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-go-left.svg"),
-    ),
-    (
-        "icons/diddy/arrow-go-left-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-go-left-filled.svg"),
-    ),
-    (
-        "icons/diddy/arrow-go-right.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-go-right.svg"),
-    ),
-    (
-        "icons/diddy/arrow-go-right-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-go-right-filled.svg"),
-    ),
-    (
-        "icons/folds/arrow-go-right-cross.svg",
-        include_bytes!("../../../assets/icons/folds/arrow-go-right-cross.svg"),
-    ),
-    (
-        "icons/folds/arrow-go-right-cross-filled.svg",
-        include_bytes!("../../../assets/icons/folds/arrow-go-right-cross-filled.svg"),
-    ),
-    (
-        "icons/folds/arrow-go-right-plus.svg",
-        include_bytes!("../../../assets/icons/folds/arrow-go-right-plus.svg"),
-    ),
-    (
-        "icons/folds/arrow-go-right-plus-filled.svg",
-        include_bytes!("../../../assets/icons/folds/arrow-go-right-plus-filled.svg"),
-    ),
-    (
-        "icons/diddy/arrow-left.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-left.svg"),
-    ),
-    (
-        "icons/diddy/arrow-left-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-left-filled.svg"),
-    ),
-    (
-        "icons/diddy/arrow-right.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-right.svg"),
-    ),
-    (
-        "icons/diddy/arrow-right-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-right-filled.svg"),
-    ),
-    (
-        "icons/diddy/arrow-top.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-top.svg"),
-    ),
-    (
-        "icons/diddy/arrow-top-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/arrow-top-filled.svg"),
-    ),
-    (
-        "icons/diddy/back.svg",
-        include_bytes!("../../../assets/icons/diddy/back.svg"),
-    ),
-    (
-        "icons/diddy/ball.svg",
-        include_bytes!("../../../assets/icons/diddy/ball.svg"),
-    ),
-    (
-        "icons/diddy/ball-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/ball-filled.svg"),
-    ),
-    (
-        "icons/diddy/bell.svg",
-        include_bytes!("../../../assets/icons/diddy/bell.svg"),
-    ),
-    (
-        "icons/diddy/bell-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/bell-filled.svg"),
-    ),
-    (
-        "icons/diddy/bell-mute.svg",
-        include_bytes!("../../../assets/icons/diddy/bell-mute.svg"),
-    ),
-    (
-        "icons/diddy/bell-mute-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/bell-mute-filled.svg"),
-    ),
-    (
-        "icons/diddy/bell-ping.svg",
-        include_bytes!("../../../assets/icons/diddy/bell-ping.svg"),
-    ),
-    (
-        "icons/diddy/bell-ping-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/bell-ping-filled.svg"),
-    ),
-    (
-        "icons/diddy/bell-ring.svg",
-        include_bytes!("../../../assets/icons/diddy/bell-ring.svg"),
-    ),
-    (
-        "icons/diddy/bell-ring-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/bell-ring-filled.svg"),
-    ),
-    (
-        "icons/folds/block-code.svg",
-        include_bytes!("../../../assets/icons/folds/block-code.svg"),
-    ),
-    (
-        "icons/folds/block-code-filled.svg",
-        include_bytes!("../../../assets/icons/folds/block-code-filled.svg"),
-    ),
-    (
-        "icons/folds/block-quote.svg",
-        include_bytes!("../../../assets/icons/folds/block-quote.svg"),
-    ),
-    (
-        "icons/folds/block-quote-filled.svg",
-        include_bytes!("../../../assets/icons/folds/block-quote-filled.svg"),
-    ),
-    (
-        "icons/folds/bold.svg",
-        include_bytes!("../../../assets/icons/folds/bold.svg"),
-    ),
-    (
-        "icons/folds/bold-filled.svg",
-        include_bytes!("../../../assets/icons/folds/bold-filled.svg"),
-    ),
-    (
-        "icons/diddy/bookmark.svg",
-        include_bytes!("../../../assets/icons/diddy/bookmark.svg"),
-    ),
-    (
-        "icons/diddy/bookmark-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/bookmark-filled.svg"),
-    ),
-    (
-        "icons/diddy/bulb.svg",
-        include_bytes!("../../../assets/icons/diddy/bulb.svg"),
-    ),
-    (
-        "icons/diddy/bulb-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/bulb-filled.svg"),
-    ),
-    (
-        "icons/diddy/category.svg",
-        include_bytes!("../../../assets/icons/diddy/category.svg"),
-    ),
-    (
-        "icons/diddy/category-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/category-filled.svg"),
-    ),
-    (
-        "icons/diddy/check.svg",
-        include_bytes!("../../../assets/icons/diddy/check.svg"),
-    ),
-    (
-        "icons/diddy/check-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/check-filled.svg"),
-    ),
-    (
-        "icons/diddy/check-twice.svg",
-        include_bytes!("../../../assets/icons/diddy/check-twice.svg"),
-    ),
-    (
-        "icons/diddy/check-twice-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/check-twice-filled.svg"),
-    ),
-    (
-        "icons/diddy/chevron-bottom.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-bottom.svg"),
-    ),
-    (
-        "icons/diddy/chevron-bottom-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-bottom-filled.svg"),
-    ),
-    (
-        "icons/diddy/chevron-left.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-left.svg"),
-    ),
-    (
-        "icons/diddy/chevron-left-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-left-filled.svg"),
-    ),
-    (
-        "icons/diddy/chevron-right.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-right.svg"),
-    ),
-    (
-        "icons/diddy/chevron-right-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-right-filled.svg"),
-    ),
-    (
-        "icons/diddy/chevron-top.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-top.svg"),
-    ),
-    (
-        "icons/diddy/chevron-top-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/chevron-top-filled.svg"),
-    ),
-    (
-        "icons/diddy/clock.svg",
-        include_bytes!("../../../assets/icons/diddy/clock.svg"),
-    ),
-    (
-        "icons/diddy/clock-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/clock-filled.svg"),
-    ),
-    (
-        "icons/diddy/code.svg",
-        include_bytes!("../../../assets/icons/diddy/code.svg"),
-    ),
-    (
-        "icons/diddy/code-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/code-filled.svg"),
-    ),
-    (
-        "icons/diddy/cross.svg",
-        include_bytes!("../../../assets/icons/diddy/cross.svg"),
-    ),
-    (
-        "icons/diddy/cross-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/cross-filled.svg"),
-    ),
-    (
-        "icons/diddy/cup.svg",
-        include_bytes!("../../../assets/icons/diddy/cup.svg"),
-    ),
-    (
-        "icons/diddy/cup-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/cup-filled.svg"),
-    ),
-    (
-        "icons/diddy/delete.svg",
-        include_bytes!("../../../assets/icons/diddy/delete.svg"),
-    ),
-    (
-        "icons/diddy/delete-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/delete-filled.svg"),
-    ),
-    (
-        "icons/diddy/download.svg",
-        include_bytes!("../../../assets/icons/diddy/download.svg"),
-    ),
-    (
-        "icons/diddy/download-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/download-filled.svg"),
-    ),
-    (
-        "icons/diddy/explore.svg",
-        include_bytes!("../../../assets/icons/diddy/explore.svg"),
-    ),
-    (
-        "icons/diddy/explore-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/explore-filled.svg"),
-    ),
-    (
-        "icons/diddy/external.svg",
-        include_bytes!("../../../assets/icons/diddy/external.svg"),
-    ),
-    (
-        "icons/diddy/external-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/external-filled.svg"),
-    ),
-    (
-        "icons/diddy/eye.svg",
-        include_bytes!("../../../assets/icons/diddy/eye.svg"),
-    ),
-    (
-        "icons/diddy/eye-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/eye-filled.svg"),
-    ),
-    (
-        "icons/diddy/eye-blind.svg",
-        include_bytes!("../../../assets/icons/diddy/eye-blind.svg"),
-    ),
-    (
-        "icons/diddy/eye-blind-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/eye-blind-filled.svg"),
-    ),
-    (
-        "icons/diddy/file.svg",
-        include_bytes!("../../../assets/icons/diddy/file.svg"),
-    ),
-    (
-        "icons/diddy/file-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/file-filled.svg"),
-    ),
-    (
-        "icons/diddy/filter.svg",
-        include_bytes!("../../../assets/icons/diddy/filter.svg"),
-    ),
-    (
-        "icons/diddy/filter-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/filter-filled.svg"),
-    ),
-    (
-        "icons/diddy/flag.svg",
-        include_bytes!("../../../assets/icons/diddy/flag.svg"),
-    ),
-    (
-        "icons/diddy/flag-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/flag-filled.svg"),
-    ),
-    (
-        "icons/diddy/globe.svg",
-        include_bytes!("../../../assets/icons/diddy/globe.svg"),
-    ),
-    (
-        "icons/diddy/globe-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/globe-filled.svg"),
-    ),
-    (
-        "icons/diddy/hash.svg",
-        include_bytes!("../../../assets/icons/diddy/hash.svg"),
-    ),
-    (
-        "icons/diddy/hash-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/hash-filled.svg"),
-    ),
-    (
-        "icons/diddy/hash-globe.svg",
-        include_bytes!("../../../assets/icons/diddy/hash-globe.svg"),
-    ),
-    (
-        "icons/diddy/hash-globe-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/hash-globe-filled.svg"),
-    ),
-    (
-        "icons/diddy/hash-lock.svg",
-        include_bytes!("../../../assets/icons/diddy/hash-lock.svg"),
-    ),
-    (
-        "icons/diddy/hash-lock-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/hash-lock-filled.svg"),
-    ),
-    (
-        "icons/folds/heading1.svg",
-        include_bytes!("../../../assets/icons/folds/heading1.svg"),
-    ),
-    (
-        "icons/folds/heading1-filled.svg",
-        include_bytes!("../../../assets/icons/folds/heading1-filled.svg"),
-    ),
-    (
-        "icons/folds/heading2.svg",
-        include_bytes!("../../../assets/icons/folds/heading2.svg"),
-    ),
-    (
-        "icons/folds/heading2-filled.svg",
-        include_bytes!("../../../assets/icons/folds/heading2-filled.svg"),
-    ),
-    (
-        "icons/folds/heading3.svg",
-        include_bytes!("../../../assets/icons/folds/heading3.svg"),
-    ),
-    (
-        "icons/folds/heading3-filled.svg",
-        include_bytes!("../../../assets/icons/folds/heading3-filled.svg"),
-    ),
-    (
-        "icons/diddy/headphone.svg",
-        include_bytes!("../../../assets/icons/diddy/headphone.svg"),
-    ),
-    (
-        "icons/diddy/headphone-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/headphone-filled.svg"),
-    ),
-    (
-        "icons/diddy/headphone-mute.svg",
-        include_bytes!("../../../assets/icons/diddy/headphone-mute.svg"),
-    ),
-    (
-        "icons/diddy/headphone-mute-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/headphone-mute-filled.svg"),
-    ),
-    (
-        "icons/diddy/heart.svg",
-        include_bytes!("../../../assets/icons/diddy/heart.svg"),
-    ),
-    (
-        "icons/diddy/heart-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/heart-filled.svg"),
-    ),
-    (
-        "icons/diddy/home.svg",
-        include_bytes!("../../../assets/icons/diddy/home.svg"),
-    ),
-    (
-        "icons/diddy/home-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/home-filled.svg"),
-    ),
-    (
-        "icons/diddy/horizontal-dots.svg",
-        include_bytes!("../../../assets/icons/diddy/horizontal-dots.svg"),
-    ),
-    (
-        "icons/diddy/horizontal-dots-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/horizontal-dots-filled.svg"),
-    ),
-    (
-        "icons/diddy/inbox.svg",
-        include_bytes!("../../../assets/icons/diddy/inbox.svg"),
-    ),
-    (
-        "icons/diddy/inbox-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/inbox-filled.svg"),
-    ),
-    (
-        "icons/diddy/info.svg",
-        include_bytes!("../../../assets/icons/diddy/info.svg"),
-    ),
-    (
-        "icons/diddy/info-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/info-filled.svg"),
-    ),
-    (
-        "icons/folds/italic.svg",
-        include_bytes!("../../../assets/icons/folds/italic.svg"),
-    ),
-    (
-        "icons/folds/italic-filled.svg",
-        include_bytes!("../../../assets/icons/folds/italic-filled.svg"),
-    ),
-    (
-        "icons/diddy/leaf.svg",
-        include_bytes!("../../../assets/icons/diddy/leaf.svg"),
-    ),
-    (
-        "icons/diddy/leaf-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/leaf-filled.svg"),
-    ),
-    (
-        "icons/diddy/link.svg",
-        include_bytes!("../../../assets/icons/diddy/link.svg"),
-    ),
-    (
-        "icons/diddy/link-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/link-filled.svg"),
-    ),
-    (
-        "icons/diddy/lock.svg",
-        include_bytes!("../../../assets/icons/diddy/lock.svg"),
-    ),
-    (
-        "icons/diddy/lock-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/lock-filled.svg"),
-    ),
-    (
-        "icons/diddy/mail.svg",
-        include_bytes!("../../../assets/icons/diddy/mail.svg"),
-    ),
-    (
-        "icons/diddy/mail-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/mail-filled.svg"),
-    ),
-    (
-        "icons/folds/markdown.svg",
-        include_bytes!("../../../assets/icons/folds/markdown.svg"),
-    ),
-    (
-        "icons/folds/markdown-filled.svg",
-        include_bytes!("../../../assets/icons/folds/markdown-filled.svg"),
-    ),
-    (
-        "icons/diddy/mention.svg",
-        include_bytes!("../../../assets/icons/diddy/mention.svg"),
-    ),
-    (
-        "icons/diddy/mention-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/mention-filled.svg"),
-    ),
-    (
-        "icons/diddy/message.svg",
-        include_bytes!("../../../assets/icons/diddy/message.svg"),
-    ),
-    (
-        "icons/diddy/message-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/message-filled.svg"),
-    ),
-    (
-        "icons/folds/message-unread.svg",
-        include_bytes!("../../../assets/icons/folds/message-unread.svg"),
-    ),
-    (
-        "icons/folds/message-unread-filled.svg",
-        include_bytes!("../../../assets/icons/folds/message-unread-filled.svg"),
-    ),
-    (
-        "icons/diddy/mic.svg",
-        include_bytes!("../../../assets/icons/diddy/mic.svg"),
-    ),
-    (
-        "icons/diddy/mic-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/mic-filled.svg"),
-    ),
-    (
-        "icons/diddy/mic-mute.svg",
-        include_bytes!("../../../assets/icons/diddy/mic-mute.svg"),
-    ),
-    (
-        "icons/diddy/mic-mute-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/mic-mute-filled.svg"),
-    ),
-    (
-        "icons/diddy/minus.svg",
-        include_bytes!("../../../assets/icons/diddy/minus.svg"),
-    ),
-    (
-        "icons/diddy/minus-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/minus-filled.svg"),
-    ),
-    (
-        "icons/diddy/monitor.svg",
-        include_bytes!("../../../assets/icons/diddy/monitor.svg"),
-    ),
-    (
-        "icons/diddy/monitor-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/monitor-filled.svg"),
-    ),
-    (
-        "icons/folds/no-entry.svg",
-        include_bytes!("../../../assets/icons/folds/no-entry.svg"),
-    ),
-    (
-        "icons/folds/no-entry-filled.svg",
-        include_bytes!("../../../assets/icons/folds/no-entry-filled.svg"),
-    ),
-    (
-        "icons/folds/order-list.svg",
-        include_bytes!("../../../assets/icons/folds/order-list.svg"),
-    ),
-    (
-        "icons/folds/order-list-filled.svg",
-        include_bytes!("../../../assets/icons/folds/order-list-filled.svg"),
-    ),
-    (
-        "icons/diddy/pause.svg",
-        include_bytes!("../../../assets/icons/diddy/pause.svg"),
-    ),
-    (
-        "icons/diddy/pause-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/pause-filled.svg"),
-    ),
-    (
-        "icons/diddy/peace.svg",
-        include_bytes!("../../../assets/icons/diddy/peace.svg"),
-    ),
-    (
-        "icons/diddy/peace-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/peace-filled.svg"),
-    ),
-    (
-        "icons/diddy/pencil.svg",
-        include_bytes!("../../../assets/icons/diddy/pencil.svg"),
-    ),
-    (
-        "icons/diddy/pencil-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/pencil-filled.svg"),
-    ),
-    (
-        "icons/diddy/phone.svg",
-        include_bytes!("../../../assets/icons/diddy/phone.svg"),
-    ),
-    (
-        "icons/diddy/phone-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/phone-filled.svg"),
-    ),
-    (
-        "icons/diddy/phone-down.svg",
-        include_bytes!("../../../assets/icons/diddy/phone-down.svg"),
-    ),
-    (
-        "icons/diddy/phone-down-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/phone-down-filled.svg"),
-    ),
-    (
-        "icons/diddy/photo.svg",
-        include_bytes!("../../../assets/icons/diddy/photo.svg"),
-    ),
-    (
-        "icons/diddy/photo-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/photo-filled.svg"),
-    ),
-    (
-        "icons/diddy/pin.svg",
-        include_bytes!("../../../assets/icons/diddy/pin.svg"),
-    ),
-    (
-        "icons/diddy/pin-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/pin-filled.svg"),
-    ),
-    (
-        "icons/diddy/play.svg",
-        include_bytes!("../../../assets/icons/diddy/play.svg"),
-    ),
-    (
-        "icons/diddy/play-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/play-filled.svg"),
-    ),
-    (
-        "icons/diddy/plus.svg",
-        include_bytes!("../../../assets/icons/diddy/plus.svg"),
-    ),
-    (
-        "icons/diddy/plus-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/plus-filled.svg"),
-    ),
-    (
-        "icons/diddy/plus-circle.svg",
-        include_bytes!("../../../assets/icons/diddy/plus-circle.svg"),
-    ),
-    (
-        "icons/diddy/plus-circle-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/plus-circle-filled.svg"),
-    ),
-    (
-        "icons/diddy/power.svg",
-        include_bytes!("../../../assets/icons/diddy/power.svg"),
-    ),
-    (
-        "icons/diddy/power-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/power-filled.svg"),
-    ),
-    (
-        "icons/folds/prohibited.svg",
-        include_bytes!("../../../assets/icons/folds/prohibited.svg"),
-    ),
-    (
-        "icons/folds/prohibited-filled.svg",
-        include_bytes!("../../../assets/icons/folds/prohibited-filled.svg"),
-    ),
-    (
-        "icons/diddy/recent-clock.svg",
-        include_bytes!("../../../assets/icons/diddy/recent-clock.svg"),
-    ),
-    (
-        "icons/diddy/recent-clock-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/recent-clock-filled.svg"),
-    ),
-    (
-        "icons/diddy/reload.svg",
-        include_bytes!("../../../assets/icons/diddy/reload.svg"),
-    ),
-    (
-        "icons/diddy/reload-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/reload-filled.svg"),
-    ),
-    (
-        "icons/diddy/reply-arrow.svg",
-        include_bytes!("../../../assets/icons/diddy/reply-arrow.svg"),
-    ),
-    (
-        "icons/diddy/reply-arrow-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/reply-arrow-filled.svg"),
-    ),
-    (
-        "icons/diddy/screen-share.svg",
-        include_bytes!("../../../assets/icons/diddy/screen-share.svg"),
-    ),
-    (
-        "icons/diddy/screen-share-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/screen-share-filled.svg"),
-    ),
-    (
-        "icons/diddy/search.svg",
-        include_bytes!("../../../assets/icons/diddy/search.svg"),
-    ),
-    (
-        "icons/diddy/search-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/search-filled.svg"),
-    ),
-    (
-        "icons/diddy/send.svg",
-        include_bytes!("../../../assets/icons/diddy/send.svg"),
-    ),
-    (
-        "icons/diddy/send-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/send-filled.svg"),
-    ),
-    (
-        "icons/diddy/server.svg",
-        include_bytes!("../../../assets/icons/diddy/server.svg"),
-    ),
-    (
-        "icons/diddy/server-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/server-filled.svg"),
-    ),
-    (
-        "icons/diddy/setting.svg",
-        include_bytes!("../../../assets/icons/diddy/setting.svg"),
-    ),
-    (
-        "icons/diddy/setting-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/setting-filled.svg"),
-    ),
-    (
-        "icons/folds/shield-lock.svg",
-        include_bytes!("../../../assets/icons/folds/shield-lock.svg"),
-    ),
-    (
-        "icons/folds/shield-lock-filled.svg",
-        include_bytes!("../../../assets/icons/folds/shield-lock-filled.svg"),
-    ),
-    (
-        "icons/folds/shield-user.svg",
-        include_bytes!("../../../assets/icons/folds/shield-user.svg"),
-    ),
-    (
-        "icons/folds/shield-user-filled.svg",
-        include_bytes!("../../../assets/icons/folds/shield-user-filled.svg"),
-    ),
-    (
-        "icons/diddy/share.svg",
-        include_bytes!("../../../assets/icons/diddy/share.svg"),
-    ),
-    (
-        "icons/diddy/share-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/share-filled.svg"),
-    ),
-    (
-        "icons/diddy/smile.svg",
-        include_bytes!("../../../assets/icons/diddy/smile.svg"),
-    ),
-    (
-        "icons/diddy/smile-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/smile-filled.svg"),
-    ),
-    (
-        "icons/folds/smile-plus.svg",
-        include_bytes!("../../../assets/icons/folds/smile-plus.svg"),
-    ),
-    (
-        "icons/folds/smile-plus-filled.svg",
-        include_bytes!("../../../assets/icons/folds/smile-plus-filled.svg"),
-    ),
-    (
-        "icons/diddy/sort.svg",
-        include_bytes!("../../../assets/icons/diddy/sort.svg"),
-    ),
-    (
-        "icons/diddy/sort-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/sort-filled.svg"),
-    ),
-    (
-        "icons/folds/space.svg",
-        include_bytes!("../../../assets/icons/folds/space.svg"),
-    ),
-    (
-        "icons/folds/space-filled.svg",
-        include_bytes!("../../../assets/icons/folds/space-filled.svg"),
-    ),
-    (
-        "icons/folds/space-globe.svg",
-        include_bytes!("../../../assets/icons/folds/space-globe.svg"),
-    ),
-    (
-        "icons/folds/space-globe-filled.svg",
-        include_bytes!("../../../assets/icons/folds/space-globe-filled.svg"),
-    ),
-    (
-        "icons/folds/space-lock.svg",
-        include_bytes!("../../../assets/icons/folds/space-lock.svg"),
-    ),
-    (
-        "icons/folds/space-lock-filled.svg",
-        include_bytes!("../../../assets/icons/folds/space-lock-filled.svg"),
-    ),
-    (
-        "icons/diddy/star.svg",
-        include_bytes!("../../../assets/icons/diddy/star.svg"),
-    ),
-    (
-        "icons/diddy/star-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/star-filled.svg"),
-    ),
-    (
-        "icons/diddy/sticker.svg",
-        include_bytes!("../../../assets/icons/diddy/sticker.svg"),
-    ),
-    (
-        "icons/diddy/sticker-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/sticker-filled.svg"),
-    ),
-    (
-        "icons/folds/strike.svg",
-        include_bytes!("../../../assets/icons/folds/strike.svg"),
-    ),
-    (
-        "icons/folds/strike-filled.svg",
-        include_bytes!("../../../assets/icons/folds/strike-filled.svg"),
-    ),
-    (
-        "icons/folds/sun.svg",
-        include_bytes!("../../../assets/icons/folds/sun.svg"),
-    ),
-    (
-        "icons/folds/sun-filled.svg",
-        include_bytes!("../../../assets/icons/folds/sun-filled.svg"),
-    ),
-    (
-        "icons/diddy/terminal.svg",
-        include_bytes!("../../../assets/icons/diddy/terminal.svg"),
-    ),
-    (
-        "icons/diddy/terminal-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/terminal-filled.svg"),
-    ),
-    (
-        "icons/folds/thread.svg",
-        include_bytes!("../../../assets/icons/folds/thread.svg"),
-    ),
-    (
-        "icons/folds/thread-filled.svg",
-        include_bytes!("../../../assets/icons/folds/thread-filled.svg"),
-    ),
-    (
-        "icons/folds/thread-plus.svg",
-        include_bytes!("../../../assets/icons/folds/thread-plus.svg"),
-    ),
-    (
-        "icons/folds/thread-plus-filled.svg",
-        include_bytes!("../../../assets/icons/folds/thread-plus-filled.svg"),
-    ),
-    (
-        "icons/folds/underline.svg",
-        include_bytes!("../../../assets/icons/folds/underline.svg"),
-    ),
-    (
-        "icons/folds/underline-filled.svg",
-        include_bytes!("../../../assets/icons/folds/underline-filled.svg"),
-    ),
-    (
-        "icons/folds/unorder-list.svg",
-        include_bytes!("../../../assets/icons/folds/unorder-list.svg"),
-    ),
-    (
-        "icons/folds/unorder-list-filled.svg",
-        include_bytes!("../../../assets/icons/folds/unorder-list-filled.svg"),
-    ),
-    (
-        "icons/diddy/user.svg",
-        include_bytes!("../../../assets/icons/diddy/user.svg"),
-    ),
-    (
-        "icons/diddy/user-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/user-filled.svg"),
-    ),
-    (
-        "icons/diddy/user-plus.svg",
-        include_bytes!("../../../assets/icons/diddy/user-plus.svg"),
-    ),
-    (
-        "icons/diddy/user-plus-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/user-plus-filled.svg"),
-    ),
-    (
-        "icons/diddy/vertical-dots.svg",
-        include_bytes!("../../../assets/icons/diddy/vertical-dots.svg"),
-    ),
-    (
-        "icons/diddy/vertical-dots-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/vertical-dots-filled.svg"),
-    ),
-    (
-        "icons/diddy/video-camera.svg",
-        include_bytes!("../../../assets/icons/diddy/video-camera.svg"),
-    ),
-    (
-        "icons/diddy/video-camera-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/video-camera-filled.svg"),
-    ),
-    (
-        "icons/diddy/video-camera-mute.svg",
-        include_bytes!("../../../assets/icons/diddy/video-camera-mute.svg"),
-    ),
-    (
-        "icons/diddy/video-camera-mute-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/video-camera-mute-filled.svg"),
-    ),
-    (
-        "icons/folds/vlc.svg",
-        include_bytes!("../../../assets/icons/folds/vlc.svg"),
-    ),
-    (
-        "icons/folds/vlc-filled.svg",
-        include_bytes!("../../../assets/icons/folds/vlc-filled.svg"),
-    ),
-    (
-        "icons/diddy/volume-high.svg",
-        include_bytes!("../../../assets/icons/diddy/volume-high.svg"),
-    ),
-    (
-        "icons/diddy/volume-high-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/volume-high-filled.svg"),
-    ),
-    (
-        "icons/diddy/volume-high-globe.svg",
-        include_bytes!("../../../assets/icons/diddy/volume-high-globe.svg"),
-    ),
-    (
-        "icons/diddy/volume-high-globe-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/volume-high-globe-filled.svg"),
-    ),
-    (
-        "icons/diddy/volume-mute.svg",
-        include_bytes!("../../../assets/icons/diddy/volume-mute.svg"),
-    ),
-    (
-        "icons/diddy/volume-mute-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/volume-mute-filled.svg"),
-    ),
-    (
-        "icons/diddy/warning.svg",
-        include_bytes!("../../../assets/icons/diddy/warning.svg"),
-    ),
-    (
-        "icons/diddy/warning-filled.svg",
-        include_bytes!("../../../assets/icons/diddy/warning-filled.svg"),
-    ),
-];
