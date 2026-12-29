@@ -51,9 +51,7 @@ fn markers(format: Format) -> Option<(&'static str, &'static str)> {
 /// Applies `format` to the selection `selection` (byte offsets) of `value`.
 /// `None` if the selection is out of range.
 pub(super) fn apply(format: Format, value: &str, selection: Range<usize>) -> Option<Edit> {
-    if value.get(selection.clone()).is_none() {
-        return None;
-    }
+    value.get(selection.clone())?;
     Some(match markers(format) {
         Some((open, close)) => toggle_inline(value, selection, open, close),
         None => toggle_block(format, value, selection),
@@ -473,9 +471,7 @@ fn strip_fence(value: &str, selection: Range<usize>) -> Option<(String, Range<us
 /// line's quote, list or heading, or the code block it is in. `None` if there
 /// is no formatting to leave.
 pub(super) fn exit(value: &str, selection: Range<usize>) -> Option<Edit> {
-    if value.get(selection.clone()).is_none() {
-        return None;
-    }
+    value.get(selection.clone())?;
     let (text, new_selection) = strip_inline(value, selection.clone())
         .or_else(|| strip_prefixes(value, selection.clone()))
         .or_else(|| strip_fence(value, selection))?;
@@ -513,9 +509,7 @@ fn difference(old: &str, new: &str, selection: Range<usize>) -> Edit {
 }
 
 pub(super) fn is_active(format: Format, value: &str, selection: Range<usize>) -> bool {
-    if value.get(selection.clone()).is_none() {
-        return false;
-    }
+    value.get(selection.clone())?;
     match (format, markers(format)) {
         (_, Some((open, close))) => inline_removal(value, selection, open, close).is_some(),
         (Format::CodeBlock, None) => strip_fence(value, selection).is_some(),
