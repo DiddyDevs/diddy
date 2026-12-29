@@ -13,10 +13,10 @@ use super::{
 };
 
 /// Built-ins in display order, followed by the most recent custom definitions.
-pub fn library(rooms: &[RoomBadges]) -> Vec<Badge> {
+pub fn library(rooms: &[impl std::borrow::Borrow<RoomBadges>]) -> Vec<Badge> {
     let mut all = HashMap::<&str, Vec<Candidate>>::new();
     for room in rooms {
-        for (id, versions) in &room.defs {
+        for (id, versions) in &room.borrow().defs {
             if !id.starts_with("g.") && !id.is_empty() && !id.contains('|') {
                 all.entry(id).or_default().extend_from_slice(versions);
             }

@@ -31,7 +31,7 @@ use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu}
 use super::messenger;
 use super::phone;
 use super::poll_card::PollCard;
-use super::reaction_viewer::{self, ReactionViewer, ViewerHandlers};
+use super::reaction_viewer::{self, ReactionViewer};
 use super::thread_list::{PANEL_WIDTH, drawer_header};
 use super::timeline::reveal::{reveal_row, shows_end};
 use super::timeline::{self, sender};
@@ -42,7 +42,7 @@ use super::workspace::autocomplete::{Completes, Completion, outgoing, writes_a_m
 use crate::components::bounce::{Scrolls, bounce};
 use crate::components::focus;
 use crate::components::{
-    Avatar, ContextMenu, IconButton, InputEvent, Spinner, TextInput, h_flex, icon, v_flex,
+    Avatar, ContextMenu, IconButton, InputEvent, TextInput, h_flex, icon, v_flex,
 };
 use crate::emoji::{self, EmojiBoardEvent, PickedEmoji};
 use crate::failed_action::FailedAction;
@@ -1461,20 +1461,6 @@ impl ThreadPanel {
         })
     }
 
-    fn event_rc(&mut self, ix: usize) -> Option<Rc<EventItem>> {
-        if let Some(Some(cached)) = self.event_rcs.get(ix) {
-            return Some(cached.clone());
-        }
-        let ItemKind::Event(event) = &self.items.get(ix)?.kind else {
-            return None;
-        };
-        let rc = Rc::new(event.clone());
-        if let Some(slot) = self.event_rcs.get_mut(ix) {
-            *slot = Some(rc.clone());
-        }
-        Some(rc)
-    }
-
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix) else {
             return div().into_any_element();
@@ -1485,11 +1471,9 @@ impl ThreadPanel {
         }
         let theme = cx.theme().clone();
         match &item.kind {
-            ItemKind::Event(_) => {
+            ItemKind::Event(event) => {
                 let group_start = is_group_start(&self.items, ix, &self.filter);
-                let Some(event) = self.event_rc(ix) else {
-                    return div().into_any_element();
-                };
+                let event = timeline::event_rc(event, self.event_rcs.get_mut(ix));
                 let rich = self.rich.get(&self.items[ix].id, &event);
                 let is_root = event.event_id.as_deref() == Some(self.root_event_id.as_str());
                 let row = self.render_event(ix, event, group_start, rich, cx);
@@ -2080,39 +2064,10 @@ impl ThreadPanel {
                 dismiss,
             )
         });
-        let viewer = self.viewer.as_ref().map(|viewer| {
-            let (select, profile, close) = (cx.weak_entity(), cx.weak_entity(), cx.weak_entity());
-            let handlers = ViewerHandlers {
-                select: Rc::new(move |ix, _, cx| {
-                    select
-                        .update(cx, |this, cx| {
-                            if let Some(viewer) = &mut this.viewer {
-                                viewer.select(ix);
-                            }
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-                profile: Rc::new(move |user, _, cx| {
-                    profile
-                        .update(cx, |this, cx| {
-                            this.viewer = None;
-                            cx.emit(MessageIntent::OpenProfile(user));
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-                close: Rc::new(move |_, cx| {
-                    close
-                        .update(cx, |this, cx| {
-                            this.viewer = None;
-                            cx.notify();
-                        })
-                        .ok();
-                }),
-            };
-            reaction_viewer::render(viewer, &handlers, window, cx)
-        });
+        let viewer = self
+            .viewer
+            .as_ref()
+            .map(|viewer| reaction_viewer::render(viewer, |this| &mut this.viewer, window, cx));
         let board = self.board.as_ref().map(|board| {
             let view = cx.weak_entity();
             let close = move |_: &mut Window, cx: &mut App| {
@@ -2223,25 +2178,7 @@ impl ThreadPanel {
                         cx.entity()
                             .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
                     )
-                    .when(busy, |el| {
-                        el.child(
-                            h_flex()
-                                .absolute()
-                                .top_2()
-                                .left_0()
-                                .right_0()
-                                .justify_center()
-                                .child(
-                                    div()
-                                        .p_1p5()
-                                        .rounded_full()
-                                        .bg(theme.popover)
-                                        .border_1()
-                                        .border_color(theme.border)
-                                        .child(Spinner::new().size(px(16.))),
-                                ),
-                        )
-                    })
+                    .when(busy, |el| el.child(timeline::loading_spinner(&theme)))
                     .children(failure),
             )
             .children(self.error.clone().map(|error| {

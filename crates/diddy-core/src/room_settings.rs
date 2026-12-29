@@ -471,12 +471,13 @@ async fn state_event(room: &Room, event_type: StateEventType) -> Value {
 pub(crate) async fn server_content(
     client: &Client,
     room: &Room,
-    event_type: &str,
+    event_type: impl Into<StateEventType>,
+    state_key: &str,
 ) -> Result<Value> {
     let request = get_state_event_for_key::v3::Request::new(
         room.room_id().to_owned(),
-        StateEventType::from(event_type),
-        String::new(),
+        event_type.into(),
+        state_key.to_owned(),
     );
     match client.send(request).await {
         Ok(response) => {
@@ -554,7 +555,7 @@ pub(crate) async fn role_tags(cache: &RoleTagCache, room: &Room) -> Value {
     if let Some(cached) = cache.fresh(room.room_id(), Instant::now()) {
         return cached;
     }
-    match server_content(&room.client(), room, POWER_LEVEL_TAGS_EVENT).await {
+    match server_content(&room.client(), room, POWER_LEVEL_TAGS_EVENT, "").await {
         Ok(content) => {
             cache.insert(room.room_id().to_owned(), content.clone(), Instant::now());
             content
@@ -582,7 +583,7 @@ pub(crate) async fn watch_role_tags(cache: &RoleTagCache, room: &Room) -> watch:
         let refresh = async {
             loop {
                 if !current {
-                    match server_content(&client, &room, POWER_LEVEL_TAGS_EVENT).await {
+                    match server_content(&client, &room, POWER_LEVEL_TAGS_EVENT, "").await {
                         Ok(content) => {
                             cache.insert(
                                 room.room_id().to_owned(),
@@ -749,7 +750,7 @@ async fn set_join_rule(
             .context(failed)?;
         return Ok(());
     }
-    let current = server_content(client, room, JOIN_RULES_EVENT)
+    let current = server_content(client, room, JOIN_RULES_EVENT, "")
         .await
         .context(failed)?;
     let knock = rule == JoinRuleSetting::KnockRestricted;
@@ -768,18 +769,9 @@ async fn set_join_rule(
 /// server's current content, so a change that has not synced yet is kept.
 async fn set_everybody_may_call(client: &Client, room: &Room, allow: bool) -> Result<()> {
     let failed = t!("The change was not saved.");
-    let request = get_state_event_for_key::v3::Request::new(
-        room.room_id().to_owned(),
-        StateEventType::RoomPowerLevels,
-        String::new(),
-    );
-    let raw = client
-        .send(request)
+    let mut content = server_content(client, room, POWER_LEVELS_EVENT, "")
         .await
-        .map_err(crate::tasks::error)
-        .context(failed)?
-        .into_content();
-    let mut content: serde_json::Value = serde_json::from_str(raw.json().get()).context(failed)?;
+        .context(failed)?;
     let current: RoomPowerLevelsEventContent =
         serde_json::from_value(content.clone()).context(failed)?;
 
@@ -816,7 +808,7 @@ async fn set_permissions(
     changes: &[(Permission, i64)],
 ) -> Result<()> {
     let failed = t!("The change was not saved.");
-    let content = server_content(client, room, POWER_LEVELS_EVENT)
+    let content = server_content(client, room, POWER_LEVELS_EVENT, "")
         .await
         .context(failed)?;
     // Writing levels where there are none would take away the creator's.
@@ -844,7 +836,7 @@ async fn change_roles(
     change: impl FnOnce(&Value) -> Value,
 ) -> Result<()> {
     let failed = t!("The role was not saved.");
-    let tags = server_content(client, room, POWER_LEVEL_TAGS_EVENT)
+    let tags = server_content(client, room, POWER_LEVEL_TAGS_EVENT, "")
         .await
         .context(failed)?;
     let next = change(&tags);

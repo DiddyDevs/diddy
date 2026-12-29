@@ -53,7 +53,6 @@ impl SettingsStore {
         let less = less_motion(&self.settings, cx);
         cx.set_reduce_motion(less);
         match scope {
-            RedrawScope::None => {}
             RedrawScope::NotifyOnly => cx.notify(),
             RedrawScope::RefreshWindows => {
                 cx.refresh_windows();
@@ -75,7 +74,6 @@ impl SettingsStore {
 ///   or non-visual preferences changed — skip refreshing every window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RedrawScope {
-    None,
     NotifyOnly,
     RefreshWindows,
     ReapplyTheme,
@@ -128,9 +126,7 @@ fn global_visual_changed(before: &Settings, after: &Settings) -> bool {
 }
 
 fn redraw_scope(before: &Settings, after: &Settings) -> RedrawScope {
-    if before == after {
-        RedrawScope::None
-    } else if theme_changed(before, after) {
+    if theme_changed(before, after) {
         RedrawScope::ReapplyTheme
     } else if global_visual_changed(before, after) {
         RedrawScope::RefreshWindows
@@ -263,7 +259,6 @@ mod tests {
     #[test]
     fn redraw_scope_distinguishes_local_visual_and_theme_changes() {
         let base = Settings::default();
-        assert_eq!(redraw_scope(&base, &base), RedrawScope::None);
 
         let mut folded = base.clone();
         folded

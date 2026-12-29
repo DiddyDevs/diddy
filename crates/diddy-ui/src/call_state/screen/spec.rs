@@ -5,10 +5,8 @@ use diddy_core::{CallEndReason, CallEvent, CallStatus};
 use diddy_spec::{Model, Rule, check};
 
 use crate::call_state::CallUiState;
-use crate::call_state::tests::{person, session};
+use crate::call_state::tests::{ME, ROOM, report};
 
-const ROOM: &str = "!dm:x";
-const ME: &str = "@me:x";
 const FRIEND: &str = "@friend:x";
 
 struct Calling {
@@ -62,17 +60,6 @@ impl State {
     fn all_arrived(&self) -> bool {
         self.lists.is_empty() && self.reports.is_empty() && !self.answer
     }
-}
-
-fn report(status: Option<CallStatus>) -> CallEvent {
-    CallEvent::Session(status.map(|status| {
-        let mut view = session(ROOM, status);
-        view.direct = true;
-        if view.status == CallStatus::Connected {
-            view.participants = vec![person(ME, true)];
-        }
-        view
-    }))
 }
 
 impl Model for Calling {

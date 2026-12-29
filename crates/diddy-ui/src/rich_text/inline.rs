@@ -719,8 +719,6 @@ fn highlight(look: &Look, palette: &Palette) -> HighlightStyle {
         palette.text_of(kind)
     } else if look.link {
         Some(palette.link)
-    } else if look.muted {
-        Some(palette.muted)
     } else {
         None
     };

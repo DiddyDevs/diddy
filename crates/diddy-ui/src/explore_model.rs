@@ -145,18 +145,27 @@ pub fn typed_address(input: &str) -> Option<RoomAddress> {
 }
 
 /// A count as the `millify` package writes it: "999", "1.2K", "3M".
+fn directory_count(count: u64) -> String {
+    format_count(count, &UNITS[..5])
+}
+
+const UNITS: [&str; 7] = ["", "K", "M", "B", "T", "P", "E"];
+
 pub fn millify(count: u64) -> String {
-    const UNITS: [&str; 5] = ["", "K", "M", "B", "T"];
+    format_count(count, &UNITS)
+}
+
+fn format_count(count: u64, units: &[&str]) -> String {
     let mut value = count as f64;
     let mut unit = 0;
-    while unit + 1 < UNITS.len() && (value * 10.).round() / 10. >= 1000. {
+    while unit + 1 < units.len() && (value * 10.).round() / 10. >= 1000. {
         value /= 1000.;
         unit += 1;
     }
     let rounded = (value * 10.).round() / 10.;
     let text = format!("{rounded:.1}");
     let text = text.strip_suffix(".0").unwrap_or(&text);
-    format!("{text}{}", UNITS[unit])
+    format!("{text}{}", units[unit])
 }
 
 /// "1.2K Members" under a card.
@@ -166,7 +175,7 @@ pub fn members_label(count: u64) -> String {
         "{{number}} Member",
         "{{number}} Members",
         count,
-        number = millify(count)
+        number = directory_count(count)
     )
 }
 
@@ -520,16 +529,29 @@ mod tests {
     }
 
     #[test]
-    fn counts_are_shortened_like_millify() {
-        assert_eq!(millify(0), "0");
-        assert_eq!(millify(999), "999");
-        assert_eq!(millify(1000), "1K");
-        assert_eq!(millify(1234), "1.2K");
-        assert_eq!(millify(10_500), "10.5K");
-        assert_eq!(millify(999_960), "1M");
-        assert_eq!(millify(2_500_000), "2.5M");
-        assert_eq!(members_label(1), "1 Member");
-        assert_eq!(members_label(1234), "1.2K Members");
+    fn millify_shortens_like_the_previous_client() {
+        let cases = [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1K"),
+            (1234, "1.2K"),
+            (10_500, "10.5K"),
+            (1250, "1.3K"),
+            (15_000, "15K"),
+            (999_949, "999.9K"),
+            (999_999, "1M"),
+            (3_400_000, "3.4M"),
+            (2_000_000_000, "2B"),
+        ];
+        for (count, text) in cases {
+            assert_eq!(millify(count), text, "{count}");
+        }
+        assert_eq!(millify(u64::MAX), "18.4E");
+    }
+
+    #[test]
+    fn directory_units_stop_at_trillions() {
+        assert_eq!(directory_count(1_000_000_000_000_000), "1000T");
     }
 
     #[test]

@@ -9,6 +9,8 @@ pub mod game;
 pub mod page;
 pub mod plugin;
 pub mod protocol;
+#[cfg(test)]
+mod random;
 mod table;
 pub mod texts;
 

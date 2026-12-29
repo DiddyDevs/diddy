@@ -5,8 +5,6 @@
 //! Decrypting is the SDK's job and not covered: here an event that cannot be
 //! decrypted only has to be skipped.
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,6 +12,9 @@ use matrix_sdk::authentication::matrix::MatrixSession;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::ruma::api::MatrixVersion;
 use matrix_sdk::ruma::{device_id, user_id};
+use matrix_sdk::test_utils::wiremock::{
+    Mock, MockServer, Request, ResponseTemplate, matchers::any,
+};
 use matrix_sdk::{SessionMeta, SessionTokens};
 
 use super::*;
@@ -25,7 +26,7 @@ const ALICE: &str = "@alice:mock";
 
 #[test]
 fn the_scan_asks_for_one_sender_and_takes_the_newest_profile() {
-    let server = MockServer::start(RoomKind::default());
+    let server = Profiles::new(RoomKind::default());
     server.set_history(vec![
         // Cannot be decrypted: skipped, not an error.
         event(
@@ -66,7 +67,7 @@ fn the_scan_asks_for_one_sender_and_takes_the_newest_profile() {
 
 #[test]
 fn rooms_in_message_mode_count_as_options_rooms() {
-    let server = MockServer::start(RoomKind {
+    let server = Profiles::new(RoomKind {
         unnamed: true,
         ..RoomKind::default()
     });
@@ -81,7 +82,7 @@ fn rooms_in_message_mode_count_as_options_rooms() {
 
 #[test]
 fn a_profile_written_for_somebody_else_is_ignored() {
-    let server = MockServer::start(RoomKind::default());
+    let server = Profiles::new(RoomKind::default());
     server.set_history(vec![event(
         PROFILE_EVENT,
         ALICE,
@@ -99,7 +100,7 @@ fn a_profile_written_for_somebody_else_is_ignored() {
 #[test]
 fn badge_definitions_and_awards_fall_back_to_messages_together() {
     use crate::profile::badges::{BadgeEdit, prepare};
-    let server = MockServer::start(RoomKind {
+    let server = Profiles::new(RoomKind {
         forbid_state: true,
         ..RoomKind::default()
     });
@@ -135,14 +136,14 @@ fn badge_definitions_and_awards_fall_back_to_messages_together() {
 
 #[test]
 fn an_unencrypted_marked_room_gets_a_state_event() {
-    let server = MockServer::start(RoomKind::default());
+    let server = Profiles::new(RoomKind::default());
     write(&server);
     assert_eq!(server.writes(), [format!("PUT state/{PROFILE_EVENT}/{ME}")],);
 }
 
 #[test]
 fn refused_state_writes_fall_back_to_a_message() {
-    let server = MockServer::start(RoomKind {
+    let server = Profiles::new(RoomKind {
         forbid_state: true,
         ..RoomKind::default()
     });
@@ -159,7 +160,7 @@ fn refused_state_writes_fall_back_to_a_message() {
 
 #[test]
 fn a_room_without_the_marker_gets_a_message() {
-    let server = MockServer::start(RoomKind {
+    let server = Profiles::new(RoomKind {
         unmarked: true,
         ..RoomKind::default()
     });
@@ -169,7 +170,7 @@ fn a_room_without_the_marker_gets_a_message() {
 
 #[test]
 fn an_encrypted_room_gets_an_encrypted_message_and_no_state() {
-    let server = MockServer::start(RoomKind {
+    let server = Profiles::new(RoomKind {
         encrypted: true,
         ..RoomKind::default()
     });
@@ -180,7 +181,7 @@ fn an_encrypted_room_gets_an_encrypted_message_and_no_state() {
 
 #[test]
 fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
-    let server = MockServer::start(RoomKind::default());
+    let server = Profiles::new(RoomKind::default());
     let outcome = run(&server, async |client| {
         let dir = tempfile::tempdir().unwrap();
         let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
@@ -208,7 +209,7 @@ fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
 
 #[test]
 fn the_user_keeps_their_name_until_the_server_answers() {
-    let server = MockServer::start(RoomKind::default());
+    let server = Profiles::new(RoomKind::default());
     let named = |name: &str| Some(json!({"displayname": name, "avatar_url": "mxc://mock/a"}));
     run(&server, async |client| {
         let shown = Mutex::new(Vec::new());
@@ -326,7 +327,7 @@ fn a_new_options_room_is_private_marked_and_tagged() {
 // ---- helpers -----------------------------------------------------------------
 
 /// Writes a small profile of `@me:mock` into the options room.
-fn write(server: &MockServer) {
+fn write(server: &Profiles) {
     run(server, async |client| {
         let room = options_rooms(&client, &[]).remove(0);
         write_to_room(&client, &room, ME, &json!({"v": 1, "bio": "hi"}))
@@ -340,7 +341,7 @@ fn local_display_names_match_the_sdk_even_after_a_name_is_cleared() {
     use matrix_sdk::ruma::{events::room::member::SyncRoomMemberEvent, room_id};
     use matrix_sdk_base::store::StateChanges;
 
-    let server = MockServer::start(RoomKind::default());
+    let server = Profiles::new(RoomKind::default());
     run(&server, async |client| {
         let room = client.get_room(room_id!("!options:mock")).unwrap();
         let user = user_id!("@bob:mock");
@@ -380,7 +381,7 @@ fn local_display_names_match_the_sdk_even_after_a_name_is_cleared() {
 
 /// Signs a client in at the mock, syncs the options room and runs `test`.
 #[allow(clippy::disallowed_methods)]
-fn run<T>(server: &MockServer, test: impl AsyncFnOnce(Client) -> T) -> T {
+fn run<T>(server: &Profiles, test: impl AsyncFnOnce(Client) -> T) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -388,8 +389,9 @@ fn run<T>(server: &MockServer, test: impl AsyncFnOnce(Client) -> T) -> T {
         .block_on(async {
             crate::tasks::time::timeout(Duration::from_secs(5 * 60), async {
                 crate::call::install_tls_provider();
+                let mock = server.start().await;
                 let client = Client::builder()
-                    .homeserver_url(&server.url)
+                    .homeserver_url(mock.uri())
                     .server_versions([MatrixVersion::V1_11])
                     .build()
                     .await
@@ -454,25 +456,33 @@ struct ServerState {
     profile: Option<Value>,
 }
 
-struct MockServer {
-    url: String,
+struct Profiles {
+    kind: RoomKind,
     state: Arc<Mutex<ServerState>>,
 }
 
-impl MockServer {
-    fn start(kind: RoomKind) -> Self {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        let state = Arc::new(Mutex::new(ServerState::default()));
-        let shared = state.clone();
-        // Runs until the test process exits.
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let state = shared.clone();
-                std::thread::spawn(move || serve(stream, kind, &state));
-            }
-        });
-        Self { url, state }
+impl Profiles {
+    fn new(kind: RoomKind) -> Self {
+        Self {
+            kind,
+            state: Default::default(),
+        }
+    }
+
+    async fn start(&self) -> MockServer {
+        let server = MockServer::start().await;
+        let state = self.state.clone();
+        let kind = self.kind;
+        Mock::given(any())
+            .respond_with(move |request: &Request| {
+                let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
+                let (status, response) =
+                    answer(request.method.as_str(), &request.url, body, kind, &state);
+                ResponseTemplate::new(status).set_body_json(response)
+            })
+            .mount(&server)
+            .await;
+        server
     }
 
     fn set_history(&self, history: Vec<Value>) {
@@ -498,53 +508,15 @@ impl MockServer {
     }
 }
 
-fn serve(stream: TcpStream, kind: RoomKind, state: &Mutex<ServerState>) -> Option<()> {
-    let mut reader = BufReader::new(stream);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line).ok()?;
-    let mut parts = request_line.split(' ');
-    let method = parts.next()?.to_owned();
-    let target = matrix_sdk::reqwest::Url::parse(&format!("http://mock{}", parts.next()?)).ok()?;
-    let mut length = 0;
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line).ok()?;
-        let Some((name, value)) = line.trim().split_once(':') else {
-            break;
-        };
-        if name.eq_ignore_ascii_case("content-length") {
-            length = value.trim().parse().ok()?;
-        }
-    }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).ok()?;
-    let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-
-    let (status, response) = answer(&method, &target, body, kind, state);
-    let response = response.to_string();
-    write!(
-        reader.get_mut(),
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-         Content-Length: {}\r\nConnection: close\r\n\r\n{response}",
-        response.len()
-    )
-    .ok()
-}
-
 fn answer(
     method: &str,
     target: &matrix_sdk::reqwest::Url,
     body: Value,
     kind: RoomKind,
     state: &Mutex<ServerState>,
-) -> (&'static str, Value) {
-    let ok = |value| ("200 OK", value);
-    let not_found = || {
-        (
-            "404 Not Found",
-            json!({"errcode": "M_NOT_FOUND", "error": "not found"}),
-        )
-    };
+) -> (u16, Value) {
+    let ok = |value| (200, value);
+    let not_found = || (404, json!({"errcode": "M_NOT_FOUND", "error": "not found"}));
     let path = percent_decode(target.path());
     let mut state = state.lock().unwrap();
     if path.ends_with("/sync") {
@@ -579,10 +551,7 @@ fn answer(
             if method == "PUT" {
                 state.writes.push(format!("PUT state/{event_type}/{key}"));
                 return if kind.forbid_state {
-                    (
-                        "403 Forbidden",
-                        json!({"errcode": "M_FORBIDDEN", "error": "no"}),
-                    )
+                    (403, json!({"errcode": "M_FORBIDDEN", "error": "no"}))
                 } else {
                     ok(json!({"event_id": "$state"}))
                 };
@@ -609,10 +578,7 @@ fn answer(
         }
         return match &state.profile {
             Some(profile) => ok(profile.clone()),
-            None => (
-                "403 Forbidden",
-                json!({"errcode": "M_FORBIDDEN", "error": "no"}),
-            ),
+            None => (403, json!({"errcode": "M_FORBIDDEN", "error": "no"})),
         };
     }
     if path.contains("/account_data/") && method == "GET" {

@@ -22,9 +22,7 @@ fn member(name: &str) -> CallDevice {
     device(&user(name), name)
 }
 
-struct Lobby {
-    rules: fn() -> Vec<Rule<Lobby>>,
-}
+struct Lobby;
 
 #[derive(Clone, Debug)]
 struct State {
@@ -136,7 +134,7 @@ impl Model for Lobby {
             if s.switches < 1 {
                 actions.push(Action::Switch);
             }
-            if s.arrivals < 1 && !s.keys.contains("c") {
+            if s.arrivals < 1 {
                 actions.push(Action::KeysArrive);
             }
         }
@@ -208,7 +206,15 @@ impl Model for Lobby {
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
-        (self.rules)()
+        vec![
+            only_people_in_the_call(),
+            earlier_calls_say_nothing(),
+            looked_up_once(),
+            everybody_is_found(),
+            everybody_is_named(),
+            plugins_hear_of_it(),
+            keys_of_the_server_reach_plugins(),
+        ]
     }
 }
 
@@ -291,17 +297,5 @@ fn keys_of_the_server_reach_plugins() -> Rule<Lobby> {
 
 #[test]
 fn what_plugins_can_ask_follows_the_call() {
-    check(&Lobby {
-        rules: || {
-            vec![
-                only_people_in_the_call(),
-                earlier_calls_say_nothing(),
-                looked_up_once(),
-                everybody_is_found(),
-                everybody_is_named(),
-                plugins_hear_of_it(),
-                keys_of_the_server_reach_plugins(),
-            ]
-        },
-    });
+    check(&Lobby);
 }

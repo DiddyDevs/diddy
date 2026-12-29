@@ -607,8 +607,7 @@ impl Core {
             .buffer_unordered(4)
             .collect()
             .await;
-        let badge_refs: Vec<RoomBadges> = badge_rooms.iter().map(|b| (**b).clone()).collect();
-        profile.badges = profile::badges_for_user(user_id, &shown, &badge_refs);
+        profile.badges = profile::badges_for_user(user_id, &shown, &badge_rooms);
         Ok(profile)
     }
 

@@ -317,37 +317,12 @@ pub struct ScheduledReply {
     pub thread_root: Option<String>,
 }
 
-/// A person or room named in the text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ScheduledMention {
-    pub label: String,
-    pub target: String,
-}
-
-impl From<&Mention> for ScheduledMention {
-    fn from(mention: &Mention) -> Self {
-        Self {
-            label: mention.label.clone(),
-            target: mention.target.clone(),
-        }
-    }
-}
-
-impl From<ScheduledMention> for Mention {
-    fn from(mention: ScheduledMention) -> Self {
-        Self {
-            label: mention.label,
-            target: mention.target,
-        }
-    }
-}
-
 /// What the composer held, to put it back when the scheduled message is edited.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScheduledDraft {
     pub text: String,
     #[serde(default)]
-    pub mentions: Vec<ScheduledMention>,
+    pub mentions: Vec<Mention>,
     #[serde(default)]
     pub reply: Option<ScheduledReply>,
 }
@@ -1119,7 +1094,7 @@ mod tests {
         item.reason = Some(RouteReason::Server);
         item.draft = ScheduledDraft {
             text: "hi @Bob".into(),
-            mentions: vec![ScheduledMention {
+            mentions: vec![Mention {
                 label: "@Bob".into(),
                 target: "@bob:x".into(),
             }],

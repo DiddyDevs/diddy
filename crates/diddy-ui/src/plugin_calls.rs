@@ -496,15 +496,8 @@ fn set_ticks(plugin_id: &str, interval: Option<u32>, cx: &mut App) {
 }
 
 fn fetch(plugin_id: &str, id: u64, url: String, cx: &mut App) {
-    let hosts = Plugins::try_global(cx)
-        .and_then(|plugins| {
-            plugins
-                .read(cx)
-                .summaries()
-                .iter()
-                .find(|p| p.id == plugin_id)
-                .map(|p| p.hosts.clone())
-        })
+    let hosts = Plugins::summary(plugin_id, cx)
+        .map(|p| p.hosts.clone())
         .unwrap_or_default();
     let request = AppState::global(cx)
         .read(cx)

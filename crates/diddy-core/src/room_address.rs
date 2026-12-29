@@ -4,7 +4,7 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use diddy_i18n::t;
-use matrix_sdk::ruma::api::client::{room::aliases, state::get_state_event_for_key};
+use matrix_sdk::ruma::api::client::room::aliases;
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::{OwnedRoomAliasId, OwnedServerName, RoomAliasId, RoomId, RoomOrAliasId};
@@ -259,23 +259,11 @@ pub(crate) async fn change_published(
     change: &AddressChange,
 ) -> Result<()> {
     let failed = t!("The change was not saved.");
-    let request = get_state_event_for_key::v3::Request::new(
-        room.room_id().to_owned(),
-        StateEventType::RoomCanonicalAlias,
-        String::new(),
-    );
-    let current = match client.send(request).await {
-        Ok(response) => {
-            let content = response.into_content();
-            let content = serde_json::from_str(content.json().get()).context(failed)?;
-            PublishedAddresses::from_content(&content)
-        }
-        // The room never had an address.
-        Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
-            PublishedAddresses::default()
-        }
-        Err(err) => return Err(crate::tasks::error(err)).context(failed),
-    };
+    let content =
+        crate::room_settings::server_content(client, room, StateEventType::RoomCanonicalAlias, "")
+            .await
+            .context(failed)?;
+    let current = PublishedAddresses::from_content(&content);
     let next = change.apply(&current);
     if next == current {
         return Ok(());

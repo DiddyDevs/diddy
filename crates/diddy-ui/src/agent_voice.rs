@@ -1,8 +1,9 @@
 //! Dictation is local to the current account and call. No listener or key
 //! registration exists until the user opts in.
 use std::collections::{BTreeSet, HashMap};
-use web_time::{Duration, SystemTime, UNIX_EPOCH};
+use web_time::Duration;
 
+use diddy_core::retention::now_ms;
 use diddy_core::{
     CallAudio, CallParticipant, Core,
     settings::{AgentMute, Settings},
@@ -93,13 +94,6 @@ struct Session {
     timeout: Option<Task<()>>,
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
 fn mask(active: bool, mute: AgentMute) -> CallAudio {
     CallAudio {
         muted: active && mute != AgentMute::Off,
@@ -132,7 +126,7 @@ impl Session {
             self.sent.iter().cloned().collect()
         };
         if !targets.is_empty() {
-            self.last_ts = now().max(self.last_ts + 1);
+            self.last_ts = now_ms().max(self.last_ts + 1);
             self.core
                 .share_agent_voice(self.room.clone(), targets, sharing, self.last_ts);
         }
@@ -241,14 +235,18 @@ fn sync(cx: &mut App) {
                             let sender = event.sender;
                             let msg = event.content;
                             if !c.devices.iter().any(|(user, _)| user == &sender)
-                                || !accept(msg.ts, c.remote.get(&sender).map_or(0, |v| v.0), now())
+                                || !accept(
+                                    msg.ts,
+                                    c.remote.get(&sender).map_or(0, |v| v.0),
+                                    now_ms(),
+                                )
                             {
                                 return;
                             }
                             let expiry = msg.active.then(|| {
                                 let timer = cx
                                     .background_executor()
-                                    .timer(Duration::from_millis(remaining(msg.ts, now())));
+                                    .timer(Duration::from_millis(remaining(msg.ts, now_ms())));
                                 cx.spawn(async move |cx| {
                                     timer.await;
                                     cx.update(|cx| cx.refresh_windows());
@@ -306,9 +304,9 @@ pub(crate) fn shown(room: &str, p: &CallParticipant, cx: &App) -> bool {
                 && if p.is_local {
                     c.active
                 } else {
-                    c.remote
-                        .get(&p.user_id)
-                        .is_some_and(|(ts, expiry)| expiry.is_some() && remaining(*ts, now()) > 0)
+                    c.remote.get(&p.user_id).is_some_and(|(ts, expiry)| {
+                        expiry.is_some() && remaining(*ts, now_ms()) > 0
+                    })
                 }
         })
 }

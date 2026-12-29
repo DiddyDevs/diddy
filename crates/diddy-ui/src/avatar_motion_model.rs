@@ -104,40 +104,15 @@ mod tests {
 
     fn participant(user_id: &str, speaking: bool) -> CallParticipant {
         CallParticipant {
-            member_id: format!("{user_id}:dev"),
-            user_id: user_id.into(),
-            device_id: None,
-            is_local: false,
-            connected: true,
             speaking,
-            mic_muted: false,
-            camera_on: false,
-            screen_sharing: false,
-            hand_raised: false,
-            reaction: None,
-            key_problem: None,
+            ..crate::call_state::tests::person(user_id, false)
         }
     }
 
     fn session(status: CallStatus, participants: Vec<CallParticipant>) -> CallSessionView {
         CallSessionView {
-            room_id: "!room:x".into(),
-            status,
-            muted: false,
-            deafened: false,
-            camera_on: false,
-            screen_sharing: false,
-            system_sound: Default::default(),
-            watching: Default::default(),
-            encrypted: true,
             participants,
-            video: Vec::new(),
-            notice: None,
-            mic_problem: None,
-            missing_keys: 0,
-            direct: false,
-            unverified_device: false,
-            ping_ms: None,
+            ..crate::call_state::tests::session("!room:x", status)
         }
     }
 

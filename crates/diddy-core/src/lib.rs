@@ -223,8 +223,7 @@ pub use room_settings::{
 };
 pub use saved_messages::SavedMessage;
 pub use scheduled::{
-    Delivery, Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledMention, ScheduledReply,
-    ScheduledRow,
+    Delivery, Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledReply, ScheduledRow,
 };
 pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use send_refused::Refused;

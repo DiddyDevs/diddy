@@ -3,11 +3,9 @@
 
 use diddy_spec::{Model, Rule, check};
 
-use super::tests::{person, session};
+use super::tests::{ME, ROOM, report};
 use super::*;
 
-const ROOM: &str = "!dm:x";
-const ME: &str = "@me:x";
 const FRIEND: &str = "@friend:x";
 
 struct Calling {
@@ -61,17 +59,6 @@ impl State {
     fn in_call(&self) -> bool {
         self.ui.in_call(ROOM) || self.ui.joining(ROOM)
     }
-}
-
-fn report(status: Option<CallStatus>) -> CallEvent {
-    CallEvent::Session(status.map(|status| {
-        let mut view = session(ROOM, status);
-        view.direct = true;
-        if view.status == CallStatus::Connected {
-            view.participants = vec![person(ME, true)];
-        }
-        view
-    }))
 }
 
 impl Model for Calling {

@@ -161,7 +161,6 @@ fn history_filter(encrypted: bool) -> RoomEventFilter {
 
 async fn load_page(
     room: &Room,
-    kind: Option<RoomMediaKind>,
     mut from: Option<String>,
     cutoff: Option<u64>,
 ) -> Result<RoomMediaPage> {
@@ -190,8 +189,7 @@ async fn load_page(
         let found = events
             .iter()
             .filter(|event| !event_expired(event, cutoff))
-            .filter_map(media_item)
-            .filter(|item| kind.is_none_or(|kind| item.kind == kind));
+            .filter_map(media_item);
         merge_media(&mut items, found.collect());
         from = next_token(from.as_deref(), end);
         let times = events
@@ -209,14 +207,9 @@ async fn load_page(
 
 impl Core {
     /// One page of the room's media, older than `from`; `None` starts at the
-    /// newest message. `kind` narrows it to one kind. The page can be empty
+    /// newest message. The page can be empty
     /// and still have a `next` one.
-    pub fn room_media(
-        &self,
-        room_id: String,
-        kind: Option<RoomMediaKind>,
-        from: Option<String>,
-    ) -> CoreFuture<RoomMediaPage> {
+    pub fn room_media(&self, room_id: String, from: Option<String>) -> CoreFuture<RoomMediaPage> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
@@ -225,7 +218,7 @@ impl Core {
                 .filter(|room| room.state() == RoomState::Joined)
                 .context(diddy_i18n::t!("You are not in this room."))?;
             let cutoff = core.retention_cutoff(&room).await;
-            load_page(&room, kind, from, cutoff).await
+            load_page(&room, from, cutoff).await
         })
     }
 }

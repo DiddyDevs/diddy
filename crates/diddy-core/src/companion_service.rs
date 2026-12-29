@@ -3,7 +3,7 @@
 //! UI with [`CoreEvent::Companion`].
 
 use std::sync::Mutex as StdMutex;
-use web_time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use web_time::{Duration, Instant};
 
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result, bail, ensure};
@@ -223,9 +223,7 @@ impl Core {
             wanted,
             devices,
         };
-        let sent_at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |time| time.as_millis() as u64);
+        let sent_at = crate::retention::now_ms();
         self.start_companion_worker(&client);
         self.update_companion(|companion| companion.ask(request, sent_at, Instant::now()));
         if let Err(err) = self.companion_outbox_empty().await {
