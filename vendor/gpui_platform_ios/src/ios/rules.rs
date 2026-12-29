@@ -30,6 +30,12 @@ pub fn active_window<W>(app_active: bool, open: impl Iterator<Item = W>) -> Opti
     open.last().filter(|_| app_active)
 }
 
+/// Whether the display link pauses after drawing: only while the app is active and GPUI asked for
+/// another frame. In the background neither draws nor wakes the app.
+pub fn pauses_after_frame(active: bool, requested: bool) -> bool {
+    !active || !requested
+}
+
 /// Whether letting go of a swipe from the edge goes back: thrown that way, or past a third of
 /// the width and not thrown back. In shares of the width and points per second.
 pub fn goes_back(progress: f64, speed: f64) -> bool {
@@ -163,6 +169,14 @@ mod tests {
         );
         assert_eq!(active_window(false, ["first"].into_iter()), None);
         assert_eq!(active_window(true, std::iter::empty::<()>()), None);
+    }
+
+    #[test]
+    fn the_display_link_can_pause_when_nobody_wants_a_frame() {
+        assert!(pauses_after_frame(true, false));
+        assert!(!pauses_after_frame(true, true));
+        assert!(pauses_after_frame(false, false));
+        assert!(pauses_after_frame(false, true));
     }
 
     #[test]

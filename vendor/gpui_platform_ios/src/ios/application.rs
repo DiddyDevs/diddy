@@ -35,6 +35,8 @@ pub(super) struct IosApplicationState {
     scene: RefCell<Option<Retained<UIWindowScene>>>,
     // The link retains its delegate target, which only weakly references this state.
     display_link: RefCell<Option<Retained<CADisplayLink>>>,
+    /// Diddy patch: GPUI asked for another frame during the one that runs now.
+    frame_scheduled: Cell<bool>,
     windows: RefCell<Vec<Weak<IosWindowState>>>,
     /// Diddy patch: the user is in the app, for [`Self::active_window`].
     active: Cell<bool>,
@@ -80,6 +82,29 @@ impl IosApplicationState {
         let display_link = self.display_link.borrow().clone();
         if let Some(display_link) = display_link {
             display_link.setPaused(paused);
+        }
+    }
+
+    /// Diddy patch: an idle display link must not wake the app at the display refresh rate.
+    fn wake_display_link(&self) {
+        if self.active.get() {
+            self.set_display_link_paused(false);
+        }
+    }
+
+    /// Diddy patch: GPUI wants another frame, either after this one or from an invalidation.
+    pub(super) fn schedule_frame(&self) {
+        self.frame_scheduled.set(true);
+        self.wake_display_link();
+    }
+
+    fn begin_frame(&self) {
+        self.frame_scheduled.set(false);
+    }
+
+    fn end_frame(&self) {
+        if super::rules::pauses_after_frame(self.active.get(), self.frame_scheduled.get()) {
+            self.set_display_link_paused(true);
         }
     }
 
@@ -147,6 +172,9 @@ impl IosApplicationState {
     fn notify_app_lifecycle(&self, phase: AppLifecyclePhase) {
         // Before the windows hear of it: what they draw then asks for it.
         self.active.set(phase == AppLifecyclePhase::Active);
+        if phase != AppLifecyclePhase::Active {
+            self.set_display_link_paused(true);
+        }
         match phase {
             AppLifecyclePhase::Foreground => self.with_windows(|window| {
                 window.notify_visibility_change(WindowVisibility::Visible);
@@ -166,6 +194,10 @@ impl IosApplicationState {
             }
         }
         self.app_lifecycle.with(|callback| callback(phase));
+        if phase == AppLifecyclePhase::Active {
+            // Also presents a frame drawn before the app became active.
+            self.wake_display_link();
+        }
     }
 
     fn open_urls(&self, contexts: &NSSet<UIOpenURLContext>) {
@@ -311,7 +343,9 @@ define_class!(
         #[unsafe(method(renderFrame:))]
         fn render_frame(&self, _display_link: &CADisplayLink) {
             if let Some(platform) = self.ivars().upgrade() {
+                platform.application.begin_frame();
                 platform.application.with_windows(IosWindowState::request_frame);
+                platform.application.end_frame();
             }
         }
     }
@@ -382,7 +416,6 @@ define_class!(
         #[unsafe(method(sceneWillEnterForeground:))]
         fn will_enter_foreground(&self, scene: &UIScene) {
             if let Some(platform) = self.platform_for_scene(scene) {
-                platform.application.set_display_link_paused(false);
                 platform.application.notify_app_lifecycle(AppLifecyclePhase::Foreground);
             }
         }
@@ -404,7 +437,6 @@ define_class!(
         #[unsafe(method(sceneDidEnterBackground:))]
         fn did_enter_background(&self, scene: &UIScene) {
             if let Some(platform) = self.platform_for_scene(scene) {
-                platform.application.set_display_link_paused(true);
                 platform.application.notify_app_lifecycle(AppLifecyclePhase::Background);
             }
         }

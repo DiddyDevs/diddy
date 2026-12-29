@@ -23,8 +23,10 @@ The changes, each marked "Diddy patch":
   is not held back at the edge of the screen; what the keyboard covers follows its curve in every
   frame; the back gesture also goes by its speed; two fingers send GPUI's `PinchEvent`.
   A window is only active once its scene is.
-- `src/ios/application.rs`: the display link asks for up to 120 frames a second. `active_window`
-  tells the window while the user is in the app; upstream always answers that there is none.
+- `src/ios/application.rs`: the display link asks for up to 120 frames a second, and only while
+  the app is active and GPUI has asked for another frame. An idle screen or the app in the
+  background does not wake it at the display refresh rate. `active_window` tells the window while the
+  user is in the app; upstream always answers that there is none.
 - `src/ios/platform.rs`: pictures come from the pasteboard as well; links to X go through the
   system, where Universal Links open the X app instead of the Safari view's web page.
 - `src/ios/feedback.rs`: `ios::haptic` lets the phone tick, knock or refuse.
