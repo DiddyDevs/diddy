@@ -97,6 +97,7 @@ fn post(notification: SystemNotification, alert: Alert, cx: &App) {
 
 /// Takes back the system notification with `tag`, if it is still there.
 pub(crate) fn withdraw_notification(tag: &str, cx: &App) {
+    crate::phone_alerts::withdraw(tag, cx);
     #[cfg(target_os = "linux")]
     crate::linux_notifications::withdraw(tag, cx);
     #[cfg(not(target_os = "linux"))]

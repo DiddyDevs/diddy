@@ -3,6 +3,7 @@
 
 mod account_start_model;
 mod agent_voice;
+mod alert_files;
 mod animations;
 mod apng;
 pub mod app_icon;

@@ -168,6 +168,7 @@ impl DiddyRoot {
                 crate::phone_alerts::refresh_access(cx);
             }
             if changed && crate::native::native(cx).is_some() {
+                crate::phone_alerts::cancel_arrival(cx);
                 this.state.update(cx, AppState::hand_over_ringing);
             }
         })

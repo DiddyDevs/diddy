@@ -1,13 +1,16 @@
 //! Notifications on a phone, where the system wants to be asked, plays their sounds itself and
 //! only lets an app run in the background for a reason. Does nothing on other systems.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use diddy_audio::{AppSound, CustomSounds, Device};
 use diddy_core::SessionState;
 use gpui::{App, Global, SystemNotification};
+use web_time::{Duration, Instant};
 
+use crate::alert_files::Batch;
 use crate::audio::{self, Audio};
 use crate::native::{self, Notice};
 pub use crate::phone_alerts_model::Access;
@@ -24,8 +27,7 @@ struct Alerts {
     /// The system's question is on the screen.
     asking: bool,
     badge: Option<u64>,
-    /// The volume and the user's own sounds that the files were written for.
-    sounds: Option<Vec<String>>,
+    sounds: RefCell<Sounds>,
     tapped: Tapped,
     /// How often the user had moved when the notification was tapped.
     moves: u64,
@@ -149,25 +151,43 @@ pub(crate) fn app_sounds(window_focused: bool, cx: &App) -> bool {
     model::app_sounds(native::native(cx).is_some(), window_focused)
 }
 
-fn alert_file(sound: AppSound, cx: &App) -> Option<String> {
-    let own = cx.try_global::<Audio>().map(|audio| &audio.custom_sounds);
-    selected_file(sound, prefs::get(cx), own)
+type Files = HashMap<AppSound, String>;
+
+#[derive(Default)]
+struct Sounds {
+    files: Batch<Files>,
+    // Coalesce a burst while the files are being prepared.
+    arrival: Option<(AppSound, Instant)>,
+    notices: HashMap<gpui::SharedString, (Notice, AppSound)>,
 }
 
-fn selected_file(
-    sound: AppSound,
-    settings: &diddy_core::settings::Settings,
-    own: Option<&CustomSounds>,
-) -> Option<String> {
-    if settings.sound_volume == 0 || !audio::config_for(settings).is_enabled(sound) {
-        return None;
+impl Sounds {
+    fn take_arrival(&mut self, settings: &diddy_core::settings::Settings) -> Option<String> {
+        let (sound, received) = self.arrival.take()?;
+        if received.elapsed() >= crate::toast_model::TOAST_DURATION || !enabled(sound, settings) {
+            return None;
+        }
+        self.files
+            .ready(settings.sound_volume)?
+            .get(&sound)
+            .cloned()
     }
-    let name = own.and_then(|sounds| sounds.name(sound));
-    Some(model::sound_file(
-        sound,
-        name.as_deref(),
-        settings.sound_volume,
-    ))
+}
+
+fn enabled(sound: AppSound, settings: &diddy_core::settings::Settings) -> bool {
+    settings.sound_volume > 0 && audio::config_for(settings).is_enabled(sound)
+}
+
+pub(crate) fn cancel_arrival(cx: &App) {
+    if let Some(alerts) = cx.try_global::<Alerts>() {
+        alerts.sounds.borrow_mut().arrival = None;
+    }
+}
+
+pub(crate) fn withdraw(tag: &str, cx: &App) {
+    if let Some(alerts) = cx.try_global::<Alerts>() {
+        alerts.sounds.borrow_mut().notices.remove(tag);
+    }
 }
 
 /// The phone owns background sounds and handles foreground arrivals outside the media player.
@@ -175,11 +195,10 @@ pub(crate) fn play_arrival(sound: AppSound, window_focused: bool, cx: &App) {
     if !app_sounds(window_focused, cx) {
         return;
     }
-    if let Some(native) = native::native(cx) {
-        if let Some(folder) = cx.try_global::<SoundFolder>()
-            && let Some(file) = alert_file(sound, cx)
-        {
-            (native.play_alert)(&folder.0.join(file));
+    if native::native(cx).is_some() {
+        if enabled(sound, prefs::get(cx)) {
+            cx.global::<Alerts>().sounds.borrow_mut().arrival = Some((sound, Instant::now()));
+            write_sounds(cx);
         }
     } else if let Some(audio) = cx.try_global::<Audio>() {
         audio.player.play(sound);
@@ -196,13 +215,23 @@ pub(crate) fn post(
     let Some(native) = native::native(cx) else {
         return Some(notification);
     };
-    let sound = sound.and_then(|sound| alert_file(sound, cx));
-    (native.notify)(&Notice {
+    let notice = Notice {
         thread: notification.tag.clone(),
         notification,
-        sound,
+        sound: None,
         in_front,
-    });
+    };
+    withdraw(&notice.thread, cx);
+    if let Some(sound) = sound.filter(|sound| enabled(*sound, prefs::get(cx))) {
+        cx.global::<Alerts>()
+            .sounds
+            .borrow_mut()
+            .notices
+            .insert(notice.thread.clone(), (notice, sound));
+        write_sounds(cx);
+    } else {
+        (native.notify)(&notice);
+    }
     None
 }
 
@@ -211,52 +240,111 @@ pub struct SoundFolder(pub PathBuf);
 
 impl Global for SoundFolder {}
 
-/// Writes the sounds of the notifications as the settings want them.
-fn write_sounds(cx: &mut App) {
+/// Called even if the settings view closed while the file was being replaced.
+pub(crate) fn sound_changed(sound: AppSound, cx: &App) {
+    if model::SOUNDS.contains(&sound)
+        && let Some(alerts) = cx.try_global::<Alerts>()
+    {
+        alerts.sounds.borrow_mut().files.invalidate();
+        write_sounds(cx);
+    }
+}
+
+/// Never ask iOS for a missing file: it could substitute its default sound.
+fn deliver(cx: &App) {
+    let Some(native) = native::native(cx) else {
+        return;
+    };
+    let settings = prefs::get(cx);
+    let mut sounds = cx.global::<Alerts>().sounds.borrow_mut();
+    let arrival = sounds.take_arrival(settings);
+    let notices = std::mem::take(&mut sounds.notices);
+    let files = sounds.files.ready(settings.sound_volume);
+    let notices: Vec<_> = notices
+        .into_values()
+        .map(|(mut notice, sound)| {
+            notice.sound = files
+                .and_then(|files| files.get(&sound))
+                .filter(|_| enabled(sound, settings))
+                .cloned();
+            notice
+        })
+        .collect();
+    drop(sounds);
+    for notice in notices {
+        (native.notify)(&notice);
+    }
+    if let Some(file) = arrival
+        && let Some(folder) = cx.try_global::<SoundFolder>()
+    {
+        (native.play_alert)(&folder.0.join(file));
+    }
+}
+
+fn write_sounds(cx: &App) {
     let volume = prefs::get(cx).sound_volume;
     let (Some(folder), Some(audio)) = (cx.try_global::<SoundFolder>(), cx.try_global::<Audio>())
     else {
+        deliver(cx);
         return;
     };
-    let (folder, own) = (folder.0.clone(), audio.custom_sounds.clone());
-    let files = model::SOUNDS.map(|sound| {
-        let name = own.name(sound);
-        model::sound_file(sound, name.as_deref(), volume)
-    });
-    if cx.global::<Alerts>().sounds.as_deref() == Some(&files) {
+    let sounds = &cx.global::<Alerts>().sounds;
+    if !sounds.borrow_mut().files.start(volume) {
+        if sounds.borrow().files.ready(volume).is_some() {
+            deliver(cx);
+        }
         return;
     }
-    cx.global_mut::<Alerts>().sounds = Some(files.to_vec());
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(err) = write_files(&folder, &files, &own, volume) {
-                tracing::warn!("no sounds for the notifications: {err:#}");
+    let (folder, own) = (folder.0.clone(), audio.custom_sounds.clone());
+    cx.spawn(async move |cx| {
+        let result = cx
+            .background_executor()
+            .spawn(async move {
+                write_files(&folder, &own, volume).or_else(|_| write_files(&folder, &own, volume))
+            })
+            .await;
+        if let Err(err) = &result {
+            tracing::warn!("no sounds for the notifications: {err:#}");
+        }
+        cx.update(|cx| {
+            let current = cx
+                .global::<Alerts>()
+                .sounds
+                .borrow_mut()
+                .files
+                .finish(prefs::get(cx).sound_volume, result.ok());
+            if current {
+                deliver(cx);
+            } else {
+                write_sounds(cx);
             }
-        })
-        .detach();
+        });
+    })
+    .detach();
 }
 
-fn write_files(
-    folder: &Path,
-    files: &[String],
-    own: &CustomSounds,
-    volume: u8,
-) -> anyhow::Result<()> {
+fn write_files(folder: &Path, own: &CustomSounds, volume: u8) -> anyhow::Result<Files> {
     std::fs::create_dir_all(folder)?;
-    for (sound, file) in model::SOUNDS.into_iter().zip(files) {
-        let path = folder.join(file);
-        if !path.exists() {
-            std::fs::write(path, diddy_audio::notification_wav(sound, own, volume)?)?;
+    let mut files = Files::new();
+    for sound in model::SOUNDS {
+        let wav = diddy_audio::notification_wav(sound, own, volume)?;
+        let name = model::sound_file(sound, &wav);
+        let path = folder.join(&name);
+        if !path.is_file() {
+            let temp = folder.join(".diddy-sound.tmp");
+            std::fs::write(&temp, wav)?;
+            std::fs::rename(temp, path)?;
         }
+        files.insert(sound, name);
     }
     for entry in std::fs::read_dir(folder)?.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("diddy-") && !files.iter().any(|file| *file == name) {
+        if name.starts_with("diddy-") && !files.values().any(|file| *file == name) {
             std::fs::remove_file(entry.path())?;
         }
     }
-    Ok(())
+    Ok(files)
 }
 
 /// A notification was tapped; opens what it is about as soon as its account is there.
@@ -371,18 +459,72 @@ mod tests {
             ..Default::default()
         };
         let sound = AppSound::Message;
-        assert_eq!(
-            selected_file(sound, &settings, None),
-            Some(model::sound_file(sound, None, 35))
-        );
+        assert!(enabled(sound, &settings));
         settings.notification_sounds = false;
-        assert_eq!(selected_file(sound, &settings, None), None);
+        assert!(!enabled(sound, &settings));
         settings.notification_sounds = true;
         settings.set_sound_enabled(sound.id(), false);
-        assert_eq!(selected_file(sound, &settings, None), None);
+        assert!(!enabled(sound, &settings));
         settings.set_sound_enabled(sound.id(), true);
         settings.sound_volume = 0;
-        assert_eq!(selected_file(sound, &settings, None), None);
+        assert!(!enabled(sound, &settings));
+    }
+
+    #[test]
+    fn pending_arrivals_use_the_latest_files_once_and_respect_mute() {
+        let mut settings = diddy_core::settings::Settings::default();
+        let mut sounds = Sounds::default();
+        let sound = AppSound::Message;
+        let volume = settings.sound_volume;
+        assert!(sounds.files.start(volume));
+        sounds.arrival = Some((sound, Instant::now()));
+        sounds.files.invalidate();
+        assert!(
+            !sounds
+                .files
+                .finish(volume, Some(Files::from([(sound, "old".into())])))
+        );
+        assert!(sounds.files.start(volume));
+        assert!(
+            sounds
+                .files
+                .finish(volume, Some(Files::from([(sound, "new".into())])))
+        );
+        assert_eq!(sounds.take_arrival(&settings).as_deref(), Some("new"));
+        assert_eq!(sounds.take_arrival(&settings), None);
+        sounds.arrival = Some((sound, Instant::now()));
+        settings.notification_sounds = false;
+        assert_eq!(sounds.take_arrival(&settings), None);
+        settings.notification_sounds = true;
+        assert_eq!(sounds.take_arrival(&settings), None);
+        sounds.arrival = Some((sound, Instant::now() - crate::toast_model::TOAST_DURATION));
+        assert_eq!(sounds.take_arrival(&settings), None);
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn replacing_the_same_filename_and_resetting_change_the_published_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("published");
+        let own = CustomSounds::new(root.path());
+        let sound = AppSound::Message;
+        let source = root.path().join("ping.wav");
+        let standard = write_files(&folder, &own, 100).unwrap()[&sound].clone();
+        let mut last = standard.clone();
+        for volume in [50, 20] {
+            let wav = diddy_audio::notification_wav(sound, &own, volume).unwrap();
+            std::fs::write(&source, wav).unwrap();
+            own.set(sound, &source).unwrap();
+            let files = write_files(&folder, &own, 100).unwrap();
+            assert_ne!(files[&sound], last);
+            last = files[&sound].clone();
+            assert_eq!(
+                std::fs::read(folder.join(&last)).unwrap(),
+                diddy_audio::notification_wav(sound, &own, 100).unwrap()
+            );
+        }
+        own.reset(sound).unwrap();
+        assert_eq!(write_files(&folder, &own, 100).unwrap()[&sound], standard);
     }
 
     #[test]
@@ -391,8 +533,10 @@ mod tests {
         let own = CustomSounds::new(folder.path());
         std::fs::write(folder.path().join("other.txt"), "").unwrap();
         for volume in [100, 40] {
-            let files = model::SOUNDS.map(|sound| model::sound_file(sound, None, volume));
-            write_files(folder.path(), &files, &own, volume).unwrap();
+            let files: Vec<_> = write_files(folder.path(), &own, volume)
+                .unwrap()
+                .into_values()
+                .collect();
             let mut there: Vec<String> = std::fs::read_dir(folder.path())
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name().into_string().unwrap())
