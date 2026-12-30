@@ -1,7 +1,7 @@
 //! The rules of the inbox pages (Notifications, Invites, Saved) as plain data
 //! and functions, so they can be tested without GPUI.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -38,6 +38,37 @@ pub struct NotificationGroup {
     pub items: Range<usize>,
     /// One of them is not read yet: "Mark as Read" is offered.
     pub unread: bool,
+}
+
+/// Resolve headers against the current account's room list in one pass.
+/// Keep the first match, just like a separate search for each group.
+pub fn notification_room_indices<'a>(
+    groups: &[NotificationGroup],
+    mut room_ids: impl Iterator<Item = &'a str>,
+) -> Vec<Option<usize>> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    if let [group] = groups {
+        return vec![room_ids.position(|id| id == group.room_id)];
+    }
+    let mut wanted = HashMap::new();
+    for group in groups {
+        wanted.insert(group.room_id.as_str(), None);
+    }
+    let mut remaining = wanted.len();
+    for (index, id) in room_ids.enumerate() {
+        if let Some(slot) = wanted.get_mut(id)
+            && slot.is_none()
+        {
+            *slot = Some(index);
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    groups.iter().map(|g| wanted[g.room_id.as_str()]).collect()
 }
 
 /// A server that keeps answering with nothing new is not asked forever.
@@ -555,6 +586,34 @@ mod tests {
                 .collect(),
             next_token: next.map(str::to_owned),
         })
+    }
+
+    #[test]
+    fn notification_headers_share_one_scan_and_keep_group_order() {
+        let mut list = NotificationList::default();
+        let request = list.reload(false);
+        assert!(list.apply(
+            request.generation,
+            feed(
+                &[("!b", "$1", false), ("!a", "$2", true), ("!b", "$3", true)],
+                None
+            )
+        ));
+        let groups = list.groups();
+        let mut visits = 0;
+        let rooms = ["!a", "!a", "!b", "!other"]
+            .into_iter()
+            .inspect(|_| visits += 1);
+        assert_eq!(
+            notification_room_indices(&groups, rooms),
+            [Some(2), Some(0), Some(2)]
+        );
+        assert_eq!(visits, 3);
+        assert_eq!(
+            notification_room_indices(&groups, ["!b"].into_iter()),
+            [Some(0), None, Some(0)]
+        );
+        assert!(notification_room_indices(&[], std::iter::from_fn(|| panic!())).is_empty());
     }
 
     #[test]
