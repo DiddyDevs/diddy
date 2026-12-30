@@ -158,10 +158,26 @@ struct Sounds {
     files: Batch<Files>,
     // Coalesce a burst while the files are being prepared.
     arrival: Option<(AppSound, Instant)>,
-    notices: HashMap<gpui::SharedString, (Notice, AppSound)>,
 }
 
 impl Sounds {
+    /// Never queue message text behind a write. It may be private or obsolete by
+    /// the time the file is ready. An unknown filename could play iOS's default.
+    fn notice(
+        &self,
+        notification: SystemNotification,
+        sound: Option<AppSound>,
+        volume: u8,
+        in_front: bool,
+    ) -> Notice {
+        Notice {
+            thread: notification.tag.clone(),
+            notification,
+            sound: sound.and_then(|sound| self.files.ready(volume)?.get(&sound).cloned()),
+            in_front,
+        }
+    }
+
     fn take_arrival(&mut self, settings: &diddy_core::settings::Settings) -> Option<String> {
         let (sound, received) = self.arrival.take()?;
         if received.elapsed() >= crate::toast_model::TOAST_DURATION || !enabled(sound, settings) {
@@ -181,12 +197,6 @@ fn enabled(sound: AppSound, settings: &diddy_core::settings::Settings) -> bool {
 pub(crate) fn cancel_arrival(cx: &App) {
     if let Some(alerts) = cx.try_global::<Alerts>() {
         alerts.sounds.borrow_mut().arrival = None;
-    }
-}
-
-pub(crate) fn withdraw(tag: &str, cx: &App) {
-    if let Some(alerts) = cx.try_global::<Alerts>() {
-        alerts.sounds.borrow_mut().notices.remove(tag);
     }
 }
 
@@ -215,22 +225,19 @@ pub(crate) fn post(
     let Some(native) = native::native(cx) else {
         return Some(notification);
     };
-    let notice = Notice {
-        thread: notification.tag.clone(),
+    let settings = prefs::get(cx);
+    let sound = sound.filter(|sound| enabled(*sound, settings));
+    let notice = cx.global::<Alerts>().sounds.borrow().notice(
         notification,
-        sound: None,
+        sound,
+        settings.sound_volume,
         in_front,
-    };
-    withdraw(&notice.thread, cx);
-    if let Some(sound) = sound.filter(|sound| enabled(*sound, prefs::get(cx))) {
-        cx.global::<Alerts>()
-            .sounds
-            .borrow_mut()
-            .notices
-            .insert(notice.thread.clone(), (notice, sound));
+    );
+    let missing = sound.is_some() && notice.sound.is_none();
+    (native.notify)(&notice);
+    if missing {
+        // Retry for future notifications only. This one has already been sent.
         write_sounds(cx);
-    } else {
-        (native.notify)(&notice);
     }
     None
 }
@@ -250,30 +257,15 @@ pub(crate) fn sound_changed(sound: AppSound, cx: &App) {
     }
 }
 
-/// Never ask iOS for a missing file: it could substitute its default sound.
-fn deliver(cx: &App) {
+fn play_pending_arrival(cx: &App) {
     let Some(native) = native::native(cx) else {
         return;
     };
-    let settings = prefs::get(cx);
-    let mut sounds = cx.global::<Alerts>().sounds.borrow_mut();
-    let arrival = sounds.take_arrival(settings);
-    let notices = std::mem::take(&mut sounds.notices);
-    let files = sounds.files.ready(settings.sound_volume);
-    let notices: Vec<_> = notices
-        .into_values()
-        .map(|(mut notice, sound)| {
-            notice.sound = files
-                .and_then(|files| files.get(&sound))
-                .filter(|_| enabled(sound, settings))
-                .cloned();
-            notice
-        })
-        .collect();
-    drop(sounds);
-    for notice in notices {
-        (native.notify)(&notice);
-    }
+    let arrival = cx
+        .global::<Alerts>()
+        .sounds
+        .borrow_mut()
+        .take_arrival(prefs::get(cx));
     if let Some(file) = arrival
         && let Some(folder) = cx.try_global::<SoundFolder>()
     {
@@ -285,13 +277,13 @@ fn write_sounds(cx: &App) {
     let volume = prefs::get(cx).sound_volume;
     let (Some(folder), Some(audio)) = (cx.try_global::<SoundFolder>(), cx.try_global::<Audio>())
     else {
-        deliver(cx);
+        play_pending_arrival(cx);
         return;
     };
     let sounds = &cx.global::<Alerts>().sounds;
     if !sounds.borrow_mut().files.start(volume) {
         if sounds.borrow().files.ready(volume).is_some() {
-            deliver(cx);
+            play_pending_arrival(cx);
         }
         return;
     }
@@ -314,7 +306,7 @@ fn write_sounds(cx: &App) {
                 .files
                 .finish(prefs::get(cx).sound_volume, result.ok());
             if current {
-                deliver(cx);
+                play_pending_arrival(cx);
             } else {
                 write_sounds(cx);
             }
@@ -468,6 +460,36 @@ mod tests {
         settings.set_sound_enabled(sound.id(), true);
         settings.sound_volume = 0;
         assert!(!enabled(sound, &settings));
+    }
+
+    #[test]
+    fn system_notices_are_immediate_and_only_use_ready_files() {
+        let mut sounds = Sounds::default();
+        let sound = AppSound::Message;
+        let message = |text: &'static str| SystemNotification {
+            tag: "room".into(),
+            title: "Chat".into(),
+            body: text.into(),
+            actions: Vec::new(),
+        };
+        assert!(sounds.files.start(40));
+        let first = sounds.notice(message("A"), Some(sound), 40, false);
+        assert_eq!(&*first.notification.body, "A");
+        assert_eq!(first.sound, None);
+        assert!(
+            sounds
+                .files
+                .finish(40, Some(Files::from([(sound, "ready.wav".into())])))
+        );
+        assert!(sounds.arrival.is_none());
+        let next = sounds.notice(message("B"), Some(sound), 40, false);
+        assert_eq!(&*next.notification.body, "B");
+        assert_eq!(next.sound.as_deref(), Some("ready.wav"));
+        assert_eq!(
+            sounds.notice(message("C"), Some(sound), 20, false).sound,
+            None
+        );
+        assert_eq!(sounds.notice(message("D"), None, 40, false).sound, None);
     }
 
     #[test]
