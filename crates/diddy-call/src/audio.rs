@@ -216,6 +216,8 @@ impl Capture {
         let thread = std::thread::Builder::new()
             .name("diddy-mic".into())
             .spawn(move || {
+                #[cfg(target_os = "ios")]
+                let call = diddy_audio::call_capture();
                 let stream = open_input(
                     wanted.as_deref(),
                     processing,
@@ -231,6 +233,8 @@ impl Capture {
                         drop(stream);
                     }
                     Err(err) => {
+                        #[cfg(target_os = "ios")]
+                        drop(call);
                         let _ = ready_tx.send(Err(err));
                     }
                 }

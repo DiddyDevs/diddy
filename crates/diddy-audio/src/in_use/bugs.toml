@@ -1,0 +1,13 @@
+[[bug]]
+name = "capture-forgets-recorder-release"
+file = "in_use.rs"
+find = "device != Device::Speakers"
+plant = "device != Device::Microphone"
+rule = "only calls without recorders allow feedback"
+
+[[bug]]
+name = "capture-ignores-overlapping-recording"
+file = "in_use.rs"
+find = "self.in_use(Device::Call) && !self.in_use(Device::Microphone)"
+plant = "self.in_use(Device::Call)"
+rule = "only calls without recorders allow feedback"

@@ -84,6 +84,7 @@ impl VoiceRecorder {
                             record(stream, using, rate, max, &inbox, &progress);
                         }
                         Err(err) => {
+                            drop(using);
                             let _ = ready_tx.send(Err(err));
                         }
                     }

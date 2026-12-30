@@ -64,6 +64,7 @@ pub fn run() {
     if let Err(err) = crate::audio::prepare(crate::sound::Sound::default()) {
         tracing::warn!("playback may have no sound: {err}");
     }
+    diddy_audio::on_capture_release(crate::audio::capture_released);
     diddy_audio::devices::set_microphone_activation(crate::audio::activate);
     background::before_launch();
     let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);

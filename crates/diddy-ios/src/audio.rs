@@ -68,6 +68,19 @@ fn configure(session: &Session, choice: &Choice) -> Result<(), String> {
     Ok(())
 }
 
+fn feedback(session: &Session) {
+    // iOS controls haptics and system sounds together. A refusal must never block audio.
+    let allow = diddy_audio::allow_capture_feedback();
+    // SAFETY: both methods are available on the shared session since iOS 13.
+    unsafe {
+        if session.allowHapticsAndSystemSoundsDuringRecording() != allow
+            && let Err(err) = session.setAllowHapticsAndSystemSoundsDuringRecording_error(allow)
+        {
+            tracing::warn!("cannot set feedback during capture: {}", error(err));
+        }
+    }
+}
+
 pub fn prepare(sound: Sound) -> Result<(), String> {
     let mut choice = CHOICE.lock().expect("audio choice");
     if sound == Sound::Microphone {
@@ -93,12 +106,22 @@ pub fn activate() -> Result<(), String> {
     prepare(Sound::Microphone)
 }
 
+// Re-read both counts under the same lock as activation. A failed open also
+// drops its guard. Never reopen the microphone or change routes on release.
+pub fn capture_released() {
+    let _choice = CHOICE.lock().expect("audio choice");
+    // SAFETY: the shared session supports capture-thread use.
+    let session = unsafe { Session::sharedInstance() };
+    feedback(&session);
+}
+
 fn apply(choice: &mut Choice, change: Change) -> Result<(), String> {
     // SAFETY: AVAudioSession supports capture-thread use. Resolve the UID
     // again after activation because category changes can replace ports.
     unsafe {
         let session = Session::sharedInstance();
         configure(&session, choice)?;
+        feedback(&session);
         session.setActive_error(true).map_err(error)?;
         if !choice.needs_preferences(change) {
             return Ok(());
