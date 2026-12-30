@@ -151,7 +151,7 @@ pub struct ThreadPanel {
     /// How wide the panel is.
     width: f32,
     /// The newest item somebody else has read up to.
-    read_up_to: Option<usize>,
+    read_up_to: messenger_model::ReadPosition,
     /// Draws everything but what is past the room's retention time.
     filter: TimelineFilter,
     /// The age at which the room's messages are hidden.
@@ -458,7 +458,7 @@ impl ThreadPanel {
             layout: crate::settings::get(cx).message_layout,
             direct: false,
             width: PANEL_WIDTH.into(),
-            read_up_to: None,
+            read_up_to: messenger_model::ReadPosition::default(),
             filter: TimelineFilter::SHOW_ALL,
             hide_after: None,
             expiry_timer: None,
@@ -639,6 +639,7 @@ impl ThreadPanel {
             TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
             TimelineUpdate::Snapshot { items, .. } => {
                 self.items = items.clone();
+                self.read_up_to.invalidate();
                 self.event_rcs = vec![None; self.items.len()];
                 self.index.rebuild(&self.items);
                 self.list.reset(self.items.len());
@@ -650,6 +651,7 @@ impl ThreadPanel {
                 let mut batch = IndexBatch::default();
                 for group in diff_groups(diffs) {
                     if let Some(change) = apply_group(&mut self.items, group) {
+                        self.read_up_to.invalidate();
                         timeline::sync_event_rcs(&mut self.event_rcs, &change);
                         batch.note(&change, self.items.len());
                         self.hover.rows_changed(&change);
@@ -1585,7 +1587,7 @@ impl ThreadPanel {
                 id: ElementId::named_usize("thread-stamp", ix),
                 label: self.time_labels.clock_label(event.timestamp_ms),
                 timestamp_ms: event.timestamp_ms,
-                delivery: messenger_model::delivery(&event, ix, self.read_up_to),
+                delivery: messenger_model::delivery(&event, ix, self.read_up_to.index()),
             };
             (
                 place.stamp_place(&event, rich.as_deref(), widest, cx),
@@ -1958,12 +1960,10 @@ impl Render for ThreadPanel {
             self.list.remeasure();
         }
         (self.direct, self.width) = (direct, width);
-        self.read_up_to = messenger
-            .then(|| {
-                let own = AppState::global(cx).read(cx).own_user_id();
-                messenger_model::read_up_to(&self.items, own)
-            })
-            .flatten();
+        if messenger {
+            let own = AppState::global(cx).read(cx).own_user_id();
+            self.read_up_to.refresh(&self.items, own);
+        }
         let rows = list(
             self.list.clone(),
             cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),

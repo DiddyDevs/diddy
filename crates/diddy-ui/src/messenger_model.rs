@@ -175,6 +175,32 @@ pub enum Delivery {
     Read,
 }
 
+/// A missing receipt is also worth caching. Finding it took the whole timeline.
+/// Invalidate whenever the items change, including replacements at the same index.
+#[derive(Default)]
+pub struct ReadPosition {
+    cached: Option<(Option<String>, Option<usize>)>,
+}
+
+impl ReadPosition {
+    pub fn invalidate(&mut self) {
+        self.cached = None;
+    }
+
+    pub fn refresh(&mut self, items: &[TimelineItem], own_id: Option<&str>) {
+        if let Some((user, _)) = &self.cached
+            && user.as_deref() == own_id
+        {
+            return;
+        }
+        self.cached = Some((own_id.map(str::to_owned), read_up_to(items, own_id)));
+    }
+
+    pub fn index(&self) -> Option<usize> {
+        self.cached.as_ref().and_then(|(_, ix)| *ix)
+    }
+}
+
 /// The newest item that somebody other than `own_id` has read up to.
 pub fn read_up_to(items: &[TimelineItem], own_id: Option<&str>) -> Option<usize> {
     items.iter().rposition(|item| match &item.kind {
@@ -435,6 +461,31 @@ mod tests {
             let emoji = emoji_size(count) * 1.25 * count as f32;
             assert!(emoji + 70. <= most, "{count}: {emoji} of {most}");
         }
+    }
+
+    #[test]
+    fn read_position_reuses_even_a_missing_receipt_until_invalidated() {
+        let mut position = ReadPosition::default();
+        let mut items = [message("$a", true, false)];
+        position.refresh(&items, None);
+        assert_eq!(position.index(), None);
+
+        let ItemKind::Event(event) = &mut items[0].kind else {
+            unreachable!()
+        };
+        event.read_receipts.push(UserRef {
+            id: "@me:x".into(),
+            name: "Me".into(),
+            avatar_url: None,
+        });
+        // A second frame uses the cached result until the view signals the edit.
+        position.refresh(&items, None);
+        assert_eq!(position.index(), None);
+        position.invalidate();
+        position.refresh(&items, None);
+        assert_eq!(position.index(), Some(0));
+        position.refresh(&items, Some("@me:x"));
+        assert_eq!(position.index(), None);
     }
 
     #[test]
