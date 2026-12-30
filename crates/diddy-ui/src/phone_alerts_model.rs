@@ -49,14 +49,13 @@ pub const SOUNDS: [AppSound; 5] = [
     AppSound::CallRinging,
 ];
 
-/// The file with `sound` at `volume` percent. `own` is the name of the user's own sound. The name
-/// says all that changes the sound: iOS remembers what it has read under a name.
-pub fn sound_file(sound: AppSound, own: Option<&str>, volume: u8) -> String {
-    use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+/// iOS caches sounds by filename. Even a replacement with the same source name
+/// needs a fresh URL when the rendered audio changes.
+pub fn sound_file(sound: AppSound, wav: &[u8]) -> String {
+    use std::hash::{DefaultHasher, Hasher as _};
     let mut hash = DefaultHasher::new();
-    own.hash(&mut hash);
-    let own = own.map_or(0, |_| hash.finish() as u32);
-    format!("diddy-{}-{volume}-{own:x}.wav", sound.id())
+    hash.write(wav);
+    format!("diddy-{}-{:016x}.wav", sound.id(), hash.finish())
 }
 
 /// The number on the app's icon.
@@ -136,12 +135,10 @@ mod tests {
 
     #[test]
     fn another_sound_has_another_file() {
-        let file = sound_file(AppSound::Message, None, 100);
-        assert_eq!(file, "diddy-message-100-0.wav");
-        let own = sound_file(AppSound::Message, Some("ping.mp3"), 100);
-        assert_ne!(own, file);
-        assert_ne!(own, sound_file(AppSound::Message, Some("pong.mp3"), 100));
-        assert_ne!(own, sound_file(AppSound::Message, Some("ping.mp3"), 50));
+        let file = sound_file(AppSound::Message, b"first");
+        assert_eq!(file, sound_file(AppSound::Message, b"first"));
+        assert_ne!(file, sound_file(AppSound::Message, b"second"));
+        assert_ne!(file, sound_file(AppSound::Mention, b"first"));
     }
 
     #[test]

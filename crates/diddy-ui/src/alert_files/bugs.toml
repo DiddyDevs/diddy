@@ -1,0 +1,13 @@
+[[bug]]
+name = "alert-files-start-overlapping-writers"
+file = "alert_files.rs"
+find = "matches!(self, Self::Writing(_) | Self::Changed)"
+plant = "false"
+rule = "only one writer owns the folder"
+
+[[bug]]
+name = "alert-files-publish-replaced-sound"
+file = "alert_files.rs"
+find = "matches!(self, Self::Writing(v) if *v == volume)"
+plant = "true"
+rule = "only current files are ready"

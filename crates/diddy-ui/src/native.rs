@@ -155,6 +155,8 @@ pub struct Native {
     /// Shows a notification in place of the one with its tag. GPUI's calls take it back and say
     /// that it was tapped.
     pub notify: fn(&Notice),
+    /// Plays a foreground notification through the system's sound service.
+    pub play_alert: fn(&Path),
     /// The number on the app's icon, none for 0.
     pub badge: fn(u64),
     /// Whether the user allows notifications, after the system asked them if `ask` is set.

@@ -948,6 +948,9 @@ impl SettingsView {
                     }
                 })
                 .await;
+            if result.is_ok() {
+                cx.update(|cx| crate::phone_alerts::sound_changed(sound, cx));
+            }
             let _ = this.update(cx, |this, cx| this.sound_changed(sound, result, true, cx));
         })
         .detach();
@@ -964,6 +967,9 @@ impl SettingsView {
         let task = cx.background_spawn(async move { custom.reset(sound) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
+            if result.is_ok() {
+                cx.update(|cx| crate::phone_alerts::sound_changed(sound, cx));
+            }
             let _ = this.update(cx, |this, cx| this.sound_changed(sound, result, false, cx));
         })
         .detach();
