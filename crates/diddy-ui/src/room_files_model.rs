@@ -54,6 +54,9 @@ impl<F> RoomFiles<F> {
             held,
             ..Waiting::default()
         };
+        if let Some(at) = self.rooms.iter().position(|(id, _)| id == room) {
+            self.rooms.remove(at);
+        }
         self.rooms.push((room.to_owned(), waiting));
         self.trim();
     }
@@ -166,6 +169,15 @@ mod tests {
         assert_eq!(files.enter("!a:x").files, ["from the disk"]);
         assert!(files.enter("!b:x").files.is_empty());
         assert_eq!(files.enter("!c:x").files, ["pasted later"]);
+    }
+
+    #[test]
+    fn leaving_a_room_again_replaces_its_waiting_files() {
+        let mut files = RoomFiles::default();
+        files.leave("!a:x", vec!["old"], 0);
+        files.leave("!a:x", vec!["new"], 0);
+        assert_eq!(files.enter("!a:x").files, ["new"]);
+        assert!(files.enter("!a:x").files.is_empty());
     }
 
     #[test]
