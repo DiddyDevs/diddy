@@ -89,7 +89,7 @@ fn open_tapped(cx: &mut App) {
 }
 
 fn account(tag: &str, state: &AppState) -> Account {
-    let (account, _) = parse_tag(tag);
+    let (account, target) = parse_tag(tag);
     let on_screen = account.is_none_or(|id| id == state.core().account_id());
     if on_screen {
         return match state.session {
@@ -106,7 +106,11 @@ fn account(tag: &str, state: &AppState) -> Account {
     match behind {
         Some(running) if running.session_expired => Account::Gone,
         Some(running) if matches!(running.session, SessionState::LoggedIn { .. }) => {
-            Account::Behind
+            if target == INVITES_TAG {
+                Account::background_invites(running.has_invites())
+            } else {
+                Account::Behind
+            }
         }
         Some(running) if matches!(running.session, SessionState::LoggedOut) => Account::Gone,
         Some(_) => Account::Coming,

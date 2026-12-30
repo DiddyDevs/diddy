@@ -235,6 +235,10 @@ pub struct BackgroundSession {
 }
 
 impl BackgroundSession {
+    pub(crate) fn has_invites(&self) -> Option<bool> {
+        self.invites_loaded.then_some(!self.invites.is_empty())
+    }
+
     fn new(serial: u64, core: Core, name: String) -> Self {
         Self {
             serial,
@@ -731,6 +735,7 @@ impl AppState {
             this.update(cx, |state, cx| {
                 let available = state.background.iter().any(|a| {
                     a.serial == serial
+                        && (room_id.is_some() || a.has_invites() == Some(true))
                         && !a.session_expired
                         && matches!(a.session, SessionState::LoggedIn { .. })
                 });
@@ -1533,6 +1538,12 @@ impl AppState {
         cx.notify();
     }
 
+    /// Cancel a pending handoff as soon as the user requests logout, before
+    /// the core can reply or release its session lock.
+    pub(crate) fn cancel_pending_navigation(&mut self) {
+        self.waiting_room.left();
+    }
+
     /// The user asked for something that ends in a room or space, and the server answers first.
     /// The ticket goes back with the answer: if they have gone elsewhere or asked for something
     /// else by then, it takes them nowhere.
@@ -2000,9 +2011,7 @@ impl AppState {
                     self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
-                    // A launch click can precede the initial Restoring echo.
-                    if session != SessionState::Restoring || self.session != SessionState::Restoring
-                    {
+                    if crate::tapped_model::cancel_on_reset(&self.session) {
                         self.waiting_room.left();
                     }
                     self.invites.clear();

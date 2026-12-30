@@ -27,3 +27,17 @@ file = "tapped_model.rs"
 find = "Some((self.0.take()?, next))"
 plant = "Some((self.0.take()?, if next == Next::Switch { Next::Open } else { next }))"
 rule = "a tap only opens what the user still expects, in its account"
+
+[[bug]]
+name = "failed-restore-discards-another-accounts-click"
+file = "tapped_model.rs"
+find = "*previous != SessionState::Restoring"
+plant = "true"
+rule = "every tap comes to an end"
+
+[[bug]]
+name = "invitation-switch-before-the-first-list"
+file = "tapped_model.rs"
+find = "None => Self::Coming"
+plant = "None => Self::Behind"
+rule = "a tap only opens what the user still expects, in its account"
