@@ -337,11 +337,11 @@ impl ThreadPanel {
                 InputEvent::PressEscape => this.cancel_mode(window, cx),
                 InputEvent::PasteAttachments(item) => {
                     let attachments = this.attachments.clone();
-                    if !attachments.update(cx, |files, cx| files.stage_clipboard(item, cx))
-                        && let Some(text) = item.text()
+                    if let Some(text) =
+                        attachments.update(cx, |files, cx| files.stage_clipboard(item, cx))
                     {
                         this.composer
-                            .update(cx, |input, cx| input.insert(&text, window, cx));
+                            .update(cx, |input, cx| input.insert(text, window, cx));
                     }
                 }
                 // The send button follows what is typed without being told:

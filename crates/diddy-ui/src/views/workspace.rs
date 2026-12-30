@@ -1365,16 +1365,16 @@ impl Workspace {
     /// turns out there is nothing to attach.
     fn paste_attachments(
         &mut self,
-        item: &gpui::ClipboardItem,
+        item: &crate::components::ClipboardPaste,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let staged = self
+        if let Some(text) = self
             .attachments
-            .update(cx, |attachments, cx| attachments.stage_clipboard(item, cx));
-        if !staged && let Some(text) = item.text() {
+            .update(cx, |attachments, cx| attachments.stage_clipboard(item, cx))
+        {
             self.composer
-                .update(cx, |input, cx| input.insert(&text, window, cx));
+                .update(cx, |input, cx| input.insert(text, window, cx));
         }
     }
 

@@ -14,13 +14,13 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity, EventEmitter, FontWeight,
-    ImageFormat, ImageSource, ObjectFit, PathPromptOptions, RenderImage, SharedString, Window, div,
-    px,
+    Context, Div, ElementId, Entity, EventEmitter, FontWeight, ImageFormat, ImageSource, ObjectFit,
+    PathPromptOptions, RenderImage, SharedString, Window, div, px,
 };
 
 use crate::components::{
-    Button, IconButton, IconButtonSize, Spinner, Tooltip, focus, h_flex, icon, v_flex,
+    Button, ClipboardPaste, IconButton, IconButtonSize, Spinner, Tooltip, focus, h_flex, icon,
+    v_flex,
 };
 use crate::icons::Icon;
 use crate::media_cache;
@@ -62,35 +62,6 @@ impl Staged {
     }
 }
 
-/// The kind of thing on the clipboard, which decides what Paste does.
-#[derive(Debug, PartialEq, Eq)]
-pub enum ClipboardContent {
-    /// Ordinary text: the composer inserts it.
-    Text,
-    /// A picture (screenshot, "copy image").
-    Image,
-    /// Files copied in a file manager.
-    Files,
-}
-
-/// A picture or files win over text: copying an image from a browser also puts
-/// its URL on the clipboard, and what the user wants is the picture. Files
-/// copied in a file manager come with their paths as text, which nobody wants.
-pub fn classify_clipboard(entries: &[ClipboardEntry]) -> ClipboardContent {
-    if entries
-        .iter()
-        .any(|e| matches!(e, ClipboardEntry::ExternalPaths(p) if !p.paths().is_empty()))
-    {
-        ClipboardContent::Files
-    } else if entries.iter().any(|e| {
-        matches!(e, ClipboardEntry::Image(image) if image.format != ImageFormat::Svg && !image.bytes.is_empty())
-    }) {
-        ClipboardContent::Image
-    } else {
-        ClipboardContent::Text
-    }
-}
-
 fn unreadable(name: &str, error: &std::io::Error) -> String {
     diddy_i18n::t!(
         "Could not read {{name}}: {{error}}",
@@ -106,6 +77,13 @@ fn pasted_name(format: ImageFormat, index: usize) -> String {
         format!("pasted-image.{ext}")
     } else {
         format!("pasted-image-{}.{ext}", index + 1)
+    }
+}
+
+fn pasted_source(format: ImageFormat, index: usize, bytes: &Arc<Vec<u8>>) -> AttachmentSource {
+    AttachmentSource::Bytes {
+        filename: pasted_name(format, index),
+        bytes: bytes.clone(),
     }
 }
 
@@ -338,39 +316,23 @@ impl Attachments {
         cx.notify();
     }
 
-    /// Stages whatever pictures and files are on the clipboard. Returns
-    /// whether it took anything, so the caller knows to skip the text paste.
-    pub fn stage_clipboard(&mut self, item: &ClipboardItem, cx: &mut Context<Self>) -> bool {
-        match classify_clipboard(&item.entries) {
-            ClipboardContent::Text => false,
-            ClipboardContent::Files => {
-                let paths: Vec<PathBuf> = item
-                    .entries
-                    .iter()
-                    .filter_map(|e| match e {
-                        ClipboardEntry::ExternalPaths(p) => Some(p.paths().to_vec()),
-                        _ => None,
-                    })
-                    .flatten()
-                    .collect();
-                self.stage_paths(&paths, cx);
-                true
-            }
-            ClipboardContent::Image => {
+    /// Return the fallback text only when there is nothing to attach.
+    pub fn stage_clipboard<'a>(
+        &mut self,
+        item: &'a ClipboardPaste,
+        cx: &mut Context<Self>,
+    ) -> Option<&'a str> {
+        match item {
+            ClipboardPaste::Text(text) => return text.as_deref(),
+            ClipboardPaste::Files(paths) => self.stage_paths(paths, cx),
+            ClipboardPaste::Images(images) => {
                 self.load_limit(cx);
                 self.notice = None;
-                let images = item.entries.iter().filter_map(|e| match e {
-                    ClipboardEntry::Image(image) if image.format != ImageFormat::Svg => Some(image),
-                    _ => None,
-                });
-                for (index, image) in images.enumerate() {
-                    let source = AttachmentSource::Bytes {
-                        filename: pasted_name(image.format, index),
-                        bytes: Arc::new(image.bytes.clone()),
-                    };
+                for (index, (format, bytes)) in images.iter().enumerate() {
+                    let source = pasted_source(*format, index, bytes);
                     let id = self.stage(
-                        pasted_name(image.format, index),
-                        image.bytes.len() as u64,
+                        pasted_name(*format, index),
+                        bytes.len() as u64,
                         source.clone(),
                         Some(Preview::Loading),
                     );
@@ -380,9 +342,9 @@ impl Attachments {
                 }
                 cx.emit(AttachmentsEvent::Changed);
                 cx.notify();
-                true
             }
         }
+        None
     }
 
     fn stage(
@@ -1024,53 +986,29 @@ impl Render for Attachments {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::ExternalPaths;
-    use gpui::Image;
-
-    fn image(format: ImageFormat, bytes: &[u8]) -> ClipboardEntry {
-        ClipboardEntry::Image(Image::from_bytes(format, bytes.to_vec()))
-    }
-
-    fn text(text: &str) -> ClipboardEntry {
-        ClipboardItem::new_string(text.to_owned()).entries.remove(0)
-    }
+    use gpui::{ClipboardEntry, ClipboardItem, Image};
 
     #[test]
-    fn text_pastes_as_text() {
-        assert_eq!(classify_clipboard(&[text("hello")]), ClipboardContent::Text);
-        assert_eq!(classify_clipboard(&[]), ClipboardContent::Text);
-    }
-
-    #[test]
-    fn a_picture_wins_over_its_url() {
-        let entries = [
-            text("https://example.org/cat.png"),
-            image(ImageFormat::Png, b"x"),
-        ];
-        assert_eq!(classify_clipboard(&entries), ClipboardContent::Image);
-    }
-
-    #[test]
-    fn empty_and_vector_images_are_not_attached() {
-        assert_eq!(
-            classify_clipboard(&[image(ImageFormat::Png, b"")]),
-            ClipboardContent::Text
-        );
-        assert_eq!(
-            classify_clipboard(&[image(ImageFormat::Svg, b"<svg/>")]),
-            ClipboardContent::Text
-        );
-    }
-
-    #[test]
-    fn copied_files_win_over_their_paths() {
-        let files = ClipboardEntry::ExternalPaths(ExternalPaths(
-            [PathBuf::from("/tmp/a.txt")].into_iter().collect(),
-        ));
-        assert_eq!(
-            classify_clipboard(&[text("/tmp/a.txt"), files]),
-            ClipboardContent::Files
-        );
+    fn repeated_staging_shares_the_original_picture_and_keeps_its_format() {
+        let image = Image::from_bytes(ImageFormat::Jpeg, vec![1, 2, 3]);
+        let original = image.bytes.as_ptr();
+        let mut item = ClipboardItem::new_string("https://example.org/cat.jpg".into());
+        item.entries.push(ClipboardEntry::Image(image));
+        let paste = ClipboardPaste::from(item);
+        let ClipboardPaste::Images(images) = &paste else {
+            panic!("the picture should win over its URL");
+        };
+        let (format, bytes) = &images[0];
+        assert_eq!(bytes.as_ptr(), original);
+        for _ in 0..2 {
+            let source = pasted_source(*format, 0, bytes);
+            let AttachmentSource::Bytes { filename, bytes } = source.clone() else {
+                panic!("expected an in-memory attachment");
+            };
+            assert_eq!(filename, "pasted-image.jpg");
+            assert_eq!(bytes.as_ptr(), original);
+            assert_eq!(source.read().unwrap().as_ptr(), original);
+        }
     }
 
     #[test]
