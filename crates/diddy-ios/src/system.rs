@@ -40,6 +40,7 @@ pub fn native() -> Native {
         reduce_motion: || UIAccessibilityIsReduceMotionEnabled(),
         form: crate::form_fields::drawn,
         notify,
+        play_alert,
         badge: |count| ios::set_badge(usize::try_from(count).unwrap_or(usize::MAX)),
         notification_access: |ask| Box::pin(notification_access(ask)),
         open_notification_settings: ios::open_notification_settings,
@@ -60,6 +61,33 @@ pub fn native() -> Native {
 pub fn color(color: gpui::Hsla) -> Retained<UIColor> {
     let gpui::Rgba { r, g, b, a } = color.to_rgb();
     UIColor::colorWithRed_green_blue_alpha(r.into(), g.into(), b.into(), a.into())
+}
+
+/// System sounds follow Silent Mode independently of the session used by calls and media.
+/// Never fall back to that session, even if the notification file isn't ready yet.
+fn play_alert(path: &std::path::Path) {
+    use objc2_audio_toolbox::{
+        AudioServicesCreateSystemSoundID, AudioServicesDisposeSystemSoundID,
+        AudioServicesPlaySystemSoundWithCompletion,
+    };
+    use objc2_core_foundation::CFURL;
+
+    let Some(url) = CFURL::from_file_path(path) else {
+        return;
+    };
+    let mut id = 0;
+    // SAFETY: the URL and the output slot live through the call.
+    let status = unsafe { AudioServicesCreateSystemSoundID(&url, (&mut id).into()) };
+    if status != 0 {
+        tracing::warn!(status, "cannot load notification sound");
+        return;
+    }
+    let done = RcBlock::new(move || {
+        // SAFETY: the service calls this once when the playback attempt ends.
+        unsafe { AudioServicesDisposeSystemSoundID(id) };
+    });
+    // SAFETY: the service copies the block, which owns the ID until completion.
+    unsafe { AudioServicesPlaySystemSoundWithCompletion(id, Some(&done)) };
 }
 
 fn notify(notice: &Notice) {

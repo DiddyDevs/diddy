@@ -149,6 +149,43 @@ pub(crate) fn app_sounds(window_focused: bool, cx: &App) -> bool {
     model::app_sounds(native::native(cx).is_some(), window_focused)
 }
 
+fn alert_file(sound: AppSound, cx: &App) -> Option<String> {
+    let own = cx.try_global::<Audio>().map(|audio| &audio.custom_sounds);
+    selected_file(sound, prefs::get(cx), own)
+}
+
+fn selected_file(
+    sound: AppSound,
+    settings: &diddy_core::settings::Settings,
+    own: Option<&CustomSounds>,
+) -> Option<String> {
+    if settings.sound_volume == 0 || !audio::config_for(settings).is_enabled(sound) {
+        return None;
+    }
+    let name = own.and_then(|sounds| sounds.name(sound));
+    Some(model::sound_file(
+        sound,
+        name.as_deref(),
+        settings.sound_volume,
+    ))
+}
+
+/// The phone owns background sounds and handles foreground arrivals outside the media player.
+pub(crate) fn play_arrival(sound: AppSound, window_focused: bool, cx: &App) {
+    if !app_sounds(window_focused, cx) {
+        return;
+    }
+    if let Some(native) = native::native(cx) {
+        if let Some(folder) = cx.try_global::<SoundFolder>()
+            && let Some(file) = alert_file(sound, cx)
+        {
+            (native.play_alert)(&folder.0.join(file));
+        }
+    } else if let Some(audio) = cx.try_global::<Audio>() {
+        audio.player.play(sound);
+    }
+}
+
 /// Hands `notification` to the phone. Returns it where there is none.
 pub(crate) fn post(
     notification: SystemNotification,
@@ -159,14 +196,7 @@ pub(crate) fn post(
     let Some(native) = native::native(cx) else {
         return Some(notification);
     };
-    let settings = prefs::get(cx);
-    let sound = sound
-        .filter(|sound| audio::config_for(settings).is_enabled(*sound) && settings.sound_volume > 0)
-        .map(|sound| {
-            let own = cx.try_global::<Audio>();
-            let own = own.and_then(|audio| audio.custom_sounds.name(sound));
-            model::sound_file(sound, own.as_deref(), settings.sound_volume)
-        });
+    let sound = sound.and_then(|sound| alert_file(sound, cx));
     (native.notify)(&Notice {
         thread: notification.tag.clone(),
         notification,
@@ -333,6 +363,27 @@ pub fn look(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_and_background_alerts_share_the_sound_switches_and_volume() {
+        let mut settings = diddy_core::settings::Settings {
+            sound_volume: 35,
+            ..Default::default()
+        };
+        let sound = AppSound::Message;
+        assert_eq!(
+            selected_file(sound, &settings, None),
+            Some(model::sound_file(sound, None, 35))
+        );
+        settings.notification_sounds = false;
+        assert_eq!(selected_file(sound, &settings, None), None);
+        settings.notification_sounds = true;
+        settings.set_sound_enabled(sound.id(), false);
+        assert_eq!(selected_file(sound, &settings, None), None);
+        settings.set_sound_enabled(sound.id(), true);
+        settings.sound_volume = 0;
+        assert_eq!(selected_file(sound, &settings, None), None);
+    }
 
     #[test]
     fn the_folder_has_the_sounds_of_the_settings_and_nothing_older() {

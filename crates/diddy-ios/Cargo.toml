@@ -41,6 +41,7 @@ objc2 = "0.6"
 block2 = "0.6"
 diddy-audio.workspace = true
 dispatch2 = "0.3"
+objc2-audio-toolbox = { version = "0.3", default-features = false, features = ["std", "AudioServices", "block2", "objc2-core-foundation"] }
 objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioPlayer", "AVAudioSession", "AVAudioSessionTypes", "AVAudioSessionRoute"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSBundle", "NSData", "NSDate", "NSDateFormatter", "NSDictionary", "NSEnumerator", "NSError", "NSFormatter", "NSGeometry", "NSLocale", "NSNotification", "NSOperation", "NSRunLoop", "NSSet", "NSString", "NSURL", "NSValue"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }

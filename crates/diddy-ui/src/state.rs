@@ -897,7 +897,7 @@ impl AppState {
                     let title = desktop::naming_account(content, &title, account.label());
                     let id = account.account_id();
                     desktop::show_invite_notification(&id, title, body, true, cx);
-                    play_arrival(AppSound::Invitation, self.window_focused, cx);
+                    phone_alerts::play_arrival(AppSound::Invitation, self.window_focused, cx);
                 } else if invites.len() < account.invites.len() {
                     desktop::dismiss_invite_notification(&account.account_id(), cx);
                 }
@@ -958,7 +958,7 @@ impl AppState {
                         behind: true,
                     };
                     desktop::show_notification(&account_id, room_id, title, body, alert, cx);
-                    play_arrival(sound, self.window_focused, cx);
+                    phone_alerts::play_arrival(sound, self.window_focused, cx);
                 }
                 return;
             }
@@ -2036,7 +2036,7 @@ impl AppState {
                         let id = self.core.account_id();
                         desktop::show_invite_notification(&id, title, body, false, cx);
                     }
-                    play_arrival(AppSound::Invitation, self.window_focused, cx);
+                    phone_alerts::play_arrival(AppSound::Invitation, self.window_focused, cx);
                 } else if invites.len() < self.invites.len() {
                     // Accepted or declined, here or elsewhere: the notice is stale.
                     desktop::dismiss_invite_notification(&self.core.account_id(), cx);
@@ -2203,7 +2203,7 @@ impl AppState {
                             cx,
                         );
                     }
-                    play_arrival(sound, self.window_focused, cx);
+                    phone_alerts::play_arrival(sound, self.window_focused, cx);
                 }
                 return;
             }
@@ -2366,7 +2366,7 @@ fn announce_incoming_call(
     desktop::show_notification(account_id, call.room_id.clone(), title, body, alert, cx);
     // A ring is played by `sync_ringing`.
     if call.kind == IncomingCallKind::Notify {
-        play_arrival(sound, window_focused, cx);
+        phone_alerts::play_arrival(sound, window_focused, cx);
     }
 }
 
@@ -2375,15 +2375,6 @@ fn message_sound(is_highlight: bool) -> AppSound {
         AppSound::Mention
     } else {
         AppSound::Message
-    }
-}
-
-/// The sound of something that arrived, unless the notification has it.
-fn play_arrival(sound: AppSound, window_focused: bool, cx: &App) {
-    if phone_alerts::app_sounds(window_focused, cx)
-        && let Some(audio) = cx.try_global::<Audio>()
-    {
-        audio.player.play(sound);
     }
 }
 
