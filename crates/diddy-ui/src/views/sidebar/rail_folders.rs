@@ -33,7 +33,7 @@ impl Sidebar {
         let state = self.state.read(cx);
         let items = space_order::rail_items(&state.space_order, &state.spaces);
         let toggled = state.toggled_categories(cx);
-        let tiles = rail_tiles::space_tiles(&state.rooms, &state.spaces);
+        let tiles = rail_tiles::tiles_for_items(&state.rooms, &state.spaces, &items);
         items
             .iter()
             .filter_map(|item| match item {

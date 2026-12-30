@@ -1,6 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use diddy_core::space_order::RailItem;
 use diddy_core::{RoomSummary, SpaceSummary};
 
 use crate::list_menu::SpaceEntry;
@@ -24,18 +25,46 @@ pub struct SpaceTile {
     pub tooltip: String,
 }
 
-/// The tile of every space, by space ID. The rooms are indexed once for all
-/// of them: the rail draws every tile on each render.
+/// Build tiles only for resolved rail entries. Even a closed folder needs
+/// every member's badge. Keep all spaces in the index so unpinned descendants
+/// still contribute to each ancestor that appears on the rail.
+pub(crate) fn tiles_for_items(
+    rooms: &[RoomSummary],
+    spaces: &[SpaceSummary],
+    items: &[RailItem],
+) -> HashMap<String, Rc<SpaceTile>> {
+    if items.is_empty() {
+        return HashMap::new();
+    }
+    let shown: HashSet<&String> = items
+        .iter()
+        .flat_map(|item| match item {
+            RailItem::Space(id) => std::slice::from_ref(id),
+            RailItem::Folder(folder) => folder.content.as_slice(),
+        })
+        .collect();
+    let roots = spaces.iter().filter(|space| shown.contains(&space.id));
+    tiles_for(rooms, spaces, roots)
+}
+
+/// The tile of every space, by space ID.
 pub fn space_tiles(
     rooms: &[RoomSummary],
     spaces: &[SpaceSummary],
+) -> HashMap<String, Rc<SpaceTile>> {
+    tiles_for(rooms, spaces, spaces.iter())
+}
+
+fn tiles_for<'a>(
+    rooms: &[RoomSummary],
+    spaces: &'a [SpaceSummary],
+    roots: impl Iterator<Item = &'a SpaceSummary>,
 ) -> HashMap<String, Rc<SpaceTile>> {
     if spaces.is_empty() {
         return HashMap::new();
     }
     let index = SpaceIndex::new(rooms, spaces);
-    spaces
-        .iter()
+    roots
         .map(|space| {
             let below = index.rooms_below(&space.id);
             let unread: Vec<&str> = below
@@ -116,6 +145,40 @@ mod tests {
             parent_ids: Vec::new(),
             children: children.iter().map(|id| id.to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn only_rail_entries_get_tiles_but_shared_descendants_still_count() {
+        use diddy_core::space_order::SpaceFolder;
+
+        let mut rooms = [room("!a", "General", 7, 2), room("!b", "Hidden", 8, 1)];
+        rooms[0].notification_level = NotificationLevel::Mute;
+        rooms[1].is_closed = true;
+        let mut spaces = [
+            space("!one", "One", &["!sub", "!a"]),
+            space("!two", "Two", &["!sub"]),
+            space("!sub", "Sub", &["!a", "!b", "!one"]),
+        ];
+        spaces[2].parent_ids = vec!["!one".into(), "!two".into()];
+        let items = crate::space_order::rail_items(&[], &spaces);
+        let tiles = tiles_for_items(&rooms, &spaces, &items);
+        assert_eq!(tiles.len(), 2);
+        for id in ["!one", "!two"] {
+            assert_eq!(tiles[id].unread, Unread::of(&rooms[0]));
+            assert_eq!(tiles[id].tooltip, "Unread in General");
+        }
+
+        let folder = RailItem::Folder(SpaceFolder {
+            id: "folder".into(),
+            content: vec!["!sub".into()],
+            ..Default::default()
+        });
+        rooms[0].unread_highlights = 0;
+        let items = crate::space_order::rail_items(&[folder], &spaces);
+        let tiles = tiles_for_items(&rooms, &spaces, &items);
+        assert_eq!(tiles.len(), 3);
+        assert_eq!(tiles["!sub"].tooltip, "Sub");
+        assert!(tiles.values().all(|tile| tile.unread.is_empty()));
     }
 
     #[test]
