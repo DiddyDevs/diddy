@@ -347,6 +347,8 @@ fn groups(is_separator: &[bool]) -> Vec<Range<usize>> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuKey {
     Close,
+    /// Dismiss without consuming Tab: the surrounding view moves the focus.
+    Leave,
     /// Forwards or backwards to the next row.
     Move(bool),
     First,
@@ -358,7 +360,11 @@ enum MenuKey {
 /// Escape and the arrows work at once. Enter only when the keyboard is
 /// on a row, so that a menu opened with the mouse over the composer does not
 /// take a key that was not meant for it.
-fn menu_key(keystroke: &Keystroke, on_a_row: bool) -> Option<MenuKey> {
+fn menu_key(keystroke: &Keystroke, on_a_row: bool, has_header: bool) -> Option<MenuKey> {
+    // Headers can contain their own tab stops, e.g. accounts in Connections.
+    if !has_header && super::focus::tab_direction(keystroke).is_some() {
+        return Some(MenuKey::Leave);
+    }
     if closes_menu(keystroke) {
         return Some(MenuKey::Close);
     }
@@ -411,6 +417,7 @@ pub(crate) fn any_open() -> bool {
 struct MenuKeys {
     /// The menu's latest `on_dismiss`.
     dismiss: Dismiss,
+    has_header: bool,
     /// The menu's latest rows without the separators: what each does, and
     /// whether it leaves the menu open. `None` for a disabled one.
     rows: Vec<Option<(Handler, bool)>>,
@@ -441,11 +448,14 @@ impl MenuKeys {
                 return;
             }
             let Some(this) = this.upgrade() else { return };
-            let Some(key) = menu_key(&event.keystroke, this.read(cx).current.is_some()) else {
+            let menu = this.read(cx);
+            let Some(key) = menu_key(&event.keystroke, menu.current.is_some(), menu.has_header)
+            else {
                 return;
             };
-            // The key is the menu's and nobody else's.
-            cx.stop_propagation();
+            if key != MenuKey::Leave {
+                cx.stop_propagation();
+            }
             Self::press(&this, key, window, cx);
         });
         let scroll = ScrollHandle::new();
@@ -454,6 +464,7 @@ impl MenuKeys {
         }
         Self {
             dismiss,
+            has_header: false,
             rows: Vec::new(),
             current: start,
             scroll,
@@ -464,8 +475,14 @@ impl MenuKeys {
 
     /// Takes over what the menu shows in this frame, and says which row the
     /// keyboard is on.
-    fn show(&mut self, dismiss: Dismiss, rows: Vec<Option<(Handler, bool)>>) -> Option<usize> {
+    fn show(
+        &mut self,
+        dismiss: Dismiss,
+        has_header: bool,
+        rows: Vec<Option<(Handler, bool)>>,
+    ) -> Option<usize> {
         self.dismiss = dismiss;
+        self.has_header = has_header;
         self.rows = rows;
         // The rows can change while the menu is open.
         self.current = self
@@ -479,7 +496,7 @@ impl MenuKeys {
         let dismiss = menu.dismiss.clone();
         let pressable: Vec<bool> = menu.rows.iter().map(Option::is_some).collect();
         let next = match key {
-            MenuKey::Close => return dismiss(window, cx),
+            MenuKey::Close | MenuKey::Leave => return dismiss(window, cx),
             MenuKey::Press => {
                 let row = menu.current.and_then(|ix| menu.rows.get(ix).cloned());
                 if let Some((handler, keeps_open)) = row.flatten() {
@@ -618,7 +635,9 @@ impl RenderOnce for ContextMenu {
                 Entry::Separator => None,
             })
             .collect();
-        let current = keys.update(cx, |keys, _| keys.show(dismiss.clone(), rows));
+        let current = keys.update(cx, |keys, _| {
+            keys.show(dismiss.clone(), self.header.is_some(), rows)
+        });
         let icons = self
             .entries
             .iter()
@@ -764,7 +783,9 @@ impl ContextMenu {
         // The sheet closes itself, so to the keys each row leaves it open.
         let rows = presses.iter().flatten();
         let rows = rows.map(|press| Some((press.clone(), true))).collect();
-        let current = keys.update(cx, |keys, _| keys.show(slide_out, rows));
+        let current = keys.update(cx, |keys, _| {
+            keys.show(slide_out, self.header.is_some(), rows)
+        });
 
         let mut children: Vec<AnyElement> = Vec::new();
         let mut places = Vec::new();
@@ -1006,6 +1027,22 @@ mod tests {
     }
 
     #[test]
+    fn tab_leaves_the_menu_without_pressing_a_row_or_consuming_the_key() {
+        for name in ["tab", "shift-tab"] {
+            let key = Keystroke::parse(name).unwrap();
+            assert_eq!(menu_key(&key, true, false), Some(MenuKey::Leave));
+            assert_eq!(menu_key(&key, false, false), Some(MenuKey::Leave));
+            assert_eq!(menu_key(&key, true, true), None);
+        }
+        for name in ["ctrl-tab", "alt-tab"] {
+            assert_eq!(
+                menu_key(&Keystroke::parse(name).unwrap(), true, false),
+                None
+            );
+        }
+    }
+
+    #[test]
     fn the_arrows_skip_disabled_rows_and_go_around() {
         let rows = [false, true, false, true];
         assert_eq!(next_row(None, &rows, true), Some(1));
@@ -1021,8 +1058,9 @@ mod tests {
 
     #[test]
     fn enter_belongs_to_the_menu_once_the_keyboard_is_on_a_row() {
-        let key =
-            |name: &'static str, on_a_row| menu_key(&Keystroke::parse(name).unwrap(), on_a_row);
+        let key = |name: &'static str, on_a_row| {
+            menu_key(&Keystroke::parse(name).unwrap(), on_a_row, false)
+        };
         assert_eq!(key("enter", false), None);
         assert_eq!(key("enter", true), Some(MenuKey::Press));
         assert_eq!(key("shift-enter", true), None);
