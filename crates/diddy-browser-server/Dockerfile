@@ -36,6 +36,10 @@ FROM binaryen-${BUILDARCH} AS binaryen
 # The Rust of rust-toolchain.toml (a test of the server keeps the two in step).
 FROM --platform=$BUILDPLATFORM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS client
 ARG BUILDARCH
+# The whole Cargo home is the cache, not only its registry: the lock that keeps two Cargos from
+# unpacking the same crate lies next to the registry, and this stage and the server's run at the
+# same time.
+ENV CARGO_HOME=/cargo
 RUN rustup target add wasm32-unknown-unknown
 RUN --mount=type=bind,from=binaryen,source=/binaryen.tar.gz,target=/tmp/binaryen.tar.gz \
     tar -xzf /tmp/binaryen.tar.gz -C /usr/local --strip-components=1 --wildcards '*/bin/wasm-opt'
@@ -43,18 +47,17 @@ WORKDIR /src
 # wasm-bindgen's command line has to be exactly the version of the library the client links, so
 # it is read from the lock file. Before the sources, so that changing them keeps this layer.
 COPY Cargo.lock .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
+RUN --mount=type=cache,target=/cargo \
     version="$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)" \
     && test -n "$version" \
-    && cargo install wasm-bindgen-cli --version "$version" --locked
+    && cargo install wasm-bindgen-cli --version "$version" --locked --root /usr/local
 COPY . .
 COPY --from=media /plugins /app/plugins
 COPY --from=media /deps/web/watch.html /deps/web/player.js /app/
 COPY --from=media /deps/node_modules/livekit-client/dist/livekit-client.umd.js /app/livekit.js
 COPY --from=media /deps/node_modules/livekit-client/dist/livekit-client.e2ee.worker.js /app/livekit-worker.js
 COPY --from=media /deps/node_modules/livekit-client/LICENSE /app/licenses/livekit.txt
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,target=/cargo \
     --mount=type=cache,id=diddy-browser-target-${BUILDARCH},target=/src/target \
     cargo build -p diddy-browser --locked --profile browser-release --target wasm32-unknown-unknown \
     && wasm-bindgen --target web --no-typescript --out-name diddy --out-dir /app \
@@ -69,10 +72,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM rust:1.100.1-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS server
 ARG TARGETARCH
+ENV CARGO_HOME=/cargo
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,target=/cargo \
     --mount=type=cache,id=diddy-browser-target-${TARGETARCH},target=/src/target \
     cargo build -p diddy-browser-server --locked --release \
     && cp target/release/diddy-browser-server /diddy-browser-server
