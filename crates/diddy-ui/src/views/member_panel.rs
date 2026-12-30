@@ -82,8 +82,9 @@ pub struct MemberPanel {
     reading: Option<Task<()>>,
     /// Precomputed lowercase name and user-ID keys for `members`.
     search_index: MemberSearchIndex,
-    /// Cached joined count from `members`, avoiding a full scan per render.
+    /// Cached counts from `members`, avoiding a full scan per render.
     joined_count: Option<u64>,
+    knocked_count: usize,
     /// Whether historic left/kicked/banned members have been requested for
     /// this room yet.
     include_historic: bool,
@@ -195,6 +196,7 @@ impl MemberPanel {
             reading: None,
             search_index: MemberSearchIndex::default(),
             joined_count: None,
+            knocked_count: 0,
             include_historic: false,
             loading_historic: false,
             filter: Membership::Joined,
@@ -279,10 +281,12 @@ impl MemberPanel {
             list,
             index,
             joined,
+            knocked,
             rows,
         } = read;
         self.loading_historic &= !historic;
         self.joined_count = Some(joined as u64);
+        self.knocked_count = knocked;
         let old_index = std::mem::replace(&mut self.search_index, index);
         let old = (self.members.replace(list), old_index);
         // Letting go of the names of a big room takes a moment as well.
@@ -684,7 +688,8 @@ impl MemberPanel {
 
     /// The line that says people ask to join, and shows them.
     fn render_requests(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let waiting = waiting_requests(self.members.as_deref()?, self.filter)?;
+        let can_invite = self.members.as_ref()?.can_invite;
+        let waiting = waiting_requests(self.knocked_count, can_invite, self.filter)?;
         let line = h_flex()
             .id("member-requests")
             .w_full()
