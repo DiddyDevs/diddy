@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use diddy_core::{MessagePreview, SavedMessage};
+use diddy_core::{MessagePreview, RoomSummary, SavedMessage};
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, Entity, FontWeight, Window, div, px};
 
@@ -26,6 +26,36 @@ use crate::views::page_kit::{
 use crate::views::trust_mark;
 
 type Key = (String, String);
+
+/// Resolve only rooms requested by this render. Keep the first match, just
+/// like a per-row search, and never reuse membership across account changes.
+fn saved_rooms<'a>(
+    list: &[SavedMessage],
+    mut rooms: impl Iterator<Item = &'a RoomSummary>,
+) -> Vec<Option<&'a RoomSummary>> {
+    match list {
+        [] => return Vec::new(),
+        [item] => return vec![rooms.find(|room| room.id == item.room_id)],
+        _ => {}
+    }
+    let mut wanted: HashMap<_, _> = list
+        .iter()
+        .map(|item| (item.room_id.as_str(), None))
+        .collect();
+    let mut remaining = wanted.len();
+    for room in rooms {
+        if let Some(slot @ None) = wanted.get_mut(room.id.as_str()) {
+            *slot = Some(room);
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+    list.iter()
+        .map(|item| wanted[item.room_id.as_str()])
+        .collect()
+}
 
 pub struct SavedView {
     state: Entity<AppState>,
@@ -124,16 +154,18 @@ impl SavedView {
         &self,
         index: usize,
         item: &SavedMessage,
+        room: Option<&RoomSummary>,
         theme: &Theme,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let state = self.state.read(cx);
-        let room = state.rooms.iter().find(|room| room.id == item.room_id);
-        let key = (item.room_id.clone(), item.event_id.clone());
         let preview = match room {
             // Only joined rooms are listed in `rooms`.
             None => Some(&MessagePreview::NotJoined),
-            Some(_) => self.previews.get(&key).and_then(Option::as_ref),
+            Some(_) => self
+                .previews
+                .get(&(item.room_id.clone(), item.event_id.clone()))
+                .and_then(Option::as_ref),
         };
         let room_name = room.map_or_else(|| item.room_id.clone(), |room| room.title().to_owned());
         let is_direct = room.is_some_and(|room| room.is_direct);
@@ -199,7 +231,6 @@ impl SavedView {
                 .into_any_element(),
         };
         let id = |what: &str| ElementId::NamedInteger(what.to_owned().into(), index as u64);
-        let open_item = item.clone();
         let remove_item = item.clone();
         let content = v_flex()
             .flex_1()
@@ -250,6 +281,7 @@ impl SavedView {
         .danger()
         .on_click(cx.listener(move |this, _, _, cx| this.remove(&remove_item, cx)));
         if found {
+            let open_item = item.clone();
             list_row(id("saved"), theme)
                 .items_start()
                 .child(avatar)
@@ -269,9 +301,9 @@ impl SavedView {
         }
     }
 
-    fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn render_list(&self, theme: &Theme, cx: &Context<Self>) -> AnyElement {
         let store = self.store.read(cx);
-        let Some(list) = store.list().map(<[SavedMessage]>::to_vec) else {
+        let Some(list) = store.list() else {
             return match store.error() {
                 Some(error) if !store.is_loading() => error_state(
                     diddy_i18n::t!("Could not load the saved messages"),
@@ -300,11 +332,13 @@ impl SavedView {
             )
             .into_any_element();
         }
+        let rooms = saved_rooms(list, self.state.read(cx).rooms.iter());
         list_card(theme)
             .children(
                 list.iter()
+                    .zip(rooms)
                     .enumerate()
-                    .map(|(index, item)| self.render_item(index, item, theme, cx)),
+                    .map(|(index, (item, room))| self.render_item(index, item, room, theme, cx)),
             )
             .into_any_element()
     }
@@ -332,5 +366,40 @@ impl Render for SavedView {
                 cx,
             ))
             .child(page_body("saved-body").child(column))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_rooms_scan_once_in_saved_order_and_follow_current_membership() {
+        let room = |id: &str, name: &str| RoomSummary {
+            id: id.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        let rooms = [
+            room("!a", "first"),
+            room("!a", "duplicate"),
+            room("!b", "second"),
+            room("!c", "unused"),
+        ];
+        let list = ["!b", "!a", "!b"].map(|id| SavedMessage {
+            room_id: id.into(),
+            event_id: "$event".into(),
+            saved_ts_ms: 0,
+        });
+        let mut visits = 0;
+        let found = saved_rooms(&list, rooms.iter().inspect(|_| visits += 1));
+        assert_eq!(visits, 3);
+        assert_eq!(found, [Some(&rooms[2]), Some(&rooms[0]), Some(&rooms[2])]);
+
+        let other = [room("!a", "another account")];
+        let found = saved_rooms(&list, other.iter());
+        assert_eq!(found, [None, Some(&other[0]), None]);
+        assert_eq!(saved_rooms(&list[..1], other.iter()), [None]);
+        assert!(saved_rooms(&[], rooms.iter()).is_empty());
     }
 }
