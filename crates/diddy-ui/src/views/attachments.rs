@@ -419,7 +419,10 @@ impl Attachments {
     fn load_preview(&self, id: u64, source: AttachmentSource, cx: &mut Context<Self>) {
         let film = self.is_film(id);
         let decoded = cx.background_spawn(async move {
-            crate::preview_shrink::decode(&picture_of(source, film)?, crate::preview_shrink::side())
+            if film {
+                return diddy_core::video_picture(source).map(video_card);
+            }
+            crate::preview_shrink::decode(&source.read()?, crate::preview_shrink::side())
         });
         self.finish_preview(id, decoded, cx);
     }
@@ -704,6 +707,18 @@ const PREVIEW_HEIGHT: f32 = 100.;
 /// Width of that preview: the card minus its padding and border.
 const PREVIEW_WIDTH: f32 = CARD_WIDTH - 2. * 6. - 2.;
 
+/// The card uses Contain. Keep enough pixels for 2×, like inline previews,
+/// without encoding and decoding a JPEG on every return to the room.
+fn video_card(picture: image::RgbImage) -> image::Frame {
+    let width = (PREVIEW_WIDTH * 2.) as u32;
+    let height = (PREVIEW_HEIGHT * 2.) as u32;
+    let mut picture = image::DynamicImage::ImageRgb8(picture);
+    if picture.width() > width || picture.height() > height {
+        picture = picture.thumbnail(width, height);
+    }
+    crate::preview_shrink::bgra(picture.into_rgba8())
+}
+
 /// "1 file", "3 files".
 fn count_label(files: usize) -> String {
     diddy_i18n::tn!("{{count}} file", "{{count}} files", files)
@@ -987,6 +1002,20 @@ impl Render for Attachments {
 mod tests {
     use super::*;
     use gpui::{ClipboardEntry, ClipboardItem, Image};
+
+    #[test]
+    fn video_cards_fit_the_box_without_upscaling_or_jpeg_loss() {
+        for (size, expected) in [
+            ((1280, 720), (300, 169)),
+            ((720, 1280), (113, 200)),
+            ((64, 48), (64, 48)),
+        ] {
+            let picture = image::RgbImage::from_pixel(size.0, size.1, image::Rgb([7, 42, 123]));
+            let frame = video_card(picture);
+            assert_eq!(frame.buffer().dimensions(), expected);
+            assert_eq!(frame.buffer().get_pixel(0, 0).0, [123, 42, 7, 255]);
+        }
+    }
 
     #[test]
     fn repeated_staging_shares_the_original_picture_and_keeps_its_format() {

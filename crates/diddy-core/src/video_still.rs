@@ -53,13 +53,18 @@ fn plan_file(file: VideoFile) -> Option<VideoPlan> {
     })
 }
 
-/// The picture of a video that waits to be sent, as a JPEG. Blocking.
-pub fn video_poster(source: AttachmentSource) -> Option<Vec<u8>> {
+/// The picture for a staged video card. Blocking.
+pub fn video_picture(source: AttachmentSource) -> Option<image::RgbImage> {
     let file = match source {
         AttachmentSource::Path(path) => VideoFile::from_file(std::fs::File::open(path).ok()?),
         AttachmentSource::Bytes { bytes, .. } => VideoFile::open(bytes),
     };
-    let picture = plan_file(file.ok()?)?.picture?;
+    plan_file(file.ok()?)?.picture
+}
+
+/// The picture of a video that waits to be sent, as a JPEG. Blocking.
+pub fn video_poster(source: AttachmentSource) -> Option<Vec<u8>> {
+    let picture = video_picture(source)?;
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 80)
         .encode_image(&picture)
@@ -158,6 +163,8 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), CLIP).unwrap();
         for source in [bytes, AttachmentSource::Path(file.path().to_owned())] {
+            let raw = video_picture(source.clone()).unwrap();
+            assert_eq!(raw.dimensions(), (64, 48));
             let jpeg = video_poster(source).unwrap();
             let picture = image::load_from_memory(&jpeg).unwrap();
             assert_eq!((picture.width(), picture.height()), (64, 48));
