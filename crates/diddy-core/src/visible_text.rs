@@ -29,6 +29,8 @@ pub fn is_hidden_format(c: char) -> bool {
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}'
+            // Deprecated bidi and shaping controls.
+            | '\u{206A}'..='\u{206F}'
             | '\u{3164}'
             | '\u{FEFF}'
             | '\u{FFA0}'
@@ -62,6 +64,7 @@ mod tests {
         assert_eq!(clean("\u{2067}Bob\u{2069}\u{200F}"), "Bob");
         assert_eq!(clean("ad\u{200B}min"), "admin");
         assert_eq!(clean("\u{FEFF}Carol\u{00AD}"), "Carol");
+        assert_eq!(clean("Al\u{206A}ice\u{206F}"), "Alice");
     }
 
     #[test]

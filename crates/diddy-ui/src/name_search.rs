@@ -30,6 +30,7 @@ fn is_invisible(c: char) -> bool {
         | '\u{200b}'..='\u{200f}'
         | '\u{202a}'..='\u{202e}'
         | '\u{2060}'..='\u{2069}'
+        | '\u{206a}'..='\u{206f}'
         | '\u{fe0e}' | '\u{fe0f}' | '\u{feff}')
 }
 
@@ -150,6 +151,7 @@ mod tests {
             ("🅐🅛🅘🅒🅔", "alice"),
             ("🅰🅻🅸🅲🅴", "alice"),
             ("Ali\u{200b}ce\u{fe0f}", "alice"),
+            ("Al\u{206a}ice\u{206f}", "alice"),
             ("Łukasz Strauß", "lukasz strauss"),
             ("Дмитрий", "ДМИТРИЙ"),
             ("がんばれ", "がんばれ"),
