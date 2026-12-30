@@ -38,6 +38,6 @@ rule = "every tap comes to an end"
 [[bug]]
 name = "invitation-switch-before-the-first-list"
 file = "tapped_model.rs"
-find = "None => Self::Coming"
-plant = "None => Self::Behind"
+find = "Self::Coming"
+plant = "Self::Behind"
 rule = "a tap only opens what the user still expects, in its account"

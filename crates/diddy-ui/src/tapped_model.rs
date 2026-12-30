@@ -50,7 +50,7 @@ impl Account {
         match self {
             Self::OnScreen => Next::Open,
             Self::Behind => Next::Switch,
-            Self::Coming => Next::Wait,
+            Account::Coming => Next::Wait,
             Self::Gone => Next::Forget,
         }
     }
