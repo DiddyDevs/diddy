@@ -19,7 +19,7 @@ cargo test -p diddy-web
 - `src/pages.rs` – the pages (maud templates), `src/style.css` – all styles, `src/icons.rs` – inline SVG icons.
 - `src/rules.rs` – pure rules of the server (encoding and language choice, caching, path normalisation, asset names).
 - `src/release.rs` – which GitHub release the download page offers: the first complete stable or
-  nightly build (all twelve packages, including the Arch Linux x86_64 package, and `SHA256SUMS`) among the thirty newest
+  nightly build (all eleven required packages and `SHA256SUMS`, plus the Arch Linux x86_64 package when the release has it) among the thirty newest
   releases. The `.ipa` for iPhone and iPad comes from that release or, as a nightly has it only when
   that app changed, from the next older one with it. GitHub is asked at most once every five minutes;
   during outages the last complete build stays, and on a cold start without one the page links to

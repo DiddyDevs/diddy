@@ -66,6 +66,12 @@ impl Format {
         }
     }
 
+    /// Whether a release must ship this file to be complete. The Arch package arrived after
+    /// older releases: it is offered when present and never makes them unusable.
+    pub fn is_required(self) -> bool {
+        self != Self::Arch
+    }
+
     fn matches(self, name: &str) -> bool {
         match self {
             Self::Windows => name.ends_with("-windows-x64-setup.exe"),
@@ -132,19 +138,19 @@ fn page_url(tag: &str) -> String {
     format!("https://github.com/{REPOSITORY}/releases/tag/{tag}")
 }
 
-/// A complete build: every package of [`Format::ALL`] plus the checksums.
+/// A complete build: every required package plus the checksums. The Arch package is optional.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
     pub nightly: bool,
-    packages: [Package; Format::ALL.len()],
+    packages: [Option<Package>; Format::ALL.len()],
     /// The newest `.ipa` that is not newer than this build.
     pub ios: Option<IosApp>,
 }
 
 impl Release {
-    pub fn package(&self, format: Format) -> &Package {
-        &self.packages[format as usize]
+    pub fn package(&self, format: Format) -> Option<&Package> {
+        self.packages[format as usize].as_ref()
     }
 
     pub fn page_url(&self) -> String {
@@ -153,16 +159,15 @@ impl Release {
 
     /// The `/api/release` JSON: the Bun server's, plus `ios`.
     pub fn to_json(&self) -> Value {
-        let packages: serde_json::Map<String, Value> = Format::ALL
-            .iter()
-            .map(|format| {
-                let package = self.package(*format);
-                (
+        let mut packages = serde_json::Map::new();
+        for format in Format::ALL {
+            if let Some(package) = self.package(format) {
+                packages.insert(
                     format.key().to_owned(),
                     json!({ "url": package.url, "bytes": package.bytes }),
-                )
-            })
-            .collect();
+                );
+            }
+        }
         let ios = self.ios.as_ref().map(
             |ios| json!({ "tag": ios.tag, "url": ios.package.url, "bytes": ios.package.bytes }),
         );
@@ -254,10 +259,14 @@ pub fn select_release(data: &Value) -> Option<Release> {
     let entries = data.as_array()?;
     entries.iter().enumerate().find_map(|(index, value)| {
         let entry = Entry::read(value)?;
-        let packages: Vec<Package> = Format::ALL
-            .into_iter()
-            .map(|format| entry.package(|name| format.matches(name)))
-            .collect::<Option<_>>()?;
+        let mut packages = Vec::with_capacity(Format::ALL.len());
+        for format in Format::ALL {
+            let package = entry.package(|name| format.matches(name));
+            if package.is_none() && format.is_required() {
+                return None;
+            }
+            packages.push(package);
+        }
         Some(Release {
             tag: entry.tag.to_owned(),
             nightly: entry.nightly,
@@ -503,10 +512,13 @@ pub(crate) mod tests {
         assert_eq!(picked.tag, "v0.1.0-nightly2");
         assert!(picked.nightly);
         assert_eq!(
-            picked.package(Format::Mac).url,
+            picked.package(Format::Mac).expect("mac").url,
             "https://github.com/DiddyDevs/diddy/releases/download/v0.1.0-nightly2/diddy-0.1.0-macos-arm64.dmg"
         );
-        assert_eq!(picked.package(Format::Checksums).bytes, 7_000_000);
+        assert_eq!(
+            picked.package(Format::Checksums).expect("checksums").bytes,
+            7_000_000
+        );
     }
 
     #[test]
@@ -517,7 +529,6 @@ pub(crate) mod tests {
             "_arm64.deb",
             ".aarch64.rpm",
             "-aarch64.flatpak",
-            "-x86_64.pkg.tar.zst",
         ] {
             let mut entry = release("v0.1.0", false);
             let assets = entry["assets"].as_array_mut().expect("assets");
@@ -565,7 +576,7 @@ pub(crate) mod tests {
             let data = json!([{ "tag_name": "v0.1.0-nightly29", "draft": false, "prerelease": true, "assets": assets }]);
             let picked = select_release(&data).expect("complete");
             for (format, name) in names {
-                let url = &picked.package(format).url;
+                let url = &picked.package(format).expect("package").url;
                 assert!(url.ends_with(&format!("/{name}")), "{format:?}: {url}");
             }
         }
@@ -592,7 +603,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_build_with_a_debug_package_instead_of_the_arch_package_is_not_complete() {
+    fn a_release_without_the_arch_package_is_still_complete() {
+        let mut entry = release("v0.1.0", false);
+        let assets = entry["assets"].as_array_mut().expect("assets");
+        assets.retain(|asset| {
+            !asset["name"]
+                .as_str()
+                .expect("name")
+                .ends_with("-x86_64.pkg.tar.zst")
+        });
+        let picked = select_release(&json!([entry])).expect("complete without Arch");
+        assert_eq!(picked.package(Format::Arch), None);
+        assert_eq!(picked.to_json()["packages"].get("arch"), None);
+    }
+
+    #[test]
+    fn a_debug_package_never_stands_in_for_the_arch_package() {
         let mut entry = release("v0.1.0", false);
         let assets = entry["assets"].as_array_mut().expect("assets");
         assets.retain(|asset| {
@@ -606,7 +632,8 @@ pub(crate) mod tests {
             "state": "uploaded",
             "size": 1_000_000,
         }));
-        assert_eq!(select_release(&json!([entry])), None);
+        let picked = select_release(&json!([entry])).expect("complete without the main package");
+        assert_eq!(picked.package(Format::Arch), None);
     }
 
     #[test]
