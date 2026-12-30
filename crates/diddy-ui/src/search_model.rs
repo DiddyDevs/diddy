@@ -807,6 +807,7 @@ pub struct ResultGroup {
 const MAX_EMPTY_PAGES: u32 = 5;
 
 /// The results of one search, as far as they have been loaded.
+#[cfg_attr(test, derive(Clone))]
 #[derive(Debug, Default)]
 pub struct SearchList {
     hits: Vec<SearchHit>,
@@ -839,6 +840,37 @@ impl SearchList {
     /// a term entered in an encrypted chat to the homeserver.
     pub fn leaving_private_room(&self, picked: &[String], rooms: &[RoomSummary]) -> bool {
         matches!(self.query.rooms.as_slice(), [id] if picked != self.query.rooms && rooms.iter().any(|room| room.id == *id && room.is_encrypted))
+    }
+
+    /// Both the empty state and the scope menu replace the picked rooms.
+    pub fn change_scope(
+        &mut self,
+        filter: &mut SearchFilter,
+        global: bool,
+        term: &str,
+        rooms: &[RoomSummary],
+        spaces: &[SpaceSummary],
+    ) -> Option<SearchRequest> {
+        filter.global = global;
+        filter.rooms.clear();
+        self.refresh(filter, term, rooms, spaces)
+    }
+
+    /// Keep the draft in the input, but forget the submitted query until Enter.
+    pub fn refresh(
+        &mut self,
+        filter: &SearchFilter,
+        term: &str,
+        rooms: &[RoomSummary],
+        spaces: &[SpaceSummary],
+    ) -> Option<SearchRequest> {
+        if self.leaving_private_room(&filter.rooms, rooms) {
+            return self.search("", None, filter.order);
+        }
+        if self.status == SearchStatus::Idle {
+            return None;
+        }
+        self.search(term, rooms_to_search(filter, rooms, spaces), filter.order)
     }
 
     /// Words to mark in the snippets: what the server matched, else the
@@ -1003,6 +1035,41 @@ mod tests {
     }
 
     #[test]
+    fn search_all_after_no_results_requires_enter_only_for_private_searches() {
+        for encrypted in [true, false] {
+            let mut room = room("!room", "Room");
+            room.is_encrypted = encrypted;
+            let rooms = [room];
+            let mut filter = SearchFilter {
+                base: SearchBase::Home,
+                global: true,
+                rooms: vec!["!room".into()],
+                order: SearchOrder::Recent,
+            };
+            let mut list = SearchList::default();
+            let first = list
+                .search("cat", Some(filter.rooms.clone()), filter.order)
+                .unwrap();
+            list.apply(first.generation, page(&[], None));
+            assert_eq!(list.status(), &SearchStatus::End);
+            let request = list.change_scope(&mut filter, true, "cat", &rooms, &[]);
+            assert!(filter.global && filter.rooms.is_empty());
+            let request = if encrypted {
+                assert!(request.is_none());
+                assert_eq!(list.status(), &SearchStatus::Idle);
+                assert!(list.term().is_empty());
+                assert!(list.refresh(&filter, "cat", &rooms, &[]).is_none());
+                list.search("cat", rooms_to_search(&filter, &rooms, &[]), filter.order)
+            } else {
+                request
+            }
+            .unwrap();
+            assert_eq!(request.query.term, "cat");
+            assert!(request.query.rooms.is_empty());
+        }
+    }
+
+    #[test]
     fn escape_clears_a_search_before_it_leaves_the_page() {
         assert!(escape_clears("cats", ""));
         assert!(escape_clears("", "cats"));
@@ -1010,7 +1077,7 @@ mod tests {
         assert!(!escape_clears("", ""));
     }
 
-    fn room(id: &str, name: &str) -> RoomSummary {
+    pub(super) fn room(id: &str, name: &str) -> RoomSummary {
         RoomSummary {
             id: id.into(),
             name: name.into(),
@@ -1451,7 +1518,7 @@ mod tests {
         }
     }
 
-    fn page(hits: &[(&str, &str)], next: Option<&str>) -> Result<SearchResults, String> {
+    pub(super) fn page(hits: &[(&str, &str)], next: Option<&str>) -> Result<SearchResults, String> {
         Ok(SearchResults {
             hits: hits.iter().map(|(room, event)| hit(room, event)).collect(),
             next_batch: next.map(str::to_owned),

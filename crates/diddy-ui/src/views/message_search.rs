@@ -233,18 +233,35 @@ impl MessageSearchView {
         }
     }
 
-    /// Runs the search again after a filter changed, if there was one.
+    fn change_scope(&mut self, global: bool, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        let request = self.list.change_scope(
+            &mut self.filter,
+            global,
+            self.term.read(cx).value(),
+            &state.rooms,
+            &state.spaces,
+        );
+        self.finish_refresh(request, cx);
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self
-            .list
-            .leaving_private_room(&self.filter.rooms, &self.state.read(cx).rooms)
-        {
-            self.list.search("", None, self.filter.order);
-            cx.notify();
-        } else if self.list.status() == &SearchStatus::Idle {
-            cx.notify();
+        let state = self.state.read(cx);
+        let request = self.list.refresh(
+            &self.filter,
+            self.term.read(cx).value(),
+            &state.rooms,
+            &state.spaces,
+        );
+        self.finish_refresh(request, cx);
+    }
+
+    fn finish_refresh(&mut self, request: Option<SearchRequest>, cx: &mut Context<Self>) {
+        if let Some(request) = request {
+            self.scroll.set_offset(Point::default());
+            self.send(request, cx);
         } else {
-            self.search(cx);
+            cx.notify();
         }
     }
 
@@ -704,11 +721,7 @@ impl MessageSearchView {
             empty.action(
                 Button::new("search-everywhere", diddy_i18n::t!("Search all rooms"))
                     .secondary()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.filter.global = true;
-                        this.filter.rooms.clear();
-                        this.search(cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.change_scope(true, cx))),
             )
         } else {
             empty
@@ -815,11 +828,7 @@ impl MessageSearchView {
                         label,
                         None,
                         false,
-                        cx.listener(move |this, _, _, cx| {
-                            this.filter.rooms.clear();
-                            this.filter.global = global;
-                            this.refresh(cx);
-                        }),
+                        cx.listener(move |this, _, _, cx| this.change_scope(global, cx)),
                     )
                     .checked(!picked && self.filter.global == global);
             }

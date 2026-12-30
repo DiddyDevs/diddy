@@ -10,8 +10,8 @@ rule = "what the switcher hands over is searched by the page of Home"
 [[bug]]
 name = "handoff-keeps-the-picked-rooms"
 file = "search_model.rs"
-find = "filter.rooms.clear()"
-plant = "()"
+find = "filter.global = true;\n        filter.rooms.clear()"
+plant = "filter.global = true"
 rule = "a handed term searches every room and drops the selection"
 
 [[bug]]
@@ -20,3 +20,10 @@ file = "search_model.rs"
 find = "picking.take()"
 plant = "None"
 rule = "a handed term searches every room and drops the selection"
+
+[[bug]]
+name = "search-all-resubmits-private-term"
+file = "search_model.rs"
+find = "self.refresh(filter, term, rooms, spaces)"
+plant = "self.search(term, rooms_to_search(filter, rooms, spaces), filter.order)"
+rule = "leaving an encrypted search waits for Enter"
