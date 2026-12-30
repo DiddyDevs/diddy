@@ -117,8 +117,7 @@ pub fn round_colours(theme: &Theme, on: bool) -> (Hsla, Hsla) {
     }
 }
 
-/// A button and its chevron as one rounded unit. A phone chooses its devices itself, so there
-/// it is only the button.
+/// Phones show only the button. The in-call speaker picker is in More.
 pub fn split(
     id: impl Into<ElementId>,
     main: Stateful<Div>,
@@ -291,6 +290,9 @@ pub fn choice_row(
     let row = h_flex()
         .id(id)
         .min_h(fs(32.))
+        .when(on_phone(cx), |row| {
+            row.min_h(px(crate::phone_model::TOUCH_TARGET))
+        })
         .px(px(8.))
         .gap(px(8.))
         .rounded(radius::SMALL)
