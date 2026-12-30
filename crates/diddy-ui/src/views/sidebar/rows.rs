@@ -507,7 +507,14 @@ impl Sidebar {
             None => avatar,
         };
         let unread = Unread::of(room);
-        let covered = options.is_some();
+        // A live count takes a place beside the row, so the call's menu needs
+        // a slot of its own rather than lying over the badge.
+        let covered = in_call == 0 && options.is_some();
+        let (content_options, trailing_options) = if in_call > 0 {
+            (None, options)
+        } else {
+            (options, None)
+        };
         // The "⋮" button lies over the time and the badges, which keep their
         // place under it, so that nothing moves.
         let place = |el: AnyElement| {
@@ -600,9 +607,12 @@ impl Sidebar {
                     .when(covered && !has_time, |el| el.pr(OPTIONS_SIZE))
                     .child(first_line)
                     .children(second_line)
-                    .children(options.map(options_overlay)),
+                    .children(content_options.map(options_overlay)),
             )
             .when(in_call > 0, |el| el.child(live::live_badge(in_call, theme)))
+            .when(in_call > 0, move |el| {
+                el.child(group_actions(h_flex(), trailing_options))
+            })
     }
 }
 
