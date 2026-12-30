@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use diddy_core::create_options::restricted_supported;
 use diddy_core::{MemberSummary, Membership, RoomAccess, RoomSummary, UserSuggestion};
@@ -149,12 +149,14 @@ pub fn recent_people(rooms: &[RoomSummary]) -> Vec<UserSuggestion> {
         .filter(|room| room.is_direct && room.dm_user_id.is_some())
         .collect();
     direct.sort_by(|a, b| b.recency.cmp(&a.recency).then_with(|| a.id.cmp(&b.id)));
-    let mut people: Vec<UserSuggestion> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut people = Vec::new();
     for room in direct {
-        let user_id = room.dm_user_id.clone().unwrap_or_default();
-        if people.iter().all(|person| person.user_id != user_id) {
+        if let Some(user_id) = room.dm_user_id.as_deref()
+            && seen.insert(user_id)
+        {
             people.push(UserSuggestion {
-                user_id,
+                user_id: user_id.to_owned(),
                 display_name: room
                     .dm_display_name
                     .clone()
@@ -209,15 +211,13 @@ pub fn people_rows(
             || folded(person.name()).contains(&term)
             || folded(&person.user_id).contains(&term)
     };
-    for person in recents.iter().filter(matches) {
+    let directory: &[UserSuggestion] = if term.is_empty() { &[] } else { found };
+    for person in recents.iter().filter(matches).chain(directory) {
         push(person, &mut rows);
-    }
-    if !term.is_empty() {
-        for person in found {
-            push(person, &mut rows);
+        if rows.len() == PEOPLE_SHOWN {
+            break;
         }
     }
-    rows.truncate(PEOPLE_SHOWN);
     rows
 }
 
@@ -430,6 +430,33 @@ mod tests {
             ids(&recent_people(&rooms)),
             ["@new:a", "@old:a", "@never:a"]
         );
+    }
+
+    #[test]
+    fn the_first_room_in_recency_order_supplies_the_profile() {
+        let dm = |id: &str, name: &str, recency| RoomSummary {
+            id: id.into(),
+            is_direct: true,
+            dm_user_id: Some("@alice:a".into()),
+            dm_display_name: Some(name.into()),
+            dm_avatar_url: Some(format!("mxc://a/{name}")),
+            recency: Some(recency),
+            ..Default::default()
+        };
+        let rooms = [dm("!b", "B", 9), dm("!a", "A", 9), dm("!c", "C", 1)];
+        let people = recent_people(&rooms);
+        assert_eq!(people.len(), 1);
+        assert_eq!(people[0].name(), "A");
+        assert_eq!(people[0].avatar_url.as_deref(), Some("mxc://a/A"));
+    }
+
+    #[test]
+    fn only_distinct_eligible_matches_count_towards_the_limit() {
+        let named = |id| person(id, Some("Éva"));
+        let recents = ["@m:a", "@x:a", "@1:a", "@2:a", "@3:a", "@4:a"].map(named);
+        let found = ["@4:a", "@5:a", "@6:a"].map(|id| person(id, None));
+        let rows = people_rows(&recents, &found, "éVA", &["@x:a"], Some("@m:a"));
+        assert_eq!(ids(&rows), ["@1:a", "@2:a", "@3:a", "@4:a", "@5:a"]);
     }
 
     #[test]
