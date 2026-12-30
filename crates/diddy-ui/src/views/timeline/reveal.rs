@@ -66,6 +66,31 @@ mod tests {
     }
 
     #[test]
+    fn a_page_keeps_the_same_scroll_anchor_as_individual_prepends() {
+        let single = at_the_end(10);
+        let grouped = at_the_end(10);
+        for list in [&single, &grouped] {
+            list.pause_following_tail();
+            list.scroll_to(ListOffset {
+                item_ix: 3,
+                offset_in_item: px(7.),
+            });
+        }
+        for _ in 0..9 {
+            single.splice(0..0, 1);
+        }
+        grouped.splice(0..0, 9);
+        let top = grouped.logical_scroll_top();
+        assert_eq!(top.item_ix, 12);
+        assert_eq!(top.item_ix, single.logical_scroll_top().item_ix);
+        assert_eq!(
+            top.offset_in_item,
+            single.logical_scroll_top().offset_in_item
+        );
+        assert_eq!(top.offset_in_item, px(7.));
+    }
+
+    #[test]
     fn new_rows_do_not_move_a_revealed_one() {
         let list = at_the_end(10);
         reveal_row(&list, 3);
