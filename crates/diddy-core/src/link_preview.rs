@@ -494,9 +494,22 @@ fn absolute_http(value: &str, base: &str) -> Option<String> {
     (allowed_url(&url) && Source::of(&url) == Source::Web).then(|| url.to_string())
 }
 
-/// Whether `bytes` contain the end of the head (`</head>`, any case).
+/// Whether `bytes` contain a complete `</head>` tag, ignoring ASCII case and
+/// allowing whitespace before the closing angle bracket.
 pub fn head_ended(bytes: &[u8]) -> bool {
-    bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"</head>"))
+    head_ended_since(bytes, 0)
+}
+
+/// Only inspect new closing brackets. The name and any intervening whitespace
+/// may be in earlier chunks, so a fixed overlap between chunks is insufficient.
+fn head_ended_since(bytes: &[u8], from: usize) -> bool {
+    bytes[from..].iter().enumerate().any(|(offset, &b)| {
+        b == b'>'
+            && bytes[..from + offset]
+                .trim_ascii_end()
+                .last_chunk::<6>()
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"</head"))
+    })
 }
 
 /// Finds the earliest ASCII case-insensitive match of any whole tag name in
@@ -1092,7 +1105,7 @@ async fn read_limited(
     use futures_util::TryStreamExt as _;
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.try_next().await? {
-        let searched_from = body.len().saturating_sub(7);
+        let searched_from = body.len();
         body.extend_from_slice(&chunk[..chunk.len().min(limit - body.len())]);
         if body.len() >= limit {
             break;
@@ -1144,10 +1157,7 @@ async fn fetch_linked(url: &str) -> Result<Linked> {
     if !kind.contains("html") {
         bail!("neither a web page nor a picture");
     }
-    let body = read_limited(response, MAX_PAGE_BYTES, |body, from| {
-        head_ended(&body[from..])
-    })
-    .await?;
+    let body = read_limited(response, MAX_PAGE_BYTES, head_ended_since).await?;
     Ok(Linked::Page(String::from_utf8_lossy(&body).into_owned()))
 }
 
@@ -1916,7 +1926,24 @@ mod tests {
     #[test]
     fn head_end_is_found_in_any_case() {
         assert!(head_ended(b"<meta>\n</HEAD><body>"));
+        assert!(head_ended(b"</head >"));
+        assert!(head_ended(b"</head\n>"));
+        assert!(!head_ended(b"</headed>"));
+        assert!(!head_ended(b"</head"));
+        assert!(!head_ended(b"</head  "));
+        assert!(!head_ended(b"</head extra>"));
+        assert!(!head_ended(b"</head/other>"));
         assert!(!head_ended(b"<head><meta property=og:title>"));
+    }
+
+    #[test]
+    fn head_end_can_span_any_chunk_boundary() {
+        let page = b"<title>x</title></HeAd \n         \t>";
+        for split in 0..page.len() {
+            assert!(!head_ended(&page[..split]));
+            assert!(head_ended_since(page, split));
+        }
+        assert!(!head_ended_since(page, page.len()));
     }
 
     #[test]
