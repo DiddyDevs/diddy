@@ -5,7 +5,7 @@
 //! whether a picture moves is only known from its file. Of a still one no more is read than says
 //! so, and that is remembered in the media store: what an `mxc://` address names never changes.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::{Context as _, Result, bail};
 use matrix_sdk::Client;
@@ -148,42 +148,61 @@ async fn download(
     }
 }
 
+type Original = Option<Arc<Vec<u8>>>;
+type Originals = crate::media::Downloads<(String, String), Original>;
+static ORIGINALS: Originals = OnceLock::new();
+
+/// Different thumbnail sizes need the same original. Leave completed files
+/// and still marks in the account's media store, subject to its eviction.
+async fn shared_original(
+    originals: &Originals,
+    account: String,
+    uri: &str,
+    fetch: impl Future<Output = Result<Original>>,
+) -> Result<Original> {
+    let key = (account, uri.to_owned());
+    crate::media::share(originals, key, || None, fetch).await
+}
+
 impl Core {
     /// The file of the picture at `mxc_uri` if it moves, `None` if it stands still.
     pub fn fetch_moving_original(&self, mxc_uri: String) -> CoreFuture<Option<Arc<Vec<u8>>>> {
         let core = self.clone();
         self.run(async move {
             let uri = validate_mxc(&mxc_uri)?;
-            let client = core.client().await?;
-            let mark = still_mark(&mxc_uri);
-            if from_store(&client, &mark).await.is_some() {
-                return Ok(None);
-            }
-            let file = MediaRequestParameters {
-                source: MediaSource::Plain(uri),
-                format: MediaFormat::File,
-            };
-            // Somebody may have looked at it in full size.
-            let kept = from_store(&client, &file).await;
-            let known = kept.is_some();
-            let bytes = match kept {
-                Some(bytes) => {
-                    Some(bytes).filter(|bytes| bytes.len() as u64 <= MAX_BYTES && moves(bytes))
+            shared_original(&ORIGINALS, core.account_id(), &mxc_uri, async {
+                let client = core.client().await?;
+                let mark = still_mark(&mxc_uri);
+                if from_store(&client, &mark).await.is_some() {
+                    return Ok(None);
                 }
-                None => download(&client, &mxc_uri, Some(core.subscribe_connected()))
-                    .await
-                    .context("the original of a profile picture")?,
-            };
-            match bytes {
-                Some(bytes) if known => Ok(Some(Arc::new(bytes))),
-                Some(bytes) => stored(Some(&client), &file, async { Ok(bytes) })
-                    .await
-                    .map(|bytes| Some(Arc::new(bytes))),
-                None => {
-                    stored(Some(&client), &mark, async { Ok(vec![0]) }).await?;
-                    Ok(None)
+                let file = MediaRequestParameters {
+                    source: MediaSource::Plain(uri),
+                    format: MediaFormat::File,
+                };
+                // Somebody may have looked at it in full size.
+                let kept = from_store(&client, &file).await;
+                let known = kept.is_some();
+                let bytes = match kept {
+                    Some(bytes) => {
+                        Some(bytes).filter(|bytes| bytes.len() as u64 <= MAX_BYTES && moves(bytes))
+                    }
+                    None => download(&client, &mxc_uri, Some(core.subscribe_connected()))
+                        .await
+                        .context("the original of a profile picture")?,
+                };
+                match bytes {
+                    Some(bytes) if known => Ok(Some(Arc::new(bytes))),
+                    Some(bytes) => stored(Some(&client), &file, async { Ok(bytes) })
+                        .await
+                        .map(|bytes| Some(Arc::new(bytes))),
+                    None => {
+                        stored(Some(&client), &mark, async { Ok(vec![0]) }).await?;
+                        Ok(None)
+                    }
                 }
-            }
+            })
+            .await
         })
     }
 }
@@ -193,6 +212,36 @@ mod tests {
     use super::*;
     use image::codecs::gif::GifEncoder;
     use image::{Frame, ImageFormat, RgbaImage};
+
+    #[tokio::test]
+    async fn concurrent_sizes_share_the_result_and_later_requests_consult_the_store_again() {
+        let originals = Originals::new();
+        let uri = "mxc://s/avatar";
+        for result in [
+            Err(anyhow::anyhow!("offline")),
+            Ok(None),
+            Ok(Some(Arc::new(vec![42]))),
+        ] {
+            let expected = result.as_ref().map_err(ToString::to_string).cloned();
+            let first = shared_original(&originals, "a".into(), uri, async {
+                tokio::task::yield_now().await;
+                result
+            });
+            let second = shared_original(&originals, "a".into(), uri, async {
+                panic!("second lookup")
+            });
+            let (a, b) = tokio::join!(biased; first, second);
+            assert_eq!(a.as_ref().map_err(ToString::to_string).cloned(), expected);
+            match (a, b) {
+                (Ok(Some(a)), Ok(Some(b))) => assert!(Arc::ptr_eq(&a, &b)),
+                (Ok(None), Ok(None)) => {}
+                (Err(a), Err(b)) => assert_eq!(a.to_string(), b.to_string()),
+                _ => panic!("different results"),
+            }
+        }
+        let fresh = shared_original(&originals, "a".into(), uri, async { Ok(None) }).await;
+        assert!(fresh.unwrap().is_none());
+    }
 
     fn still(format: ImageFormat) -> Vec<u8> {
         let mut out = std::io::Cursor::new(Vec::new());
@@ -272,3 +321,6 @@ mod tests {
         assert!(validate_mxc(&mark).is_err());
     }
 }
+
+#[cfg(test)]
+mod spec;

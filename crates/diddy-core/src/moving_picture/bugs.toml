@@ -1,0 +1,13 @@
+[[bug]]
+name = "original-shared-across-accounts"
+file = "moving_picture.rs"
+find = "(account, uri.to_owned())"
+plant = "(String::new(), uri.to_owned())"
+rule = "only overlapping requests for the same account and avatar share a download"
+
+[[bug]]
+name = "original-shared-across-avatars"
+file = "moving_picture.rs"
+find = "(account, uri.to_owned())"
+plant = "(account, String::new())"
+rule = "only overlapping requests for the same account and avatar share a download"

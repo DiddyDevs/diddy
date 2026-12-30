@@ -30,9 +30,10 @@ const CACHE_LARGEST: usize = CACHE_LIMIT / 4;
 /// How long a file stays after its last use.
 const CACHE_AGE: Duration = Duration::from_secs(120);
 static CACHE: OnceLock<StdMutex<ByteLru>> = OnceLock::new();
-type InflightResult = Option<std::result::Result<Arc<Vec<u8>>, String>>;
-static INFLIGHT: OnceLock<StdMutex<HashMap<String, watch::Receiver<InflightResult>>>> =
-    OnceLock::new();
+type InflightResult<T> = Option<std::result::Result<T, String>>;
+pub(crate) type Downloads<K, T> =
+    OnceLock<StdMutex<HashMap<K, watch::Receiver<InflightResult<T>>>>>;
+static INFLIGHT: Downloads<String, Arc<Vec<u8>>> = OnceLock::new();
 
 struct Entry {
     value: Arc<Vec<u8>>,
@@ -394,13 +395,28 @@ pub(crate) async fn shared_download(
     key: String,
     fetch: impl Future<Output = Result<Vec<u8>>>,
 ) -> Result<Arc<Vec<u8>>> {
-    let inflight = INFLIGHT.get_or_init(StdMutex::default);
+    share(&INFLIGHT, key.clone(), || cached(&key), async {
+        let bytes = Arc::new(fetch.await?);
+        cache(key.clone(), bytes.clone());
+        Ok(bytes)
+    })
+    .await
+}
+
+/// Share only overlapping work. Each caller chooses where completed results live.
+pub(crate) async fn share<K: Clone + Eq + std::hash::Hash, T: Clone>(
+    downloads: &Downloads<K, T>,
+    key: K,
+    lookup: impl Fn() -> Option<T>,
+    fetch: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let inflight = downloads.get_or_init(StdMutex::default);
     let sender = loop {
         let mut waiter = {
             let mut map = inflight.lock().unwrap_or_else(PoisonError::into_inner);
             // Check while electing, so a download cannot finish between the
             // cache miss and the next request for the same key.
-            if let Some(bytes) = cached(&key) {
+            if let Some(bytes) = lookup() {
                 return Ok(bytes);
             }
             if let Some(rx) = map.get(&key) {
@@ -418,22 +434,19 @@ pub(crate) async fn shared_download(
     };
 
     // Remove the entry before closing the channel, including on cancellation.
-    struct Leader(String);
-    impl Drop for Leader {
+    struct Leader<'a, K: Eq + std::hash::Hash, T>(&'a Downloads<K, T>, K);
+    impl<K: Eq + std::hash::Hash, T> Drop for Leader<'_, K, T> {
         fn drop(&mut self) {
-            INFLIGHT
+            self.0
                 .get()
                 .expect("leader registered")
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .remove(&self.0);
+                .remove(&self.1);
         }
     }
-    let leader = Leader(key);
-    let fetched = fetch.await.map(Arc::new);
-    if let Ok(bytes) = &fetched {
-        cache(leader.0.clone(), bytes.clone());
-    }
+    let leader = Leader(downloads, key);
+    let fetched = fetch.await;
     drop(leader);
     let _ = sender.send(Some(fetched.as_ref().cloned().map_err(ToString::to_string)));
     fetched
