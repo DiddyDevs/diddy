@@ -146,7 +146,10 @@ pub fn load(source: &MediaSourceRef, side: u32, cx: &mut App) -> Loading {
                 return None;
             }
         };
-        decode(&bytes, side)
+        // Share the preview workers: stepping away can cancel a wait for a
+        // slot, but cannot interrupt a full-size decode already in progress.
+        let worker = crate::media_decoder::Decoder::acquire().await?;
+        worker.run(move || decode(&bytes, side)).await
     })
     .shared()
 }

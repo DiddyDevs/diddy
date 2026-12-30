@@ -1,4 +1,4 @@
-//! Keep inline decoding on a few reusable workers. Limiting concurrency on
+//! Keep inline and viewer decoding on a few reusable workers. Limiting concurrency on
 //! the general executor still spreads large allocations across many threads,
 //! each of which can keep its own free heap pages after a long scroll.
 
@@ -59,7 +59,10 @@ impl Decoder {
         let (send, result) = bounded(1);
         self.0
             .try_send(Box::new(move || {
-                let _ = send.try_send(decode());
+                // The viewer may have moved on between dispatch and pickup.
+                if !send.is_closed() {
+                    let _ = send.try_send(decode());
+                }
             }))
             .ok()?;
         result.recv().await.ok().flatten()
@@ -73,6 +76,33 @@ mod tests {
     #[test]
     fn there_are_two_to_four_workers() {
         assert_eq!([1, 4, 6, 8, 64].map(worker_count), [2, 2, 3, 4, 4]);
+    }
+
+    #[test]
+    fn a_waiting_viewer_receives_the_decoded_picture() {
+        use futures_util::FutureExt as _;
+
+        let (send, jobs) = bounded(1);
+        let mut pending = Box::pin(Decoder(send).run(|| Some(42)));
+        assert!(pending.as_mut().now_or_never().is_none());
+        let job = jobs.try_recv().expect("dispatched");
+        job();
+        assert_eq!(pending.now_or_never(), Some(Some(42)));
+    }
+
+    #[test]
+    fn leaving_before_pickup_skips_the_decode() {
+        use futures_util::FutureExt as _;
+
+        // Stand in for a worker so we control exactly when it picks up the job.
+        let (send, jobs) = bounded(1);
+        let (started, calls) = bounded(1);
+        let pending = Decoder(send).run(move || started.try_send(()).ok());
+        // Poll once to dispatch, then drop the pending result.
+        assert!(pending.now_or_never().is_none());
+        let job = jobs.try_recv().expect("dispatched");
+        job();
+        assert!(calls.try_recv().is_err());
     }
 
     #[test]
