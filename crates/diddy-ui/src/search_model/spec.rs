@@ -208,3 +208,102 @@ impl Model for Switching {
 fn a_term_from_the_switcher_reaches_message_search() {
     check(&Switching);
 }
+
+struct Broadening;
+
+#[derive(Clone, Debug)]
+struct PrivateSearch {
+    list: SearchList,
+    filter: SearchFilter,
+    pending: Option<u64>,
+    sent: bool,
+    submitted: bool,
+}
+
+#[derive(Clone, Debug)]
+enum SearchAction {
+    Answer,
+    SearchAll,
+    Refresh,
+    Enter,
+}
+
+impl Model for Broadening {
+    type State = PrivateSearch;
+    type Action = SearchAction;
+
+    fn start(&self) -> PrivateSearch {
+        let filter = SearchFilter {
+            base: SearchBase::Home,
+            global: false,
+            rooms: vec!["!dm".into()],
+            order: SearchOrder::Recent,
+        };
+        let mut list = SearchList::default();
+        let request = list
+            .search("cat", Some(filter.rooms.clone()), filter.order)
+            .unwrap();
+        PrivateSearch {
+            list,
+            filter,
+            pending: Some(request.generation),
+            sent: false,
+            submitted: false,
+        }
+    }
+
+    fn actions(&self, s: &PrivateSearch) -> Vec<SearchAction> {
+        let mut actions = Vec::new();
+        if s.pending.is_some() {
+            actions.push(SearchAction::Answer);
+        }
+        if !s.filter.global {
+            actions.push(SearchAction::SearchAll);
+        } else if !s.submitted && !s.sent {
+            actions.extend([SearchAction::Refresh, SearchAction::Enter]);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &SearchAction) -> bool {
+        matches!(action, SearchAction::Answer)
+    }
+
+    fn apply(&self, s: &mut PrivateSearch, action: &SearchAction) {
+        let mut room = tests::room("!dm", "Room");
+        room.is_encrypted = true;
+        let rooms = [room];
+        let request = match action {
+            SearchAction::Answer => {
+                s.list
+                    .apply(s.pending.take().unwrap(), tests::page(&[], None));
+                return;
+            }
+            SearchAction::SearchAll => s.list.change_scope(&mut s.filter, true, "cat", &rooms, &[]),
+            SearchAction::Refresh => s.list.refresh(&s.filter, "cat", &rooms, &[]),
+            SearchAction::Enter => {
+                s.submitted = true;
+                let scope = rooms_to_search(&s.filter, &rooms, &[]);
+                s.list.search("cat", scope, s.filter.order)
+            }
+        };
+        s.sent = request.is_some();
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![Rule::always(
+            "leaving an encrypted search waits for Enter",
+            "□ (global ∧ ¬submitted ⇒ ¬sent ∧ idle)",
+            |_, s: &PrivateSearch| {
+                !s.filter.global
+                    || s.submitted
+                    || (!s.sent && s.list.status() == &SearchStatus::Idle)
+            },
+        )]
+    }
+}
+
+#[test]
+fn private_search_scope_changes() {
+    check(&Broadening);
+}
