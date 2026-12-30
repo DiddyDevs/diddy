@@ -265,8 +265,9 @@ pub fn video_container(head: &[u8]) -> Option<&'static str> {
     // of a first box starts below a space unless it is 512 MiB or more, so a
     // program or script ("MZ…", "#!…") never passes for one.
     if head.len() >= 8 && head[0] < b' ' {
+        let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
         match &head[4..8] {
-            b"ftyp" => {
+            b"ftyp" if size >= 8 => {
                 let brand = head.get(8..12)?;
                 return Some(match brand {
                     b"qt  " => "mov",
@@ -275,8 +276,10 @@ pub fn video_container(head: &[u8]) -> Option<&'static str> {
                     _ => "mp4",
                 });
             }
-            // QuickTime from before `ftyp`.
-            b"moov" | b"mdat" | b"wide" | b"free" => return Some("mov"),
+            // QuickTime from before `ftyp`; size 0 reaches the end of the file.
+            b"moov" | b"mdat" | b"wide" | b"free" if size == 0 || size >= 8 => {
+                return Some("mov");
+            }
             _ => {}
         }
     }
@@ -627,7 +630,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_video_is_never_one() {
-        let cases: [&[u8]; 18] = [
+        let cases: [&[u8]; 21] = [
             b"",
             b"\0\0\0",
             b"MZ\x90\0\x03\0\0\0\x04\0\0\0",
@@ -643,6 +646,10 @@ mod tests {
             b"\x7fELF\x02\x01\x01\0",
             b"RIFF\x10\0\0\0WAVEfmt ",
             b"\0\0\0\x18ftyp",
+            // A box header that is too short to hold its own type.
+            b"\0\0\0\x05ftypisom",
+            b"\0\0\0\x01ftypisom",
+            b"\0\0\0\x01moov",
             b"\x1A\x45\xDF\xA3",
             b"\x1A\x45\xDF\xA3\x87\x42\x82\x84evil",
             b"\x1A\x45\xDF\xA3\xFF\x42\x82\x01\xFF\xFF\xFF\xFF\xFF\xFF\xFF",
