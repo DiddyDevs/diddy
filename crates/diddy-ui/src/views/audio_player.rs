@@ -5,7 +5,7 @@ use diddy_core::MediaContent;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, DispatchPhase, ElementId, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, TouchPhase, Window, canvas, div, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, TouchPhase, canvas, div, px,
 };
 
 use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
