@@ -362,14 +362,14 @@ fn html_plain_text(html: &str) -> String {
         if hidden.is_none() {
             out.push_str(&crate::link_preview::decode_entities(&rest[..start]));
         }
-        let Some(len) = tag_end(&rest[start + 1..]) else {
+        let Some(end) = crate::link_preview::tag_end(rest, start) else {
             if hidden.is_none() {
                 out.push_str(&crate::link_preview::decode_entities(&rest[start..]));
             }
             break;
         };
-        let tag = &rest[start + 1..start + 1 + len];
-        rest = &rest[start + 1 + len + 1..];
+        let tag = &rest[start + 1..end];
+        rest = &rest[end + 1..];
         let closing = tag.starts_with('/');
         let name: String = tag
             .trim_start_matches('/')
@@ -381,7 +381,8 @@ fn html_plain_text(html: &str) -> String {
             if name == *hidden_name {
                 if closing {
                     *depth -= 1;
-                } else if !is_self_closing(tag) {
+                } else {
+                    // A slash does not close a non-void HTML element.
                     *depth += 1;
                 }
             }
@@ -397,10 +398,8 @@ fn html_plain_text(html: &str) -> String {
             continue;
         }
         match name.as_str() {
-            "mx-reply" if !is_self_closing(tag) => {
-                hidden = Some(("mx-reply".to_owned(), 1));
-            }
-            "span" if !is_self_closing(tag) && html_attr(tag, "data-mx-spoiler").is_some() => {
+            "mx-reply" => hidden = Some(("mx-reply".to_owned(), 1)),
+            "span" if html_attr(tag, "data-mx-spoiler").is_some() => {
                 out.push_str("[Spoiler]");
                 hidden = Some(("span".to_owned(), 1));
             }
@@ -420,99 +419,11 @@ fn html_plain_text(html: &str) -> String {
     out
 }
 
-/// Where the start tag ends: the `>` after `text`, skipping quoted attributes.
-fn tag_end(text: &str) -> Option<usize> {
-    let mut quote = None;
-    let mut after_equals = false;
-    for (at, c) in text.char_indices() {
-        if let Some(open) = quote {
-            if c == open {
-                quote = None;
-            }
-            continue;
-        }
-        if c == '>' {
-            return Some(at);
-        }
-        if after_equals && matches!(c, '"' | '\'') {
-            quote = Some(c);
-        } else if c == '=' {
-            after_equals = true;
-        } else if !c.is_whitespace() {
-            after_equals = false;
-        }
-    }
-    None
-}
-
-/// Whether a start tag ends itself instead of opening an element.
-fn is_self_closing(tag: &str) -> bool {
-    tag.trim_end().ends_with('/')
-}
-
-/// The value of attribute `name` in the inside of a start tag, `""` for one
-/// without a value.
+/// The first matching attribute. A bare attribute has an empty value.
 fn html_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let bytes = tag.as_bytes();
-    let mut i = 0;
-    // Skip the tag name.
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b'=' | b'/')
-        {
-            i += 1;
-        }
-        let attribute = &tag[start..i];
-        let mut probe = i;
-        while probe < bytes.len() && bytes[probe].is_ascii_whitespace() {
-            probe += 1;
-        }
-        let mut value = "";
-        let mut next = probe;
-        if probe < bytes.len() && bytes[probe] == b'=' {
-            let mut at = probe + 1;
-            while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-                at += 1;
-            }
-            if at < bytes.len() && matches!(bytes[at], b'"' | b'\'') {
-                let quote = bytes[at];
-                at += 1;
-                let from = at;
-                while at < bytes.len() && bytes[at] != quote {
-                    at += 1;
-                }
-                value = &tag[from..at];
-                if at < bytes.len() {
-                    at += 1;
-                }
-                next = at;
-            } else {
-                let from = at;
-                while at < bytes.len() && !bytes[at].is_ascii_whitespace() && bytes[at] != b'/' {
-                    at += 1;
-                }
-                value = &tag[from..at];
-                next = at;
-            }
-        }
-        if attribute.eq_ignore_ascii_case(name) {
-            return Some(value);
-        }
-        i = next;
-        if i == start {
-            i += 1;
-        }
-    }
-    None
+    crate::link_preview::tag_attributes(tag)
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value)
 }
 
 /// One-line preview of a message, for quotes and threads.
@@ -955,15 +866,23 @@ mod tests {
             quote_text("fallback", Some("<img title=\"a > b\" alt=\"cat\">")),
             "cat"
         );
+        assert_eq!(
+            quote_text("fallback", Some("<img title = 'a > b' ALT='🐈 &amp; 🐕'>")),
+            "🐈 & 🐕"
+        );
     }
 
     #[test]
-    fn quote_text_lets_self_closing_tags_keep_their_text() {
-        assert_eq!(
-            quote_text("", Some("<span data-mx-spoiler/>after")),
-            "after"
-        );
-        assert_eq!(quote_text("", Some("<mx-reply/>after")), "after");
+    fn quote_text_keeps_spoilers_hidden_after_a_slash() {
+        for html in [
+            "<span data-mx-spoiler=why/>secret</span> after",
+            "<span data-mx-spoiler/>secret</span> after",
+            "<span data-mx-spoiler=don't>secret</span> after",
+            "<span data-mx-spoiler><span title=x/>a</span>b</span> after",
+        ] {
+            assert_eq!(quote_text("secret after", Some(html)), "[Spoiler] after");
+        }
+        assert_eq!(quote_text("", Some("<mx-reply/>old</mx-reply>new")), "new");
     }
 
     #[test]
@@ -985,7 +904,9 @@ mod tests {
             html_attr("span data-mx-spoiler", "data-mx-spoiler"),
             Some("")
         );
-        assert_eq!(html_attr("img src=x/", "src"), Some("x"));
+        assert_eq!(html_attr("img src=x /", "src"), Some("x"));
+        assert_eq!(html_attr("img src=x/", "src"), Some("x/"));
+        assert_eq!(html_attr("img src=mxc://a/alt=x alt=y", "alt"), Some("y"));
         assert_eq!(
             html_attr("img title=\"my alt is\" alt='cat'", "alt"),
             Some("cat")
