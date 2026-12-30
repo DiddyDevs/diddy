@@ -218,7 +218,7 @@ pub struct TimelineView {
     /// The room is a direct chat: in Messenger, nobody has to be named there.
     direct: bool,
     /// The newest item somebody else has read up to, for the ticks of Messenger.
-    read_up_to: Option<usize>,
+    read_up_to: messenger_model::ReadPosition,
 }
 
 impl EventEmitter<MessageIntent> for TimelineView {}
@@ -384,7 +384,7 @@ impl TimelineView {
             spacing: crate::settings::get(cx).message_spacing,
             layout: crate::settings::get(cx).message_layout,
             direct: false,
-            read_up_to: None,
+            read_up_to: messenger_model::ReadPosition::default(),
         }
     }
 
@@ -426,7 +426,8 @@ impl TimelineView {
         readers
     }
 
-    pub(super) fn invalidate_readers(&self) {
+    pub(super) fn invalidate_readers(&mut self) {
+        self.read_up_to.invalidate();
         *self.readers_cache.borrow_mut() = None;
     }
 
@@ -2056,7 +2057,7 @@ impl TimelineView {
                 id: ElementId::named_usize("stamp", ix),
                 label: self.time_labels.clock_label(event.timestamp_ms),
                 timestamp_ms: event.timestamp_ms,
-                delivery: messenger_model::delivery(&event, ix, self.read_up_to),
+                delivery: messenger_model::delivery(&event, ix, self.read_up_to.index()),
             };
             // The cards of its links come after the text.
             let text = rich.as_deref().filter(|_| link_cards.is_none());
@@ -2544,9 +2545,10 @@ impl Render for TimelineView {
             self.list.remeasure();
         }
         self.direct = direct;
-        self.read_up_to = messenger
-            .then(|| messenger_model::read_up_to(&self.items, self.state.read(cx).own_user_id()))
-            .flatten();
+        if messenger {
+            self.read_up_to
+                .refresh(&self.items, self.state.read(cx).own_user_id());
+        }
         if std::mem::take(&mut self.revealed) {
             cx.on_next_frame(window, |this, window, cx| {
                 this.after_reveal(window.is_window_active(), cx)
