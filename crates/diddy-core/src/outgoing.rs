@@ -72,6 +72,10 @@ impl From<String> for Outgoing {
 /// and the longer label wins where two overlap (`@Al` and `@Alice`).
 fn find_mentions<'a>(body: &str, mentions: &'a [Mention]) -> Vec<(usize, &'a Mention)> {
     let mut sorted: Vec<&Mention> = mentions.iter().filter(|m| !m.label.is_empty()).collect();
+    // The composer asks for spans after each edit, even in drafts with no mentions.
+    if sorted.is_empty() {
+        return Vec::new();
+    }
     sorted.sort_by_key(|m| std::cmp::Reverse(m.label.len()));
     let mut found = Vec::new();
     let mut at = 0;
@@ -664,6 +668,18 @@ mod tests {
             let formatted = text.formatted.expect("a link needs HTML").body;
             assert!(formatted.contains(html), "{formatted}");
         }
+    }
+
+    #[test]
+    fn spans_require_a_nonempty_label() {
+        let body = "🙂 `@Al` @Al";
+        let empty = mention("", "@empty:x");
+        assert!(mention_spans(body, &[]).is_empty());
+        assert!(mention_spans(body, std::slice::from_ref(&empty)).is_empty());
+        let start = body.rfind('@').unwrap();
+        let spans = mention_spans(body, &[empty, mention("@Al", "@al:x")]);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0], start..body.len());
     }
 
     #[test]
