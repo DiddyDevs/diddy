@@ -302,10 +302,7 @@ impl Element for InlineFlow {
             .and_then(|index| flow.targets.get(index))
             .filter(|target| matches!(target.action, Action::Url(_)))
             .map(|target| target.range.clone());
-        let parts = match &hovered_range {
-            Some(range) => flow::with_hover(&flow.parts, range),
-            None => flow.parts.clone(),
-        };
+        let parts = flow::with_hover(&flow.parts, hovered_range.as_ref());
         let highlights = parts
             .iter()
             .map(|part| (part.range.clone(), highlight(&part.look, &self.palette)));

@@ -9,6 +9,7 @@
 //!
 //! Everything here is pure; the element only turns these ranges into pixels.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -430,7 +431,8 @@ impl Builder<'_> {
         let count = runs
             .iter()
             .take_while(|run| {
-                run.link == Some(LinkTarget::Mention(mention.clone())) && !run.style.spoiler
+                matches!(&run.link, Some(LinkTarget::Mention(other)) if other == mention)
+                    && !run.style.spoiler
             })
             .count()
             .max(1);
@@ -508,7 +510,7 @@ impl Builder<'_> {
     /// A link: the consecutive runs of the same address are one click target.
     fn link(&mut self, runs: &[InlineRun], url: &str, hidden_by_parent: bool) -> usize {
         let same = |run: &InlineRun| {
-            run.link == Some(LinkTarget::Url(url.to_owned()))
+            matches!(&run.link, Some(LinkTarget::Url(other)) if other == url)
                 && !run.style.spoiler
                 && !run.style.code
         };
@@ -631,7 +633,10 @@ pub fn is_web_link(url: &str) -> bool {
 }
 
 /// Marks the parts inside `hovered` as hovered, splitting parts at its edges.
-pub fn with_hover(parts: &[Part], hovered: &Range<usize>) -> Vec<Part> {
+pub fn with_hover<'a>(parts: &'a [Part], hovered: Option<&Range<usize>>) -> Cow<'a, [Part]> {
+    let Some(hovered) = hovered else {
+        return Cow::Borrowed(parts);
+    };
     let mut result = Vec::with_capacity(parts.len() + 2);
     for part in parts {
         let start = part.range.start.max(hovered.start);
@@ -659,7 +664,7 @@ pub fn with_hover(parts: &[Part], hovered: &Range<usize>) -> Vec<Part> {
             });
         }
     }
-    result
+    Cow::Owned(result)
 }
 
 /// The ordinals of the spoilers revealed so far in the paragraph `scope`.
@@ -1185,12 +1190,32 @@ mod tests {
     }
 
     #[test]
+    fn unhovered_layout_borrows_the_original_parts() {
+        let flow = flow_of(&"<b>猫</b><i>🌊</i>".repeat(256));
+        assert_eq!(flow.parts.len(), 512);
+        let parts = with_hover(&flow.parts, None);
+        assert!(matches!(parts, Cow::Borrowed(_)));
+        assert_eq!(parts.as_ptr(), flow.parts.as_ptr());
+    }
+
+    #[test]
+    fn adjacent_links_group_by_address_across_unicode_styles() {
+        let flow = flow_of(concat!(
+            r#"<a href="https://a.org"><b>猫</b>🌊</a>"#,
+            r#"<a href="https://b.org">β</a>"#,
+        ));
+        assert_eq!(flow.targets.len(), 2);
+        assert_eq!(slice(&flow, &flow.targets[0].range), "猫🌊");
+        assert_eq!(slice(&flow, &flow.targets[1].range), "β");
+    }
+
+    #[test]
     fn hovering_splits_parts_at_the_link_edges() {
         let parts = vec![Part {
             range: 0..10,
             look: Look::default(),
         }];
-        let result = with_hover(&parts, &(3..7));
+        let result = with_hover(&parts, Some(&(3..7)));
         assert_eq!(
             result
                 .iter()
@@ -1211,7 +1236,7 @@ mod tests {
                 },
             },
         ];
-        let result = with_hover(&across, &(2..6));
+        let result = with_hover(&across, Some(&(2..6)));
         assert_eq!(result.len(), 4);
         assert!(result[1].look.hovered && result[2].look.hovered && result[2].look.bold);
     }
