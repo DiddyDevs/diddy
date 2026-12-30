@@ -218,7 +218,7 @@ impl Stamp {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn quote(
     row: usize,
-    reply: &ReplyPreview,
+    reply: ReplyPreview,
     trust: Option<TrustWarning>,
     kind: QuoteKind,
     senders: &RoomSenders,
@@ -227,7 +227,8 @@ pub(super) fn quote(
     theme: &Theme,
     cx: &App,
 ) -> AnyElement {
-    let said = quoted(reply);
+    let room = super::message_actions::quoted_room(&reply, cx);
+    let (said, click) = quoted(reply);
     let color = sender::name_colour(&said.who_id, senders, cx, theme).unwrap_or(theme.link);
     let color = model::legible(color, ground, theme.dark);
     let name_style = super::styled_name::name_style_of(
@@ -238,8 +239,6 @@ pub(super) fn quote(
     );
     let thread = kind == QuoteKind::Thread;
     let handler = handler.clone();
-    let click = super::message_actions::quote_click(reply);
-    let room = super::message_actions::quoted_room(reply, cx);
     let muted = theme.muted_foreground;
     let hover = theme.foreground.opacity(0.12);
     h_flex()

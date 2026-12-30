@@ -671,23 +671,21 @@ pub(super) fn quoted_room(reply: &ReplyPreview, cx: &App) -> Option<String> {
     state.mentioned_room(room_id).map(|room| room.name.clone())
 }
 
-/// What a click on the quote of `reply` does.
-pub(super) fn quote_click(reply: &ReplyPreview) -> MessageAction {
-    let event_id = reply.event_id.clone();
-    match reply.elsewhere.clone() {
+/// Split the row's owned preview between the label and its click handler
+/// without copying the strings a second time.
+pub(super) fn quoted(reply: ReplyPreview) -> (Quoted, MessageAction) {
+    let event_id = reply.event_id;
+    let click = match reply.elsewhere {
         Some(room_id) => MessageAction::OpenElsewhere { room_id, event_id },
         None => MessageAction::ScrollTo(event_id),
-    }
-}
-
-pub(super) fn quoted(reply: &ReplyPreview) -> Quoted {
+    };
     let nobody = |text: &str| Quoted {
         who: String::new(),
         who_id: String::new(),
         who_avatar: None,
         text: text.to_owned(),
     };
-    match &reply.state {
+    let label = match reply.state {
         ReplyState::Ready {
             sender,
             sender_id,
@@ -695,14 +693,15 @@ pub(super) fn quoted(reply: &ReplyPreview) -> Quoted {
             snippet,
             ..
         } => Quoted {
-            who: sender.clone(),
-            who_id: sender_id.clone(),
-            who_avatar: sender_avatar.clone(),
-            text: snippet.clone(),
+            who: sender,
+            who_id: sender_id,
+            who_avatar: sender_avatar,
+            text: snippet,
         },
         ReplyState::Loading => nobody(diddy_i18n::t!("Loading…")),
         ReplyState::Unavailable => nobody(diddy_i18n::t!("Original message not available")),
-    }
+    };
+    (label, click)
 }
 
 /// The height of the quote above a message at 100 % text size.
@@ -711,7 +710,7 @@ const QUOTE_HEIGHT: f32 = 22.;
 #[allow(clippy::too_many_arguments)]
 pub fn reply_quote(
     row: usize,
-    reply: &ReplyPreview,
+    reply: ReplyPreview,
     trust: Option<TrustWarning>,
     kind: QuoteKind,
     indent: Pixels,
@@ -721,14 +720,14 @@ pub fn reply_quote(
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let room = quoted_room(&reply, cx);
+    let (label, click) = quoted(reply);
     let Quoted {
         who,
         who_id,
         who_avatar,
         text,
-    } = quoted(reply);
-    let click = quote_click(reply);
-    let room = quoted_room(reply, cx);
+    } = label;
     let handler = handler.clone();
     let color = sender::name_colour(&who_id, senders, cx, theme).unwrap_or(theme.foreground);
     let name_style = crate::views::styled_name::name_style_of(
@@ -1172,4 +1171,52 @@ fn phone_composer_bar(
                 .on_click(move |_, window, cx| on_cancel(window, cx)),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_quote_reuses_the_preview_buffers_and_keeps_the_destination() {
+        let snippet = String::from("edited answer");
+        let event_id = String::from("$original");
+        let text_ptr = snippet.as_ptr();
+        let event_ptr = event_id.as_ptr();
+        let reply = ReplyPreview {
+            event_id,
+            elsewhere: Some("!other:example.org".into()),
+            state: ReplyState::Ready {
+                sender: "Ada".into(),
+                sender_id: "@ada:example.org".into(),
+                sender_avatar: Some("mxc://example.org/avatar".into()),
+                snippet,
+                sent_ms: 10,
+                trust: None,
+            },
+        };
+        let (label, click) = quoted(reply);
+        assert_eq!(label.text.as_ptr(), text_ptr);
+        assert_eq!(label.who, "Ada");
+        assert_eq!(label.who_id, "@ada:example.org");
+        assert_eq!(label.who_avatar.as_deref(), Some("mxc://example.org/avatar"));
+        let MessageAction::OpenElsewhere { room_id, event_id } = click else {
+            panic!("a private reply must open the original room");
+        };
+        assert_eq!(room_id, "!other:example.org");
+        assert_eq!(event_id.as_ptr(), event_ptr);
+    }
+
+    #[test]
+    fn an_unavailable_quote_keeps_its_local_target_without_naming_a_sender() {
+        let (label, click) = quoted(ReplyPreview {
+            event_id: "$local".into(),
+            elsewhere: None,
+            state: ReplyState::Unavailable,
+        });
+        assert!(label.who.is_empty());
+        assert!(label.who_id.is_empty());
+        assert!(label.who_avatar.is_none());
+        assert_eq!(click, MessageAction::ScrollTo("$local".into()));
+    }
 }
