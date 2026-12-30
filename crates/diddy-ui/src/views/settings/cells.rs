@@ -438,6 +438,18 @@ pub fn above_keyboard(offset: f32, field: f32, end: f32, most: f32) -> f32 {
     (offset - hidden).clamp(-most.max(0.), 0.)
 }
 
+/// Reserve about one short word and its cursor before the action takes a second line.
+/// Flex wrapping accounts for the actual width of the translated action.
+fn field_layout(with_action: bool) -> (gpui::Div, gpui::Div) {
+    let row = h_flex().relative().w_full().min_h(pt(22.)).gap(px(12.));
+    let input = h_flex().flex_1().min_w_0().h(pt(22.));
+    if with_action {
+        (row.flex_wrap(), input.flex_basis(pt(144.)))
+    } else {
+        (row, input)
+    }
+}
+
 /// A text field that is a row: what goes in, and at the end what it is good for.
 pub fn field(
     id: impl Into<ElementId>,
@@ -446,6 +458,7 @@ pub fn field(
     end: End,
     theme: &Theme,
 ) -> Cell {
+    let (row, editor) = field_layout(label.is_none() && matches!(end, End::Own(_)));
     let end = match end {
         End::Own(end) => Some(end),
         End::Busy => Some(Spinner::new().size(px(18.)).into_any_element()),
@@ -453,12 +466,7 @@ pub fn field(
     };
     Cell::own(
         id,
-        h_flex()
-            .relative()
-            .w_full()
-            .min_h(pt(22.))
-            .gap(px(12.))
-            .child(field_place(&input))
+        row.child(field_place(&input))
             .children(label.map(|label| {
                 div()
                     .flex_none()
@@ -467,8 +475,8 @@ pub fn field(
                     .child(label)
             }))
             // The field is higher than a line, so that a finger finds it.
-            .child(h_flex().flex_1().min_w_0().h(pt(22.)).child(input))
-            .children(end.map(|end| div().flex_none().my(px(-11.)).child(end))),
+            .child(editor.child(input))
+            .children(end.map(|end| div().flex_none().ml_auto().my(px(-11.)).child(end))),
     )
 }
 
@@ -709,6 +717,24 @@ pub fn bar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_with_an_action_can_wrap_before_the_editor_gets_squeezed() {
+        let (mut row, mut editor) = field_layout(true);
+        assert_eq!(row.style().flex_wrap, Some(gpui::FlexWrap::Wrap));
+        let Some(gpui::Length::Definite(basis)) = editor.style().flex_basis else {
+            panic!("the editor needs a preferred width");
+        };
+        // At 320 points, the German Add action leaves these measured widths on one line.
+        let preferred = |scale| {
+            let rem = crate::theme::rem_size(crate::phone_model::text_scale(scale, true));
+            basis.to_pixels(px(256.).into(), rem)
+        };
+        assert!(preferred(100) <= px(146.));
+        assert!(preferred(150) > px(100.));
+        let (mut labeled, _) = field_layout(false);
+        assert_ne!(labeled.style().flex_wrap, Some(gpui::FlexWrap::Wrap));
+    }
 
     #[test]
     fn a_text_of_17_points_is_17_pixels_at_the_normal_size() {
