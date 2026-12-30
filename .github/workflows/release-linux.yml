@@ -195,8 +195,15 @@ jobs:
           docker run --rm -v "$PWD:/work" -w /work/packaging/arch \
             -e DIDDY_VERSION="$VERSION" archlinux:base-devel \
             bash -c 'useradd -m builder && chown -R builder:builder /work/packaging/arch && runuser -u builder -- makepkg --nodeps --noconfirm --cleanbuild'
+          shopt -s nullglob
+          packages=(packaging/arch/*.pkg.tar.zst)
+          expected=$(DIDDY_VERSION="$VERSION" bash -c 'source packaging/arch/PKGBUILD; printf "%s-%s-%s-x86_64.pkg.tar.zst" "$pkgname" "$pkgver" "$pkgrel"')
+          if [ "${#packages[@]}" -ne 1 ] || [ "${packages[0]}" != "packaging/arch/$expected" ]; then
+            echo "::error::Expected only packaging/arch/$expected, found: ${packages[*]:-none}"
+            exit 1
+          fi
           mkdir dist
-          cp packaging/arch/*.pkg.tar.zst dist/
+          cp "${packages[0]}" dist/
           ls -la dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

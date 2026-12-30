@@ -385,7 +385,7 @@ jobs:
           ios=()
           if [ "$IOS" = true ]; then ios=('*-ios.ipa'); fi
           for pattern in "${ios[@]}" '*_amd64.deb' '*.x86_64.rpm' '*-x86_64.AppImage' '*-x86_64.flatpak' \
-            '*x86_64.pkg.tar.zst' '*_arm64.deb' '*.aarch64.rpm' '*-aarch64.AppImage' '*-aarch64.flatpak' \
+            'diddy-[0-9]*x86_64.pkg.tar.zst' '*_arm64.deb' '*.aarch64.rpm' '*-aarch64.AppImage' '*-aarch64.flatpak' \
             '*-windows-arm64-setup.exe' '*-macos-arm64.dmg' '*-windows-x64-setup.exe' \
             'THIRD_PARTY_NOTICES.md'; do
             if ! compgen -G "$pattern" > /dev/null; then
@@ -393,6 +393,10 @@ jobs:
               missing=1
             fi
           done
+          if compgen -G 'diddy-debug-*.pkg.tar.zst' > /dev/null; then
+            echo "::error::The Arch package must not include a debug package."
+            missing=1
+          fi
           ls -la
           exit "$missing"
 

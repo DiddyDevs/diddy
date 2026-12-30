@@ -417,6 +417,15 @@ fn systems(texts: &Texts) -> [System; 3] {
                     Format::Flatpak,
                     Format::FlatpakArm,
                 ),
+                Row {
+                    label: ".pkg.tar.zst",
+                    title: Some(texts.arch),
+                    links: vec![Link {
+                        format: Format::Arch,
+                        text: "x86_64",
+                        name: ".pkg.tar.zst x86_64".to_owned(),
+                    }],
+                },
             ],
             warning: None,
         },
@@ -624,6 +633,8 @@ mod tests {
         let page = download(&Assets::default(), ENGLISH, Some(&picked));
         assert!(page.contains("Nightly builds may have bugs."));
         assert!(page.contains("3.0 MB"));
+        assert!(page.contains(r#"<strong>.pkg.tar.zst</strong><span>Arch Linux</span>"#));
+        assert!(page.contains(r#"aria-label="Download: .pkg.tar.zst x86_64""#));
         let page = download(&Assets::default(), GERMAN, Some(&picked));
         assert!(page.contains("Nightly-Versionen können Fehler haben."));
         assert!(page.contains("3,0 MB"));
