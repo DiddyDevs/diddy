@@ -428,69 +428,60 @@ fn clean(value: &str, limit: usize) -> Option<String> {
     Some(cut)
 }
 
+/// Attribute names and values in source order. The tag starts with its name
+/// (optionally preceded by `<`) and stops just before the closing `>`.
+pub(crate) fn tag_attributes(tag: &str) -> impl Iterator<Item = (&str, &str)> {
+    let space = |c: char| c.is_ascii_whitespace();
+    let mut rest = tag.trim_start_matches(|c| !space(c) && c != '/');
+    std::iter::from_fn(move || {
+        rest = rest.trim_start_matches(|c| space(c) || c == '/');
+        // Always consume the first character, even a stray '='.
+        let first = rest.chars().next()?.len_utf8();
+        let end = rest[first..]
+            .find(|c| space(c) || matches!(c, '=' | '/'))
+            .map_or(rest.len(), |i| first + i);
+        let name = &rest[..end];
+        rest = rest[end..].trim_ascii_start();
+        let Some(after) = rest.strip_prefix('=') else {
+            return Some((name, ""));
+        };
+        rest = after.trim_ascii_start();
+        let value;
+        if let Some(quote @ ('"' | '\'')) = rest.chars().next() {
+            (value, rest) = rest[1..].split_once(quote).unwrap_or((&rest[1..], ""));
+        } else {
+            // A slash is part of an unquoted value, including at the end.
+            (value, rest) = rest.split_at(rest.find(space).unwrap_or(rest.len()));
+        }
+        Some((name, value))
+    })
+}
+
 /// The attributes of one tag, names lowercased; the first of a name wins.
 fn attributes(tag: &str) -> HashMap<String, String> {
     let mut found = HashMap::new();
-    let bytes = tag.as_bytes();
-    let mut i = tag.find(|c: char| c.is_whitespace()).unwrap_or(tag.len());
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && !matches!(bytes[i], b'=' | b'>' | b'/')
-        {
-            i += 1;
-        }
-        let name = tag[name_start..i].to_ascii_lowercase();
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let mut value = String::new();
-        if i < bytes.len() && bytes[i] == b'=' {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            match bytes.get(i) {
-                Some(&quote @ (b'"' | b'\'')) => {
-                    i += 1;
-                    let start = i;
-                    while i < bytes.len() && bytes[i] != quote {
-                        i += 1;
-                    }
-                    value = tag[start..i].to_owned();
-                    i += 1;
-                }
-                _ => {
-                    let start = i;
-                    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                        i += 1;
-                    }
-                    value = tag[start..i].to_owned();
-                }
-            }
-        }
-        if !name.is_empty() {
-            found.entry(name).or_insert(value);
-        } else if i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
+    for (name, value) in tag_attributes(tag) {
+        found
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| value.to_owned());
     }
     found
 }
 
 /// The end of a tag that starts at `start`, honouring quoted `>`.
-fn tag_end(html: &str, start: usize) -> Option<usize> {
+pub(crate) fn tag_end(html: &str, start: usize) -> Option<usize> {
     let mut quote: Option<u8> = None;
+    let mut before_value = false;
     for (offset, byte) in html.as_bytes()[start..].iter().enumerate() {
         match (quote, *byte) {
             (Some(q), b) if b == q => quote = None,
             (Some(_), _) => {}
-            (None, b'"' | b'\'') => quote = Some(*byte),
+            (None, b'"' | b'\'') if before_value => {
+                quote = Some(*byte);
+                before_value = false;
+            }
             (None, b'>') => return Some(start + offset),
+            (None, b) if !b.is_ascii_whitespace() => before_value = b == b'=',
             _ => {}
         }
     }
