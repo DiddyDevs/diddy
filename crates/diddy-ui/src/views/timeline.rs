@@ -2016,7 +2016,7 @@ impl TimelineView {
         });
         let chips = actions::reaction_row(
             ix,
-            &event.relations.reactions,
+            &event,
             &handler,
             available.react,
             (!phone).then_some(hovered),

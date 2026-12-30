@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use crate::theme::img;
 use diddy_core::{
-    Core, EventItem, ReactionGroup, ReplyPreview, ReplyState, RoomLink, RoomSenders, ThreadUnread,
-    TrustWarning, UserRef,
+    Core, EventItem, ReplyPreview, ReplyState, RoomLink, RoomSenders, ThreadUnread, TrustWarning,
+    UserRef,
 };
 use gpui::Action as _;
 use gpui::prelude::*;
@@ -31,8 +31,8 @@ use crate::emoji::{
 use crate::icons::Icon;
 use crate::images;
 use crate::message_model::{
-    Available, ReactionTooltip, is_custom_reaction, not_sent_stacks, reaction_shortcode,
-    thread_reply_count_label, thread_unread_count_label,
+    Available, ReactionChip, is_custom_reaction, not_sent_stacks, reaction_shortcode,
+    reaction_tooltip, thread_reply_count_label, thread_unread_count_label,
 };
 use crate::theme::{ActiveTheme, Theme, font_size, fs, radius};
 use crate::timeline_model::{ATTACHMENT_GAP, TEXT_MEASURE, ThreadLine, quote_geometry};
@@ -350,7 +350,7 @@ pub fn reaction_key_element(key: &str, view: Option<EntityId>, cx: &mut App) -> 
 #[allow(clippy::too_many_arguments)]
 pub fn reaction_row(
     row: usize,
-    reactions: &[ReactionGroup],
+    event: &Rc<EventItem>,
     handler: &ActionHandler,
     interactive: bool,
     add: Option<bool>,
@@ -358,14 +358,16 @@ pub fn reaction_row(
     view: Option<EntityId>,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    if reactions.is_empty() {
+    if event.relations.reactions.is_empty() {
         return None;
     }
-    let chips = reactions.iter().enumerate().map(|(ix, group)| {
+    let reactions = ReactionChip::for_event(event);
+    let chips = reactions.enumerate().map(|(ix, chip)| {
+        let group = chip.group();
         let handler = handler.clone();
-        let key = group.key.clone();
-        let tip = ReactionTooltip::from_group(group);
-        let viewer_key = group.key.clone();
+        let toggle = chip.clone();
+        let tip = chip.clone();
+        let viewed = chip.clone();
         let viewer = handler.clone();
         let (fill, fill_hover, fill_active, border, text) = if group.own {
             (
@@ -399,15 +401,15 @@ pub fn reaction_row(
                 .hover(move |style| style.bg(fill_hover))
                 .active(move |style| style.bg(fill_active))
                 .on_click(move |_, window, cx| {
-                    handler(MessageAction::React(key.clone()), window, cx)
+                    handler(MessageAction::React(toggle.group().key.clone()), window, cx)
                 })
         })
-        .tooltip(move |_, cx| Tooltip::text(SharedString::from(tip.format()), cx))
+        .tooltip(move |_, cx| Tooltip::text(SharedString::from(reaction_tooltip(tip.group())), cx))
         // Right-click opens the reaction viewer at this reaction.
         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
             cx.stop_propagation();
             viewer(
-                MessageAction::ViewReactions(Some(viewer_key.clone())),
+                MessageAction::ViewReactions(Some(viewed.group().key.clone())),
                 window,
                 cx,
             )

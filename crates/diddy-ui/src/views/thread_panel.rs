@@ -1693,7 +1693,7 @@ impl ThreadPanel {
             });
         let chips = actions::reaction_row(
             ix,
-            &event.relations.reactions,
+            &event,
             &handler,
             available.react,
             None,
