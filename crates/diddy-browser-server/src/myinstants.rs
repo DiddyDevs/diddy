@@ -1,7 +1,9 @@
 //! MyInstants does not expose its search pages via CORS. Relay only the
 //! soundboard's three request shapes. Never serve upstream markup as HTML.
+use std::sync::LazyLock;
 use std::time::Duration;
 
+use anyhow::Context as _;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Method, Request, Response, StatusCode, Uri};
@@ -9,6 +11,16 @@ use tokio::sync::Semaphore;
 
 static SLOTS: Semaphore = Semaphore::const_new(6);
 const ORIGIN: &str = "https://www.myinstants.com";
+
+/// One for all requests: it keeps connections open, and making one reads the system's
+/// certificates. Made for the first search, as most servers see none for a while.
+static CLIENT: LazyLock<reqwest::Result<reqwest::Client>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .user_agent("Diddy/1.0 (soundboard import)")
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(12))
+        .build()
+});
 
 fn target(uri: &Uri) -> Option<(String, bool)> {
     let path = uri.path().strip_prefix("/myinstants/")?;
@@ -78,11 +90,7 @@ pub async fn respond(request: Request<hyper::body::Incoming>) -> Reply {
 }
 
 async fn fetch(url: String, audio: bool) -> anyhow::Result<Reply> {
-    let client = reqwest::Client::builder()
-        .user_agent("Diddy/1.0 (soundboard import)")
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(12))
-        .build()?;
+    let client = CLIENT.as_ref().context("cannot make an HTTPS client")?;
     let mut upstream = client.get(url).send().await?;
     let mut reply = Response::builder()
         .header("cache-control", "no-store")
