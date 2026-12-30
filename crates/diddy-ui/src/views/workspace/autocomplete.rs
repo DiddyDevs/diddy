@@ -1,6 +1,7 @@
 //! The `@`, `#`, `:`, `/` and `!` menu above a composer: the one of the room and
 //! the one of a thread, see [`Completes`].
 
+use std::cell::OnceCell;
 use std::ops::Range;
 
 use diddy_core::bot_commands::{
@@ -247,14 +248,18 @@ pub struct Menu {
 /// Prefix matches first, then other matches, in the original order within each.
 /// `query` is [`folded_word`] already: it is the same for every haystack.
 fn rank(haystacks: &[&str], query: &str) -> Option<u8> {
+    rank_folded(haystacks.iter().map(|text| folded_word(text)), query)
+}
+
+fn rank_folded(texts: impl IntoIterator<Item = impl AsRef<str>>, query: &str) -> Option<u8> {
     // Every string starts with the empty query, so a bare trigger can stop
     // as soon as the menu is full.
     if query.is_empty() {
         return Some(0);
     }
     let mut substring = None;
-    for text in haystacks {
-        let text = folded_word(text);
+    for text in texts {
+        let text = text.as_ref();
         if text.starts_with(query) {
             return Some(0);
         }
@@ -361,13 +366,49 @@ fn bot_menu_header(lists: &[BotCommandList], query: &Query) -> Option<String> {
     match_bot_arguments(lists, &query.text).map(|matched| matched.command.usage)
 }
 
+/// Search keys belong to this particular member snapshot. Only fold fields
+/// the menu reaches, so a bare @ or a full menu needs no further work.
+struct MentionMember {
+    member: MemberSummary,
+    name: OnceCell<Box<str>>,
+    local: OnceCell<Box<str>>,
+}
+
+impl MentionMember {
+    fn new(member: MemberSummary) -> Self {
+        Self {
+            member,
+            name: OnceCell::new(),
+            local: OnceCell::new(),
+        }
+    }
+
+    fn rank(&self, query: &str) -> Option<u8> {
+        let id = &self.member.user_id;
+        // An explicit sigil or server changes which bytes searched_id exposes.
+        // Cut the original ID before folding, even for compatibility characters.
+        if query.starts_with(['@', '#']) || query.contains(':') {
+            return rank(&[self.member.name(), searched_id(id, query)], query);
+        }
+        let name = std::iter::once_with(|| {
+            self.name
+                .get_or_init(|| folded_word(self.member.name()).into_boxed_str())
+        });
+        let local = std::iter::once_with(|| {
+            self.local
+                .get_or_init(|| folded_word(searched_id(id, query)).into_boxed_str())
+        });
+        rank_folded(name.chain(local), query)
+    }
+}
+
 /// What the menu of one composer offers and where it stands. Everything here is
 /// about one room: another one starts over with the default.
 #[derive(Default)]
 pub struct Completion {
     pub menu: Option<Menu>,
     /// Members of the room, for `@`, once loaded.
-    members: Vec<MemberSummary>,
+    members: Vec<MentionMember>,
     members_asked: bool,
     /// What the user may do in the room, for `@room`.
     permissions: Option<RoomPermissions>,
@@ -509,11 +550,7 @@ pub trait Completes: Sized + 'static {
                 let matches = completion
                     .members
                     .iter()
-                    .filter(|member| member.membership == diddy_core::Membership::Joined)
-                    .filter_map(|member| {
-                        let id = searched_id(&member.user_id, &typed);
-                        rank(&[member.name(), id], &typed).map(|rank| (rank, member))
-                    });
+                    .filter_map(|entry| entry.rank(&typed).map(|rank| (rank, &entry.member)));
                 for (rank, member) in best(matches, MAX_ITEMS) {
                     let name = member.name().to_owned();
                     let label = format!("@{name}");
@@ -666,7 +703,12 @@ pub trait Completes: Sized + 'static {
                 }
                 match members {
                     Ok(members) => {
-                        this.completion_mut().members = members.members;
+                        this.completion_mut().members = members
+                            .members
+                            .into_iter()
+                            .filter(|member| member.membership == diddy_core::Membership::Joined)
+                            .map(MentionMember::new)
+                            .collect();
                         this.update_autocomplete(window, cx);
                     }
                     // Asked again at the next `@`.
@@ -1156,6 +1198,29 @@ mod tests {
         // The server alone would find every room on it.
         assert_eq!(rank("example"), None);
         assert_eq!(rank_room("Living room", None, "lou"), None);
+    }
+
+    #[test]
+    fn mention_keys_are_lazy_and_match_the_original_fields() {
+        let entry = MentionMember::new(MemberSummary {
+            user_id: "@alice:example.org".into(),
+            display_name: Some("José María".into()),
+            avatar_url: None,
+            power_level: 0,
+            membership: diddy_core::Membership::Joined,
+            since: None,
+            bot: false,
+        });
+        assert_eq!(entry.rank(""), Some(0));
+        assert!(entry.name.get().is_none());
+        assert_eq!(entry.rank("josem"), Some(0));
+        assert!(entry.local.get().is_none());
+        for typed in ["al", "ice", "@ali", "alice:ex", "example", "Ｍaría", "al"] {
+            let query = folded_word(typed);
+            let id = searched_id(&entry.member.user_id, &query);
+            assert_eq!(entry.rank(&query), rank(&[entry.member.name(), id], &query));
+        }
+        assert_eq!(entry.local.get().unwrap().as_ref(), "alice");
     }
 
     #[test]
