@@ -2312,6 +2312,7 @@ impl AppState {
             | CoreEvent::Pins { .. }
             | CoreEvent::Typing { .. }
             | CoreEvent::Thread { .. }
+            | CoreEvent::MentionDataChanged(_)
             | CoreEvent::Members { .. }
             | CoreEvent::RoomSettings(_)
             | CoreEvent::SpaceChildChanged { .. }

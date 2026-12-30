@@ -259,6 +259,9 @@ impl ThreadPanel {
                 }
                 // The server's answer about packs comes after the `:` menu has
                 // those that were known.
+                CoreEvent::MentionDataChanged(rooms) => {
+                    this.invalidate_mentions(rooms.as_deref(), window, cx);
+                }
                 CoreEvent::StickerPacksChanged => this.reload_custom_emoji(window, cx),
                 CoreEvent::RoomSenders { room_id, senders } if *room_id == this.room_id => {
                     this.senders = senders.clone();

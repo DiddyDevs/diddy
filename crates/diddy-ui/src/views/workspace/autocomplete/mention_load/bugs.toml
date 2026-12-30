@@ -1,0 +1,13 @@
+[[bug]]
+name = "mention-reply-from-an-earlier-visit"
+file = "views/workspace/autocomplete/mention_load.rs"
+find = "Rc::ptr_eq(&id.0, &request.0)"
+plant = "id.0 == request.0"
+rule = "only the current mention request may answer"
+
+[[bug]]
+name = "mention-sync-keeps-old-members"
+file = "views/workspace/autocomplete/mention_load.rs"
+find = "self.0.take().is_some()"
+plant = "self.0.is_some()"
+rule = "only the current mention request may answer"
