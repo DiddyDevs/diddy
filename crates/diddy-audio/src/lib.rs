@@ -42,6 +42,8 @@ pub use decode::PcmClip;
 pub use failure::AudioFailure;
 pub use feed::{PcmFeed, SoundLength};
 pub use in_use::{Device, in_use};
+#[cfg(target_os = "ios")]
+pub use in_use::{allow_capture_feedback, call_capture, on_capture_release};
 pub use notification::notification_wav;
 pub use playback::AudioPlayer;
 pub use recorder::{Stopped, VoiceRecorder, VoiceRecording};
