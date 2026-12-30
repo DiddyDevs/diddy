@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::child_order::{ChildOrder, sort_children};
+use crate::child_order::ChildOrder;
 use crate::events::SpaceSummary;
 
 /// A joined space and the children it advertises, as read from its state.
@@ -68,17 +68,8 @@ pub fn build_spaces(raw: Vec<RawSpace>, rooms: &HashSet<String>) -> Vec<SpaceSum
                     && (rooms.contains(&child.id) || space_ids.contains(child.id.as_str()))
             })
             .collect();
-        // The order every client uses ([`sort_children`]): a valid `order`
-        // first, the rest by when they were added, ties by room id.
-        let mut orders: Vec<_> = kept.iter().copied().cloned().collect();
-        sort_children(&mut orders);
-        let rank: HashMap<&str, usize> = orders
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(rank, child)| (child.id.as_str(), rank))
-            .collect();
-        kept.sort_by_key(|child| rank[child.id.as_str()]);
+        // Sorting before deduplication keeps each ID at its earliest listed position.
+        kept.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
         let mut seen = HashSet::new();
         children.insert(
             space.id.as_str(),
@@ -280,6 +271,23 @@ mod tests {
                 "!pinned", "!bad", "!call1", "!call2", "!chat", "!looks", "!fahren", "!bots"
             ]
         );
+    }
+
+    #[test]
+    fn duplicate_children_keep_their_best_order_and_explicit_ties_use_ids() {
+        let spaces = build_spaces(
+            vec![space(
+                "!s",
+                vec![
+                    added("!a", None, 1),
+                    added("!b", Some("x"), 2),
+                    added("!c", Some("y"), 3),
+                    added("!a", Some("x"), 4),
+                ],
+            )],
+            &rooms(&["!a", "!b", "!c"]),
+        );
+        assert_eq!(get(&spaces, "!s").children, ["!a", "!b", "!c"]);
     }
 
     #[test]
