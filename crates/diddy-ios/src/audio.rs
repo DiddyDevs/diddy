@@ -68,10 +68,23 @@ fn configure(session: &Session, choice: &Choice) -> Result<(), String> {
     Ok(())
 }
 
+fn feedback(session: &Session, sound: Sound) {
+    // iOS controls haptics and system sounds together. A refusal must never block audio.
+    let allow = sound.allows_haptics_during_recording();
+    // SAFETY: both methods are available on the shared session since iOS 13.
+    unsafe {
+        if session.allowHapticsAndSystemSoundsDuringRecording() != allow
+            && let Err(err) = session.setAllowHapticsAndSystemSoundsDuringRecording_error(allow)
+        {
+            tracing::warn!("cannot set feedback during capture: {}", error(err));
+        }
+    }
+}
+
 pub fn prepare(sound: Sound) -> Result<(), String> {
     let mut choice = CHOICE.lock().expect("audio choice");
-    if sound == Sound::Microphone {
-        return apply(&mut choice, Change::Resume);
+    if sound != Sound::Playback {
+        return apply(&mut choice, Change::Resume, Some(sound));
     }
     // SAFETY: alerts and background playback never request a microphone.
     unsafe {
@@ -84,21 +97,29 @@ pub fn prepare(sound: Sound) -> Result<(), String> {
         session
             .setCategory_mode_options_error(category, mode, Options::MixWithOthers)
             .map_err(error)?;
+        feedback(&session, sound);
         choice.suspended();
     }
     Ok(())
 }
 
 pub fn activate() -> Result<(), String> {
-    prepare(Sound::Microphone)
+    let mut choice = CHOICE.lock().expect("audio choice");
+    // VoiceRecorder holds this guard before opening the input, including for a mic
+    // check. The other caller of microphone_host is call capture.
+    let recording = diddy_audio::in_use(diddy_audio::Device::Microphone);
+    apply(&mut choice, Change::Resume, Some(Sound::capture(recording)))
 }
 
-fn apply(choice: &mut Choice, change: Change) -> Result<(), String> {
+fn apply(choice: &mut Choice, change: Change, capture: Option<Sound>) -> Result<(), String> {
     // SAFETY: AVAudioSession supports capture-thread use. Resolve the UID
     // again after activation because category changes can replace ports.
     unsafe {
         let session = Session::sharedInstance();
         configure(&session, choice)?;
+        if let Some(sound) = capture {
+            feedback(&session, sound);
+        }
         session.setActive_error(true).map_err(error)?;
         if !choice.needs_preferences(change) {
             return Ok(());
@@ -147,15 +168,15 @@ pub fn choose(action: AudioChoice) -> Result<(), String> {
         Change::Output
     };
     match action {
-        AudioChoice::Discover => return apply(&mut saved, Change::Resume),
+        AudioChoice::Discover => return apply(&mut saved, Change::Resume, None),
         AudioChoice::Input(uid) => next.microphone(uid.clone(), uid == built_in),
         AudioChoice::Speaker => next.speaker(Output::Speaker, built_in),
         AudioChoice::Receiver => next.speaker(Output::Receiver, built_in),
         AudioChoice::Automatic => next.speaker(Output::Automatic, None),
         AudioChoice::External => return Ok(()),
     }
-    if let Err(err) = apply(&mut next, change) {
-        if let Err(restore) = apply(&mut saved, Change::Output) {
+    if let Err(err) = apply(&mut next, change, None) {
+        if let Err(restore) = apply(&mut saved, Change::Output, None) {
             tracing::warn!("could not restore audio route: {restore}");
         }
         return Err(err);
