@@ -11,7 +11,9 @@ use tracing::warn;
 use crate::AudioFailure;
 use crate::devices;
 use crate::in_use::{Device, Using};
-use crate::voice_encode::{LevelMeter, MIME_TYPE, OggOpusStream, Resampler, SAMPLE_RATE, downmix};
+use crate::voice_encode::{
+    LevelMeter, MIME_TYPE, OggOpusStream, Resampler, SAMPLE_RATE, downmix_selected,
+};
 
 /// A finished recording.
 #[derive(Clone, Debug, PartialEq)]
@@ -247,6 +249,22 @@ fn find_device(host: &cpal::Host, wanted: Option<&str>) -> Option<cpal::Device> 
     host.default_input_device()
 }
 
+fn capture_channel(route: devices::CallRoute, channels: usize) -> Result<Option<(usize, usize)>> {
+    let mapping = route.channels.filter(|mapping| mapping.valid());
+    if route.required && mapping.is_none() {
+        bail!("The dual-route channel mapping is unavailable.");
+    }
+    if let Some(mapping) = mapping
+        && mapping.input_total != channels
+    {
+        bail!(
+            "dual-route microphone has {channels} channels, expected {}",
+            mapping.input_total
+        );
+    }
+    Ok(mapping.map(|mapping| (mapping.input, mapping.input_total)))
+}
+
 /// Opens the microphone; returns the stream and its sample rate.
 fn open_input(wanted: Option<&str>, messages: Sender<Message>) -> Result<(cpal::Stream, u32)> {
     let host = devices::microphone_host()?;
@@ -258,10 +276,25 @@ fn open_input(wanted: Option<&str>, messages: Sender<Message>) -> Result<(cpal::
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
 
+    let initial_channel = capture_channel(devices::call_route(), channels)?;
     let errors = messages.clone();
     let sink = move |samples: &[f32]| {
+        let current = match capture_channel(devices::call_route(), channels) {
+            Ok(channel) => channel,
+            Err(err) => {
+                let _ = messages.send(Message::Failed(err.to_string()));
+                return;
+            }
+        };
+        if current != initial_channel {
+            let _ = messages.send(Message::Failed(
+                "The microphone route changed while recording.".into(),
+            ));
+            return;
+        }
+        let selected = current.map(|(input, _)| input);
         let mut mono = Vec::with_capacity(samples.len() / channels.max(1));
-        downmix(samples, channels, &mut mono);
+        downmix_selected(samples, channels, selected, &mut mono);
         let _ = messages.send(Message::Samples(mono));
     };
     let on_error = move |err: cpal::Error| {
@@ -412,6 +445,43 @@ mod tests {
             assert!(started.elapsed() < Duration::from_secs(30), "never stopped");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn capture_keeps_an_unchanged_microphone_and_rejects_a_new_route() {
+        let mapping = devices::CallChannels {
+            input: 1,
+            input_total: 3,
+            output_start: 2,
+            output_len: 2,
+            output_total: 4,
+        };
+        let route = |channels| devices::CallRoute {
+            channels,
+            required: true,
+        };
+        let initial = capture_channel(route(Some(mapping)), 3).unwrap();
+        let unrelated_output = devices::CallChannels {
+            output_start: 3,
+            output_total: 5,
+            ..mapping
+        };
+        assert_eq!(
+            capture_channel(route(Some(unrelated_output)), 3).unwrap(),
+            initial
+        );
+        let new_input = devices::CallChannels {
+            input: 0,
+            ..mapping
+        };
+        assert_ne!(capture_channel(route(Some(new_input)), 3).unwrap(), initial);
+        assert!(capture_channel(route(None), 3).is_err());
+        assert!(capture_channel(route(Some(mapping)), 4).is_err());
+        let ordinary = devices::CallRoute {
+            channels: None,
+            required: false,
+        };
+        assert_eq!(capture_channel(ordinary, 2).unwrap(), None);
     }
 
     #[test]
