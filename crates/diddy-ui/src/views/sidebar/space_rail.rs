@@ -164,8 +164,25 @@ impl Sidebar {
             rail::UnverifiedShield::OtherDevices(count) => Some(count),
             rail::UnverifiedShield::ThisDevice => None,
         };
+        // Not inside `body`: GPUI paints a border after its children, so the
+        // tile's outline would cut across the badge instead of under it.
+        let badge = count.map(|count| {
+            div()
+                .min_w(fs(18.))
+                .h(fs(18.))
+                .px(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme.warning)
+                .text_color(gpui::black())
+                .text_size(fs(font_size::CAPTION2))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(rail::badge_label(count as u64))
+                .into_any_element()
+        });
         let body = div()
-            .relative()
             .size(px(TILE))
             .flex()
             .items_center()
@@ -175,31 +192,13 @@ impl Sidebar {
             .border_1()
             .border_color(line)
             .text_color(glyph)
-            .child(icon(Icon::ShieldUser, px(24.)))
-            .children(count.map(|count| {
-                div()
-                    .absolute()
-                    .top(px(-6.))
-                    .right(px(-7.))
-                    .min_w(fs(18.))
-                    .h(fs(18.))
-                    .px(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .bg(theme.warning)
-                    .text_color(gpui::black())
-                    .text_size(fs(font_size::CAPTION2))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(rail::badge_label(count as u64))
-            }));
+            .child(icon(Icon::ShieldUser, px(24.)));
         self.rail_tile(
             Tile {
                 id: "rail-unverified".into(),
                 tooltip: shield.tooltip().into(),
                 selected: false,
-                badge: None,
+                badge,
                 body: body.into_any_element(),
                 menu: None,
                 size: TILE,
