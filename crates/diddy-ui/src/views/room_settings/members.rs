@@ -8,9 +8,7 @@ use std::rc::Rc;
 
 use diddy_core::moderation::ModerationAction;
 use diddy_core::slash_commands::Targets;
-use diddy_core::{
-    MemberSort, MemberSummary, Membership, Permission, RoomMembers, RoomRoles, RoomSettings,
-};
+use diddy_core::{MemberSort, MemberSummary, Membership, Permission, RoomRoles, RoomSettings};
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Window, div, px};
 
@@ -21,7 +19,7 @@ use crate::members_page_model::{
     UnbanRights, count_label, member_detail, show_more_label, visible_count,
 };
 use crate::membership_model::{
-    MemberList, MemberQuery, MemberRow, Standing, member_rows, no_members_label,
+    MemberList, MemberQuery, MemberRow, SettingsMembers, no_members_label,
 };
 use crate::native::FieldKind;
 use crate::settings as prefs;
@@ -33,7 +31,7 @@ use crate::views::settings::kit::{self, Tone, fs};
 pub(super) struct MembersState {
     search: Entity<TextInput>,
     /// `None` until the first load has arrived.
-    members: Option<Rc<RoomMembers>>,
+    members: Option<Rc<SettingsMembers>>,
     /// Whether a load was started, so the page loads once when first shown.
     started: bool,
     loading: bool,
@@ -106,7 +104,7 @@ impl RoomSettingsDialog {
                 this.members.loading = false;
                 match result {
                     Ok(list) => {
-                        this.members.members = Some(Rc::new(list));
+                        this.members.members = Some(Rc::new(SettingsMembers::new(list)));
                         this.rebuild_members(cx);
                     }
                     Err(err) => {
@@ -133,10 +131,7 @@ impl RoomSettingsDialog {
             search: self.members.search.read(cx).value(),
             own_user_id: state.own_user_id(),
         };
-        // Presence is not shown here, so nobody is grouped as offline.
-        self.members.list = Rc::new(member_rows(&list.members, &list.power_tags, &query, |_| {
-            Standing::Unknown
-        }));
+        self.members.list = Rc::new(list.rows(&query));
         cx.notify();
     }
 
@@ -353,7 +348,7 @@ impl RoomSettingsDialog {
                     self.header_row(MemberRow::header_text(label, *count))
                 }
                 MemberRow::Member { index, .. } => {
-                    self.member_row(&members.members[*index], rights, cx)
+                    self.member_row(members.member(*index), rights, cx)
                 }
             })
             .collect();
