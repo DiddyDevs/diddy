@@ -36,6 +36,10 @@ impl<T> UndoStack<T> {
     /// Call before an edit with the state it is about to change.
     pub fn record(&mut self, before: T, kind: EditKind) {
         self.redo.clear();
+        if self.max_steps == 0 {
+            self.open_group = None;
+            return;
+        }
         if kind != EditKind::Atomic && self.open_group == Some(kind) {
             return;
         }
@@ -85,6 +89,15 @@ impl<T> UndoStack<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stack_without_steps_records_nothing() {
+        let mut stack = UndoStack::new(0);
+        stack.record("before", EditKind::Typing);
+        stack.record("after", EditKind::Atomic);
+        assert!(!stack.can_undo());
+        assert_eq!(stack.undo("current"), None);
+    }
 
     #[test]
     fn typing_runs_are_one_step() {
