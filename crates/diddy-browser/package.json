@@ -1,1 +1,1 @@
-{"private":true,"type":"module","dependencies":{"livekit-client":"2.26.3"},"devDependencies":{"@bytecodealliance/jco":"1.44.0"}}
+{"private":true,"type":"module","dependencies":{"livekit-client":"2.26.3"},"devDependencies":{"@bytecodealliance/jco":"1.44.0"},"overrides":{"minimatch":"11.0.25"}}
