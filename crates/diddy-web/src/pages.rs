@@ -444,6 +444,57 @@ struct Card<'a> {
     below: Html,
 }
 
+/// A system's card, if `release` has its main installer.
+fn system_card(
+    language: Language,
+    texts: &Texts,
+    release: &Release,
+    system: &System,
+) -> Option<Html> {
+    let file = release.package(system.format)?;
+    let below = html! {
+        @if !system.rows.is_empty() {
+            div.formats {
+                @for row in &system.rows {
+                    @let links: Vec<_> = row
+                        .links
+                        .iter()
+                        .filter_map(|link| release.package(link.format).map(|package| (link, package)))
+                        .collect();
+                    @if !links.is_empty() {
+                        div {
+                            strong { (row.label) }
+                            @if let Some(title) = row.title {
+                                span { (title) }
+                            }
+                            @for (link, package) in links {
+                                a href=(package.url)
+                                    aria-label={ (texts.download) ": " (link.name) } {
+                                    (link.text)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        @if let Some(warning) = system.warning {
+            p.warning { (warning) }
+        }
+    };
+    Some(card(
+        language,
+        Card {
+            logo: (system.logo)(),
+            name: system.name,
+            detail: system.arch,
+            file,
+            label: system.label,
+            below,
+        },
+    ))
+}
+
 fn card(language: Language, card: Card) -> Html {
     let download = language.texts().download;
     html! {
@@ -481,37 +532,9 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
                 @if let Some(release) = release {
                     ul {
                         @for system in &systems(texts) {
-                            @let below = html! {
-                                @if !system.rows.is_empty() {
-                                    div.formats {
-                                        @for row in &system.rows {
-                                            div {
-                                                strong { (row.label) }
-                                                @if let Some(title) = row.title {
-                                                    span { (title) }
-                                                }
-                                                @for link in &row.links {
-                                                    a href=(release.package(link.format).url)
-                                                        aria-label={ (texts.download) ": " (link.name) } {
-                                                        (link.text)
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                @if let Some(warning) = system.warning {
-                                    p.warning { (warning) }
-                                }
-                            };
-                            (card(view.language, Card {
-                                logo: (system.logo)(),
-                                name: system.name,
-                                detail: system.arch,
-                                file: release.package(system.format),
-                                label: system.label,
-                                below,
-                            }))
+                            @if let Some(card) = system_card(view.language, texts, release, system) {
+                                (card)
+                            }
                         }
                         @if let Some(ios) = &release.ios {
                             @let below = html! {
@@ -545,8 +568,8 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
                     a href={ (GITHUB) "/tree/main/crates/diddy-browser-server#readme" } { (texts.browser_link) }
                 }
                 div.links {
-                    @if let Some(release) = release {
-                        a href=(release.package(Format::Checksums).url) { (texts.checksums) }
+                    @if let Some(checksums) = release.and_then(|release| release.package(Format::Checksums)) {
+                        a href=(checksums.url) { (texts.checksums) }
                     }
                     a href={ "https://github.com/" (REPOSITORY) "/releases" } { (texts.all_releases) }
                 }
@@ -625,7 +648,10 @@ mod tests {
         for view in View::ALL {
             let page = download(&Assets::default(), view, Some(&picked));
             for format in Format::ALL {
-                assert!(page.contains(&picked.package(format).url), "{format:?}");
+                assert!(
+                    page.contains(&picked.package(format).expect("package").url),
+                    "{format:?}"
+                );
             }
             assert!(page.contains("<strong>Nightly</strong>"));
             assert!(!page.contains("<script"));
@@ -638,6 +664,25 @@ mod tests {
         let page = download(&Assets::default(), GERMAN, Some(&picked));
         assert!(page.contains("Nightly-Versionen können Fehler haben."));
         assert!(page.contains("3,0 MB"));
+    }
+
+    #[test]
+    fn download_omits_the_arch_row_when_the_package_is_missing() {
+        let mut data = serde_json::json!([release("v0.1.0-nightly3", true)]);
+        data[0]["assets"]
+            .as_array_mut()
+            .expect("assets")
+            .retain(|asset| {
+                !asset["name"]
+                    .as_str()
+                    .expect("name")
+                    .ends_with("-x86_64.pkg.tar.zst")
+            });
+        let picked = select_release(&data).expect("complete without Arch");
+        let page = download(&Assets::default(), ENGLISH, Some(&picked));
+        assert!(!page.contains(".pkg.tar.zst"));
+        assert!(page.contains(".flatpak"));
+        assert!(page.contains("SHA256SUMS"));
     }
 
     #[test]
