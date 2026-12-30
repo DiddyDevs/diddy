@@ -59,6 +59,7 @@ struct State {
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Ask(Target),
+    Notification(Target),
     /// The user picks a listed room or space, or a page (`None`).
     Choose(Option<Target>),
     Answer {
@@ -85,7 +86,12 @@ fn look(s: &mut State) {
         let listed = &s.listed;
         move |id: &str| listed.iter().any(|t| t.id == id && t.space == spaces)
     };
-    if let Some(space) = s.waiting.take_space(listed(true)) {
+    if let Some((id, ())) = s
+        .waiting
+        .take_notification(|id| listed(false)(id).then_some(()))
+    {
+        open(s, &id);
+    } else if let Some(space) = s.waiting.take_space(listed(true)) {
         open(s, &space);
     } else if let Some(wanted) = s.waiting.take_room(listed(false)) {
         open(s, &wanted.id);
@@ -117,6 +123,12 @@ impl Model for Waiting {
             actions.push(Action::SignOut);
             if s.asked < ASKS {
                 actions.extend(TARGETS.map(Action::Ask));
+                actions.extend(
+                    TARGETS
+                        .into_iter()
+                        .filter(|t| !t.space)
+                        .map(Action::Notification),
+                );
             }
             if s.moves < MOVES {
                 actions.push(Action::Choose(None));
@@ -142,6 +154,15 @@ impl Model for Waiting {
 
     fn apply(&self, s: &mut State, action: &Action) {
         match *action {
+            Action::Notification(target) => {
+                s.asked += 1;
+                s.expected = Some((s.asked, target));
+                s.waiting.notify_room(target.id.to_owned());
+                if !s.listed.contains(&target) {
+                    s.coming.insert(target);
+                }
+                look(s);
+            }
             Action::Ask(target) => {
                 s.asked += 1;
                 let ticket = s.waiting.ask();

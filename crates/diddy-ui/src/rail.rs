@@ -669,6 +669,27 @@ pub fn selection_showing(
     })
 }
 
+/// A notification for a channel belongs in its space even if Home also
+/// lists it as a favourite. Keep a space already showing a shared channel.
+pub fn notification_selection(
+    id: &str,
+    rooms: &[RoomSummary],
+    current: &RailSelection,
+    spaces: &[SpaceSummary],
+    phone: bool,
+) -> Option<RailSelection> {
+    let room = rooms.iter().find(|room| room.id == id)?;
+    if phone {
+        return Some(current.clone());
+    }
+    if current == &RailSelection::Home
+        && let Some(space) = top_space_of(room, spaces)
+    {
+        return Some(RailSelection::Space(space.id.clone()));
+    }
+    Some(selection_showing(room, current, spaces))
+}
+
 /// The first space on the rail that lists `room`.
 pub fn top_space_of<'a>(
     room: &RoomSummary,
@@ -1814,6 +1835,53 @@ mod tests {
         let gone = RailSelection::Space("!gone".into());
         assert_eq!(showing("!a", gone), top);
         assert_eq!(showing("!a", RailSelection::Inbox), top);
+    }
+
+    #[test]
+    fn notification_opens_the_room_its_list_and_its_members_together() {
+        use crate::membership_model::{drawer_room, members_shown};
+        use crate::waiting_room_model::WaitingRoom;
+
+        let (mut rooms, mut spaces) = fixture();
+        spaces.push(space("!other", &[], &["!news", "!a"]));
+        rooms.push(room("!news", &["!other"], false, (1, 0)));
+        let shared = rooms.iter_mut().find(|room| room.id == "!a").unwrap();
+        shared.parent_space_ids.push("!other".into());
+        shared.is_favourite = true;
+        let home = RailSelection::Home;
+        let top = RailSelection::Space("!top".into());
+        let other = RailSelection::Space("!other".into());
+        for (from, id, expected) in [
+            (&top, "!dm-in-space", &home),
+            (&home, "!c", &top),
+            (&home, "!a", &top),
+            (&top, "!news", &other),
+            (&other, "!a", &other),
+            (&other, "!loose", &home),
+        ] {
+            let mut waiting = WaitingRoom::default();
+            waiting.notify_room(id.into());
+            let resolve = |id: &str, listed: &[RoomSummary], phone| {
+                notification_selection(id, listed, from, &spaces, phone)
+            };
+            assert_eq!(
+                waiting.take_notification(|id| resolve(id, &[], false)),
+                None
+            );
+            assert_eq!(resolve(id, &rooms, true).as_ref(), Some(from));
+            let (selected, rail) = waiting
+                .take_notification(|id| resolve(id, &rooms, false))
+                .unwrap();
+            assert_eq!(&rail, expected);
+            assert_eq!(selected, id);
+            for remembered in [false, true] {
+                let shown = members_shown(false, remembered, false, false);
+                assert_eq!(
+                    drawer_room(shown, None, Some(&selected)),
+                    remembered.then_some(id)
+                );
+            }
+        }
     }
 
     #[test]

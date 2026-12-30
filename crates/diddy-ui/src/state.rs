@@ -230,7 +230,7 @@ pub struct BackgroundSession {
     encryption: EncryptionStatus,
     own_presence: PresenceSettings,
     notification_defaults: Option<NotificationDefaults>,
-    session_expired: bool,
+    pub(crate) session_expired: bool,
     calls: CallUiState,
 }
 
@@ -701,17 +701,22 @@ impl AppState {
     /// Opens the account `id` and then, as a click on one of its
     /// notifications asks, the room `room_id` or (`None`) its invitations.
     pub fn open_account_at(&mut self, id: String, room_id: Option<String>, cx: &mut Context<Self>) {
-        let open = self.open_account(id, cx);
+        let open = self.open_account(id.clone(), cx);
         cx.spawn(async move |this, cx| {
             if let Err(err) = open.await {
                 tracing::warn!("opening the account of a notification failed: {err:#}");
                 return;
             }
-            this.update(cx, |state, cx| match room_id {
-                Some(room_id) => state.select_room_when_available(room_id, cx),
-                None => {
-                    if !state.invites.is_empty() {
-                        state.open_inbox(Page::Invites, cx);
+            this.update(cx, |state, cx| {
+                if state.core.account_id() != id || state.session_expired {
+                    return;
+                }
+                match room_id {
+                    Some(room_id) => state.open_notified_room(room_id, cx),
+                    None => {
+                        if !state.invites.is_empty() {
+                            state.open_inbox(Page::Invites, cx);
+                        }
                     }
                 }
             })
@@ -1548,6 +1553,27 @@ impl AppState {
             .take(&self.core.account_id(), &self.session, ready)
     }
 
+    /// Notifications can arrive before the restored account's first room list.
+    /// A phone keeps the tab it will return to.
+    pub(crate) fn open_notified_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        if self.session_expired || !matches!(self.session, SessionState::LoggedIn { .. }) {
+            return;
+        }
+        self.waiting_room.notify_room(room_id);
+        self.follow_notification(cx);
+    }
+
+    fn follow_notification(&mut self, cx: &mut Context<Self>) {
+        // The core reports spaces before their matching room list.
+        let Some((id, selection)) = self.waiting_room.take_notification(|id| {
+            rail::notification_selection(id, &self.rooms, &self.rail, &self.spaces, self.phone)
+        }) else {
+            return;
+        };
+        self.move_rail(selection);
+        self.select_room(id, cx);
+    }
+
     /// Selects `room_id`, or as soon as the core reports it if it is new.
     pub fn select_room_when_available(&mut self, room_id: String, cx: &mut Context<Self>) {
         let listed = self.rooms.iter().any(|room| room.id == room_id);
@@ -1826,7 +1852,7 @@ impl AppState {
         };
         match toast.room_id {
             Some(room_id) => {
-                self.select_room(room_id, cx);
+                self.open_notified_room(room_id, cx);
                 crate::uncover_rooms(cx);
             }
             None if key == toast_model::INVITES_KEY && !self.invites.is_empty() => {
@@ -2095,6 +2121,7 @@ impl AppState {
                     .map(str::to_owned)
                     .collect();
                 self.rooms = rooms;
+                self.follow_notification(cx);
                 self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 for room_id in read {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
@@ -2106,6 +2133,7 @@ impl AppState {
                 }
             }
             CoreEvent::SessionExpired => {
+                self.waiting_room.left();
                 self.session_expired = true;
                 self.sync_ringing(cx);
             }

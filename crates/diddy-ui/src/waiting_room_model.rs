@@ -19,6 +19,8 @@ pub struct WaitingRoom {
     /// Counts what makes an earlier request moot.
     turn: u64,
     wanted: Option<Wanted>,
+    /// A notification may precede both login and the first room list.
+    notification: Option<String>,
 }
 
 impl WaitingRoom {
@@ -33,6 +35,21 @@ impl WaitingRoom {
     pub fn left(&mut self) {
         self.turn += 1;
         self.wanted = None;
+        self.notification = None;
+    }
+
+    pub fn notify_room(&mut self, id: String) {
+        self.left();
+        self.notification = Some(id);
+    }
+
+    /// Consume the click only when its destination can be resolved.
+    pub fn take_notification<T>(
+        &mut self,
+        resolve: impl FnOnce(&str) -> Option<T>,
+    ) -> Option<(String, T)> {
+        let destination = resolve(self.notification.as_deref()?)?;
+        Some((self.notification.take()?, destination))
     }
 
     /// Whether nothing has happened since the request that would make it moot.

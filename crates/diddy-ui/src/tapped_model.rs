@@ -1,4 +1,4 @@
-//! A notification of the phone that was tapped before the app can open what it is about: the tap
+//! A notification clicked before the app can open what it is about: the tap
 //! may have started the app, and its accounts are still being restored. The tap waits for its
 //! account. Once that is there, a room that is not listed yet is waited for by
 //! [`crate::waiting_room_model`].
