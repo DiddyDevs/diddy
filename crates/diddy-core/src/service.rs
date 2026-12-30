@@ -1567,6 +1567,10 @@ impl Core {
             tokio::select! {
                 update = updates.recv() => match update {
                     Ok(update) => {
+                        let rooms = changed_mention_rooms(&update);
+                        if !rooms.is_empty() {
+                            self.emit(CoreEvent::MentionDataChanged(Some(rooms)));
+                        }
                         self.inner.bots.synced(&update);
                         self.packs_synced(&client, &update);
                         let mut reads = self.inner.room_reads.lock().await;
@@ -1580,6 +1584,7 @@ impl Core {
                     Err(RecvError::Lagged(_)) => {
                         self.inner.room_reads.lock().await.clear();
                         self.inner.role_tags.clear();
+                        self.emit(CoreEvent::MentionDataChanged(None));
                         self.inner.bots.missed_updates();
                         self.inner.packs.missed_updates();
                         self.inner.thread_watch.invalidate_lists();
@@ -2023,6 +2028,23 @@ fn others_typing(user_ids: &[OwnedUserId], own: Option<&UserId>) -> bool {
     user_ids.iter().any(|user| Some(user.as_ref()) != own)
 }
 
+fn changed_mention_rooms(update: &matrix_sdk::sync::RoomUpdates) -> Vec<String> {
+    let mut rooms = Vec::new();
+    for room_id in update.iter_all_room_ids() {
+        if update.joined.get(room_id).is_none_or(|joined| {
+            joined.timeline.limited
+                || crate::room_settings::has_state_type(
+                    &joined.state,
+                    &joined.timeline.events,
+                    members::is_member_type,
+                )
+        }) {
+            rooms.push(room_id.to_string());
+        }
+    }
+    rooms
+}
+
 /// Makes `reads` read the rooms again whose state a sync response may have
 /// changed, and drops cached role tags / thread lists touched by the update.
 fn forget_rooms(
@@ -2064,6 +2086,45 @@ fn forget_rooms(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mention_changes_include_state_timeline_and_gaps() {
+        use matrix_sdk::deserialized_responses::TimelineEvent;
+        use matrix_sdk::ruma::{room_id, serde::Raw};
+        use matrix_sdk::sync::{RoomUpdates, State};
+
+        let mut updates = RoomUpdates::default();
+        let a = room_id!("!a:x");
+        let b = room_id!("!b:x");
+        let member = r#"{"type":"m.room.member","state_key":"@a:x"}"#;
+        let message = r#"{"type":"m.room.message"}"#;
+        let timeline = |json: &str| {
+            TimelineEvent::from_plaintext(Raw::from_json_string(json.to_owned()).unwrap())
+        };
+        updates
+            .joined
+            .entry(a.to_owned())
+            .or_default()
+            .timeline
+            .events
+            .push(timeline(message));
+        assert!(changed_mention_rooms(&updates).is_empty());
+        updates
+            .joined
+            .entry(b.to_owned())
+            .or_default()
+            .timeline
+            .events
+            .push(timeline(member));
+        assert_eq!(changed_mention_rooms(&updates), [b.as_str()]);
+        updates.joined.get_mut(b).unwrap().timeline.events.clear();
+        updates.joined.get_mut(b).unwrap().state =
+            State::After(vec![Raw::from_json_string(member.to_owned()).unwrap()]);
+        assert_eq!(changed_mention_rooms(&updates), [b.as_str()]);
+        updates.joined.remove(b);
+        updates.joined.get_mut(a).unwrap().timeline.limited = true;
+        assert_eq!(changed_mention_rooms(&updates), [a.as_str()]);
+    }
 
     #[allow(clippy::disallowed_methods)]
     #[tokio::test(flavor = "multi_thread")]

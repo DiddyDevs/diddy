@@ -264,6 +264,9 @@ pub enum CoreEvent {
     /// Rooms the user left or was banned from and has not forgotten, by name.
     /// Sent before the matching [`CoreEvent::Rooms`].
     LeftRooms(Vec<LeftRoomSummary>),
+    /// Member profiles or room notification rights may have changed.
+    /// None means the sync receiver missed updates for unknown rooms.
+    MentionDataChanged(Option<Vec<String>>),
     /// The members of the room opened with `Core::open_members`, or why they
     /// could not be loaded.
     Members {

@@ -339,7 +339,7 @@ fn changes_members(update: &RoomUpdate) -> bool {
     has_state_type(&updates.state, &updates.timeline.events, is_member_type)
 }
 
-fn is_member_type(event_type: &str) -> bool {
+pub(super) fn is_member_type(event_type: &str) -> bool {
     matches!(event_type, "m.room.member" | "m.room.power_levels")
 }
 

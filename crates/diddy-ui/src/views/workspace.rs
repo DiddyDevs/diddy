@@ -329,6 +329,9 @@ impl Workspace {
         // The server's answer about packs comes after the board and the `:`
         // menu have those that were known.
         cx.subscribe_in(&state, window, |this, _, event: &CoreEvent, window, cx| {
+            if let CoreEvent::MentionDataChanged(rooms) = event {
+                this.invalidate_mentions(rooms.as_deref(), window, cx);
+            }
             if matches!(event, CoreEvent::StickerPacksChanged) {
                 this.load_board_packs(cx);
                 this.reload_custom_emoji(window, cx);

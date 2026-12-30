@@ -121,6 +121,9 @@ impl EditField {
             &AppState::global(cx),
             window,
             |this, _, event: &CoreEvent, window, cx| {
+                if let CoreEvent::MentionDataChanged(rooms) = event {
+                    this.invalidate_mentions(rooms.as_deref(), window, cx);
+                }
                 if matches!(event, CoreEvent::StickerPacksChanged) {
                     this.reload_custom_emoji(window, cx);
                 }

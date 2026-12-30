@@ -1,6 +1,8 @@
 //! The `@`, `#`, `:`, `/` and `!` menu above a composer: the one of the room and
 //! the one of a thread, see [`Completes`].
 
+mod mention_load;
+
 use std::cell::OnceCell;
 use std::ops::Range;
 
@@ -409,7 +411,9 @@ pub struct Completion {
     pub menu: Option<Menu>,
     /// Members of the room, for `@`, once loaded.
     members: Vec<MentionMember>,
-    members_asked: bool,
+    load: mention_load::Load,
+    /// Also true when the current query has no matches yet.
+    searching_members: bool,
     /// What the user may do in the room, for `@room`.
     permissions: Option<RoomPermissions>,
     /// Custom emoji of the room's packs, for `:`.
@@ -418,6 +422,19 @@ pub struct Completion {
     /// The commands bots announced in the room.
     bots: Vec<BotCommandList>,
     bots_read: Option<Instant>,
+}
+
+impl Completion {
+    /// Discard both halves of the request. Only a mention menu needs closing.
+    fn member_load_failed(&mut self) -> bool {
+        self.load = Default::default();
+        self.members.clear();
+        self.permissions = None;
+        self.searching_members = false;
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| menu.query.trigger == Trigger::Mention)
+    }
 }
 
 impl Workspace {
@@ -476,6 +493,7 @@ pub trait Completes: Sized + 'static {
             self.close_autocomplete(cx);
             return;
         };
+        self.completion_mut().searching_members = query.trigger == Trigger::Mention;
         if query.trigger == Trigger::Mention {
             self.load_members(window, cx);
         }
@@ -489,6 +507,7 @@ pub trait Completes: Sized + 'static {
         let items = self.candidates(&query, cx);
         if items.is_empty() {
             self.close_autocomplete(cx);
+            self.completion_mut().searching_members = query.trigger == Trigger::Mention;
             return;
         }
         let (selected, scroll) = match &self.completion().menu {
@@ -513,6 +532,7 @@ pub trait Completes: Sized + 'static {
     }
 
     fn close_autocomplete(&mut self, cx: &mut Context<Self>) {
+        self.completion_mut().searching_members = false;
         if self.completion_mut().menu.take().is_some() {
             self.composer()
                 .clone()
@@ -669,24 +689,52 @@ pub trait Completes: Sized + 'static {
         items
     }
 
-    /// Loads the members of the room once, for `@`.
+    fn invalidate_mentions(
+        &mut self,
+        rooms: Option<&[String]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(room) = self.room(cx) else {
+            return;
+        };
+        let completion = self.completion_mut();
+        if !completion.load.invalidate(&room, rooms) {
+            return;
+        }
+        completion.members.clear();
+        completion.permissions = None;
+        if completion.searching_members {
+            self.update_autocomplete(window, cx);
+        }
+    }
+
+    /// The SDK only fetches members if its local list is not synchronized.
     fn load_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(room_id) = self.room(cx) else {
             return;
         };
-        if std::mem::replace(&mut self.completion_mut().members_asked, true) {
-            return;
-        }
         let core = AppState::global(cx).read(cx).core().clone();
+        let Some(request_id) = self.completion_mut().load.begin(core.account_id()) else {
+            return;
+        };
+        self.completion_mut().members.clear();
+        self.completion_mut().permissions = None;
+        let permission_id = request_id.clone();
         // Whether `@room` may be offered.
         let permissions = core.room_permissions(room_id.clone());
         let permissions_room = room_id.clone();
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(permissions) = permissions.await {
                 this.update_in(cx, |this, window, cx| {
-                    if this.room(cx).as_ref() == Some(&permissions_room) {
+                    let account = AppState::global(cx).read(cx).core().account_id();
+                    if this.room(cx).as_ref() == Some(&permissions_room)
+                        && this.completion().load.accepts(&permission_id, &account)
+                    {
                         this.completion_mut().permissions = Some(permissions);
-                        this.update_autocomplete(window, cx);
+                        if this.completion().searching_members {
+                            this.update_autocomplete(window, cx);
+                        }
                     }
                 })
                 .ok();
@@ -697,8 +745,10 @@ pub trait Completes: Sized + 'static {
         cx.spawn_in(window, async move |this, cx| {
             let members = request.await;
             this.update_in(cx, |this, window, cx| {
-                // Another room was opened while these loaded.
-                if this.room(cx).as_ref() != Some(&room_id) {
+                let account = AppState::global(cx).read(cx).core().account_id();
+                if this.room(cx).as_ref() != Some(&room_id)
+                    || !this.completion().load.accepts(&request_id, &account)
+                {
                     return;
                 }
                 match members {
@@ -709,10 +759,16 @@ pub trait Completes: Sized + 'static {
                             .filter(|member| member.membership == diddy_core::Membership::Joined)
                             .map(MentionMember::new)
                             .collect();
-                        this.update_autocomplete(window, cx);
+                        if this.completion().searching_members {
+                            this.update_autocomplete(window, cx);
+                        }
                     }
-                    // Asked again at the next `@`.
-                    Err(_) => this.completion_mut().members_asked = false,
+                    Err(_) => {
+                        // Recomputing here would immediately start another request.
+                        if this.completion_mut().member_load_failed() {
+                            this.close_autocomplete(cx);
+                        }
+                    }
                 }
             })
             .ok();
@@ -810,6 +866,7 @@ pub trait Completes: Sized + 'static {
 
     /// Puts the chosen entry into the composer. Returns whether a menu was open.
     fn accept_autocomplete(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.completion_mut().searching_members = false;
         let Some(menu) = self.completion_mut().menu.take() else {
             return false;
         };
@@ -1026,6 +1083,34 @@ pub trait Completes: Sized + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_failure_discards_early_permissions_and_closes_only_mentions() {
+        for (text, close) in [("@ro", true), (":wave", false)] {
+            let mut completion = Completion {
+                menu: Some(Menu {
+                    query: detect(text).unwrap(),
+                    items: Vec::new(),
+                    selected: 0,
+                    header: None,
+                    scroll: ScrollHandle::new(),
+                }),
+                searching_members: close,
+                ..Default::default()
+            };
+            let request = completion.load.begin("me".into()).unwrap();
+            completion.permissions = Some(RoomPermissions {
+                can_notify_room: true,
+                ..Default::default()
+            });
+
+            assert_eq!(completion.member_load_failed(), close);
+            assert!(completion.permissions.is_none());
+            assert!(!completion.searching_members);
+            assert!(!completion.load.accepts(&request, "me"));
+            assert!(completion.load.begin("me".into()).is_some());
+        }
+    }
 
     #[test]
     fn detects_the_four_triggers() {
