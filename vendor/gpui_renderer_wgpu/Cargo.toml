@@ -123,6 +123,12 @@ default-features = false
 [dependencies.unicode-segmentation]
 version = "1.10"
 
+# Diddy patch: paints the emoji of COLRv1 fonts (src/colr_v1.rs).
+[target.'cfg(not(target_family = "wasm"))'.dependencies.vello_cpu]
+version = "0.4"
+features = ["std", "text", "u8_pipeline"]
+default-features = false
+
 [dev-dependencies.image]
 version = "0.25.1"
 features = [

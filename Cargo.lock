@@ -4451,6 +4451,7 @@ dependencies = [
  "ttf-parser",
  "unicode-bidi",
  "unicode-segmentation",
+ "vello_cpu",
  "web-sys",
  "wgpu",
 ]

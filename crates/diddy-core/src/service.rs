@@ -1493,6 +1493,10 @@ impl Core {
                 }
             }),
             self.spawn(self.clone().watch_rooms(client.clone())),
+            self.spawn(
+                self.clone()
+                    .ask_for_own_profile(stored.session.meta().user_id.to_string()),
+            ),
             self.spawn(self.clone().prepare_first_rooms()),
             self.spawn(self.clone().run_sync(sync.clone(), sync_requests)),
             self.spawn(self.clone().watch_session(

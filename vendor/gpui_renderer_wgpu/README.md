@@ -37,6 +37,10 @@ The changes, each marked "Diddy patch":
   kept and added after them, as always. Upstream opens and parses every font
   file on the main thread before anything else. Without `prewarm` nothing
   changes. The test is in `crates/diddy/tests/installed_fonts.rs`.
+- `src/colr_v1.rs`: emoji of COLRv1 fonts are painted with `vello_cpu`. swash
+  draws only COLRv0 layers and bitmaps, so with the Noto Color Emoji that Fedora
+  ships, which has neither, every emoji was invisible. The test is in
+  `crates/diddy/tests/colr_emoji.rs`.
 - `src/wgpu_context.rs`, `WgpuContext::for_window`: the OpenGL driver is only
   loaded when it could win. Upstream starts Vulkan and OpenGL together, and an
   OpenGL context that is never used costs about 30 MB of Mesa's heap and its

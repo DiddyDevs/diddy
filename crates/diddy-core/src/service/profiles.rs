@@ -202,6 +202,12 @@ impl Profiles {
 
 use crate::retention::now_ms;
 
+/// How long to wait before looking whether the server has said the signed-in
+/// user's name and picture, after `tries` requests of our own.
+fn own_profile_wait(tries: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((5 << tries.min(6)).min(5 * 60))
+}
+
 impl Core {
     /// Loads a user's profile and sends it as [`CoreEvent::Profile`]. A fresh
     /// cached copy is re-sent without asking the server. A forced request
@@ -265,6 +271,28 @@ impl Core {
             });
             Ok(())
         })
+    }
+
+    /// Asks for the signed-in user's profile until the server has said their
+    /// name and picture. The UI asks once on signing in; if that fails (a busy
+    /// server, no network) nothing else would, and the account panel kept the
+    /// initials until the next start.
+    pub(super) async fn ask_for_own_profile(self, user_id: String) {
+        for tries in 0.. {
+            crate::tasks::time::sleep(own_profile_wait(tries)).await;
+            let profiles = &self.inner.profiles;
+            if profiles
+                .fresh(&user_id)
+                .is_some_and(|profile| profile.matrix_loaded)
+            {
+                return;
+            }
+            profiles.invalidate(&user_id);
+            // Does nothing while a request is on its way.
+            if let Err(err) = self.request_profile(user_id.clone(), false).await {
+                debug!("asking for the own profile again failed: {err:#}");
+            }
+        }
     }
 
     /// [`Self::request_presence`] of several people, a few at a time: with
