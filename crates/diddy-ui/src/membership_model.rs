@@ -285,6 +285,35 @@ pub fn waiting_requests(knocked: usize, can_invite: bool, filter: Membership) ->
     (can_invite && filter != Membership::Knocked && knocked > 0).then_some(knocked)
 }
 
+/// Room settings keeps one index for the lifetime of each loaded roster.
+pub struct SettingsMembers {
+    room: RoomMembers,
+    index: MemberSearchIndex,
+}
+
+impl SettingsMembers {
+    pub fn new(room: RoomMembers) -> Self {
+        let index = MemberSearchIndex::build(&room.members);
+        Self { room, index }
+    }
+
+    pub fn member(&self, index: usize) -> &MemberSummary {
+        &self.room.members[index]
+    }
+
+    pub fn rows(&self, query: &MemberQuery<'_>) -> MemberList {
+        // Room settings does not group offline members.
+        member_rows_indexed(
+            &self.room.members,
+            &self.index,
+            &self.room.power_tags,
+            query,
+            |_| Standing::Unknown,
+        )
+    }
+}
+
+#[cfg(test)]
 pub fn member_rows(
     members: &[MemberSummary],
     tags: &BTreeMap<i64, PowerTag>,
@@ -775,6 +804,29 @@ mod tests {
             members: joined.chain([invited]).collect(),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn settings_queries_share_one_roster_index() {
+        let mut list = SettingsMembers::new(Arc::unwrap_or_clone(room(600)));
+        for (filter, search, sort) in [
+            (Membership::Joined, "", MemberSort::AToZ),
+            (Membership::Joined, "ER05", MemberSort::ZToA),
+            (Membership::Invited, "@IVY", MemberSort::Newest),
+            (Membership::Joined, "", MemberSort::Oldest),
+        ] {
+            let query = MemberQuery {
+                filter,
+                sort,
+                ..query(search)
+            };
+            let expected = member_rows(&list.room.members, &list.room.power_tags, &query, UNKNOWN);
+            assert_eq!(list.rows(&query), expected);
+        }
+
+        // A key absent from the source names catches rebuilding on each query.
+        list.index.keys[0].0 = "sentinel".into();
+        assert_eq!(list.rows(&query("sentinel")).matched, 1);
     }
 
     #[test]
