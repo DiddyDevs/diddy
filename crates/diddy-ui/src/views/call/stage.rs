@@ -520,6 +520,15 @@ impl CallView {
             self.grid(tiles, area, cx)
         };
         let plugin = self.plugin_panel(window, cx);
+        // The phone bar spans the screen, including the padding outside the measured tiles.
+        let bar_width = if on_phone(cx) {
+            self.stage_size.get().map_or_else(
+                || f32::from(window.viewport_size().width),
+                |(w, _)| w + 2. * PADDING,
+            )
+        } else {
+            area.0
+        };
         v_flex()
             .flex_1()
             .min_h_0()
@@ -536,7 +545,7 @@ impl CallView {
                         .child(stage),
                 ),
             )
-            .child(self.controls(&session, area.0, window, cx))
+            .child(self.controls(&session, bar_width, window, cx))
             .children(full_screen)
             .into_any_element()
     }

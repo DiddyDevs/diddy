@@ -274,6 +274,7 @@ impl CallView {
                 tip,
                 cx,
             )
+            .size(px(self.bar.button_size))
             .on_click(cx.listener(|this, _, _, cx| press_microphone(&this.state, cx))),
             self.device_chevron(CallDeviceKind::Microphone, tone, cx),
             cx,
@@ -301,6 +302,7 @@ impl CallView {
                 with_key(sound_label(deafened), super::SOUND_KEY),
                 cx,
             )
+            .size(px(self.bar.button_size))
             .on_click(cx.listener(|this, _, _, cx| press_sound(&this.state, cx))),
             self.device_chevron(CallDeviceKind::Speakers, tone, cx),
             cx,
@@ -328,6 +330,7 @@ impl CallView {
                 },
                 cx,
             )
+            .size(px(self.bar.button_size))
             .on_click(cx.listener(|this, _, _, cx| this.press_camera(cx))),
             self.device_chevron(CallDeviceKind::Camera, tone, cx),
             cx,
@@ -385,7 +388,8 @@ impl CallView {
     ) -> Stateful<Div> {
         let on = lit || self.menu_is_open(&menu);
         let tone = if on { Tone::Primary } else { Tone::Neutral };
-        self.opens(control_button(id, glyph, on, tone, tip, cx), menu, cx)
+        let button = control_button(id, glyph, on, tone, tip, cx).size(px(self.bar.button_size));
+        self.opens(button, menu, cx)
     }
 
     fn leave_button(
@@ -397,11 +401,7 @@ impl CallView {
         let theme = cx.theme().clone();
         let label = call_state::leave_label(&session.status);
         let on_a_phone = on_phone(cx);
-        let side = if on_a_phone {
-            layout::PHONE_BUTTON
-        } else {
-            layout::BUTTON
-        };
+        let side = self.bar.button_size;
         let leave = h_flex()
             .id("bar-leave")
             .h(px(side))
@@ -464,7 +464,7 @@ impl CallView {
         let label = leave_label_width(scale);
         let phone = on_phone(cx);
         let bar = if phone {
-            layout::phone_bar_layout()
+            layout::phone_bar_layout(width)
         } else {
             layout::bar_layout(width, label)
         };
@@ -820,16 +820,18 @@ impl CallView {
         let chat_open = state.calls.chat_open;
         let mut menu = menu;
         if !bar.shows(BarItem::Sound) {
+            menu = menu.item_with_icon(
+                sound_label(session.deafened),
+                if session.deafened {
+                    Icon::HeadphoneMute
+                } else {
+                    Icon::Headphone
+                },
+                cx.listener(|this, _, _, cx| press_sound(&this.state, cx)),
+            );
+        }
+        if bar.speakers_in_more {
             menu = menu
-                .item_with_icon(
-                    sound_label(session.deafened),
-                    if session.deafened {
-                        Icon::HeadphoneMute
-                    } else {
-                        Icon::Headphone
-                    },
-                    cx.listener(|this, _, _, cx| press_sound(&this.state, cx)),
-                )
                 .item_with_icon(
                     diddy_i18n::t!("Choose speakers"),
                     Icon::VolumeHigh,

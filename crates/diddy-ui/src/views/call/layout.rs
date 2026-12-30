@@ -151,8 +151,11 @@ pub const BAR_GAP: f32 = 8.;
 pub const BAR_PADDING: f32 = 9.;
 
 /// What the control bar shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BarLayout {
+    pub button_size: f32,
+    /// Phones omit the device chevrons even when the sound button is visible.
+    pub speakers_in_more: bool,
     /// The word on the red button.
     pub leave_label: bool,
     /// These are rows of the "More" menu instead.
@@ -188,6 +191,8 @@ impl BarLayout {
 /// during a call, so that no button moves under the pointer.
 pub fn bar_layout(width: f32, label: f32) -> BarLayout {
     let mut bar = BarLayout {
+        button_size: BUTTON,
+        speakers_in_more: false,
         leave_label: true,
         in_more: Vec::new(),
     };
@@ -201,12 +206,19 @@ pub fn bar_layout(width: f32, label: f32) -> BarLayout {
         }
         bar.in_more.push(item);
     }
+    bar.speakers_in_more = !bar.shows(BarItem::Sound);
     bar
 }
 
 /// A phone has room for what one needs without looking; the rest is in the "More" menu.
-pub fn phone_bar_layout() -> BarLayout {
+pub fn phone_bar_layout(width: f32) -> BarLayout {
+    // Microphone, sound, camera, More and leave.
+    let available = width - 2. * PHONE_BAR_MARGIN - 4. * BAR_GAP;
     BarLayout {
+        button_size: (available / 5.)
+            .floor()
+            .clamp(crate::phone_model::TOUCH_TARGET, PHONE_BUTTON),
+        speakers_in_more: true,
         leave_label: false,
         in_more: vec![
             BarItem::Activities,
@@ -215,14 +227,6 @@ pub fn phone_bar_layout() -> BarLayout {
             BarItem::Share,
         ],
     }
-}
-
-/// The least the buttons of a phone need, with a gap between them.
-#[cfg(test)]
-fn phone_bar_width(bar: &BarLayout) -> f32 {
-    // Microphone, camera, "More" and the red button.
-    let shown = FIRST_TO_GO.iter().filter(|item| bar.shows(**item)).count() + 4;
-    shown as f32 * (PHONE_BUTTON + BAR_GAP) - BAR_GAP + 2. * PHONE_BAR_MARGIN
 }
 
 #[cfg(test)]
@@ -325,7 +329,25 @@ mod tests {
 
     #[test]
     fn the_bar_fits_the_narrowest_phone() {
-        assert!(phone_bar_width(&phone_bar_layout()) <= 375.);
+        for width in [320., 360., 375., 430.] {
+            let bar = phone_bar_layout(width);
+            let shown = FIRST_TO_GO.iter().filter(|item| bar.shows(**item)).count() + 4;
+            let needed = shown as f32 * (bar.button_size + BAR_GAP) - BAR_GAP;
+            assert!(needed <= (width - 2. * PHONE_BAR_MARGIN).min(PHONE_BAR_MOST));
+            assert!(bar.button_size >= crate::phone_model::TOUCH_TARGET);
+        }
+        assert_eq!(phone_bar_layout(375.).button_size, PHONE_BUTTON);
+    }
+
+    #[test]
+    fn more_offers_speakers_only_without_a_sound_chevron() {
+        let phone = phone_bar_layout(320.);
+        assert!(phone.shows(BarItem::Sound));
+        assert!(phone.speakers_in_more);
+        for width in [320., 500., 1000.] {
+            let desktop = bar_layout(width, 80.);
+            assert_eq!(desktop.speakers_in_more, !desktop.shows(BarItem::Sound));
+        }
     }
 
     #[test]
