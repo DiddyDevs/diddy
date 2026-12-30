@@ -6,8 +6,8 @@ use std::rc::Rc;
 use diddy_core::{Core, RoomThreads, ThreadListEntry, ThreadListState};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, Rems, StyleRefinement,
-    WeakEntity, Window, div, px, uniform_list,
+    AnyElement, App, ClickEvent, Entity, EventEmitter, FontWeight, Pixels, Rems, SharedString,
+    StyleRefinement, WeakEntity, Window, div, px, uniform_list,
 };
 
 use super::message_actions::thread_unread_badge;
@@ -188,26 +188,37 @@ fn paging(state: &ThreadListState) -> Paging {
     }
 }
 
-/// Who took part, as far as the list knows: whoever started the thread and
-/// whoever wrote last.
-fn participants<'a>(root: &'a str, latest: Option<&'a str>) -> Vec<&'a str> {
-    let mut people = vec![root];
-    people.extend(latest.filter(|latest| *latest != root));
-    people.retain(|id| !id.is_empty());
-    people
+/// Resolve each sender once. The large starter avatar used to be looked up
+/// last, so keep the starter most recent in the profile cache.
+fn row_profiles<'a, T>(
+    root: &'a str,
+    latest: Option<&'a str>,
+    mut lookup: impl FnMut(&'a str) -> T,
+) -> (T, Option<T>) {
+    let reply = latest
+        .filter(|id| !id.is_empty() && *id != root)
+        .map(&mut lookup);
+    (lookup(root), reply)
 }
 
-/// The avatar of `user_id`, by their profile.
-fn face(user_id: &str, name: &str, size: f32, state: &Entity<AppState>, cx: &mut App) -> Avatar {
-    let image = state.update(cx, |state, cx| {
-        state.ensure_profile(user_id, cx);
-        state.profile(user_id).and_then(|p| p.avatar_url.clone())
-    });
-    Avatar::new(name.to_owned())
-        .seed(user_id.to_owned())
-        .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
-        .image(image)
-        .size(px(size))
+fn participants<T>(root: T, has_root: bool, reply: Option<T>) -> impl Iterator<Item = T> {
+    has_root.then_some(root).into_iter().chain(reply)
+}
+
+struct Face {
+    id: SharedString,
+    name: SharedString,
+    image: Option<SharedString>,
+}
+
+impl Face {
+    fn avatar(&self, size: f32) -> Avatar {
+        Avatar::new(self.name.clone())
+            .seed(self.id.clone())
+            .place_on_phone(crate::avatar_motion_model::AvatarPlace::Chat)
+            .image(self.image.clone())
+            .size(px(size))
+    }
 }
 
 fn render_row(
@@ -222,17 +233,30 @@ fn render_row(
         Some(latest) => format!("{}: {}", latest.sender, latest.snippet),
         None => diddy_i18n::t!("No replies").to_owned(),
     };
-    let faces: Vec<_> = participants(&thread.root_sender_id, thread.latest_sender_id.as_deref())
-        .into_iter()
-        .map(|id| {
-            let name = match &thread.latest {
-                Some(latest) if id != thread.root_sender_id => &latest.sender,
-                _ => &thread.root_sender,
-            };
-            face(id, name, 16., state, cx)
-        })
-        .collect();
-    let avatar = face(&thread.root_sender_id, &thread.root_sender, 32., state, cx);
+    let (root, reply) = state.update(cx, |state, cx| {
+        row_profiles(
+            &thread.root_sender_id,
+            thread.latest_sender_id.as_deref(),
+            |id| {
+                state.ensure_profile(id, cx);
+                let name = match &thread.latest {
+                    Some(latest) if id != thread.root_sender_id => &latest.sender,
+                    _ => &thread.root_sender,
+                };
+                Face {
+                    id: id.to_owned().into(),
+                    name: name.clone().into(),
+                    image: state
+                        .profile(id)
+                        .and_then(|p| p.avatar_url.clone())
+                        .map(Into::into),
+                }
+            },
+        )
+    });
+    let faces = participants(&root, !thread.root_sender_id.is_empty(), reply.as_ref())
+        .map(|face| face.avatar(16.));
+    let avatar = root.avatar(32.);
     h_flex()
         .h_full()
         .px(px(8.))
@@ -431,11 +455,29 @@ mod tests {
     use super::*;
 
     #[test]
-    fn participants_are_the_starter_and_the_last_to_reply() {
-        assert_eq!(participants("@a:x", Some("@b:x")), ["@a:x", "@b:x"]);
-        assert_eq!(participants("@a:x", Some("@a:x")), ["@a:x"]);
-        assert_eq!(participants("@a:x", None), ["@a:x"]);
-        assert!(participants("", None).is_empty());
+    fn each_profile_is_looked_up_once_with_the_starter_most_recent() {
+        for (latest, reply) in [
+            (Some("@b:x"), Some("@b:x")),
+            (Some("@a:x"), None),
+            (Some(""), None),
+            (None, None),
+        ] {
+            let mut calls = Vec::new();
+            let profiles = row_profiles("@a:x", latest, |id| {
+                calls.push(id);
+                id
+            });
+            assert_eq!(profiles, ("@a:x", reply));
+            assert_eq!(calls, reply.into_iter().chain(["@a:x"]).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn participants_show_the_starter_first_and_skip_an_unknown_starter() {
+        assert!(participants("a", true, Some("b")).eq(["a", "b"]));
+        assert!(participants("a", true, None).eq(["a"]));
+        assert!(participants("", false, Some("b")).eq(["b"]));
+        assert!(participants("", false, None).next().is_none());
     }
 
     #[test]
