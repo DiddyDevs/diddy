@@ -15,6 +15,7 @@ use crate::media_budget::{self, Key};
 use crate::picture_retry;
 use crate::picture_retry_model::Outcome;
 use crate::preview_shrink;
+use crate::recency::Recency;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
@@ -41,7 +42,7 @@ enum Slot {
 struct LinkUi {
     /// Completed cards, bounded by `MAX_CARDS` via `card_order`.
     cards: HashMap<(String, bool), Option<Arc<LinkCard>>>,
-    card_order: VecDeque<(String, bool)>,
+    card_order: Recency<(String, bool)>,
     /// Card requests currently in flight; kept out of `card_order` so eviction
     /// never orphans an in-flight entry from the bound.
     cards_loading: HashSet<(String, bool)>,
@@ -54,23 +55,23 @@ struct LinkUi {
 }
 
 impl LinkUi {
-    fn touch_card(&mut self, key: &(String, bool)) {
-        if let Some(pos) = self.card_order.iter().position(|k| k == key) {
-            self.card_order.remove(pos);
-        }
-        self.card_order.push_back(key.clone());
+    fn cached_card(&mut self, key: &(String, bool)) -> Option<CardState> {
+        let card = self.cards.get(key)?;
+        // Every redraw hits this path, including for links with no preview.
+        self.card_order.touch(key);
+        Some(match card {
+            Some(card) => CardState::Ready(card.clone()),
+            None => CardState::Empty,
+        })
     }
 
-    fn finish_card(&mut self, key: (String, bool), card: Option<Arc<LinkCard>>) {
+    fn finish_card(&mut self, key: (String, bool), card: Option<Arc<LinkCard>>, limit: usize) {
         self.cards_loading.remove(&key);
-        while self.cards.len() >= MAX_CARDS {
-            let Some(oldest) = self.card_order.pop_front() else {
-                break;
-            };
+        self.card_order.insert(key.clone());
+        self.cards.insert(key, card);
+        for oldest in self.card_order.evict(limit, |_| false) {
             self.cards.remove(&oldest);
         }
-        self.cards.insert(key.clone(), card);
-        self.card_order.push_back(key);
     }
 
     fn record_failed_picture(&mut self, key: PreviewImage) {
@@ -113,12 +114,7 @@ pub fn card(
     let consent = Consent::new(embeds, &store.preview_consent);
     let key = (url.to_owned(), encrypted);
     let ui = cx.default_global::<LinkUi>();
-    if let Some(card) = ui.cards.get(&key) {
-        let state = match card {
-            Some(card) => CardState::Ready(card.clone()),
-            None => CardState::Empty,
-        };
-        ui.touch_card(&key);
+    if let Some(state) = ui.cached_card(&key) {
         return state;
     }
     ui.cards_waiting.wait(key.clone(), view);
@@ -144,7 +140,7 @@ pub fn card(
             let ui = cx.default_global::<LinkUi>();
             let redraw = ui.cards_waiting.arrived(&key);
             if consent.current() {
-                ui.finish_card(key, card);
+                ui.finish_card(key, card, MAX_CARDS);
             } else {
                 ui.cards_loading.remove(&key);
             }
@@ -262,8 +258,23 @@ pub(crate) fn evict_picture(key: &PreviewImage, cx: &mut App) {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redraws_reuse_the_recency_key_even_for_empty_cards() {
+        let mut ui = LinkUi::default();
+        let key = ("https://example.org/".to_owned(), false);
+        ui.finish_card(key.clone(), None, MAX_CARDS);
+        let original = ui.card_order.oldest_first()[0].0.as_ptr();
+        for _ in 0..3 {
+            assert!(matches!(ui.cached_card(&key), Some(CardState::Empty)));
+            assert_eq!(ui.card_order.oldest_first()[0].0.as_ptr(), original);
+        }
+    }
 
     #[test]
     fn loading_burst_never_breaks_card_bound() {
@@ -274,7 +285,7 @@ mod tests {
                 .insert((format!("https://example.org/{i}"), false));
         }
         for i in 0..total {
-            ui.finish_card((format!("https://example.org/{i}"), false), None);
+            ui.finish_card((format!("https://example.org/{i}"), false), None, MAX_CARDS);
         }
         assert!(ui.cards_loading.is_empty());
         assert_eq!(ui.cards.len(), MAX_CARDS);
