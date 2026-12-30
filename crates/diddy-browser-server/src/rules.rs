@@ -1,76 +1,25 @@
 //! Pure rules of the server: kept free of I/O so they can be unit-tested.
 
-/// A body encoding the server can send.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Encoding {
-    Brotli,
-    Gzip,
-    Identity,
-}
-
-impl Encoding {
-    /// The `Content-Encoding` value, `None` for an unencoded body.
-    pub fn header(self) -> Option<&'static str> {
-        match self {
-            Self::Brotli => Some("br"),
-            Self::Gzip => Some("gzip"),
-            Self::Identity => None,
+/// Whether the client takes Brotli. Honours `q=0`; without an `Accept-Encoding` header the body
+/// goes out unencoded.
+pub fn accepts_brotli(accept_encoding: Option<&str>) -> bool {
+    let mut brotli = None;
+    let mut any = None;
+    for part in accept_encoding.unwrap_or_default().split(',') {
+        let mut params = part.split(';');
+        let name = params.next().unwrap_or_default().trim();
+        let weight = params
+            .map(str::trim)
+            .find_map(|param| param.strip_prefix("q=").or(param.strip_prefix("Q=")))
+            .map_or(1.0, |value| value.trim().parse::<f32>().unwrap_or(0.0));
+        // A repeated name counts with its last weight.
+        if name.eq_ignore_ascii_case("br") {
+            brotli = Some(weight);
+        } else if name == "*" {
+            any = Some(weight);
         }
     }
-
-    /// What the file holding this encoding adds to the name of the original.
-    pub fn suffix(self) -> Option<&'static str> {
-        match self {
-            Self::Brotli => Some(".br"),
-            Self::Gzip => Some(".gz"),
-            Self::Identity => None,
-        }
-    }
-}
-
-/// Picks the best encoding the client accepts among those we have, preferring Brotli on a tie.
-/// Honours `q=0`; without an `Accept-Encoding` header the body goes out unencoded.
-pub fn pick_encoding(accept_encoding: Option<&str>, available: &[Encoding]) -> Encoding {
-    let weights: Vec<(&str, f32)> = accept_encoding
-        .unwrap_or_default()
-        .split(',')
-        .map(|part| {
-            let mut params = part.split(';');
-            let name = params.next().unwrap_or_default().trim();
-            let weight = params
-                .map(str::trim)
-                .find_map(|param| param.strip_prefix("q=").or(param.strip_prefix("Q=")))
-                .map_or(1.0, |value| {
-                    value
-                        .trim()
-                        .parse::<f32>()
-                        .ok()
-                        .filter(|q| q.is_finite())
-                        .unwrap_or(0.0)
-                });
-            (name, weight)
-        })
-        .collect();
-    // A repeated name counts with its last weight.
-    let weight_of = |name: &str| {
-        weights
-            .iter()
-            .rev()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-            .map(|&(_, weight)| weight)
-    };
-
-    let mut best = (Encoding::Identity, 0.0);
-    for encoding in [Encoding::Brotli, Encoding::Gzip] {
-        let Some(token) = encoding.header() else {
-            continue;
-        };
-        let weight = weight_of(token).or_else(|| weight_of("*")).unwrap_or(0.0);
-        if available.contains(&encoding) && weight > best.1 {
-            best = (encoding, weight);
-        }
-    }
-    best.0
+    brotli.or(any).is_some_and(|weight| weight > 0.0)
 }
 
 /// The `Content-Type` for a file name.
@@ -108,9 +57,9 @@ fn extension(name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a file only holds another one in an encoding, so it has no path of its own.
-pub fn is_encoded_variant(name: &str) -> bool {
-    matches!(extension(name).as_str(), "br" | "gz")
+/// The name of the file that `name` holds compressed, `None` for one that is no `.br` file.
+pub fn compressed_name(name: &str) -> Option<&str> {
+    name.strip_suffix(".br").filter(|name| !name.is_empty())
 }
 
 /// The key under which a request path is looked up. The files are a map in memory, so a path
@@ -142,15 +91,16 @@ pub fn lookup_key(raw: &str) -> Option<String> {
     })
 }
 
-/// The entity tag of a body: a hash of its bytes (64-bit FNV-1a, stable across builds, so a
-/// restarted or rebuilt container keeps what browsers hold) and the encoding.
-pub fn etag(body: &[u8], encoding: Encoding) -> String {
-    let hash = body.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+/// The entity tag of a file: a hash of the bytes held (64-bit FNV-1a, stable across builds, so a
+/// restarted or rebuilt container keeps what browsers hold) and whether it goes out as Brotli.
+pub fn etag(held: &[u8], brotli: bool) -> String {
+    let hash = held.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
         (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3)
     });
-    match encoding.header() {
-        Some(encoding) => format!("\"{hash:016x}-{encoding}\""),
-        None => format!("\"{hash:016x}\""),
+    if brotli {
+        format!("\"{hash:016x}-br\"")
+    } else {
+        format!("\"{hash:016x}\"")
     }
 }
 
@@ -280,31 +230,25 @@ pub fn is_ok_response(response: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    const BOTH: &[Encoding] = &[Encoding::Brotli, Encoding::Gzip];
-
     #[test]
-    fn prefers_brotli_and_honours_weights() {
-        for (header, encoding) in [
-            (None, Encoding::Identity),
-            (Some(""), Encoding::Identity),
-            (Some("gzip, deflate, br"), Encoding::Brotli),
-            (Some("gzip"), Encoding::Gzip),
-            (Some("br;q=0.5, gzip"), Encoding::Gzip),
-            (Some("br;q=0, gzip;q=0"), Encoding::Identity),
-            (Some("br;q=0, gzip"), Encoding::Gzip),
-            (Some("*"), Encoding::Brotli),
-            (Some("*, br;q=0"), Encoding::Gzip),
-            (Some("BR ; Q=1"), Encoding::Brotli),
-            (Some("br;q=abc, gzip"), Encoding::Gzip),
-            (Some("br, br;q=0"), Encoding::Identity),
+    fn brotli_goes_only_to_those_who_take_it() {
+        for (header, accepts) in [
+            (None, false),
+            (Some(""), false),
+            (Some("gzip, deflate, br"), true),
+            (Some("gzip"), false),
+            (Some("br;q=0.5, gzip"), true),
+            (Some("br;q=0, gzip"), false),
+            (Some("*"), true),
+            (Some("*, br;q=0"), false),
+            (Some("*;q=0, br"), true),
+            (Some("BR ; Q=1"), true),
+            (Some("br;q=abc, gzip"), false),
+            (Some("br;q=NaN"), false),
+            (Some("br, br;q=0"), false),
         ] {
-            assert_eq!(pick_encoding(header, BOTH), encoding, "{header:?}");
+            assert_eq!(accepts_brotli(header), accepts, "{header:?}");
         }
-        assert_eq!(
-            pick_encoding(Some("br, gzip"), &[Encoding::Gzip]),
-            Encoding::Gzip
-        );
-        assert_eq!(pick_encoding(Some("br, gzip"), &[]), Encoding::Identity);
     }
 
     #[test]
@@ -327,9 +271,10 @@ mod tests {
             assert_eq!(content_type(name), kind, "{name}");
             assert_eq!(compressible(name), compress, "{name}");
         }
-        assert!(is_encoded_variant("a.wasm.br"));
-        assert!(is_encoded_variant("a.js.GZ"));
-        assert!(!is_encoded_variant("br"));
+        assert_eq!(compressed_name("a.wasm.br"), Some("a.wasm"));
+        for plain in ["a.wasm", "br", ".br"] {
+            assert_eq!(compressed_name(plain), None, "{plain}");
+        }
     }
 
     #[test]
@@ -346,11 +291,10 @@ mod tests {
 
     #[test]
     fn entity_tags_tell_content_and_encoding_apart() {
-        let tag = etag(b"a", Encoding::Identity);
-        assert_eq!(tag, etag(b"a", Encoding::Identity));
-        assert_ne!(tag, etag(b"b", Encoding::Identity));
-        assert_ne!(tag, etag(b"a", Encoding::Brotli));
-        assert_ne!(etag(b"a", Encoding::Brotli), etag(b"a", Encoding::Gzip));
+        let tag = etag(b"a", false);
+        assert_eq!(tag, etag(b"a", false));
+        assert_ne!(tag, etag(b"b", false));
+        assert_ne!(tag, etag(b"a", true));
         assert!(etag_matches(&tag, &tag));
         assert!(etag_matches(&format!("\"x\", W/{tag}"), &tag));
         assert!(etag_matches("*", &tag));

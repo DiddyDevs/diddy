@@ -4,11 +4,12 @@
 //! Listens on `PORT` (default 8080) on all interfaces; `/healthz` answers `ok`.
 //! `diddy-browser-server --health` asks that of the server running on `PORT` and exits with 0 or
 //! 1: the container health check, as the image has no shell or curl.
-//! `diddy-browser-server --compress <dir>` writes the `.br` and `.gz` files the server sends to
-//! browsers that accept them; the image build runs it.
+//! `diddy-browser-server --compress <dir>` replaces the files worth it with a `.br`, which is
+//! what browsers get; the image build runs it.
 //! `diddy-browser-server --push-gateway` is the push gateway instead (see `push.rs`), on `PORT`
 //! (default 8081); `--vapid-keys` prints a new key pair for it.
 
+mod body;
 mod files;
 mod myinstants;
 mod push;
@@ -22,8 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::Either;
 use hyper::body::Incoming;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -32,6 +32,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
+use crate::body::Body;
 use crate::site::Site;
 
 #[tokio::main]
@@ -114,13 +115,13 @@ enum Service {
 }
 
 impl Service {
-    async fn respond(&self, request: Request<Incoming>) -> Response<Full<Bytes>> {
+    async fn respond(&self, request: Request<Incoming>) -> Response<Body> {
         match self {
             Self::Client(_) if request.uri().path().starts_with("/myinstants/") => {
-                myinstants::respond(request).await
+                myinstants::respond(request).await.map(Either::Left)
             }
             Self::Client(site) => site.respond(&request),
-            Self::Push(gateway) => gateway.respond(request).await,
+            Self::Push(gateway) => gateway.respond(request).await.map(Either::Left),
         }
     }
 }
@@ -208,7 +209,7 @@ mod tests {
         fs::write(directory.path().join("plugin.html"), "plugin").expect("write");
         files::compress(directory.path()).expect("compress");
         assert!(directory.path().join("diddy.js.br").is_file());
-        assert!(directory.path().join("diddy.js.gz").is_file());
+        assert!(!directory.path().join("diddy.js").exists());
         // Too small to be worth it.
         assert!(!directory.path().join("index.html.br").exists());
 
@@ -260,17 +261,21 @@ mod tests {
         // The tag of one encoding says nothing about another.
         let plain = ask("GET /diddy.js", &format!("If-None-Match: {etag}\r\n")).await;
         assert!(plain.starts_with("HTTP/1.1 200"), "{plain}");
-        assert!(plain.ends_with(&script));
+        assert!(!plain.contains("content-encoding"), "{plain}");
+        // In chunks, as the server does not know the length.
+        assert!(plain.contains(&script), "{plain}");
+        assert!(plain.ends_with("\r\n0\r\n\r\n"), "{plain}");
 
-        let head = ask("HEAD /diddy.js", "").await;
-        assert!(head.contains(&format!("content-length: {}\r\n", script.len())));
+        let compressed = fs::metadata(directory.path().join("diddy.js.br")).expect("br");
+        let head = ask("HEAD /diddy.js", "Accept-Encoding: br\r\n").await;
+        assert!(head.contains(&format!("content-length: {}\r\n", compressed.len())));
         assert!(head.ends_with("\r\n\r\n"), "{head}");
         assert!(
             ask("GET /config.json", "")
                 .await
                 .ends_with(r#"{"homeserver":"example.org"}"#)
         );
-        for path in ["/diddy.js.br", "/diddy.js.gz", "/nothing", "/../index.html"] {
+        for path in ["/diddy.js.br", "/nothing", "/../index.html"] {
             let response = ask(&format!("GET {path}"), "").await;
             assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
         }
