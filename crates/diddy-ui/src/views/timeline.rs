@@ -1986,7 +1986,7 @@ impl TimelineView {
             if let Some((inside, ground)) = &inside {
                 return messenger::quote(
                     ix,
-                    &reply,
+                    reply,
                     trust,
                     kind,
                     &self.senders,
@@ -2004,7 +2004,7 @@ impl TimelineView {
             };
             actions::reply_quote(
                 ix,
-                &reply,
+                reply,
                 trust,
                 kind,
                 indent,

@@ -1669,7 +1669,7 @@ impl ThreadPanel {
                 if let Some((inside, ground)) = &inside {
                     return messenger::quote(
                         ix,
-                        &reply,
+                        reply,
                         trust,
                         actions::QuoteKind::Reply,
                         &self.senders,
@@ -1681,7 +1681,7 @@ impl ThreadPanel {
                 }
                 actions::reply_quote(
                     ix,
-                    &reply,
+                    reply,
                     trust,
                     actions::QuoteKind::Reply,
                     width,
