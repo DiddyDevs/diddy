@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use diddy_core::InboxNotification;
+use diddy_core::{InboxNotification, RoomSummary};
 use gpui::prelude::*;
 use gpui::{AnyElement, ElementId, Entity, FontWeight, Point, ScrollHandle, Window, div, px};
 
@@ -13,7 +13,7 @@ use crate::components::{Avatar, Button, EmptyState, SegmentedControl, h_flex, ic
 use crate::icons::Icon;
 use crate::inbox_model::{
     FeedRequest, FeedStatus, NO_NOTIFICATIONS, NO_NOTIFICATIONS_TEXT, NotificationGroup,
-    NotificationList,
+    NotificationList, notification_room_indices,
 };
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::profile_model::name_color;
@@ -228,18 +228,15 @@ impl NotificationsView {
         &self,
         index: usize,
         group: &NotificationGroup,
+        room_index: Option<usize>,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let state = self.state.read(cx);
-        let room = state
-            .rooms
-            .iter()
-            .find(|room| room.id == group.room_id)
-            .cloned();
-        let name = room
-            .as_ref()
-            .map_or_else(|| group.room_name.clone(), |room| room.title().to_owned());
+        let room = room_index.map(|index| &state.rooms[index]);
+        let name = room.map_or(group.room_name.as_str(), RoomSummary::title);
+        let avatar = room_avatar(room, name, &group.room_id, 20., theme);
+        let name = name.to_owned();
         let marking = self.marking.contains(&group.room_id);
         let room_id = group.room_id.clone();
         let mark = group.unread.then(|| {
@@ -263,13 +260,7 @@ impl NotificationsView {
                 h_flex()
                     .min_h(fs(28.))
                     .gap(px(8.))
-                    .child(room_avatar(
-                        room.as_ref(),
-                        &name,
-                        &group.room_id,
-                        20.,
-                        theme,
-                    ))
+                    .child(avatar)
                     .child(section_title(name))
                     .child(div().flex_1())
                     .children(mark),
@@ -279,12 +270,14 @@ impl NotificationsView {
     }
 
     fn render_list(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let groups: Vec<AnyElement> = self
-            .list
-            .groups()
+        let groups = self.list.groups();
+        let rooms = &self.state.read(cx).rooms;
+        let indices = notification_room_indices(&groups, rooms.iter().map(|room| room.id.as_str()));
+        let groups: Vec<AnyElement> = groups
             .iter()
+            .zip(indices)
             .enumerate()
-            .map(|(index, group)| self.render_group(index, group, theme, cx))
+            .map(|(index, (group, room))| self.render_group(index, group, room, theme, cx))
             .collect();
         let empty = groups.is_empty();
         let retry = |cx: &mut Context<Self>| {
