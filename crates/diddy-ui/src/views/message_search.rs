@@ -38,6 +38,19 @@ use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::local_header_time_label;
 
+// Match the trimming in SearchList::search. Retry must never submit a draft.
+fn retry_matches(input: &str, list: &SearchList) -> bool {
+    input.trim() == list.term()
+}
+
+fn retry_request(input: &str, list: &mut SearchList) -> Option<SearchRequest> {
+    // The field may have changed since the button was drawn.
+    if !retry_matches(input, list) {
+        return None;
+    }
+    list.retry()
+}
+
 /// Height of a row of "Select Rooms".
 const PICK_ROW: f32 = 36.;
 
@@ -249,7 +262,7 @@ impl MessageSearchView {
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if let Some(request) = self.list.retry() {
+        if let Some(request) = retry_request(self.term.read(cx).value(), &mut self.list) {
             self.send(request, cx);
         }
     }
@@ -705,6 +718,7 @@ impl MessageSearchView {
 
     fn render_results(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let term = self.list.term().to_owned();
+        let show_retry = retry_matches(self.term.read(cx).value(), &self.list);
         let retry = |cx: &mut Context<Self>| {
             Button::new("search-retry", diddy_i18n::t!("Retry"))
                 .secondary()
@@ -724,7 +738,14 @@ impl MessageSearchView {
                     return skeleton_rows(5, theme).into_any_element();
                 }
                 SearchStatus::Failed(error) => {
-                    return error_state(diddy_i18n::t!("Search failed"), error.clone(), retry(cx));
+                    let title = diddy_i18n::t!("Search failed");
+                    return if show_retry {
+                        error_state(title, error.clone(), retry(cx))
+                    } else {
+                        EmptyState::new(Icon::Warning, title)
+                            .text(error.clone())
+                            .into_any_element()
+                    };
                 }
             }
         }
@@ -751,7 +772,7 @@ impl MessageSearchView {
                             .child(diddy_i18n::t!("Search failed")),
                     )
                     .child(error.clone())
-                    .child(h_flex().child(retry(cx)))
+                    .when(show_retry, |note| note.child(h_flex().child(retry(cx))))
                     .into_any_element(),
             ),
             _ => None,
@@ -1111,6 +1132,39 @@ impl Render for MessageSearchView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_a_failed_search_blocks_retry_until_the_term_is_restored() {
+        let mut list = SearchList::default();
+        let first = list
+            .search("alpha", Some(Vec::new()), SearchOrder::Recent)
+            .unwrap();
+        list.apply(first.generation, Err("offline".into()));
+        assert!(!retry_matches("beta", &list));
+        assert_eq!(retry_request("beta", &mut list), None);
+        assert_eq!(retry_request("", &mut list), None);
+        assert_eq!(retry_request(" alpha ", &mut list), Some(first));
+    }
+
+    #[test]
+    fn retry_keeps_the_failed_page_only_for_the_submitted_term() {
+        let mut list = SearchList::default();
+        let first = list
+            .search("alpha", Some(Vec::new()), SearchOrder::Recent)
+            .unwrap();
+        list.apply(
+            first.generation,
+            Ok(diddy_core::SearchResults {
+                hits: vec![],
+                highlights: vec![],
+                next_batch: Some("page2".into()),
+            }),
+        );
+        let next = list.load_more().unwrap();
+        list.apply(next.generation, Err("offline".into()));
+        assert_eq!(retry_request("beta", &mut list), None);
+        assert_eq!(retry_request("alpha", &mut list), Some(next));
+    }
 
     #[test]
     fn phone_scope_follows_the_rooms_being_searched() {
