@@ -22,6 +22,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
+use super::ClipboardPaste;
 use super::blink::{BlinkCursor, caret_shown, should_blink};
 use super::context_menu::ContextMenu;
 use super::focus::{self, FocusNext, FocusPrev};
@@ -164,7 +165,7 @@ pub enum InputEvent {
     /// Paste found pictures or files on the clipboard on an input that
     /// [accepts attachments](TextInput::accepts_attachments). Nothing was
     /// inserted; the owner decides what to do and can insert the text itself.
-    PasteAttachments(ClipboardItem),
+    PasteAttachments(ClipboardPaste),
 }
 
 /// Whether the clipboard holds a picture or files.
@@ -1066,14 +1067,12 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.accepts_attachments
-            && let Some(item) = &item
-            && holds_attachments(item)
-        {
-            cx.emit(InputEvent::PasteAttachments(item.clone()));
+        let Some(item) = item else { return };
+        if self.accepts_attachments && holds_attachments(&item) {
+            cx.emit(InputEvent::PasteAttachments(item.into()));
             return;
         }
-        if let Some(text) = item.and_then(|item| item.text()) {
+        if let Some(text) = item.text() {
             let range = self.selected_range.clone();
             self.edit(range, &text, EditKind::Atomic, window, cx);
         }
