@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 use web_time::{Duration, Instant};
 
 use diddy_core::settings::Settings;
-use gpui::{App, AppContext as _, Entity, Global, SharedString};
+use gpui::{App, AppContext as _, Entity, Global, SharedString, Task};
 
 use crate::settings as prefs;
 
@@ -102,30 +102,51 @@ fn megabytes(bytes: u64) -> u64 {
     bytes.saturating_add(MIB / 2) / MIB
 }
 
-/// Makes the figures a global and starts reading the memory. Call once.
+/// Keep the current sampling interval across unrelated settings changes.
+/// Dropping the GPUI task cancels its pending timer.
+fn sync_sampler<T>(task: &mut Option<T>, enabled: bool, start: impl FnOnce() -> T) {
+    if enabled {
+        task.get_or_insert_with(start);
+    } else {
+        *task = None;
+    }
+}
+
+/// Makes the figures a global and follows the developer switch. Call once.
 pub fn init(cx: &mut App) {
     record_process_start();
     let stats = cx.new(|_| StartupStats::default());
     cx.set_global(GlobalStartupStats(stats.clone()));
+    // The browser has no resident memory reading. It still shows startup time.
+    if cfg!(target_family = "wasm") {
+        return;
+    }
+    let mut task = None;
+    let mut sync = move |cx: &mut App| {
+        sync_sampler(&mut task, is_on(cx), || sample_memory(stats.clone(), cx));
+    };
+    sync(cx);
+    let settings = prefs::store(cx);
+    cx.observe(&settings, move |_, cx| sync(cx)).detach();
+}
+
+fn sample_memory(stats: Entity<StartupStats>, cx: &mut App) -> Task<()> {
     cx.spawn(async move |cx| {
         loop {
-            if cx.update(|cx| is_on(cx)) {
-                let bytes = cx
-                    .background_executor()
-                    .spawn(async { resident_memory() })
-                    .await;
-                stats.update(cx, |stats, cx| {
-                    // Redraw only when the shown figure changes.
-                    if stats.resident_bytes.map(megabytes) != bytes.map(megabytes) {
-                        stats.resident_bytes = bytes;
-                        cx.notify();
-                    }
-                });
-            }
+            let bytes = cx
+                .background_executor()
+                .spawn(async { resident_memory() })
+                .await;
+            stats.update(cx, |stats, cx| {
+                // Redraw only when the shown figure changes.
+                if stats.resident_bytes.map(megabytes) != bytes.map(megabytes) {
+                    stats.resident_bytes = bytes;
+                    cx.notify();
+                }
+            });
             cx.background_executor().timer(MEMORY_REFRESH).await;
         }
     })
-    .detach();
 }
 
 /// Records the startup time when the main window has drawn its first frame;
@@ -209,6 +230,25 @@ mod tests {
         StartupStats {
             started_in: ms.map(Duration::from_millis),
             resident_bytes: bytes,
+        }
+    }
+
+    #[test]
+    fn sampler_runs_only_while_enabled_and_keeps_its_deadline() {
+        let mut task = None;
+        for (step, (enabled, expected)) in [
+            (false, None),
+            (true, Some(1)),
+            (true, Some(1)),
+            (false, None),
+            (false, None),
+            (true, Some(5)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            sync_sampler(&mut task, enabled, || step);
+            assert_eq!(task, expected);
         }
     }
 
