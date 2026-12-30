@@ -1,7 +1,7 @@
 //! Pure view-model for the member list: grouping, ordering,
 //! filtering and wording, kept free of GPUI so it can be tested.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use diddy_core::membership::CREATOR_POWER;
@@ -13,6 +13,19 @@ use diddy_core::{
 use crate::name_search::folded;
 use crate::presence_watch::tells;
 use crate::state::Page;
+
+/// Only membership matters for the typing badges. Avoid even building a set
+/// for repeated empty and single-person notices.
+pub fn changed_typists(current: &HashSet<String>, reported: &[String]) -> Option<HashSet<String>> {
+    match reported {
+        [] if current.is_empty() => None,
+        [id] if current.len() == 1 && current.contains(id) => None,
+        _ => {
+            let next: HashSet<_> = reported.iter().cloned().collect();
+            (&next != current).then_some(next)
+        }
+    }
+}
 
 fn filter_label(filter: Membership) -> &'static str {
     match filter {
@@ -446,6 +459,26 @@ pub fn drawer_room<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_badges_only_change_when_people_start_or_stop() {
+        let a = String::from("a");
+        let b = String::from("b");
+        let empty = HashSet::new();
+        assert_eq!(changed_typists(&empty, &[]), None);
+        let one = HashSet::from([a.clone()]);
+        let both = HashSet::from([a.clone(), b.clone()]);
+        let only_a = std::slice::from_ref(&a);
+        assert_eq!(changed_typists(&empty, only_a), Some(one.clone()));
+        assert_eq!(changed_typists(&one, only_a), None);
+        assert_eq!(
+            changed_typists(&one, std::slice::from_ref(&b)),
+            Some(HashSet::from([b.clone()]))
+        );
+        assert_eq!(changed_typists(&both, &[b, a.clone()]), None);
+        assert_eq!(changed_typists(&both, &[a.clone(), a]), Some(one.clone()));
+        assert_eq!(changed_typists(&one, &[]), Some(empty));
+    }
 
     #[test]
     fn the_members_come_back_when_a_thread_closes() {

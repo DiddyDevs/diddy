@@ -24,9 +24,10 @@ use crate::components::{
 use crate::icons::Icon;
 use crate::members_page_model::count_label;
 use crate::membership_model::{
-    MemberList, MemberRow, MemberSearchIndex, MemberView, ReadMembers, Standing, compact_count,
-    filter_title, groups_offline, member_badge, member_result_label, member_subtitle, member_tag,
-    no_members_label, reads_at_once, role_note, rows_show, waiting_requests,
+    MemberList, MemberRow, MemberSearchIndex, MemberView, ReadMembers, Standing, changed_typists,
+    compact_count, filter_title, groups_offline, member_badge, member_result_label,
+    member_subtitle, member_tag, no_members_label, reads_at_once, role_note, rows_show,
+    waiting_requests,
 };
 use crate::native::FieldKind;
 use crate::profile_model::shown_presence;
@@ -134,8 +135,10 @@ impl MemberPanel {
             CoreEvent::Typing {
                 room_id, user_ids, ..
             } if *room_id == this.room_id => {
-                this.typing = Rc::new(user_ids.iter().cloned().collect());
-                cx.notify();
+                if let Some(next) = changed_typists(&this.typing, user_ids) {
+                    this.typing = Rc::new(next);
+                    cx.notify();
+                }
             }
             _ => {}
         })
