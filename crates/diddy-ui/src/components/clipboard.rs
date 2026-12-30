@@ -12,6 +12,10 @@ pub enum ClipboardPaste {
     Images(Vec<(ImageFormat, Arc<Vec<u8>>)>),
 }
 
+fn pasteable_image(image: &gpui::Image) -> bool {
+    image.format != ImageFormat::Svg && !image.bytes.is_empty()
+}
+
 impl From<ClipboardItem> for ClipboardPaste {
     fn from(item: ClipboardItem) -> Self {
         // File managers also provide text paths, browsers an image's URL.
@@ -25,16 +29,18 @@ impl From<ClipboardItem> for ClipboardPaste {
             return Self::Files(paths);
         }
 
-        if !item.entries.iter().any(|entry| {
-            matches!(entry, ClipboardEntry::Image(image) if image.format != ImageFormat::Svg && !image.bytes.is_empty())
-        }) {
+        if !item
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, ClipboardEntry::Image(image) if pasteable_image(image)))
+        {
             return Self::Text(item.text());
         }
         Self::Images(
             item.entries
                 .into_iter()
                 .filter_map(|entry| match entry {
-                    ClipboardEntry::Image(image) if image.format != ImageFormat::Svg => {
+                    ClipboardEntry::Image(image) if pasteable_image(&image) => {
                         Some((image.format, Arc::new(image.bytes)))
                     }
                     _ => None,
@@ -79,6 +85,25 @@ mod tests {
         assert_eq!(
             ClipboardPaste::from(ClipboardItem { entries }),
             ClipboardPaste::Text(Some("fallback".into()))
+        );
+    }
+
+    #[test]
+    fn only_nonempty_rasters_take_attachment_numbers_in_clipboard_order() {
+        let entries = vec![
+            image(ImageFormat::Png, b""),
+            image(ImageFormat::Png, b"first"),
+            text("fallback"),
+            image(ImageFormat::Svg, b"<svg/>"),
+            image(ImageFormat::Jpeg, b""),
+            image(ImageFormat::Jpeg, b"second"),
+        ];
+        assert_eq!(
+            ClipboardPaste::from(ClipboardItem { entries }),
+            ClipboardPaste::Images(vec![
+                (ImageFormat::Png, Arc::new(b"first".to_vec())),
+                (ImageFormat::Jpeg, Arc::new(b"second".to_vec())),
+            ])
         );
     }
 
