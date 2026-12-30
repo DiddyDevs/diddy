@@ -25,6 +25,11 @@ impl JumpFailure {
         status: Option<u16>,
         description: &str,
     ) -> Self {
+        // Reverse proxies may answer with a bare 429 before Matrix sees a
+        // coded error.
+        if status == Some(429) {
+            return Self::RateLimited;
+        }
         match kind {
             Some(ErrorKind::NotFound) => Self::NoEvent,
             Some(ErrorKind::Unrecognized) => Self::Unsupported,
@@ -101,6 +106,7 @@ mod tests {
         );
         assert_eq!(classify(None, Some(404)), JumpFailure::Unsupported);
         assert_eq!(classify(None, Some(501)), JumpFailure::Unsupported);
+        assert_eq!(classify(None, Some(429)), JumpFailure::RateLimited);
         assert_eq!(
             classify(Some(ErrorKind::Forbidden), Some(403)),
             JumpFailure::Forbidden
