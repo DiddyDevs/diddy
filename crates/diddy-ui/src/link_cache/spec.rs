@@ -86,7 +86,7 @@ impl Model for Cards {
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
-        vec![Rule::always(
+        vec![Rule::<Self>::always(
             "redraws keep the most recently used cards",
             "□ cached = last_two_distinct(answers ∪ hits)",
             |_, history| agrees(history),
