@@ -312,12 +312,19 @@ impl QuickAction {
     }
 }
 
+/// Borrow IDs so checking action availability can stop at the first unread room.
+pub fn unread_room_ids(rooms: &[RoomSummary]) -> impl Iterator<Item = &String> {
+    rooms
+        .iter()
+        .filter(|room| room.unread_notifications > 0 || room.unread_highlights > 0)
+        .map(|room| &room.id)
+}
+
 /// What decides which actions are worth offering.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ActionContext {
     pub invites: usize,
-    /// Rooms with unread notifications.
-    pub unread_rooms: usize,
+    pub has_unread_rooms: bool,
 }
 
 /// The actions for `query`: before anything is typed those of its kind, else
@@ -327,7 +334,7 @@ fn quick_actions(query: &SwitchQuery, typed: &str, context: ActionContext) -> Ve
     use QuickAction::*;
     let available = |action: &QuickAction| match action {
         Invites => context.invites > 0,
-        MarkAllRead => context.unread_rooms > 0,
+        MarkAllRead => context.has_unread_rooms,
         _ => true,
     };
     let all = [
@@ -1678,6 +1685,18 @@ mod tests {
     }
 
     #[test]
+    fn mark_all_read_borrows_ids_for_both_kinds_of_unread_room_in_order() {
+        let mut rooms = [room("!a", "A"), room("!b", "B"), room("!c", "C")];
+        assert!(unread_room_ids(&rooms).next().is_none());
+        rooms[1].unread_highlights = 1;
+        rooms[2].unread_notifications = 2;
+        let mut ids = unread_room_ids(&rooms);
+        assert!(ids.next().is_some_and(|id| std::ptr::eq(id, &rooms[1].id)));
+        assert_eq!(ids.next(), Some(&rooms[2].id));
+        assert_eq!(ids.next(), None);
+    }
+
+    #[test]
     fn the_first_view_has_recent_rooms_and_every_action_that_applies() {
         let rooms: Vec<RoomSummary> = (0..30)
             .map(|i| room(&format!("!{i}"), &format!("room {i}")))
@@ -1692,7 +1711,7 @@ mod tests {
 
         let context = ActionContext {
             invites: 2,
-            unread_rooms: 1,
+            has_unread_rooms: true,
         };
         let actions = shown(&quick_list(&[], &[], "", context));
         assert!(actions.contains(&"> Invites".to_owned()));

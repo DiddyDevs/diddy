@@ -25,6 +25,7 @@ use crate::native::FieldKind;
 use crate::search_model::{
     ActionContext, QuickAction, QuickEntry, QuickList, SearchScope, SwitchItem, SwitchKind,
     entry_row, match_ranges, quick_list, shortcut_label, step_selection, switch_subtitle,
+    unread_room_ids,
 };
 use crate::state::{AppState, Page, StateChange};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -121,7 +122,7 @@ impl QuickSearch {
                 let state = self.state.read(cx);
                 let context = ActionContext {
                     invites: state.invites.len(),
-                    unread_rooms: unread_rooms(state).len(),
+                    has_unread_rooms: unread_room_ids(&state.rooms).next().is_some(),
                 };
                 Rc::new(quick_list(
                     &state.rooms,
@@ -290,16 +291,6 @@ impl QuickSearch {
     }
 }
 
-/// The rooms "Mark all as read" covers.
-fn unread_rooms(state: &AppState) -> Vec<String> {
-    state
-        .rooms
-        .iter()
-        .filter(|room| room.unread_notifications > 0 || room.unread_highlights > 0)
-        .map(|room| room.id.clone())
-        .collect()
-}
-
 /// Whether a line above the entries says that no room or person matched.
 fn shows_no_match(list: &QuickList) -> bool {
     !list.found && !list.query.text.is_empty()
@@ -379,7 +370,8 @@ pub fn run(action: &QuickAction, dialogs: &Entity<RoomDialogs>, window: &mut Win
         }
         QuickAction::MarkAllRead => {
             let state = state.read(cx);
-            let request = state.core().mark_rooms_read(unread_rooms(state));
+            let ids = unread_room_ids(&state.rooms).cloned().collect();
+            let request = state.core().mark_rooms_read(ids);
             cx.spawn(async move |_| {
                 if let Err(err) = request.await {
                     tracing::warn!("marking all rooms as read failed: {err:#}");
