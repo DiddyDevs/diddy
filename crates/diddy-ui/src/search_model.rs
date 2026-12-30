@@ -1,6 +1,7 @@
 //! The rules of the quick switcher (Ctrl/⌘+K) and of the message search page,
 //! as plain data and functions so they can be tested without GPUI.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
@@ -493,27 +494,35 @@ pub fn switch_subtitle(item: &SwitchItem) -> Option<String> {
 struct MatchScore {
     whole_word: bool,
     word_start: bool,
-    earlier: std::cmp::Reverse<usize>,
-    shorter: std::cmp::Reverse<usize>,
+    earlier: Reverse<usize>,
+    shorter: Reverse<usize>,
 }
 
 /// `None` if `target` does not contain `query` ([`folded`]).
 fn match_score(target: &str, query: &str) -> Option<MatchScore> {
     let target = folded(target);
-    let mut best: Option<MatchScore> = None;
+    // Within one folded target, byte offsets and character offsets rank
+    // matches identically. Count characters only for the winning match.
+    let mut best = None;
     for (at, _) in target.match_indices(query) {
         let before = target[..at].chars().next_back();
         let after = target[at + query.len()..].chars().next();
         let boundary = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric() || c == '_');
-        let score = MatchScore {
-            whole_word: boundary(before) && boundary(after),
-            word_start: boundary(before),
-            earlier: std::cmp::Reverse(target[..at].chars().count()),
-            shorter: std::cmp::Reverse(target.chars().count()),
-        };
-        best = best.max(Some(score));
+        let word_start = boundary(before);
+        let whole_word = word_start && boundary(after);
+        best = best.max(Some((whole_word, word_start, Reverse(at))));
+        if whole_word {
+            // No later occurrence can beat the first whole word.
+            break;
+        }
     }
-    best
+    let (whole_word, word_start, Reverse(at)) = best?;
+    Some(MatchScore {
+        whole_word,
+        word_start,
+        earlier: Reverse(target[..at].chars().count()),
+        shorter: Reverse(target.chars().count()),
+    })
 }
 
 /// Byte ranges of `text` that contain one of `needles`, compared as names are
@@ -1311,6 +1320,28 @@ mod tests {
             let query = parse_switch_query(typed);
             assert!(match_score(name, &query.text).is_some_and(|score| score.whole_word));
         }
+    }
+
+    #[test]
+    fn repeated_matches_use_the_first_best_position_in_folded_characters() {
+        assert_eq!(
+            match_score("猫a ab á a", "a"),
+            Some(MatchScore {
+                whole_word: true,
+                word_start: true,
+                earlier: Reverse(6),
+                shorter: Reverse(9),
+            })
+        );
+        assert_eq!(
+            match_score("猫a ab ac", "a"),
+            Some(MatchScore {
+                whole_word: false,
+                word_start: true,
+                earlier: Reverse(3),
+                shorter: Reverse(8),
+            })
+        );
     }
 
     #[test]
