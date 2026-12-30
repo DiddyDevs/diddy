@@ -661,3 +661,41 @@ fn only_an_answer_about_the_person_counts_as_a_refusal() {
     assert!(!tells_no_presence(Some(&ErrorKind::MissingToken)));
     assert!(!tells_no_presence(None));
 }
+
+#[test]
+fn the_own_profile_is_asked_for_less_and_less_often() {
+    let waits: Vec<u64> = (0..8).map(|t| own_profile_wait(t).as_secs()).collect();
+    assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300]);
+    assert_eq!(own_profile_wait(u32::MAX).as_secs(), 300);
+}
+
+/// #1302: the request on signing in fails, and the account panel got the
+/// picture only after a restart.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picture_the_server_could_not_tell_is_asked_for_again() {
+    use crate::service::test_homeserver::{ALICE, Homeserver, login_request};
+
+    let (homeserver, server, _dir, core, events) = Homeserver::start("!room:x.org").await;
+    {
+        let mut rooms = homeserver.lock();
+        rooms.profile = Some(json!({"avatar_url": "mxc://x.org/alice"}));
+        rooms.profiles_fail = true;
+    }
+    core.login(login_request(server.uri())).await.unwrap();
+    let answer = |event| match event {
+        CoreEvent::Profile {
+            user_id,
+            profile,
+            preview: false,
+        } if user_id == ALICE => Some(profile),
+        _ => None,
+    };
+    // What the UI does on signing in.
+    core.request_profile(ALICE.to_owned(), false).await.unwrap();
+    let first = events.wait("the first answer", answer).await;
+    assert_eq!(first.avatar_url, None);
+
+    homeserver.lock().profiles_fail = false;
+    let again = events.wait("another answer", answer).await;
+    assert_eq!(again.avatar_url.as_deref(), Some("mxc://x.org/alice"));
+}

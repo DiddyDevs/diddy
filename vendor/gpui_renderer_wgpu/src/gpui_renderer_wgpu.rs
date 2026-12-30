@@ -1,4 +1,6 @@
 mod best_face;
+#[cfg(not(target_family = "wasm"))]
+mod colr_v1;
 mod cosmic_text_system;
 mod recent;
 mod side_by_side;

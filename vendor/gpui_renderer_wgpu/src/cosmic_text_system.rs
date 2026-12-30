@@ -740,6 +740,23 @@ impl CosmicTextSystemState {
         }
 
         let glyph_id: u16 = params.glyph_id.0.try_into()?;
+        // Diddy patch: swash draws nothing of a COLRv1 glyph.
+        #[cfg(not(target_family = "wasm"))]
+        if params.is_emoji {
+            let face = self.font_system.db().face(loaded_font.font.id());
+            if let Some(index) = face.map(|face| face.index)
+                && crate::colr_v1::is_colr_v1(loaded_font.font.data(), index)
+                && let Some(image) = crate::colr_v1::render(
+                    &loaded_font.font,
+                    index,
+                    glyph_id,
+                    pixel_size * params.scale_factor,
+                    subpixel_offset,
+                )
+            {
+                return Ok(Some(image));
+            }
+        }
         Ok(renderer.render(&mut scaler, glyph_id))
     }
 

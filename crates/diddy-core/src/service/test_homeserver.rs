@@ -36,6 +36,10 @@ pub(super) struct Rooms {
     pub(super) account_data: Vec<Value>,
     /// The next updates say that there was more than they have.
     pub(super) gap: bool,
+    /// Alice's global profile; `None` if she has none.
+    pub(super) profile: Option<Value>,
+    /// Answers no request for a profile.
+    pub(super) profiles_fail: bool,
     /// Answers no request for state that the app makes itself.
     pub(super) refuses: bool,
     /// Those requests so far, as the rooms they were about.
@@ -213,6 +217,14 @@ impl Respond for Homeserver {
     fn respond(&self, request: &Request) -> ResponseTemplate {
         let ok = |body: Value| ResponseTemplate::new(200).set_body_json(body);
         let path = request.url.path();
+        if path.contains("/profile/") {
+            let rooms = self.lock();
+            return match &rooms.profile {
+                _ if rooms.profiles_fail => refusal(500, "M_UNKNOWN"),
+                Some(profile) => ok(profile.clone()),
+                None => refusal(404, "M_NOT_FOUND"),
+            };
+        }
         match path.rsplit('/').next().unwrap() {
             "versions" => ok(json!({
                 "versions": ["v1.12"],
