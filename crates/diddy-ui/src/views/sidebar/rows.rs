@@ -31,6 +31,7 @@ use crate::views::trust_mark;
 const PREPARE_AFTER_HOVER: std::time::Duration = std::time::Duration::from_millis(60);
 /// Space between two rows, for a selected one next to a hovered one.
 const ROW_GAP: Pixels = px(2.);
+const OPTIONS_SIZE: Pixels = px(24.);
 const DIRECT_AVATAR: f32 = 36.;
 
 /// How strongly a room's name stands out: what is new first, then what is
@@ -264,7 +265,6 @@ impl Sidebar {
                     Add::Chat => this.open_create_chat(cx),
                 };
             }))
-            .into_any_element()
         });
         if self.state.read(cx).phone {
             return phone_category(
@@ -430,7 +430,6 @@ impl Sidebar {
     ) -> Stateful<Div> {
         let unread = Unread::of(room);
         let typing = self.state.read(cx).typing_rooms.contains(&room.id);
-        let covered = options.is_some();
         row.h(fs(34.))
             .gap(px(8.))
             .child(
@@ -449,16 +448,17 @@ impl Sidebar {
                     .truncate()
                     .child(room.title().to_owned()),
             )
-            .when(!covered, |el| {
-                el.when(rail::shows_typing(typing, active, unread), |el| {
-                    el.child(typing_badge(theme))
-                })
-                .children(level_bell(room.notification_level, theme))
-                .children((!unread.is_empty()).then(|| room_badge(unread, theme)))
-            })
-            // Unlike the badges, it stays while the "⋮" button shows.
             .when(in_call > 0, |el| el.child(live::live_badge(in_call, theme)))
-            .children(options)
+            .child(group_actions(
+                h_flex()
+                    .gap(px(8.))
+                    .when(rail::shows_typing(typing, active, unread), |el| {
+                        el.child(typing_badge(theme))
+                    })
+                    .children(level_bell(room.notification_level, theme))
+                    .children((!unread.is_empty()).then(|| room_badge(unread, theme))),
+                options,
+            ))
     }
 
     /// A direct chat on two lines: who and when, then the last message.
@@ -594,22 +594,39 @@ impl Sidebar {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .when(covered && !has_time, |el| el.pr(px(24.)))
+                    .relative()
+                    .h_full()
+                    .justify_center()
+                    .when(covered && !has_time, |el| el.pr(OPTIONS_SIZE))
                     .child(first_line)
-                    .children(second_line),
+                    .children(second_line)
+                    .children(options.map(options_overlay)),
             )
             .when(in_call > 0, |el| el.child(live::live_badge(in_call, theme)))
-            .children(options.map(|options| {
-                div()
-                    .absolute()
-                    .right(px(6.))
-                    .top_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .child(options)
-            }))
     }
+}
+
+/// Leave the badges in layout even under the menu. A lone bell or an empty
+/// row needs at least the width of the button, even before hover.
+fn group_actions(badges: Div, options: Option<AnyElement>) -> Div {
+    h_flex()
+        .relative()
+        .flex_none()
+        .min_w(OPTIONS_SIZE)
+        .h_full()
+        .justify_end()
+        .child(badges.when(options.is_some(), |el| el.opacity(0.)))
+        .children(options.map(options_overlay))
+}
+
+/// Anchor to the replaceable content only. The live count is a sibling.
+fn options_overlay(options: AnyElement) -> Div {
+    h_flex()
+        .absolute()
+        .right_0()
+        .top_0()
+        .h_full()
+        .child(options)
 }
 
 /// A category on a phone: the title of a section, which folds with a tap.
@@ -653,15 +670,14 @@ fn phone_category(
         .into_any_element()
 }
 
-/// The header of a category: a chevron, its name and, while the pointer is on
-/// it, the button that adds something to it.
+/// The add button appears on category hover or when reached with Tab.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn category_header(
     id: &str,
     label: SharedString,
     folded: bool,
     unread: Unread,
-    add: Option<AnyElement>,
+    add: Option<IconButton>,
     focused: bool,
     theme: &Theme,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
@@ -700,13 +716,7 @@ pub(super) fn category_header(
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(label),
         )
-        .children(add.map(|add| {
-            div()
-                .flex_none()
-                .opacity(0.)
-                .group_hover(group, |el| el.opacity(1.))
-                .child(add)
-        }))
+        .children(add.map(|add| add.show_on_hover(group)))
         .children((folded && !unread.is_empty()).then(|| room_badge(unread, theme)))
         .on_click(on_click)
 }
@@ -749,7 +759,7 @@ fn room_options_button(
     div()
         .id(SharedString::from(format!("room-options-{room_id}")))
         .relative()
-        .size(px(24.))
+        .size(OPTIONS_SIZE)
         .flex_none()
         .flex()
         .items_center()
@@ -794,6 +804,21 @@ pub(super) fn room_badge(unread: Unread, theme: &Theme) -> impl IntoElement + us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_actions_keep_their_width_on_hover() {
+        for width in [0., 14., 24., 68.] {
+            let badges = || h_flex().w(px(width));
+            let mut resting = group_actions(badges(), None);
+            let mut hovered = group_actions(badges(), Some(div().into_any_element()));
+            for slot in [&mut resting, &mut hovered] {
+                assert_eq!(slot.style().min_size.width, Some(OPTIONS_SIZE.into()));
+                assert_eq!(slot.style().flex_shrink, Some(0.));
+            }
+        }
+        let mut overlay = options_overlay(div().into_any_element());
+        assert_eq!(overlay.style().position, Some(gpui::Position::Absolute));
+    }
 
     #[test]
     fn new_rooms_stand_out_and_muted_ones_step_back() {
