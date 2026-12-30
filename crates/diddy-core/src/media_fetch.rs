@@ -382,6 +382,24 @@ pub(crate) async fn uses_authenticated_media(client: &Client) -> Result<bool> {
     Ok(authenticated_media::get_content::v1::Request::PATH_BUILDER.is_supported(&versions))
 }
 
+/// Keep Vec's geometric growth until doubling would overshoot the response.
+/// A length header alone must never trigger a large allocation. If the body
+/// outgrows its announcement, only the enforced cap guides further growth.
+fn append_chunk(bytes: &mut Vec<u8>, chunk: &[u8], announced: Option<u64>, cap: u64) {
+    let needed = bytes.len() + chunk.len();
+    if needed > bytes.capacity() {
+        // Both in-memory caps fit in usize, including on wasm32.
+        let limit = announced
+            .filter(|&size| size >= needed as u64)
+            .unwrap_or(cap)
+            .min(cap) as usize;
+        if bytes.capacity() > limit / 2 {
+            bytes.reserve_exact(limit - bytes.len());
+        }
+    }
+    bytes.extend_from_slice(chunk);
+}
+
 /// One download attempt, acquiring and releasing the concurrency permit so a
 /// reconnect or timeout never holds a slot across retries or leaks it.
 #[expect(clippy::too_many_arguments)]
@@ -432,9 +450,10 @@ async fn download_once<'a>(
             }
         };
     }
+    let announced = response.content_length();
     let mut bytes = Vec::new();
     read_capped_attempt(response, cap, timeouts.stall, connected, |chunk| {
-        bytes.extend_from_slice(chunk);
+        append_chunk(&mut bytes, chunk, announced, cap);
         Ok(())
     })
     .await?;
@@ -582,6 +601,25 @@ mod tests {
     use super::*;
     use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
     use matrix_sdk::ruma::uint;
+
+    #[test]
+    fn download_growth_stops_at_the_announced_size_or_cap() {
+        // Scale down a 192 MiB buffer that would otherwise grow to 384 MiB.
+        for (announced, expected) in [(Some(200), 200), (None, 256), (Some(180), 256)] {
+            let mut bytes = vec![1; 192];
+            append_chunk(&mut bytes, &[2; 8], announced, 256);
+            assert_eq!(bytes.capacity(), expected);
+            assert_eq!(&bytes[..192], &[1; 192]);
+            assert_eq!(&bytes[192..], &[2; 8]);
+        }
+    }
+
+    #[test]
+    fn a_large_announcement_does_not_preallocate_the_body() {
+        let mut bytes = Vec::new();
+        append_chunk(&mut bytes, &[1; 16], Some(4096), 4096);
+        assert!(bytes.capacity() < 4096);
+    }
 
     #[test]
     fn downloads_stop_at_the_cap_whatever_was_announced() {
