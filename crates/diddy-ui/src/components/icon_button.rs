@@ -56,6 +56,7 @@ pub struct IconButton {
     round: bool,
     tint: Option<Hsla>,
     badge: Option<AnyElement>,
+    hover_group: Option<SharedString>,
     on_click: Option<ClickHandler>,
 }
 
@@ -73,6 +74,7 @@ impl IconButton {
             round: false,
             tint: None,
             badge: None,
+            hover_group: None,
             on_click: None,
         }
     }
@@ -114,6 +116,12 @@ impl IconButton {
     /// Something small at the top right corner, such as an unread badge.
     pub fn badge(mut self, badge: Option<impl IntoElement>) -> Self {
         self.badge = badge.map(IntoElement::into_any_element);
+        self
+    }
+
+    /// Keep the button in the tab order and reveal it on focus or group hover.
+    pub(crate) fn show_on_hover(mut self, group: SharedString) -> Self {
+        self.hover_group = Some(group);
         self
     }
 
@@ -188,6 +196,11 @@ impl RenderOnce for IconButton {
             return button.opacity(0.4);
         }
         focus::control(button, theme)
+            .when_some(self.hover_group, |el, group| {
+                el.opacity(0.)
+                    .group_hover(group, |el| el.opacity(1.))
+                    .focus(|el| el.opacity(1.))
+            })
             .cursor_pointer()
             .hover(move |el| el.bg(hover_fill).text_color(hover_text))
             .when(!back, |el| el.active(move |el| el.bg(pressed)))
