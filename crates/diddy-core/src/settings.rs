@@ -550,6 +550,8 @@ pub struct Settings {
     /// build starts on Nightly, a stable one on Stable. Replaces the "include nightly builds"
     /// switch, whose value `parse` carries over.
     pub update_channel: UpdateChannel,
+    /// Older files saved Stable even if nobody chose it.
+    pub update_channel_explicit: bool,
     /// GitHub `owner/name` that publishes the releases; empty means Diddy's own.
     pub update_repository: String,
     /// The release the user chose not to be offered again.
@@ -658,6 +660,7 @@ impl Default for Settings {
             developer_tools: false,
             check_updates_at_start: true,
             update_channel: UpdateChannel::of_build(env!("CARGO_PKG_VERSION")),
+            update_channel_explicit: false,
             update_repository: String::new(),
             skipped_update_version: String::new(),
             sync_settings: false,
@@ -666,6 +669,11 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn choose_update_channel(&mut self, channel: UpdateChannel) {
+        self.update_channel = channel;
+        self.update_channel_explicit = true;
+    }
+
     /// The microphone processing of Settings → Calls.
     pub fn voice(&self) -> VoiceSettings {
         VoiceSettings {
@@ -796,6 +804,10 @@ pub fn load(path: &Path) -> Result<Settings> {
 /// messages" switch becomes the compact message layout and the "include
 /// nightly builds" switch becomes the update channel.
 pub(crate) fn parse(data: &[u8]) -> Result<Settings> {
+    parse_for_build(data, UpdateChannel::of_build(env!("CARGO_PKG_VERSION")))
+}
+
+fn parse_for_build(data: &[u8], build: UpdateChannel) -> Result<Settings> {
     let mut value: serde_json::Value = serde_json::from_slice(data)?;
     if let Some(object) = value.as_object_mut() {
         if !object.contains_key("theme") {
@@ -813,6 +825,15 @@ pub(crate) fn parse(data: &[u8]) -> Result<Settings> {
         {
             let channel = UpdateChannel::from_include_nightly(include);
             object.insert("update_channel".into(), serde_json::to_value(channel)?);
+        }
+        // The old switch also saved its default (false). After converting it,
+        // treat both forms alike. Keep unknown future channels on the safe fallback.
+        let explicit = object
+            .get("update_channel_explicit")
+            .and_then(|v| v.as_bool());
+        let stored = object.get("update_channel");
+        if stored.is_none() || (explicit != Some(true) && stored.is_some_and(|v| v == "stable")) {
+            object.insert("update_channel".into(), serde_json::to_value(build)?);
         }
         let compact = object.get("compact_layout").and_then(|on| on.as_bool());
         if compact == Some(true) && !object.contains_key("message_layout") {
@@ -1372,8 +1393,38 @@ mod tests {
     }
 
     #[test]
+    fn nightly_replaces_saved_stable_defaults_but_keeps_a_deliberate_choice() {
+        use UpdateChannel::{Nightly, Stable};
+
+        let build = UpdateChannel::of_build("0.1.0-nightly42");
+        for old in [
+            r#"{}"#,
+            r#"{"nightly_updates":false}"#,
+            r#"{"update_channel":"stable"}"#,
+        ] {
+            let stable = parse_for_build(old.as_bytes(), Stable).unwrap();
+            assert_eq!(stable.update_channel, Stable);
+            let saved = serde_json::to_vec(&stable).unwrap();
+            for data in [old.as_bytes(), &saved] {
+                let mut settings = parse_for_build(data, build).unwrap();
+                assert_eq!(settings.update_channel, Nightly);
+                settings.choose_update_channel(Stable);
+                let saved = serde_json::to_vec(&settings).unwrap();
+                assert_eq!(
+                    parse_for_build(&saved, build).unwrap().update_channel,
+                    Stable
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_nightly_switch_becomes_the_update_channel() {
-        let channel = |json: &str| parse(json.as_bytes()).unwrap().update_channel;
+        let channel = |json: &str| {
+            parse_for_build(json.as_bytes(), UpdateChannel::Stable)
+                .unwrap()
+                .update_channel
+        };
         assert_eq!(
             channel(r#"{"nightly_updates":true}"#),
             UpdateChannel::Nightly
@@ -1393,7 +1444,7 @@ mod tests {
         );
         // Nothing stored: the channel of the installed build.
         assert_eq!(
-            channel("{}"),
+            parse(b"{}").unwrap().update_channel,
             UpdateChannel::of_build(env!("CARGO_PKG_VERSION"))
         );
         // A value of a newer version falls back to the careful channel.

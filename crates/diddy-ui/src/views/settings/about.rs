@@ -542,7 +542,7 @@ impl SettingsView {
                                     .position(|channel| *channel == s.update_channel)
                                     .unwrap_or(0),
                                 |index, _, cx| {
-                                    prefs::edit(cx, |s| s.update_channel = CHANNELS[index])
+                                    prefs::edit(cx, |s| s.choose_update_channel(CHANNELS[index]))
                                 },
                             )),
                         ),
