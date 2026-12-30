@@ -68,7 +68,8 @@ pub enum MediaSourceRef {
     /// so no matrix-sdk type crosses into the UI.
     Encrypted {
         url: String,
-        json: String,
+        // Timeline rows and decoded preview cache keys share this text.
+        json: Arc<str>,
     },
 }
 
@@ -95,7 +96,7 @@ impl MediaSourceRef {
             MediaSource::Plain(uri) => Self::Plain(uri.to_string()),
             MediaSource::Encrypted(file) => Self::Encrypted {
                 url: file.url.to_string(),
-                json: serde_json::to_string(source).unwrap_or_default(),
+                json: serde_json::to_string(source).unwrap_or_default().into(),
             },
         }
     }
@@ -1938,6 +1939,26 @@ mod tests {
     }
 
     #[test]
+    fn encrypted_preview_keys_share_text_but_compare_by_content() {
+        let source = |text: &str| MediaSourceRef::Encrypted {
+            url: "mxc://example.org/secret".into(),
+            json: text.into(),
+        };
+        let original = source("first");
+        let preview = choose_preview(&original, None, None, false, false);
+        let MediaSourceRef::Encrypted { json, .. } = &original else {
+            unreachable!()
+        };
+        let MediaSourceRef::Encrypted { json: copy, .. } = &preview.source else {
+            panic!("expected an encrypted preview")
+        };
+        assert_eq!(json.as_ptr(), copy.as_ptr());
+        let keys = std::collections::HashSet::from([preview.source]);
+        assert!(keys.contains(&source("first")));
+        assert!(!keys.contains(&source("second")));
+    }
+
+    #[test]
     fn encrypted_source_round_trips_through_text() {
         let source: MediaSource = serde_json::from_value(serde_json::json!({
             "file": {
@@ -1975,7 +1996,7 @@ mod tests {
             };
             let changed = MediaSourceRef::Encrypted {
                 url,
-                json: json.replace("example.org", other),
+                json: json.replace("example.org", other).into(),
             };
             assert!(changed.to_sdk().is_err(), "{other}");
         }

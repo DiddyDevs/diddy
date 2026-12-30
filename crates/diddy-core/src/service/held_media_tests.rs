@@ -32,7 +32,10 @@ fn tampered(id: &str) -> MediaSourceRef {
         }
     })
     .to_string();
-    MediaSourceRef::Encrypted { url, json }
+    MediaSourceRef::Encrypted {
+        url,
+        json: json.into(),
+    }
 }
 
 #[test]
