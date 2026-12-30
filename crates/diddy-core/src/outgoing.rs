@@ -251,7 +251,9 @@ fn typed_html(body: &str, mentions: &[Range<usize>]) -> Vec<usize> {
                 continue;
             }
             // Markdown's own way to write the next character as it is.
-            '\\' if !in_code => at += rest[1..].chars().next().map_or(0, char::len_utf8),
+            '\\' if !in_code => {
+                at += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+            }
             '<' if !in_code => {
                 let closes = open.iter().rposition(|(_, close)| rest.starts_with(close));
                 if let Some(pair) = closes {
@@ -771,6 +773,13 @@ mod tests {
         ] {
             assert_eq!(html(typed).as_deref(), Some(sent), "{typed}");
         }
+    }
+
+    #[test]
+    fn a_trailing_backslash_does_not_stall_the_markdown_scan() {
+        let sent = html("**x** \\", &[]).expect("markdown remains");
+        assert!(sent.contains("<strong>x</strong>"), "{sent}");
+        assert!(sent.contains('\\'), "{sent}");
     }
 
     #[test]
