@@ -1513,6 +1513,32 @@ mod tests {
         }
     }
 
+    #[test]
+    fn loaded_search_respects_visibility_and_returns_jump_targets() {
+        use diddy_core::{SearchOrder, search::search_loaded};
+        let mut hidden = text("hidden café", "a", 4000);
+        let ItemKind::Event(event) = &mut hidden.kind else {
+            unreachable!()
+        };
+        event.card_action = true;
+        let items = [
+            text("old café", "a", 1),
+            text("CAFÉ", "b", 2000),
+            text("new café", "a", 3000),
+            hidden,
+        ];
+        let filter = TimelineFilter {
+            expired_before_ms: Some(1000),
+            ..TimelineFilter::SHOW_ALL
+        };
+        let find = |order| search_loaded("!room", &items, &filter, "café", order).hits;
+        let recent = find(SearchOrder::Recent);
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].event_id, "$new café");
+        assert_eq!(recent[1].room_id, "!room");
+        assert_eq!(find(SearchOrder::Relevance)[0].event_id, "$CAFÉ");
+    }
+
     fn text(id: &str, sender: &str, ts: u64) -> TimelineItem {
         TimelineItem {
             id: id.into(),

@@ -277,9 +277,6 @@ pub struct RoomFacts {
     pub is_favourite: bool,
     /// A direct chat: "Close DM" instead of "Leave Room".
     pub is_direct: bool,
-    /// The server cannot search an encrypted room, so the header's menu
-    /// offers no "Search Messages" there.
-    pub is_encrypted: bool,
     pub has_unread: bool,
     pub can_invite: bool,
     pub level: NotificationLevel,
@@ -358,11 +355,6 @@ impl RoomEntry {
         }
     }
 
-    /// Left out of the menu: search in an encrypted room.
-    pub fn hidden(self, facts: &RoomFacts) -> bool {
-        self == Self::SearchMessages && facts.is_encrypted
-    }
-
     /// Greyed out: nothing to mark as read, or no permission to invite.
     pub fn disabled(self, facts: &RoomFacts) -> bool {
         match self {
@@ -409,7 +401,6 @@ pub fn room_facts(view: &Entity<RoomMenu>, room_id: &str, cx: &App) -> RoomFacts
     RoomFacts {
         is_favourite: room.is_some_and(|room| room.is_favourite),
         is_direct: room.is_some_and(|room| room.is_direct),
-        is_encrypted: room.is_some_and(|room| room.is_encrypted),
         has_unread: room.is_some_and(|room| Unread::of(room).notifications > 0),
         can_invite: view.read(cx).can_invite.get(room_id) == Some(&true),
         level: room.map(|room| room.notification_level).unwrap_or_default(),
@@ -479,7 +470,7 @@ fn group_items(
             menu = menu.separator();
         }
         let entries = group.iter().map(|entry| entry.for_room(&facts));
-        for entry in entries.filter(|entry| !entry.hidden(&facts)) {
+        for entry in entries {
             let handler_view = view.clone();
             let dialogs = dialogs.clone();
             let handler_room = room_id.to_owned();
@@ -666,13 +657,7 @@ mod tests {
         let labels = |facts: &RoomFacts| -> Vec<Vec<&str>> {
             RoomEntry::HEADER_GROUPS
                 .iter()
-                .map(|group| {
-                    group
-                        .iter()
-                        .filter(|entry| !entry.hidden(facts))
-                        .map(|entry| entry.label(facts))
-                        .collect()
-                })
+                .map(|group| group.iter().map(|entry| entry.label(facts)).collect())
                 .collect()
         };
         assert_eq!(
@@ -693,13 +678,6 @@ mod tests {
             RoomEntry::JumpToTime.icon(&RoomFacts::default()),
             Icon::RecentClock
         );
-        // The server cannot search encrypted rooms.
-        let encrypted = RoomFacts {
-            is_encrypted: true,
-            ..RoomFacts::default()
-        };
-        assert_eq!(labels(&encrypted)[0], ["Mark as Read", "Notifications"]);
-        assert_eq!(RoomEntry::SearchMessages.icon(&encrypted), Icon::Search);
         // The room list's menu never searches or jumps.
         assert!(RoomEntry::GROUPS.iter().all(|group| {
             !group.contains(&RoomEntry::SearchMessages) && !group.contains(&RoomEntry::JumpToTime)

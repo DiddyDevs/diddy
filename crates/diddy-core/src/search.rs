@@ -76,6 +76,65 @@ const SNIPPET_CHARS: usize = 160;
 /// Characters kept before the first match when a snippet is cut.
 const SNIPPET_LEAD: usize = 40;
 
+/// Search only the readable messages in the open timeline. The term never
+/// leaves the device, including when there are no matches.
+pub fn search_loaded(
+    room: &str,
+    items: &[crate::TimelineItem],
+    filter: &crate::TimelineFilter,
+    term: &str,
+    order: SearchOrder,
+) -> SearchResults {
+    use crate::{EventContent, ItemKind};
+    let needle = term.trim().to_lowercase();
+    if needle.is_empty() {
+        return SearchResults::default();
+    }
+    let mut matches: Vec<_> = items
+        .iter()
+        .rev()
+        .filter_map(|item| {
+            let ItemKind::Event(event) = &item.kind else {
+                return None;
+            };
+            let EventContent::Message {
+                body,
+                formatted_html,
+                ..
+            } = &event.content
+            else {
+                return None;
+            };
+            if !filter.shows(event) {
+                return None;
+            }
+            let plain = crate::message_actions::quote_text(body, formatted_html.as_deref());
+            let body = visible_text::clean(&plain);
+            let position = body.to_lowercase().find(&needle)?;
+            Some((
+                position,
+                SearchHit {
+                    room_id: room.to_owned(),
+                    event_id: event.event_id.clone()?,
+                    sender_id: event.sender.id.clone(),
+                    sender_name: event.sender.name.clone(),
+                    timestamp_ms: event.timestamp_ms,
+                    snippet: snippet(&body, &[], term),
+                    trust: event.trust,
+                },
+            ))
+        })
+        .collect();
+    if order == SearchOrder::Relevance {
+        matches.sort_by_key(|(position, _)| *position);
+    }
+    SearchResults {
+        hits: matches.into_iter().map(|(_, hit)| hit).collect(),
+        highlights: vec![term.trim().to_owned()],
+        next_batch: None,
+    }
+}
+
 impl Core {
     /// Searches message text, in the rooms of `query` or in all joined rooms,
     /// newest or best match first. Pass the previous page's `next_batch` to

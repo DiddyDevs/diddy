@@ -2494,6 +2494,7 @@
       "other": "{{number}} Mitglieder"
     },
     "Searching": "Suche läuft",
+    "Searching loaded messages on this device only.": "Nur auf diesem Gerät geladene Nachrichten werden durchsucht.",
     "Downloading": "Wird heruntergeladen",
     "Now playing": "Läuft gerade",
     "Paused": "Pausiert",

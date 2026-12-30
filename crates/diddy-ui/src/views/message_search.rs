@@ -55,6 +55,7 @@ impl PendingSearch {
 }
 
 pub struct MessageSearchView {
+    timeline: Entity<super::timeline::TimelineView>,
     state: Entity<AppState>,
     scope: SearchScope,
     term: Entity<TextInput>,
@@ -115,7 +116,12 @@ struct Choices {
 }
 
 impl MessageSearchView {
-    pub fn new(scope: SearchScope, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        scope: SearchScope,
+        timeline: Entity<super::timeline::TimelineView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         redraw_on(&state, cx, |_, change, _| {
@@ -155,6 +161,7 @@ impl MessageSearchView {
         .detach();
         term.focus_handle(cx).focus(window, cx);
         let mut view = Self {
+            timeline,
             state,
             scope,
             term,
@@ -215,7 +222,13 @@ impl MessageSearchView {
 
     /// Runs the search again after a filter changed, if there was one.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        if self.list.status() == &SearchStatus::Idle {
+        if self
+            .list
+            .leaving_private_room(&self.filter.rooms, &self.state.read(cx).rooms)
+        {
+            self.list.search("", None, self.filter.order);
+            cx.notify();
+        } else if self.list.status() == &SearchStatus::Idle {
             cx.notify();
         } else {
             self.search(cx);
@@ -241,7 +254,33 @@ impl MessageSearchView {
         }
     }
 
+    fn local_room(&self, cx: &App) -> Option<&str> {
+        let [id] = self.filter.rooms.as_slice() else {
+            return None;
+        };
+        self.state
+            .read(cx)
+            .selected_room()
+            .filter(|room| room.id == *id && room.is_encrypted)
+            .map(|_| id.as_str())
+    }
+
     fn send(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
+        if let Some(room) = self.local_room(cx) {
+            let (items, filter) = self.timeline.read(cx).loaded_messages(room);
+            let result = diddy_core::search::search_loaded(
+                room,
+                items,
+                filter,
+                &request.query.term,
+                request.query.order,
+            );
+            if self.list.apply(request.generation, Ok(result)) {
+                self.load_senders(cx);
+            }
+            cx.notify();
+            return;
+        }
         let response = self.state.read(cx).core().search_messages(request.query);
         let generation = request.generation;
         cx.spawn(async move |this, cx| {
@@ -1042,12 +1081,13 @@ impl Render for MessageSearchView {
                             .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(icon(Icon::Lock, px(12.)))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(diddy_i18n::text(ENCRYPTED_NOTE)),
-                            ),
+                            .child(div().flex_1().min_w_0().child(
+                                if self.local_room(cx).is_some() {
+                                    diddy_i18n::t!("Searching loaded messages on this device only.")
+                                } else {
+                                    diddy_i18n::text(ENCRYPTED_NOTE)
+                                },
+                            )),
                     ),
             )
             .child(self.render_results(&theme, cx));
