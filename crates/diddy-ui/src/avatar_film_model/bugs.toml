@@ -27,3 +27,10 @@ file = "film_model.rs"
 find = "!reduce_motion && window_active && !covered"
 plant = "!reduce_motion && window_active"
 rule = "nothing turns under a sheet or in the background"
+
+[[bug]]
+name = "evicted-avatar-finishes-a-new-load"
+file = "avatar_film_model.rs"
+find = "self == job"
+plant = "self == job || self != job"
+rule = "only the latest avatar decode can replace the first frame"

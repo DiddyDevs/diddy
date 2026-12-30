@@ -30,7 +30,7 @@ use gpui::{App, EntityId, Global, ImageFormat, RenderImage};
 use image::codecs::png::PngDecoder;
 use image::{AnimationDecoder as _, Frame, ImageDecoder as _};
 
-use crate::avatar_film_model::{Ask, Cut, Dwell, Held, Pace, Turns, middle, pace};
+use crate::avatar_film_model::{Ask, Cut, Decode, Dwell, Held, Pace, Turns, middle, pace};
 use crate::components::sheet;
 use crate::film_model::{Film, plays};
 use crate::images::sniff_format;
@@ -89,7 +89,7 @@ enum Rest {
     Projector(Projector),
     Kept(Kept),
     /// All of them are being decoded. The first one is shown meanwhile.
-    Coming,
+    Coming(Decode),
 }
 
 /// All frames of a film, and which is next.
@@ -154,7 +154,7 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
             let (Some(rest), true) = (rest, playing) else {
                 return Moving::Ready(film.shown().clone());
             };
-            if matches!(rest, Rest::Coming) {
+            if matches!(rest, Rest::Coming(_)) {
                 films.waiting.wait(reel.clone(), view);
                 return Moving::Ready(film.shown().clone());
             }
@@ -464,10 +464,12 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         let mut whole = None;
         if let Outcome::Ready(first) = &mut outcome
             && first.moves.is_some()
-            && later.is_some()
+            && let Some(pace) = later
         {
-            whole = later;
-            (first.moves, first.extra) = (Some(Moves::Later), 0);
+            static IDS: AtomicU64 = AtomicU64::new(0);
+            let id = Decode(IDS.fetch_add(1, Ordering::Relaxed));
+            whole = Some((pace, id));
+            (first.moves, first.extra) = (Some(Moves::Later(id)), 0);
         }
         cx.update(|cx| {
             picture_retry::loaded(&key, &outcome, cx);
@@ -482,12 +484,12 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
                 }
             }
         });
-        if let (Some(pace), Some(bytes)) = (whole, file) {
+        if let (Some((pace, id)), Some(bytes)) = (whole, file) {
             let turn = Turn::wait().await;
-            if cx.update(|cx| is_coming(&reel, cx)) {
+            if cx.update(|cx| is_coming(&reel, id, cx)) {
                 let film = decode_whole(turn, bytes, side, shape, pace, cx).await;
                 cx.update(|cx| {
-                    if is_coming(&reel, cx) {
+                    if is_coming(&reel, id, cx) {
                         arrived(&reel, film, cx);
                     }
                 });
@@ -498,12 +500,12 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
 }
 
 /// Whether `reel` waits for all of its frames and was not evicted meanwhile.
-fn is_coming(reel: &Reel, cx: &mut App) -> bool {
+fn is_coming(reel: &Reel, id: Decode, cx: &mut App) -> bool {
     let entry = cx.default_global::<Films>().entries.get(reel);
     let Some(Entry::Ready { rest, .. }) = entry else {
         return false;
     };
-    matches!(rest, Some(Rest::Coming))
+    matches!(rest, Some(Rest::Coming(pending)) if pending.accepts(id))
 }
 
 /// Shows `reel` from its first frame on.
@@ -515,7 +517,7 @@ fn arrived(reel: &Reel, first: Option<First>, cx: &mut App) {
     }) = first
     {
         let (image, delay) = ready_frame(frame);
-        if let (Reel::Avatar(uri, pixels), Some(Moves::Later)) = (reel, &moves) {
+        if let (Reel::Avatar(uri, pixels), Some(Moves::Later(_))) = (reel, &moves) {
             crate::images::keep_still(uri, *pixels, image.clone(), cx);
         }
         let rest = moves.map(|moves| match moves {
@@ -528,7 +530,7 @@ fn arrived(reel: &Reel, first: Option<First>, cx: &mut App) {
                 })
             }
             Moves::Playable(film) => Rest::Projector(Projector::load(film)),
-            Moves::Later => Rest::Coming,
+            Moves::Later(id) => Rest::Coming(id),
         });
         let films = cx.default_global::<Films>();
         let film = Film::new(image.clone(), delay, films.now_ms());
@@ -637,7 +639,7 @@ enum Moves {
     /// The other frames.
     Decoded(Vec<Frame>),
     /// They follow.
-    Later,
+    Later(Decode),
 }
 
 struct Playable {
