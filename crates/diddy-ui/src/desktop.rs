@@ -6,6 +6,7 @@ use gpui::{App, SystemNotification, SystemNotificationAction};
 use crate::rail::Unread;
 use crate::state::Page;
 use crate::tapped_model::{Account, Next, Tapped};
+use crate::waiting_room_model::Ticket;
 use crate::{APP_ID, AppState, show_main_window, uncover_rooms};
 
 pub(crate) fn init(cx: &mut App) {
@@ -33,23 +34,26 @@ pub(crate) fn init(cx: &mut App) {
 #[derive(Default)]
 struct PendingClick {
     tapped: Tapped,
-    moves: u64,
+    ticket: Option<Ticket>,
 }
 
 impl gpui::Global for PendingClick {}
 
 /// A notification was tapped; opens what it is about as soon as its account is there.
 fn tapped(tag: &str, cx: &mut App) {
-    let moves = AppState::global(cx).read(cx).moves();
+    let ticket = AppState::global(cx).update(cx, |state, _| state.ask_for_room());
     let alerts = cx.global_mut::<PendingClick>();
     alerts.tapped.tap(tag);
-    alerts.moves = moves;
+    alerts.ticket = Some(ticket);
     open_tapped(cx);
 }
 
 fn open_tapped(cx: &mut App) {
     let state = AppState::global(cx).read(cx);
-    if state.moves() != cx.global::<PendingClick>().moves {
+    let Some(ticket) = cx.global::<PendingClick>().ticket else {
+        return;
+    };
+    if !state.is_still_asked(ticket) {
         cx.global_mut::<PendingClick>().tapped.left();
         return;
     }
@@ -67,7 +71,7 @@ fn open_tapped(cx: &mut App) {
             let Some(account) = account else { return };
             let room_id = (target != INVITES_TAG).then(|| target.to_owned());
             state.update(cx, |state, cx| {
-                state.open_account_at(account.to_owned(), room_id, cx)
+                state.open_account_at(ticket, account, room_id, cx)
             });
         }
         Next::Open if target == INVITES_TAG => {
@@ -106,8 +110,7 @@ fn account(tag: &str, state: &AppState) -> Account {
         }
         Some(running) if matches!(running.session, SessionState::LoggedOut) => Account::Gone,
         Some(_) => Account::Coming,
-        // The accounts behind start after the one on screen; once that is there, so are they.
-        None if matches!(state.session, SessionState::Restoring) => Account::Coming,
+        None if !state.background_restored() => Account::Coming,
         None => Account::Gone,
     }
 }

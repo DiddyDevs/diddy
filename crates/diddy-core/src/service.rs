@@ -256,7 +256,7 @@ struct Inner {
     /// Held while the session is opened from the stores or left for another
     /// account, so that neither overtakes the other and leaves a second client
     /// on the same stores.
-    session_change: Mutex<()>,
+    session_change: Arc<Mutex<()>>,
     /// See [`Core::preload`].
     #[cfg(not(target_family = "wasm"))]
     preload: std::sync::Mutex<preload::Slot<preload::Preload>>,
@@ -631,7 +631,7 @@ impl Core {
                 encryption: EncryptionRuntime::default(),
                 notifications: Arc::new(Notifications::new()),
                 registration: Mutex::new(None),
-                session_change: Mutex::new(()),
+                session_change: Arc::new(Mutex::new(())),
                 #[cfg(not(target_family = "wasm"))]
                 preload: Default::default(),
                 oauth: Mutex::new(None),

@@ -574,13 +574,21 @@ impl AppState {
                 Ok(profiles) => profiles,
                 Err(err) => {
                     tracing::warn!("listing the accounts failed: {err:#}");
+                    this.update(cx, |state, cx| {
+                        state.account_starts.finish();
+                        cx.notify();
+                    })
+                    .ok();
                     return;
                 }
             };
-            let next = this.update(cx, |state, _| {
+            let next = this.update(cx, |state, cx| {
                 let mut ids = diddy_core::accounts::background_ids(&profiles);
                 ids.retain(|id| state.background.iter().all(|a| a.account_id() != *id));
-                let id = state.account_starts.next(ids)?;
+                let Some(id) = state.account_starts.next(ids) else {
+                    cx.notify();
+                    return None;
+                };
                 Some((id.clone(), state.core.open_in_background(id)))
             });
             let Ok(Some((id, open))) = next else {
@@ -641,6 +649,10 @@ impl AppState {
         true
     }
 
+    pub(crate) fn background_restored(&self) -> bool {
+        self.account_starts.finished()
+    }
+
     /// The accounts syncing in the background.
     pub fn background_accounts(&self) -> &[BackgroundSession] {
         &self.background
@@ -681,6 +693,7 @@ impl AppState {
     /// screen goes on syncing in the background while there is room there;
     /// an account already running there is shown at once.
     pub fn open_account(&mut self, id: String, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
+        self.waiting_room.left();
         let running = self
             .background
             .iter()
@@ -700,24 +713,42 @@ impl AppState {
 
     /// Opens the account `id` and then, as a click on one of its
     /// notifications asks, the room `room_id` or (`None`) its invitations.
-    pub fn open_account_at(&mut self, id: String, room_id: Option<String>, cx: &mut Context<Self>) {
-        let open = self.open_account(id.clone(), cx);
+    pub fn open_account_at(
+        &mut self,
+        ticket: Ticket,
+        id: &str,
+        room_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.background.iter().find(|a| a.account_id() == id) else {
+            return;
+        };
+        let serial = account.serial;
+        let current = self.core.clone();
+        let target = account.core.clone();
         cx.spawn(async move |this, cx| {
-            if let Err(err) = open.await {
-                tracing::warn!("opening the account of a notification failed: {err:#}");
-                return;
-            }
+            let commit = current.prepare_promotion(target).await;
             this.update(cx, |state, cx| {
-                if state.core.account_id() != id || state.session_expired {
+                let available = state.background.iter().any(|a| {
+                    a.serial == serial
+                        && !a.session_expired
+                        && matches!(a.session, SessionState::LoggedIn { .. })
+                });
+                if !state.waiting_room.can_promote(ticket, available) {
                     return;
                 }
+                let switched = match commit() {
+                    Ok(switched) => switched,
+                    Err(err) => {
+                        tracing::warn!("opening the account of a notification failed: {err:#}");
+                        return;
+                    }
+                };
+                state.switch_account(switched, cx);
                 match room_id {
                     Some(room_id) => state.open_notified_room(room_id, cx),
-                    None => {
-                        if !state.invites.is_empty() {
-                            state.open_inbox(Page::Invites, cx);
-                        }
-                    }
+                    None if !state.invites.is_empty() => state.open_inbox(Page::Invites, cx),
+                    None => {}
                 }
             })
             .ok();
@@ -783,6 +814,7 @@ impl AppState {
             let left = self.take_for_background(old_core);
             self.background.push(left);
         }
+        self.waiting_room.left();
         self.core_generation += 1;
         self.switched_account = Some(profile);
         self.rooms.clear();
@@ -1968,7 +2000,11 @@ impl AppState {
                     self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
-                    self.waiting_room.left();
+                    // A launch click can precede the initial Restoring echo.
+                    if session != SessionState::Restoring || self.session != SessionState::Restoring
+                    {
+                        self.waiting_room.left();
+                    }
                     self.invites.clear();
                     self.invites_loaded = false;
                     self.typing_rooms.clear();

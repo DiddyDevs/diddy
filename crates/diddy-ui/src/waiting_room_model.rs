@@ -38,6 +38,12 @@ impl WaitingRoom {
         self.notification = None;
     }
 
+    /// Recheck both the navigation and the running session after acquiring
+    /// the account locks. No core may change foreground status before this.
+    pub fn can_promote(&self, ticket: Ticket, available: bool) -> bool {
+        available && self.is_current(ticket)
+    }
+
     pub fn notify_room(&mut self, id: String) {
         self.left();
         self.notification = Some(id);
@@ -97,6 +103,20 @@ mod tests {
             id: id.to_owned(),
             reveal,
         })
+    }
+
+    #[test]
+    fn a_new_click_cancels_the_room_wait_and_a_move_cancels_the_switch() {
+        let mut waiting = WaitingRoom::default();
+        waiting.notify_room("!old".into());
+        let background = waiting.ask();
+        assert_eq!(waiting.take_notification(|_| Some(())), None);
+        assert!(waiting.can_promote(background, true));
+        assert!(!waiting.can_promote(background, false));
+        let newer = waiting.ask();
+        assert!(!waiting.can_promote(background, true));
+        waiting.left();
+        assert!(!waiting.can_promote(newer, true));
     }
 
     #[test]

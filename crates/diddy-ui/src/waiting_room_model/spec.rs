@@ -43,6 +43,7 @@ struct State {
     waiting: WaitingRoom,
     /// The requests the server has not answered, with the number of each.
     in_flight: Vec<(u8, Target, Ticket)>,
+    promotions: Vec<(u8, Ticket)>,
     /// Joined, but the lists do not have it yet.
     coming: BTreeSet<Target>,
     listed: BTreeSet<Target>,
@@ -60,6 +61,8 @@ struct State {
 enum Action {
     Ask(Target),
     Notification(Target),
+    BackgroundClick,
+    Prepared(u8, bool),
     /// The user picks a listed room or space, or a page (`None`).
     Choose(Option<Target>),
     Answer {
@@ -106,6 +109,7 @@ impl Model for Waiting {
         State {
             waiting: WaitingRoom::default(),
             in_flight: Vec::new(),
+            promotions: Vec::new(),
             coming: BTreeSet::new(),
             listed: BTreeSet::new(),
             expected: None,
@@ -122,6 +126,7 @@ impl Model for Waiting {
         if !s.signed_out {
             actions.push(Action::SignOut);
             if s.asked < ASKS {
+                actions.push(Action::BackgroundClick);
                 actions.extend(TARGETS.map(Action::Ask));
                 actions.extend(
                     TARGETS
@@ -134,6 +139,9 @@ impl Model for Waiting {
                 actions.push(Action::Choose(None));
                 actions.extend(s.listed.iter().map(|&t| Action::Choose(Some(t))));
             }
+        }
+        for &(number, _) in &s.promotions {
+            actions.extend([true, false].map(|ok| Action::Prepared(number, ok)));
         }
         for &(number, ..) in &s.in_flight {
             actions.extend([true, false].map(|ok| Action::Answer { number, ok }));
@@ -149,11 +157,35 @@ impl Model for Waiting {
     }
 
     fn must_happen(&self, action: &Action) -> bool {
-        matches!(action, Action::Answer { .. } | Action::Arrive(_))
+        matches!(
+            action,
+            Action::Answer { .. } | Action::Arrive(_) | Action::Prepared(..)
+        )
     }
 
     fn apply(&self, s: &mut State, action: &Action) {
         match *action {
+            Action::BackgroundClick => {
+                s.asked += 1;
+                s.expected = Some((s.asked, TARGETS[2]));
+                s.promotions.push((s.asked, s.waiting.ask()));
+            }
+            Action::Prepared(number, available) => {
+                let at = s.promotions.iter().position(|&(n, _)| n == number).unwrap();
+                let (_, ticket) = s.promotions.remove(at);
+                let current = s.expected.is_some_and(|(n, _)| n == number);
+                if s.waiting.can_promote(ticket, available) {
+                    s.astray |= !current || !available;
+                    let target = TARGETS[2];
+                    s.waiting.notify_room(target.id.to_owned());
+                    if !s.listed.contains(&target) {
+                        s.coming.insert(target);
+                    }
+                    look(s);
+                } else if current && !available {
+                    s.expected = None;
+                }
+            }
             Action::Notification(target) => {
                 s.asked += 1;
                 s.expected = Some((s.asked, target));
