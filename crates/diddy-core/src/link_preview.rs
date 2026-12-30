@@ -225,7 +225,9 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || a == 0
         || a >= 224
         || (a == 100 && (64..=127).contains(&b))
-        // IETF protocol assignments, documentation, benchmarking.
+        // IETF protocol assignments, the deprecated 6to4 relay, documentation,
+        // benchmarking.
+        || (a == 192 && b == 88 && c == 99)
         || (a == 192 && b == 0 && c == 0)
         || (a == 192 && b == 0 && c == 2)
         || (a == 198 && (b == 18 || b == 19))
@@ -1573,6 +1575,7 @@ mod tests {
             "198.18.0.1",
             "198.51.100.1",
             "192.0.0.1",
+            "192.88.99.1",
             "203.0.113.1",
             "[::1]",
             "[fd00::1]",
