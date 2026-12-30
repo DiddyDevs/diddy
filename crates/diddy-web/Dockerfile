@@ -5,10 +5,11 @@
 # dependencies of the lock file to resolve, but compiles only diddy-web.
 
 FROM rust:1-slim-bookworm@sha256:e7e97f5b70b6b2ddad4aa07a235d2cf56863618ea254483aebf9e93fbac6f3bc AS build
+# The whole Cargo home is the cache, so that its lock is shared with other builds that use it.
+ENV CARGO_HOME=/cargo
 WORKDIR /src
 COPY . .
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/usr/local/cargo/git \
+RUN --mount=type=cache,target=/cargo \
     --mount=type=cache,target=/src/target \
     cargo test -p diddy-web --locked --release \
     && cargo build -p diddy-web --locked --release \

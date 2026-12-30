@@ -309,4 +309,32 @@ mod tests {
             assert!(image.contains(&format!(" rust:{channel}-")), "{image}");
         }
     }
+
+    /// Cargo's lock lies in its home, next to the registry. Stages and images that share only the
+    /// registry unpack the same crate at the same time, and one of them fails.
+    #[test]
+    fn the_images_share_cargos_lock_with_its_registry() {
+        for dockerfile in [
+            include_str!("../Dockerfile"),
+            include_str!("../../diddy-web/Dockerfile"),
+        ] {
+            let stages: Vec<&str> = dockerfile
+                .split("\nFROM ")
+                .filter(|stage| stage.contains("--mount=type=cache,"))
+                .collect();
+            assert!(!stages.is_empty());
+            for stage in stages {
+                assert!(stage.contains("\nENV CARGO_HOME=/cargo\n"), "{stage}");
+                for mount in stage
+                    .split_whitespace()
+                    .filter(|word| word.starts_with("--mount=type=cache,"))
+                {
+                    assert!(
+                        mount.ends_with(",target=/cargo") || mount.ends_with(",target=/src/target"),
+                        "{mount}"
+                    );
+                }
+            }
+        }
+    }
 }
