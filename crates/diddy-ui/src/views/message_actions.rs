@@ -1199,7 +1199,10 @@ mod tests {
         assert_eq!(label.text.as_ptr(), text_ptr);
         assert_eq!(label.who, "Ada");
         assert_eq!(label.who_id, "@ada:example.org");
-        assert_eq!(label.who_avatar.as_deref(), Some("mxc://example.org/avatar"));
+        assert_eq!(
+            label.who_avatar.as_deref(),
+            Some("mxc://example.org/avatar")
+        );
         let MessageAction::OpenElsewhere { room_id, event_id } = click else {
             panic!("a private reply must open the original room");
         };
