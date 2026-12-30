@@ -250,12 +250,46 @@ pub fn webview_rect(x: f32, y: f32, width: f32, height: f32) -> Option<LogicalRe
     })
 }
 
+fn page_path(rest: &str) -> &str {
+    rest.split(['?', '#']).next().unwrap_or_default()
+}
+
+/// Whether a path segment would resolve above the page or leave it through an
+/// encoded separator. Dot segments are recognised by browsers, also encoded.
+fn page_path_leaves(path: &str) -> bool {
+    path.contains('\\')
+        || path.split('/').any(|segment| {
+            let lower = segment.to_ascii_lowercase();
+            let dots = lower.replace("%2e", ".");
+            dots == "." || dots == ".." || lower.contains("%2f") || lower.contains("%5c")
+        })
+}
+
+fn stays_on_page(url: &str, page_url: &str) -> bool {
+    if page_url.is_empty() {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix(page_url) else {
+        return false;
+    };
+    // A page without its trailing slash must still end at its own path.
+    if !page_url.ends_with('/') && !rest.is_empty() && !rest.starts_with(['/', '?', '#']) {
+        return false;
+    }
+    !page_path_leaves(page_path(rest))
+}
+
 /// Whether the webview may go to `url`: the plugin's page itself (below its token), blank frames,
 /// and HTTPS addresses of the hosts the manifest names for frames. Everything else is refused,
 /// so the page cannot leave for, or send data to, a site the plugin did not name (#760). On
 /// macOS this is asked for every frame, on Windows for the page itself.
+///
+/// Navigation within the page is allowed only when every path segment stays below the
+/// plugin's page; a segment that climbs out with `..`, an encoded form, or a backslash
+/// could reach another route on the same origin.
+// clippy::needless? no.
 pub fn navigation_allowed(url: &str, page_url: &str, frame_hosts: &[String]) -> bool {
-    if !page_url.is_empty() && url.starts_with(page_url) {
+    if stays_on_page(url, page_url) {
         return true;
     }
     if url == "about:blank" || url == "about:srcdoc" {
@@ -364,6 +398,23 @@ mod tests {
         let allowed = |url: &str| navigation_allowed(url, page, &frames);
         assert!(allowed("http://127.0.0.1:4000/abc123/"));
         assert!(allowed("http://127.0.0.1:4000/abc123/#browser"));
+        assert!(allowed("http://127.0.0.1:4000/abc123/sub/page?view=1"));
+        let host = "https://player.example/app";
+        assert!(navigation_allowed(
+            "https://player.example/app",
+            host,
+            &frames
+        ));
+        assert!(navigation_allowed(
+            "https://player.example/app/next",
+            host,
+            &frames
+        ));
+        assert!(!navigation_allowed(
+            "https://player.example/app.evil",
+            host,
+            &frames
+        ));
         assert!(allowed("about:blank"));
         assert!(allowed(
             "https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?enablejsapi=1"
@@ -377,6 +428,10 @@ mod tests {
             "https://www.youtube-nocookie.com:8443/",
             "http://127.0.0.1:4000/other/",
             "http://127.0.0.1:4001/abc123/",
+            "http://127.0.0.1:4000/abc123/../other/",
+            "http://127.0.0.1:4000/abc123/%2e%2e/other/",
+            "http://127.0.0.1:4000/abc123/%2e%2e%2fother/",
+            "http://127.0.0.1:4000/abc123\\..\\other/",
             "javascript:alert(1)",
             "data:text/html,hi",
             "file:///etc/passwd",
