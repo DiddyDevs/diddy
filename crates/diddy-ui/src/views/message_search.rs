@@ -416,8 +416,7 @@ impl MessageSearchView {
         }
     }
 
-    fn open_hit(&mut self, hit: &SearchHit, cx: &mut Context<Self>) {
-        let (room_id, event_id) = (hit.room_id.clone(), hit.event_id.clone());
+    fn open_hit(&mut self, room_id: String, event_id: String, cx: &mut Context<Self>) {
         self.state
             .update(cx, |state, cx| state.open_event(room_id, event_id, cx));
     }
@@ -579,6 +578,7 @@ impl MessageSearchView {
         index: usize,
         room_id: &str,
         hits: &[SearchHit],
+        marks: &[&str],
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -588,11 +588,8 @@ impl MessageSearchView {
             .legacy_username_color;
         let senders = self.senders.get(room_id);
         let state = self.state.read(cx);
-        let room = state.rooms.iter().find(|room| room.id == room_id).cloned();
-        let name = room
-            .as_ref()
-            .map_or_else(|| room_id.to_owned(), |room| room.title().to_owned());
-        let marks = self.list.marks();
+        let room = state.rooms.iter().find(|room| room.id == room_id);
+        let name = room.map_or(room_id, RoomSummary::title);
         let mark = HighlightStyle {
             background_color: Some(theme.primary.opacity(0.28)),
             font_weight: Some(FontWeight::SEMIBOLD),
@@ -614,7 +611,8 @@ impl MessageSearchView {
                     theme,
                 )
                 .unwrap_or(theme.foreground);
-                let target = hit.clone();
+                let room_id = hit.room_id.clone();
+                let event_id = hit.event_id.clone();
                 let jump = h_flex()
                     .flex_none()
                     .gap(px(4.))
@@ -684,7 +682,9 @@ impl MessageSearchView {
                                 .child(text),
                         ),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| this.open_hit(&target, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_hit(room_id.clone(), event_id.clone(), cx)
+                }))
                 .into_any_element()
             })
             .collect();
@@ -693,8 +693,8 @@ impl MessageSearchView {
             .child(
                 h_flex()
                     .gap(px(8.))
-                    .child(room_avatar(room.as_ref(), &name, room_id, 20., theme))
-                    .child(section_title(name)),
+                    .child(room_avatar(room, name, room_id, 20., theme))
+                    .child(section_title(name.to_owned())),
             )
             .child(list_card(theme).children(rows))
             .into_any_element()
@@ -762,14 +762,15 @@ impl MessageSearchView {
                 }
             }
         }
-        let hits = self.list.hits().to_vec();
+        let hits = self.list.hits();
+        let marks = self.list.marks();
         let groups: Vec<AnyElement> = self
             .list
             .groups()
             .into_iter()
             .enumerate()
             .map(|(index, group)| {
-                self.render_group(index, &group.room_id, &hits[group.hits], theme, cx)
+                self.render_group(index, &group.room_id, &hits[group.hits], &marks, theme, cx)
             })
             .collect();
         let end: Option<AnyElement> = match self.list.status() {
@@ -889,7 +890,7 @@ impl MessageSearchView {
         row_height: Pixels,
         room: &RoomSummary,
         theme: &Theme,
-        cx: &mut Context<Self>,
+        cx: &Context<Self>,
     ) -> AnyElement {
         let selected = self
             .picker
@@ -961,10 +962,10 @@ impl MessageSearchView {
                         .map(|row| {
                             let room = this.picker.as_ref().and_then(|picker| {
                                 let index = *picker.choices.rows.get(row)?;
-                                this.state.read(cx).rooms.get(index).cloned()
+                                this.state.read(cx).rooms.get(index)
                             });
                             match room {
-                                Some(room) => this.render_pick(row, row_height, &room, &theme, cx),
+                                Some(room) => this.render_pick(row, row_height, room, &theme, cx),
                                 None => div().into_any_element(),
                             }
                         })

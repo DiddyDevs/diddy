@@ -531,10 +531,7 @@ pub fn match_ranges<'a>(
     text: &str,
     needles: impl IntoIterator<Item = &'a str>,
 ) -> Vec<Range<usize>> {
-    let mut ranges: Vec<Range<usize>> = needles
-        .into_iter()
-        .flat_map(|needle| ranges_of(text, needle))
-        .collect();
+    let mut ranges = ranges_of(text, needles);
     ranges.sort_by_key(|range| (range.start, range.end));
     let mut merged: Vec<Range<usize>> = Vec::with_capacity(ranges.len());
     for range in ranges {
@@ -1398,6 +1395,14 @@ mod tests {
         assert_eq!(match_ranges("abc", ["ab", "bc"]), vec![0..3]);
         assert_eq!(match_ranges("Grüße GRÜSSE", ["grü"]), [0..4, 8..12]);
         assert!(match_ranges("abc", ["", "abcd"]).is_empty());
+    }
+
+    #[test]
+    fn multiple_marks_merge_in_original_bytes_across_expansions_and_accents() {
+        let text = "ßa Jose\u{301}! 𝓐";
+        let marks = ["a", "sa", "s", "\u{301}", "JOSÉ", "sa"];
+        assert_eq!(match_ranges(text, marks), [0..3, 4..10, 12..16]);
+        assert!(match_ranges(text, ["", "\u{200b}"]).is_empty());
     }
 
     #[test]

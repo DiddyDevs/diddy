@@ -100,30 +100,36 @@ pub fn folded_word(text: &str) -> String {
     text
 }
 
-/// Where `text` contains `needle`, compared as [`folded`], in bytes of `text`.
-pub fn ranges_of(text: &str, needle: &str) -> Vec<Range<usize>> {
-    let needle: Vec<char> = folded(needle).chars().collect();
-    // Each letter with the start of the character it stands for.
+/// Occurrences in needle order, in bytes of the original text. Share the
+/// folded letters and their source offsets across all terms in a snippet.
+pub fn ranges_of<'a>(text: &str, needles: impl IntoIterator<Item = &'a str>) -> Vec<Range<usize>> {
+    let mut needles = needles
+        .into_iter()
+        .map(folded)
+        .filter(|needle| !needle.is_empty())
+        .peekable();
+    if needles.peek().is_none() {
+        return Vec::new();
+    }
     let letters: Vec<(char, usize)> = text
         .char_indices()
         .flat_map(|(at, c)| fold(c).map(move |letter| (letter, at)))
         .collect();
-    if needle.is_empty() {
-        return Vec::new();
+    let mut ranges = Vec::new();
+    for needle in needles {
+        let needle: Vec<char> = needle.chars().collect();
+        for (first, window) in letters.windows(needle.len()).enumerate() {
+            if window.iter().map(|(letter, _)| letter).eq(&needle) {
+                let last = window[needle.len() - 1].1;
+                let end = letters[first + needle.len()..]
+                    .iter()
+                    .map(|(_, at)| *at)
+                    .find(|at| *at > last);
+                ranges.push(window[0].1..end.unwrap_or(text.len()));
+            }
+        }
     }
-    letters
-        .windows(needle.len())
-        .enumerate()
-        .filter(|(_, window)| window.iter().map(|(letter, _)| letter).eq(&needle))
-        .map(|(first, window)| {
-            let last = window.last().map_or(0, |(_, at)| *at);
-            let end = letters[first + needle.len()..]
-                .iter()
-                .map(|(_, at)| *at)
-                .find(|at| *at > last);
-            letters[first].1..end.unwrap_or(text.len())
-        })
-        .collect()
+    ranges
 }
 
 #[cfg(test)]
@@ -156,11 +162,11 @@ mod tests {
 
     #[test]
     fn a_match_is_marked_where_it_is_in_the_name() {
-        assert_eq!(ranges_of("Grüße GRÜSSE", "grusse"), [0..7, 8..15]);
-        assert_eq!(ranges_of("Der José", "jose"), vec![4..9]);
-        assert_eq!(ranges_of("Jose\u{301}!", "jose"), vec![0..6]);
-        assert_eq!(ranges_of("𝓐𝓵𝓲", "l"), vec![4..8]);
-        assert!(ranges_of("abc", "").is_empty());
-        assert!(ranges_of("abc", "abcd").is_empty());
+        assert_eq!(ranges_of("Grüße GRÜSSE", ["grusse"]), [0..7, 8..15]);
+        assert_eq!(ranges_of("Der José", ["jose"]), vec![4..9]);
+        assert_eq!(ranges_of("Jose\u{301}!", ["jose"]), vec![0..6]);
+        assert_eq!(ranges_of("𝓐𝓵𝓲", ["l"]), vec![4..8]);
+        assert!(ranges_of("abc", [""]).is_empty());
+        assert!(ranges_of("abc", ["abcd"]).is_empty());
     }
 }
