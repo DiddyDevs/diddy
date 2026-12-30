@@ -23,6 +23,10 @@ use crate::phone_alerts_model;
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
 
+fn can_add_keyword(value: &str, busy: bool) -> bool {
+    !busy && !value.trim().is_empty()
+}
+
 /// The labels of [`NotifyMode::ALL`].
 const MODES: [&str; 3] = [
     diddy_i18n::t_mark!("Sound"),
@@ -188,7 +192,7 @@ impl SettingsView {
 
     fn add_keyword(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.notifications.keyword.read(cx).value().to_owned();
-        if self.notifications.busy || typed.trim().is_empty() {
+        if !can_add_keyword(&typed, self.notifications.busy) {
             return;
         }
         self.notifications.busy = true;
@@ -681,17 +685,14 @@ impl SettingsView {
     /// The keywords, each with its mode, and the field for another, on a phone.
     pub(super) fn keywords_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {
         let theme = cx.theme().clone();
-        let typed = !self
-            .notifications
-            .keyword
-            .read(cx)
-            .value()
-            .trim()
-            .is_empty();
+        let enabled = can_add_keyword(
+            self.notifications.keyword.read(cx).value(),
+            self.notifications.busy,
+        );
         let add = cells::word(
             "add-keyword",
             diddy_i18n::t!("Add"),
-            typed && !self.notifications.busy,
+            enabled,
             &theme,
             cx.listener(|this, _, window, cx| this.add_keyword(window, cx)),
         );
@@ -837,4 +838,16 @@ fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
                 .child("1"),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adding_by_button_or_enter_requires_text_and_an_idle_request() {
+        assert!(!can_add_keyword("  ", false));
+        assert!(!can_add_keyword(" Projekt ", true));
+        assert!(can_add_keyword(" Projekt ", false));
+    }
 }
