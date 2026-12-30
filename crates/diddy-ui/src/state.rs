@@ -193,6 +193,17 @@ fn space_as_room(space: &SpaceSummary) -> RoomSummary {
     }
 }
 
+/// Room IDs are unique. Once we find an open room, no later entry can
+/// require a reopen request for that ID.
+fn closed_room<'a>(
+    mut rooms: impl Iterator<Item = &'a mut RoomSummary>,
+    room_id: &str,
+) -> Option<&'a mut RoomSummary> {
+    rooms
+        .find(|room| room.id == room_id)
+        .filter(|room| room.is_closed)
+}
+
 /// How many invitations `now` has that `before` did not.
 fn new_invite_count(before: &[InviteSummary], now: &[InviteSummary]) -> usize {
     now.iter()
@@ -1197,11 +1208,7 @@ impl AppState {
     /// Opening a closed direct chat puts it back on the list, with its
     /// history, as a new message would.
     fn reopen_if_closed(&mut self, room_id: &str, cx: &mut Context<Self>) {
-        let Some(room) = self
-            .rooms
-            .iter_mut()
-            .find(|room| room.id == room_id && room.is_closed)
-        else {
+        let Some(room) = closed_room(self.rooms.iter_mut(), room_id) else {
             return;
         };
         room.is_closed = false;
@@ -2392,6 +2399,26 @@ mod tests {
     use diddy_core::InviteKind;
 
     use super::*;
+
+    #[test]
+    fn reopening_stops_at_the_selected_room_even_when_open() {
+        let room = |id: &str, is_closed| RoomSummary {
+            id: id.to_owned(),
+            is_closed,
+            ..Default::default()
+        };
+        let mut rooms = [room("!open:x", false), room("!closed:x", true)];
+        let mut visited = 0;
+        let entries = rooms.iter_mut().inspect(|_| visited += 1);
+        assert!(closed_room(entries, "!open:x").is_none());
+        assert_eq!(visited, 1);
+
+        let closed = closed_room(rooms.iter_mut(), "!closed:x").expect("closed DM");
+        assert_eq!(closed.id, "!closed:x");
+        closed.is_closed = false;
+        assert!(closed_room(rooms.iter_mut(), "!closed:x").is_none());
+        assert!(closed_room(rooms.iter_mut(), "!missing:x").is_none());
+    }
 
     #[test]
     fn a_space_timeline_is_titled_like_the_space() {
