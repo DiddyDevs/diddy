@@ -12,14 +12,13 @@ use web_time::{Duration, Instant};
 
 use crate::alert_files::Batch;
 use crate::audio::{self, Audio};
+use crate::components;
 use crate::native::{self, Notice};
 pub use crate::phone_alerts_model::Access;
 use crate::phone_alerts_model::{self as model, Moment};
 use crate::settings as prefs;
 use crate::state::{AppState, on_unread};
-use crate::tapped_model::{Account, Next, Tapped};
 use crate::views::onboarding::GuideAhead;
-use crate::{components, desktop};
 
 #[derive(Default)]
 struct Alerts {
@@ -28,9 +27,6 @@ struct Alerts {
     asking: bool,
     badge: Option<u64>,
     sounds: RefCell<Sounds>,
-    tapped: Tapped,
-    /// How often the user had moved when the notification was tapped.
-    moves: u64,
 }
 
 impl Global for Alerts {}
@@ -47,7 +43,7 @@ pub(crate) fn init(cx: &mut App) {
     changed(cx);
 }
 
-/// Something changed that the badge, the sounds, the question or a tap may wait for.
+/// Something changed that the badge, the sounds, or the question may wait for.
 fn changed(cx: &mut App) {
     let Some(native) = native::native(cx) else {
         return;
@@ -59,10 +55,6 @@ fn changed(cx: &mut App) {
         (native.badge)(badge);
     }
     write_sounds(cx);
-    if cx.global::<Alerts>().tapped.waits() {
-        // Not from within what the state is changing.
-        cx.defer(open_tapped);
-    }
     if asks_now(cx) {
         ask(cx);
     }
@@ -337,57 +329,6 @@ fn write_files(folder: &Path, own: &CustomSounds, volume: u8) -> anyhow::Result<
         }
     }
     Ok(files)
-}
-
-/// A notification was tapped; opens what it is about as soon as its account is there.
-pub(crate) fn tapped(tag: &str, cx: &mut App) {
-    let moves = AppState::global(cx).read(cx).moves();
-    let alerts = cx.global_mut::<Alerts>();
-    alerts.tapped.tap(tag);
-    alerts.moves = moves;
-    open_tapped(cx);
-}
-
-fn open_tapped(cx: &mut App) {
-    let state = AppState::global(cx).read(cx);
-    if state.moves() != cx.global::<Alerts>().moves {
-        cx.global_mut::<Alerts>().tapped.left();
-        return;
-    }
-    let accounts = |tag: &str| account(tag, state);
-    let mut tapped = cx.global::<Alerts>().tapped.clone();
-    let next = tapped.take(accounts);
-    cx.global_mut::<Alerts>().tapped = tapped;
-    if let Some((tag, Next::Open | Next::Switch)) = next {
-        desktop::open_from_notification(&tag, cx);
-    }
-}
-
-fn account(tag: &str, state: &AppState) -> Account {
-    let (account, _) = desktop::parse_tag(tag);
-    let on_screen = account.is_none_or(|id| id == state.core().account_id());
-    if on_screen {
-        return match state.session {
-            _ if state.session_expired => Account::Gone,
-            SessionState::LoggedIn { .. } => Account::OnScreen,
-            SessionState::Restoring => Account::Coming,
-            SessionState::LoggedOut => Account::Gone,
-        };
-    }
-    let behind = state
-        .background_accounts()
-        .iter()
-        .find(|running| account == Some(running.account_id().as_str()));
-    match behind {
-        Some(running) if matches!(running.session, SessionState::LoggedIn { .. }) => {
-            Account::Behind
-        }
-        Some(running) if matches!(running.session, SessionState::LoggedOut) => Account::Gone,
-        Some(_) => Account::Coming,
-        // The accounts behind start after the one on screen; once that is there, so are they.
-        None if matches!(state.session, SessionState::Restoring) => Account::Coming,
-        None => Account::Gone,
-    }
 }
 
 /// What the app needs of the system while it is in the background.

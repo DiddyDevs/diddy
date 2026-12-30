@@ -20,3 +20,10 @@ file = "account_start_model.rs"
 find = "self.waits_for = Some(serial)"
 plant = "()"
 rule = "every account of the list was started"
+
+[[bug]]
+name = "account-start-discovery-ends-at-foreground-login"
+file = "account_start_model.rs"
+find = "self.done.push(next.clone())"
+plant = "self.done.push(next.clone()); self.finish();"
+rule = "discovery stays open while an account is being opened"

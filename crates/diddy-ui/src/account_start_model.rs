@@ -32,6 +32,7 @@ pub fn has_started(
 pub struct AccountStarts {
     /// The core that is starting, which the next account waits for.
     waits_for: Option<u64>,
+    finished: bool,
     /// Accounts that need no start any more: this has started them, or the user has opened them.
     done: Vec<String>,
     /// Those of them the user has opened.
@@ -43,6 +44,7 @@ impl AccountStarts {
     pub fn new(on_screen: u64) -> Self {
         Self {
             waits_for: Some(on_screen),
+            finished: false,
             done: Vec::new(),
             opened: Vec::new(),
         }
@@ -56,9 +58,22 @@ impl AccountStarts {
 
     /// The account to start now, of those `listed`. [`Self::over`] is asked about its core next.
     pub fn next(&mut self, listed: Vec<String>) -> Option<String> {
-        let next = listed.into_iter().find(|id| !self.done.contains(id))?;
+        let Some(next) = listed.into_iter().find(|id| !self.done.contains(id)) else {
+            self.finish();
+            return None;
+        };
         self.done.push(next.clone());
         Some(next)
+    }
+
+    /// Only exhaustion or a failed profile lookup ends discovery. The foreground
+    /// session can be ready long before the last background core is created.
+    pub fn finish(&mut self) {
+        self.finished = true;
+    }
+
+    pub fn finished(&self) -> bool {
+        self.finished
     }
 
     /// The user opens the account `id`, which starts it on the screen.
@@ -108,8 +123,20 @@ mod tests {
     fn accounts_start_in_the_order_of_the_list() {
         let mut starts = AccountStarts::new(0);
         let list = || vec!["a".to_owned(), "b".to_owned()];
+        assert!(starts.over(0));
+        assert!(!starts.finished());
         assert_eq!(starts.next(list()).as_deref(), Some("a"));
+        assert!(!starts.finished());
         assert_eq!(starts.next(list()).as_deref(), Some("b"));
+        assert!(!starts.finished());
         assert_eq!(starts.next(list()), None);
+        assert!(starts.finished());
+    }
+
+    #[test]
+    fn listing_failure_ends_the_wait_for_missing_accounts() {
+        let mut starts = AccountStarts::new(0);
+        starts.finish();
+        assert!(starts.finished());
     }
 }

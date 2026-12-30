@@ -84,6 +84,52 @@ impl Core {
         })
     }
 
+    /// Prepare a notification switch between running cores. Waiting for session
+    /// work must have no side effects: the UI may discard this handoff if the
+    /// user navigated in the meantime. Only the returned closure commits it.
+    pub async fn prepare_promotion(
+        &self,
+        target: Core,
+    ) -> impl FnOnce() -> anyhow::Result<SwitchedAccount> + use<> {
+        let current = self.clone();
+        let session = current.inner.session_change.clone().lock_owned().await;
+        let incoming = if !current.is_on_screen() || current.account_id() == target.account_id() {
+            None
+        } else {
+            Some(target.inner.session_change.clone().lock_owned().await)
+        };
+        move || {
+            let incoming_guard = incoming;
+            if incoming_guard.is_none() || !current.is_on_screen() || target.is_on_screen() {
+                bail!(diddy_i18n::t!("The account could not be opened."));
+            }
+            let id = target.account_id();
+            // Commit the active profile and the on-screen flags in the same
+            // UI turn. A failed registry write leaves both cores untouched.
+            let profile = accounts::update(&current.inner.paths.accounts_file(), |registry| {
+                registry.set_active(&id)?;
+                Ok(registry
+                    .get(&id)
+                    .context("account vanished")?
+                    .profile(&id, true))
+            })?;
+            current.show_on_screen(false);
+            target.show_on_screen(true);
+            let leaving = current.clone();
+            current.spawn(async move {
+                // A switch back waits until the old watchers are closed.
+                let _session = session;
+                leaving.enter_background().await;
+            });
+            Ok(SwitchedAccount {
+                core: target,
+                events: None,
+                profile,
+                left_running: true,
+            })
+        }
+    }
+
     /// Switches to the account `id` and returns its core. The caller
     /// replaces this core with it and calls [`Core::restore`] on it unless
     /// it was already running.
@@ -121,6 +167,10 @@ impl Core {
             {
                 bail!(diddy_i18n::t!("This connection does not exist (any more)."));
             }
+            let _incoming = match &running {
+                Some(other) => Some(other.inner.session_change.clone().lock_owned().await),
+                None => None,
+            };
             let file = core.inner.paths.accounts_file();
             let check_file = file.clone();
             let check_id = id.clone();

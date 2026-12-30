@@ -34,3 +34,17 @@ file = "waiting_room_model.rs"
 find = "space.reveal && listed(&space.id)"
 plant = "false"
 rule = "what was asked for last is opened once it is there"
+
+[[bug]]
+name = "notification-outlives-navigation"
+file = "waiting_room_model.rs"
+find = "self.notification = None"
+plant = "()"
+rule = "a room or space is only opened while the user still waits for it"
+
+[[bug]]
+name = "notification-promotes-after-navigation"
+file = "waiting_room_model.rs"
+find = "available && self.is_current(ticket)"
+plant = "available"
+rule = "a room or space is only opened while the user still waits for it"

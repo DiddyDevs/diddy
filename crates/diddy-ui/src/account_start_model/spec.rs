@@ -126,6 +126,16 @@ impl Model for Starting {
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
             Rule::always(
+                "discovery stays open while an account is being opened",
+                "□ (opening ≠ ∅ ⇒ ¬finished)",
+                |_, s: &State| s.opening.is_none() || !s.starts.finished(),
+            ),
+            Rule::settled(
+                "discovery eventually finishes",
+                "◇□ finished",
+                |_, s: &State| s.starts.finished(),
+            ),
+            Rule::always(
                 "no account runs twice",
                 "□ ∀ a: |cores(a)| ≤ 1",
                 |_, s: &State| {

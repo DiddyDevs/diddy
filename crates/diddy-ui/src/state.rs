@@ -230,11 +230,15 @@ pub struct BackgroundSession {
     encryption: EncryptionStatus,
     own_presence: PresenceSettings,
     notification_defaults: Option<NotificationDefaults>,
-    session_expired: bool,
+    pub(crate) session_expired: bool,
     calls: CallUiState,
 }
 
 impl BackgroundSession {
+    pub(crate) fn has_invites(&self) -> Option<bool> {
+        self.invites_loaded.then_some(!self.invites.is_empty())
+    }
+
     fn new(serial: u64, core: Core, name: String) -> Self {
         Self {
             serial,
@@ -574,13 +578,21 @@ impl AppState {
                 Ok(profiles) => profiles,
                 Err(err) => {
                     tracing::warn!("listing the accounts failed: {err:#}");
+                    this.update(cx, |state, cx| {
+                        state.account_starts.finish();
+                        cx.notify();
+                    })
+                    .ok();
                     return;
                 }
             };
-            let next = this.update(cx, |state, _| {
+            let next = this.update(cx, |state, cx| {
                 let mut ids = diddy_core::accounts::background_ids(&profiles);
                 ids.retain(|id| state.background.iter().all(|a| a.account_id() != *id));
-                let id = state.account_starts.next(ids)?;
+                let Some(id) = state.account_starts.next(ids) else {
+                    cx.notify();
+                    return None;
+                };
                 Some((id.clone(), state.core.open_in_background(id)))
             });
             let Ok(Some((id, open))) = next else {
@@ -641,6 +653,10 @@ impl AppState {
         true
     }
 
+    pub(crate) fn background_restored(&self) -> bool {
+        self.account_starts.finished()
+    }
+
     /// The accounts syncing in the background.
     pub fn background_accounts(&self) -> &[BackgroundSession] {
         &self.background
@@ -681,6 +697,7 @@ impl AppState {
     /// screen goes on syncing in the background while there is room there;
     /// an account already running there is shown at once.
     pub fn open_account(&mut self, id: String, cx: &mut Context<Self>) -> Task<anyhow::Result<()>> {
+        self.waiting_room.left();
         let running = self
             .background
             .iter()
@@ -700,19 +717,43 @@ impl AppState {
 
     /// Opens the account `id` and then, as a click on one of its
     /// notifications asks, the room `room_id` or (`None`) its invitations.
-    pub fn open_account_at(&mut self, id: String, room_id: Option<String>, cx: &mut Context<Self>) {
-        let open = self.open_account(id, cx);
+    pub fn open_account_at(
+        &mut self,
+        ticket: Ticket,
+        id: &str,
+        room_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(account) = self.background.iter().find(|a| a.account_id() == id) else {
+            return;
+        };
+        let serial = account.serial;
+        let current = self.core.clone();
+        let target = account.core.clone();
         cx.spawn(async move |this, cx| {
-            if let Err(err) = open.await {
-                tracing::warn!("opening the account of a notification failed: {err:#}");
-                return;
-            }
-            this.update(cx, |state, cx| match room_id {
-                Some(room_id) => state.select_room_when_available(room_id, cx),
-                None => {
-                    if !state.invites.is_empty() {
-                        state.open_inbox(Page::Invites, cx);
+            let commit = current.prepare_promotion(target).await;
+            this.update(cx, |state, cx| {
+                let available = state.background.iter().any(|a| {
+                    a.serial == serial
+                        && (room_id.is_some() || a.has_invites() == Some(true))
+                        && !a.session_expired
+                        && matches!(a.session, SessionState::LoggedIn { .. })
+                });
+                if !state.waiting_room.can_promote(ticket, available) {
+                    return;
+                }
+                let switched = match commit() {
+                    Ok(switched) => switched,
+                    Err(err) => {
+                        tracing::warn!("opening the account of a notification failed: {err:#}");
+                        return;
                     }
+                };
+                state.switch_account(switched, cx);
+                match room_id {
+                    Some(room_id) => state.open_notified_room(room_id, cx),
+                    None if !state.invites.is_empty() => state.open_inbox(Page::Invites, cx),
+                    None => {}
                 }
             })
             .ok();
@@ -778,6 +819,7 @@ impl AppState {
             let left = self.take_for_background(old_core);
             self.background.push(left);
         }
+        self.waiting_room.left();
         self.core_generation += 1;
         self.switched_account = Some(profile);
         self.rooms.clear();
@@ -1496,6 +1538,12 @@ impl AppState {
         cx.notify();
     }
 
+    /// Cancel a pending handoff as soon as the user requests logout, before
+    /// the core can reply or release its session lock.
+    pub(crate) fn cancel_pending_navigation(&mut self) {
+        self.waiting_room.left();
+    }
+
     /// The user asked for something that ends in a room or space, and the server answers first.
     /// The ticket goes back with the answer: if they have gone elsewhere or asked for something
     /// else by then, it takes them nowhere.
@@ -1546,6 +1594,27 @@ impl AppState {
         let ready = uncovered && !self.session_expired;
         self.outside_link
             .take(&self.core.account_id(), &self.session, ready)
+    }
+
+    /// Notifications can arrive before the restored account's first room list.
+    /// A phone keeps the tab it will return to.
+    pub(crate) fn open_notified_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+        if self.session_expired || !matches!(self.session, SessionState::LoggedIn { .. }) {
+            return;
+        }
+        self.waiting_room.notify_room(room_id);
+        self.follow_notification(cx);
+    }
+
+    fn follow_notification(&mut self, cx: &mut Context<Self>) {
+        // The core reports spaces before their matching room list.
+        let Some((id, selection)) = self.waiting_room.take_notification(|id| {
+            rail::notification_selection(id, &self.rooms, &self.rail, &self.spaces, self.phone)
+        }) else {
+            return;
+        };
+        self.move_rail(selection);
+        self.select_room(id, cx);
     }
 
     /// Selects `room_id`, or as soon as the core reports it if it is new.
@@ -1826,7 +1895,7 @@ impl AppState {
         };
         match toast.room_id {
             Some(room_id) => {
-                self.select_room(room_id, cx);
+                self.open_notified_room(room_id, cx);
                 crate::uncover_rooms(cx);
             }
             None if key == toast_model::INVITES_KEY && !self.invites.is_empty() => {
@@ -1942,7 +2011,9 @@ impl AppState {
                     self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
-                    self.waiting_room.left();
+                    if crate::tapped_model::cancel_on_reset(&self.session) {
+                        self.waiting_room.left();
+                    }
                     self.invites.clear();
                     self.invites_loaded = false;
                     self.typing_rooms.clear();
@@ -2095,6 +2166,7 @@ impl AppState {
                     .map(str::to_owned)
                     .collect();
                 self.rooms = rooms;
+                self.follow_notification(cx);
                 self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 for room_id in read {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
@@ -2106,6 +2178,7 @@ impl AppState {
                 }
             }
             CoreEvent::SessionExpired => {
+                self.waiting_room.left();
                 self.session_expired = true;
                 self.sync_ringing(cx);
             }

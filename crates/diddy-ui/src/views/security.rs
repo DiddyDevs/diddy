@@ -330,7 +330,10 @@ impl SecurityCenter {
         if self.busy {
             return;
         }
-        let core = self.state.read(cx).core().clone();
+        let core = self.state.update(cx, |state, _| {
+            state.cancel_pending_navigation();
+            state.core().clone()
+        });
         let request = if locally {
             core.logout_locally()
         } else {

@@ -5,19 +5,22 @@ use gpui::{App, SystemNotification, SystemNotificationAction};
 
 use crate::rail::Unread;
 use crate::state::Page;
+use crate::tapped_model::{Account, Next, Tapped};
+use crate::waiting_room_model::Ticket;
 use crate::{APP_ID, AppState, show_main_window, uncover_rooms};
 
 pub(crate) fn init(cx: &mut App) {
     cx.set_app_identity(APP_ID, "Diddy");
-    #[cfg(target_os = "linux")]
-    crate::linux_notifications::init(open_from_notification, cx);
-    cx.on_system_notification_response(|response, cx| {
-        if crate::native::native(cx).is_some() {
-            crate::phone_alerts::tapped(response.tag.as_ref(), cx);
-        } else {
-            open_from_notification(response.tag.as_ref(), cx);
+    cx.set_global(PendingClick::default());
+    cx.observe(&AppState::global(cx), |_, cx| {
+        if cx.global::<PendingClick>().tapped.waits() {
+            cx.defer(open_tapped);
         }
-    });
+    })
+    .detach();
+    #[cfg(target_os = "linux")]
+    crate::linux_notifications::init(tapped, cx);
+    cx.on_system_notification_response(|response, cx| tapped(response.tag.as_ref(), cx));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             AppState::global(cx).update(cx, |state, _| {
@@ -28,49 +31,91 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// A click on the notification with `tag`: opens what it is about.
-pub(crate) fn open_from_notification(tag: &str, cx: &mut App) {
+#[derive(Default)]
+struct PendingClick {
+    tapped: Tapped,
+    ticket: Option<Ticket>,
+}
+
+impl gpui::Global for PendingClick {}
+
+/// A notification was tapped; opens what it is about as soon as its account is there.
+fn tapped(tag: &str, cx: &mut App) {
+    let ticket = AppState::global(cx).update(cx, |state, _| state.ask_for_room());
+    let alerts = cx.global_mut::<PendingClick>();
+    alerts.tapped.tap(tag);
+    alerts.ticket = Some(ticket);
+    open_tapped(cx);
+}
+
+fn open_tapped(cx: &mut App) {
+    let state = AppState::global(cx).read(cx);
+    let Some(ticket) = cx.global::<PendingClick>().ticket else {
+        return;
+    };
+    if !state.is_still_asked(ticket) {
+        cx.global_mut::<PendingClick>().tapped.left();
+        return;
+    }
+    let accounts = |tag: &str| account(tag, state);
+    let mut tapped = cx.global::<PendingClick>().tapped.clone();
+    let next = tapped.take(accounts);
+    cx.global_mut::<PendingClick>().tapped = tapped;
+    let Some((tag, next)) = next else {
+        return;
+    };
+    let (account, target) = parse_tag(&tag);
     let state = AppState::global(cx);
-    let (account, target) = parse_tag(tag);
-    if let Some(account) = account
-        && account != state.read(cx).core().account_id()
-    {
-        // An account in the background: open it there (#67).
-        let running = state
-            .read(cx)
-            .background_accounts()
-            .iter()
-            .any(|running| running.account_id() == account);
-        if running {
+    match next {
+        Next::Switch => {
+            let Some(account) = account else { return };
             let room_id = (target != INVITES_TAG).then(|| target.to_owned());
-            let account = account.to_owned();
-            state.update(cx, |state, cx| state.open_account_at(account, room_id, cx));
-            uncover_rooms(cx);
-            show_main_window(cx);
+            state.update(cx, |state, cx| {
+                state.open_account_at(ticket, account, room_id, cx)
+            });
         }
-        return;
-    }
-    if target == INVITES_TAG {
-        let app = state.read(cx);
-        if matches!(app.session, SessionState::LoggedIn { .. }) {
+        Next::Open if target == INVITES_TAG => {
             state.update(cx, |state, cx| state.open_inbox(Page::Invites, cx));
-            uncover_rooms(cx);
         }
-        show_main_window(cx);
-        return;
+        Next::Open => {
+            state.update(cx, |state, cx| {
+                state.open_notified_room(target.to_owned(), cx)
+            });
+        }
+        Next::Forget | Next::Wait => return,
     }
-    let room_id = target.to_owned();
-    let app = state.read(cx);
-    if matches!(app.session, SessionState::LoggedIn { .. })
-        && !app.session_expired
-        // A phone may have started for this tap: its list is still to come.
-        && (app.phone || app.rooms.iter().any(|room| room.id == room_id))
-    {
-        state.update(cx, |state, cx| {
-            state.select_room_when_available(room_id, cx)
-        });
-        uncover_rooms(cx);
-        show_main_window(cx);
+    uncover_rooms(cx);
+    show_main_window(cx);
+}
+
+fn account(tag: &str, state: &AppState) -> Account {
+    let (account, target) = parse_tag(tag);
+    let on_screen = account.is_none_or(|id| id == state.core().account_id());
+    if on_screen {
+        return match state.session {
+            _ if state.session_expired => Account::Gone,
+            SessionState::LoggedIn { .. } => Account::OnScreen,
+            SessionState::Restoring => Account::Coming,
+            SessionState::LoggedOut => Account::Gone,
+        };
+    }
+    let behind = state
+        .background_accounts()
+        .iter()
+        .find(|running| account == Some(running.account_id().as_str()));
+    match behind {
+        Some(running) if running.session_expired => Account::Gone,
+        Some(running) if matches!(running.session, SessionState::LoggedIn { .. }) => {
+            if target == INVITES_TAG {
+                Account::background_invites(running.has_invites())
+            } else {
+                Account::Behind
+            }
+        }
+        Some(running) if matches!(running.session, SessionState::LoggedOut) => Account::Gone,
+        Some(_) => Account::Coming,
+        None if !state.background_restored() => Account::Coming,
+        None => Account::Gone,
     }
 }
 

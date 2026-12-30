@@ -15,7 +15,8 @@ struct State {
     tapped: Tapped,
     /// The account on screen and the other one.
     accounts: [Account; 2],
-    /// What the user expects to be taken to.
+    invites: Option<bool>,
+    /// Index of the notification the user expects to open.
     expected: Option<usize>,
     taps: u8,
     moves: u8,
@@ -27,6 +28,7 @@ struct State {
 enum Action {
     Tap(usize),
     Move,
+    Invites(bool),
     /// The account was restored, or its session turned out to be over.
     Restore {
         account: usize,
@@ -35,25 +37,36 @@ enum Action {
     SignOut(usize),
 }
 
-const TAGS: [&str; 2] = ["0/!room", "1/!room"];
+const INVITES: usize = 2;
+const TAGS: [&str; 3] = ["0/!room", "1/!room", "1/invites"];
+const ACCOUNT_OF: [usize; 3] = [0, 1, 1];
 
 /// What the client does whenever something changed.
 fn look(s: &mut State, late: bool) {
     let accounts = s.accounts;
     let of = |tag: &str| TAGS.iter().position(|other| *other == tag).expect("known");
-    let Some((tag, next)) = s.tapped.take(|tag| accounts[of(tag)]) else {
+    let invites = s.invites;
+    let Some((tag, next)) = s.tapped.take(|tag| match of(tag) {
+        INVITES if accounts[1] == Account::Behind => Account::background_invites(invites),
+        index => accounts[ACCOUNT_OF[index]],
+    }) else {
         return;
     };
-    let account = of(&tag);
-    let there = matches!(accounts[account], Account::OnScreen | Account::Behind);
+    let index = of(&tag);
+    let account = ACCOUNT_OF[index];
+    let there = matches!(accounts[account], Account::OnScreen | Account::Behind)
+        && (index != INVITES || invites == Some(true));
     match next {
         Next::Open | Next::Switch => {
-            s.astray |= s.expected != Some(account)
+            s.astray |= s.expected != Some(index)
                 || !there
                 || (next == Next::Open) != (accounts[account] == Account::OnScreen);
             s.opened_late |= late;
         }
-        Next::Forget => s.astray |= there,
+        Next::Forget => {
+            s.astray |=
+                there || (index == INVITES && accounts[1] == Account::Behind && invites.is_none());
+        }
         Next::Wait => unreachable!("not handed out"),
     }
     s.expected = None;
@@ -67,6 +80,7 @@ impl Model for Phone {
         State {
             tapped: Tapped::default(),
             accounts: [Account::Coming; 2],
+            invites: None,
             expected: None,
             taps: 0,
             moves: 0,
@@ -78,7 +92,10 @@ impl Model for Phone {
     fn actions(&self, s: &State) -> Vec<Action> {
         let mut actions = Vec::new();
         if s.taps < TAPS {
-            actions.extend([0, 1].map(Action::Tap));
+            actions.extend((0..TAGS.len()).map(Action::Tap));
+        }
+        if s.accounts[1] == Account::Behind && s.invites.is_none() {
+            actions.extend([true, false].map(Action::Invites));
         }
         if s.moves < MOVES {
             actions.push(Action::Move);
@@ -96,15 +113,15 @@ impl Model for Phone {
     }
 
     fn must_happen(&self, action: &Action) -> bool {
-        matches!(action, Action::Restore { .. })
+        matches!(action, Action::Restore { .. } | Action::Invites(_))
     }
 
     fn apply(&self, s: &mut State, action: &Action) {
         match *action {
-            Action::Tap(account) => {
+            Action::Tap(index) => {
                 s.taps += 1;
-                s.expected = Some(account);
-                s.tapped.tap(TAGS[account]);
+                s.expected = Some(index);
+                s.tapped.tap(TAGS[index]);
                 look(s, false);
             }
             Action::Move => {
@@ -112,7 +129,14 @@ impl Model for Phone {
                 s.expected = None;
                 s.tapped.left();
             }
+            Action::Invites(present) => {
+                s.invites = Some(present);
+                look(s, true);
+            }
             Action::Restore { account, ok } => {
+                if account == 0 && !ok && cancel_on_reset(&SessionState::Restoring) {
+                    s.tapped.left();
+                }
                 s.accounts[account] = match (ok, account) {
                     (false, _) => Account::Gone,
                     (true, 0) => Account::OnScreen,
@@ -122,6 +146,15 @@ impl Model for Phone {
             }
             Action::SignOut(account) => {
                 s.accounts[account] = Account::Gone;
+                if account == 0 {
+                    s.expected = None;
+                    if cancel_on_reset(&SessionState::LoggedIn {
+                        user_id: "@alice:example.org".into(),
+                        device_id: "A".into(),
+                    }) {
+                        s.tapped.left();
+                    }
+                }
                 look(s, true);
             }
         }
