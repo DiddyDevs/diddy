@@ -1,0 +1,59 @@
+# Binary PKGBUILD for Diddy. The release pipeline packages the binary from the
+# Linux build job instead of compiling the app again for Arch.
+#
+# For a local package, build the binary and notices first:
+#   cargo build --release --locked -p diddy
+#   cargo xtask notices
+#   cp target/release/diddy packaging/arch/diddy
+#   cd packaging/arch && makepkg -si
+#
+# The installed package is updated with pacman; Diddy does not replace it itself.
+
+pkgname=diddy
+pkgdesc="Matrix chat and calls for Linux"
+_repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# Arch pkgver cannot contain a hyphen. A pre-release such as 0.1.0-nightly1
+# becomes 0.1.0.nightly1, which sorts before the stable 0.1.0.
+pkgver="$("$_repo_root/packaging/version.sh" | tr '-' '.')"
+pkgrel=1
+arch=(x86_64)
+url="https://diddy.zip"
+license=('Apache-2.0')
+
+depends=(
+  'alsa-lib'
+  'fontconfig'
+  'freetype2'
+  'glib2'
+  'gtk3'
+  'libglvnd'
+  'libpipewire'
+  'libsoup3'
+  'libxcb'
+  'libxkbcommon'
+  'libxkbcommon-x11'
+  'vulkan-icd-loader'
+  'wayland'
+  'webkit2gtk-4.1'
+)
+optdepends=(
+  'noto-fonts-emoji: emoji fonts'
+  'gst-libav: media decoding through FFmpeg'
+  'gst-plugins-bad: extra media codecs and WebRTC'
+)
+
+source=('diddy')
+sha256sums=('SKIP')
+
+package() {
+  install -Dm755 "$srcdir/diddy" "$pkgdir/usr/bin/diddy"
+  install -Dm644 "$_repo_root/packaging/linux/app.diddy.Diddy.desktop" \
+    "$pkgdir/usr/share/applications/app.diddy.Diddy.desktop"
+  install -Dm644 "$_repo_root/packaging/linux/app.diddy.Diddy.metainfo.xml" \
+    "$pkgdir/usr/share/metainfo/app.diddy.Diddy.metainfo.xml"
+  install -Dm644 "$_repo_root/assets/icons/diddy-pink-rounded.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/app.diddy.Diddy.svg"
+  install -Dm644 "$_repo_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$_repo_root/THIRD_PARTY_NOTICES.md" \
+    "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.md"
+}
