@@ -57,7 +57,7 @@ fn plan_file(file: VideoFile) -> Option<VideoPlan> {
 pub fn video_poster(source: AttachmentSource) -> Option<Vec<u8>> {
     let file = match source {
         AttachmentSource::Path(path) => VideoFile::from_file(std::fs::File::open(path).ok()?),
-        AttachmentSource::Bytes { bytes, .. } => VideoFile::open(Arc::new(bytes)),
+        AttachmentSource::Bytes { bytes, .. } => VideoFile::open(bytes),
     };
     let picture = plan_file(file.ok()?)?.picture?;
     let mut jpeg = Vec::new();
@@ -153,7 +153,7 @@ mod tests {
     fn a_waiting_video_has_a_picture_from_memory_and_from_the_disk() {
         let bytes = AttachmentSource::Bytes {
             filename: "clip.mp4".into(),
-            bytes: CLIP.to_vec(),
+            bytes: Arc::new(CLIP.to_vec()),
         };
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), CLIP).unwrap();
