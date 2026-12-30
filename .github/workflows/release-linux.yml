@@ -1,8 +1,8 @@
 name: Release Linux
 
-# Builds the Linux packages: .deb, .rpm, AppImage and Flatpak, all from one release binary.
-# Called by release.yml, which publishes them. ubuntu-22.04 keeps the glibc of the binary old
-# enough for older distributions.
+# Builds the Linux packages: .deb, .rpm, AppImage, Flatpak and the Arch package, all from one
+# release binary. Called by release.yml, which publishes them. ubuntu-22.04 keeps the glibc of
+# the binary old enough for older distributions.
 on:
   workflow_call:
     inputs:
@@ -161,6 +161,47 @@ jobs:
         with:
           name: diddy-linux-flatpak-${{ matrix.arch }}
           path: dist/*.flatpak
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  # Packages the binary from `build` with makepkg in an Arch container
+  # (packaging/arch/PKGBUILD). Arch is rolling release, but GitHub runners are Ubuntu; Docker
+  # runs the Arch tools without installing them on the runner. x86_64 only.
+  arch:
+    name: Arch package
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-binary-x86_64
+          path: target/release
+      # LICENSE from the checkout, THIRD_PARTY_NOTICES.md from the release inputs, and the
+      # versioned Cargo.toml the PKGBUILD reads.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.inputs-artifact }}
+      - name: Build package
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          cp target/release/diddy packaging/arch/diddy
+          docker run --rm -v "$PWD:/work" -w /work/packaging/arch \
+            -e DIDDY_VERSION="$VERSION" archlinux:base-devel \
+            bash -c 'useradd -m builder && chown -R builder:builder /work/packaging/arch && runuser -u builder -- makepkg --nodeps --noconfirm --cleanbuild'
+          mkdir dist
+          cp packaging/arch/*.pkg.tar.zst dist/
+          ls -la dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diddy-linux-arch-x86_64
+          path: dist/*.pkg.tar.zst
           if-no-files-found: error
           retention-days: 7
           compression-level: 0

@@ -9,12 +9,15 @@ Every complete [release](https://github.com/DiddyDevs/diddy/releases) has instal
 | System | Files |
 |---|---|
 | Linux, x86_64 and ARM64 | `.deb`, `.rpm`, AppImage, Flatpak |
+| Linux, x86_64 (Arch) | `.pkg.tar.zst` |
 | macOS on Apple silicon (Intel Macs are not supported) | `.dmg` |
 | Windows, x64 and ARM64 | `-setup.exe` |
 | iPhone and iPad, iOS 16 or newer | `.ipa`; a nightly has it only when that app changed |
 
 [`release.yml`](../.github/workflows/release.yml) explains the channels.
 The macOS and Windows installers are not code-signed, so the OS warns on first start.
+On Arch Linux, install the `.pkg.tar.zst` with `sudo pacman -U`; replace it with a newer package
+from a later release. Diddy does not replace the installed package itself.
 The `.ipa` is not signed either: [AltStore](https://altstore.io), [SideStore](https://sidestore.io), [Sideloadly](https://sideloadly.io) or [xtool](https://xtool.sh) sign it with your own Apple ID and install it. Keep the extension of the app if the tool asks: it records the screen when you share it in a call. With a free Apple ID it has to be signed again every 7 days, and there are no push messages: Diddy stays connected in the background instead (Settings → Notifications).
 
 ## In the browser
