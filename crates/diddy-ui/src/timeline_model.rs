@@ -293,14 +293,20 @@ impl TimelineIndex {
     }
 
     fn index_range(&mut self, items: &[TimelineItem], start: usize) {
+        let mut previous_sender = None;
         for (ix, item) in items.iter().enumerate().skip(start) {
             match &item.kind {
                 ItemKind::Event(event) => {
                     if let Some(id) = &event.event_id {
                         self.event_index.insert(id.clone(), ix);
                     }
-                    self.sender_names
-                        .insert(event.sender.id.clone(), event.sender.name.clone());
+                    // Consecutive messages often share a sender. A name change
+                    // still has to replace the earlier name in timeline order.
+                    let sender = (&event.sender.id, &event.sender.name);
+                    if previous_sender != Some(sender) {
+                        self.sender_names.insert(sender.0.clone(), sender.1.clone());
+                        previous_sender = Some(sender);
+                    }
                     if let Some(reply) = &event.relations.in_reply_to
                         && let ReplyState::Ready { sender_id, .. } = &reply.state
                     {
@@ -1623,6 +1629,55 @@ mod tests {
             }
         }
         index.update(items, batch);
+    }
+
+    #[test]
+    fn consecutive_messages_keep_the_latest_sender_name() {
+        let mut items = vec![
+            text("1", "alice", 1),
+            text("2", "alice", 2),
+            text("3", "alice", 3),
+        ];
+        for item in &mut items[1..] {
+            let ItemKind::Event(event) = &mut item.kind else {
+                unreachable!()
+            };
+            event.sender.name = "Alice Smith".into();
+        }
+        let index = from_scratch(&items);
+        assert_eq!(index.sender_name("@alice:example.org"), Some("Alice Smith"));
+        assert_eq!(index.event_at("$3"), Some(2));
+    }
+
+    #[test]
+    #[ignore = "manual timeline index benchmark"]
+    fn measure_sender_index_rebuilds() {
+        for (senders, burst) in [(32, 3), (32, 1), (5000, 1)] {
+            let items: Vec<_> = (0..5000)
+                .map(|i| {
+                    text(
+                        &format!("{i:043}"),
+                        &format!("user{:04}", i / burst % senders),
+                        i,
+                    )
+                })
+                .collect();
+            let mut index = from_scratch(&items);
+            let mut samples = [0; 21];
+            for sample in &mut samples {
+                let start = std::time::Instant::now();
+                for _ in 0..20 {
+                    index.rebuild(std::hint::black_box(&items));
+                    std::hint::black_box(&index);
+                }
+                *sample = start.elapsed().as_nanos() / 20;
+            }
+            samples.sort_unstable();
+            eprintln!(
+                "{senders} senders, groups of {burst}, median {} ns per rebuild",
+                samples[10]
+            );
+        }
     }
 
     fn from_scratch(items: &[TimelineItem]) -> TimelineIndex {
