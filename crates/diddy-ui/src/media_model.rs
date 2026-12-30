@@ -215,7 +215,15 @@ pub fn shared_file_name(name: &str, mimetype: Option<&str>, kind: MediaKind) -> 
     if has_one {
         return name;
     }
-    let extension = match (mimetype, kind) {
+    let mimetype = mimetype.map(|mimetype| {
+        mimetype
+            .split(';')
+            .next()
+            .unwrap_or(mimetype)
+            .trim()
+            .to_ascii_lowercase()
+    });
+    let extension = match (mimetype.as_deref(), kind) {
         (Some("image/png"), _) => "png",
         (Some("image/gif"), _) => "gif",
         (Some("image/webp"), _) => "webp",
@@ -525,6 +533,10 @@ mod tests {
         assert_eq!(name("a cat.jpeg", Some("image/png")), "a cat.jpeg");
         assert_eq!(name("image", Some("image/png")), "image.png");
         assert_eq!(name("image", None), "image.jpg");
+        assert_eq!(
+            name("photo", Some("IMAGE/PNG; charset=binary")),
+            "photo.png"
+        );
         // No extension, only the end of a sentence.
         assert_eq!(name("me at 3.5 metres", None), "me at 3.5 metres.jpg");
         assert_eq!(
