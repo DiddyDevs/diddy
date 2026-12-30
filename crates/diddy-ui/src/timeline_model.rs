@@ -60,6 +60,33 @@ pub fn replaces_rows(change: &RowChange) -> bool {
     matches!(change, RowChange::Splice { range, .. } if !range.is_empty())
 }
 
+/// Keep every positional edit at its original boundary. Only adjacent
+/// prepends can share a front splice.
+pub(crate) fn diff_groups(diffs: &[TimelineDiff]) -> impl Iterator<Item = &[TimelineDiff]> {
+    diffs.chunk_by(|a, b| {
+        matches!(a, TimelineDiff::PushFront(_)) && matches!(b, TimelineDiff::PushFront(_))
+    })
+}
+
+/// Apply one group from [`diff_groups`]. The last prepend becomes row zero.
+pub(crate) fn apply_group(
+    items: &mut Vec<TimelineItem>,
+    group: &[TimelineDiff],
+) -> Option<RowChange> {
+    if let [diff] = group {
+        return apply_diff(items, diff.clone());
+    }
+    let rows = group.iter().rev().map(|diff| match diff {
+        TimelineDiff::PushFront(item) => item.clone(),
+        _ => unreachable!("only prepends are grouped"),
+    });
+    items.splice(0..0, rows);
+    Some(RowChange::Splice {
+        range: 0..0,
+        count: group.len(),
+    })
+}
+
 /// Applies `diff` to `items` and says which rows of the list changed. Indices
 /// outside the vector are clamped instead of panicking, since a bad diff must
 /// not take the UI down.
@@ -1617,8 +1644,8 @@ mod tests {
         diffs: Vec<TimelineDiff>,
     ) {
         let mut batch = IndexBatch::default();
-        for diff in diffs {
-            if let Some(change) = apply_diff(items, diff) {
+        for group in diff_groups(&diffs) {
+            if let Some(change) = apply_group(items, group) {
                 batch.note(&change, items.len());
             }
         }
@@ -1629,6 +1656,56 @@ mod tests {
         let mut index = TimelineIndex::default();
         index.rebuild(items);
         index
+    }
+
+    #[test]
+    fn grouped_prepends_match_sequential_edits_at_each_boundary() {
+        let front = |id| TimelineDiff::PushFront(text(id, "al", 0));
+        let diffs = [
+            front("b"),
+            TimelineDiff::PushFront(state("a", "al", 0)),
+            TimelineDiff::Set {
+                index: 1,
+                item: text("c", "bo", 1),
+            },
+            front("e"),
+            front("d"),
+            TimelineDiff::Remove { index: 2 },
+            front("f"),
+            TimelineDiff::Clear,
+            front("h"),
+            front("g"),
+        ];
+        for mut items in [vec![], vec![text("old", "al", 2)]] {
+            let mut expected = items.clone();
+            let mut index = from_scratch(&items);
+            let mut batch = IndexBatch::default();
+            let mut sizes = Vec::new();
+            for group in diff_groups(&diffs) {
+                sizes.push(group.len());
+                let mut appended = false;
+                for diff in group {
+                    let change = apply_diff(&mut expected, diff.clone()).unwrap();
+                    appended |= adds_at_end(&change, expected.len());
+                }
+                let change = apply_group(&mut items, group).unwrap();
+                assert_eq!(items, expected);
+                assert_eq!(adds_at_end(&change, items.len()), appended);
+                if group.len() > 1 {
+                    assert_eq!(
+                        change,
+                        RowChange::Splice {
+                            range: 0..0,
+                            count: group.len()
+                        }
+                    );
+                }
+                batch.note(&change, items.len());
+            }
+            assert_eq!(sizes, [2, 1, 2, 1, 1, 1, 2]);
+            index.update(&items, batch);
+            assert_eq!(index, from_scratch(&expected));
+        }
     }
 
     #[test]
