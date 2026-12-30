@@ -26,11 +26,12 @@ pub enum Format {
     RpmArm,
     Flatpak,
     FlatpakArm,
+    Arch,
     Checksums,
 }
 
 impl Format {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Windows,
         Self::WindowsArm,
         Self::Mac,
@@ -42,6 +43,7 @@ impl Format {
         Self::RpmArm,
         Self::Flatpak,
         Self::FlatpakArm,
+        Self::Arch,
         Self::Checksums,
     ];
 
@@ -59,6 +61,7 @@ impl Format {
             Self::RpmArm => "rpmArm64",
             Self::Flatpak => "flatpak",
             Self::FlatpakArm => "flatpakArm64",
+            Self::Arch => "arch",
             Self::Checksums => "checksums",
         }
     }
@@ -76,9 +79,32 @@ impl Format {
             Self::RpmArm => name.ends_with(".aarch64.rpm"),
             Self::Flatpak => name.ends_with("-x86_64.flatpak"),
             Self::FlatpakArm => name.ends_with("-aarch64.flatpak"),
+            Self::Arch => is_arch_package(name),
             Self::Checksums => name == "SHA256SUMS",
         }
     }
+}
+
+/// The main Arch package, never a `diddy-debug` package or another package name.
+fn is_arch_package(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("diddy-") else {
+        return false;
+    };
+    let Some(stem) = rest.strip_suffix("-x86_64.pkg.tar.zst") else {
+        return false;
+    };
+    let Some((version, release)) = stem.rsplit_once('-') else {
+        return false;
+    };
+    let version_ok = !version.is_empty()
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+'));
+    let release_ok = !release.is_empty()
+        && release
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    version_ok && release_ok
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -360,6 +386,7 @@ pub(crate) mod tests {
             format!("{prefix}_arm64.deb"),
             format!("{prefix}.aarch64.rpm"),
             format!("{prefix}-aarch64.flatpak"),
+            format!("{prefix}-1-x86_64.pkg.tar.zst"),
         ]
         .into_iter()
         .enumerate()
@@ -483,13 +510,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_build_without_one_arm64_installer_is_not_complete() {
+    fn a_build_without_one_installer_is_not_complete() {
         for end in [
             "-windows-arm64-setup.exe",
             "-aarch64.AppImage",
             "_arm64.deb",
             ".aarch64.rpm",
             "-aarch64.flatpak",
+            "-x86_64.pkg.tar.zst",
         ] {
             let mut entry = release("v0.1.0", false);
             let assets = entry["assets"].as_array_mut().expect("assets");
@@ -522,6 +550,7 @@ pub(crate) mod tests {
             (Format::RpmArm, "diddy-0.1.0.nightly29-1.aarch64.rpm"),
             (Format::Flatpak, "Diddy-0.1.0-nightly29-x86_64.flatpak"),
             (Format::FlatpakArm, "Diddy-0.1.0-nightly29-aarch64.flatpak"),
+            (Format::Arch, "diddy-0.1.0nightly29-1-x86_64.pkg.tar.zst"),
             (Format::Checksums, "SHA256SUMS"),
         ];
         // Both ways round, so the order of the assets cannot hide a mix-up.
@@ -540,6 +569,44 @@ pub(crate) mod tests {
                 assert!(url.ends_with(&format!("/{name}")), "{format:?}: {url}");
             }
         }
+    }
+
+    #[test]
+    fn arch_installer_is_only_the_main_package() {
+        assert!(is_arch_package("diddy-0.1.0nightly42-1-x86_64.pkg.tar.zst"));
+        assert!(is_arch_package(
+            "diddy-0.1.0preview.20261119.43-1-x86_64.pkg.tar.zst"
+        ));
+        assert!(!is_arch_package(
+            "diddy-debug-0.1.0nightly42-1-x86_64.pkg.tar.zst"
+        ));
+        assert!(!is_arch_package(
+            "other-0.1.0nightly42-1-x86_64.pkg.tar.zst"
+        ));
+        assert!(!is_arch_package(
+            "diddy-0.1.0nightly42-1-aarch64.pkg.tar.zst"
+        ));
+        assert!(!is_arch_package(
+            "diddy-0.1.0nightly42-1-x86_64.pkg.tar.zst.part"
+        ));
+    }
+
+    #[test]
+    fn a_build_with_a_debug_package_instead_of_the_arch_package_is_not_complete() {
+        let mut entry = release("v0.1.0", false);
+        let assets = entry["assets"].as_array_mut().expect("assets");
+        assets.retain(|asset| {
+            !asset["name"]
+                .as_str()
+                .expect("name")
+                .ends_with("-x86_64.pkg.tar.zst")
+        });
+        assets.push(json!({
+            "name": "diddy-debug-0.1.0-1-x86_64.pkg.tar.zst",
+            "state": "uploaded",
+            "size": 1_000_000,
+        }));
+        assert_eq!(select_release(&json!([entry])), None);
     }
 
     #[test]
@@ -607,6 +674,7 @@ pub(crate) mod tests {
         assert_eq!(value["tag"], "v0.1.0");
         assert_eq!(value["nightly"], false);
         assert_eq!(value["packages"]["appImage"]["bytes"], 3_000_000);
+        assert_eq!(value["packages"]["arch"]["bytes"], 13_000_000);
         assert_eq!(
             value["packages"].as_object().map(|o| o.len()),
             Some(Format::ALL.len())

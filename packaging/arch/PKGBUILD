@@ -12,13 +12,15 @@
 pkgname=diddy
 pkgdesc="Matrix chat and calls for Linux"
 _repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-# Arch pkgver cannot contain a hyphen. A pre-release such as 0.1.0-nightly1
-# becomes 0.1.0.nightly1, which sorts before the stable 0.1.0.
-pkgver="$("$_repo_root/packaging/version.sh" | tr '-' '.')"
+# Arch pkgver cannot contain a hyphen. Remove the first one before the pre-release
+# suffix: 0.1.0-nightly1 becomes 0.1.0nightly1, which vercmp sorts before stable 0.1.0.
+pkgver="$("$_repo_root/packaging/version.sh")"
+pkgver="${pkgver/-/}"
 pkgrel=1
 arch=(x86_64)
 url="https://diddy.zip"
 license=('Apache-2.0')
+options=('!debug' '!strip')
 
 depends=(
   'alsa-lib'
