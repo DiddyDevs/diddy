@@ -2,84 +2,56 @@
 //! by URL path, so they never touch the file system.
 
 use std::collections::HashMap;
-use std::fs;
 use std::path::Path;
+use std::sync::Arc;
 
-use anyhow::Context as _;
 use bytes::Bytes;
-use http_body_util::Full;
+use http_body_util::{Either, Full};
 use hyper::header::{self, HeaderName, HeaderValue};
 use hyper::{HeaderMap, Method, Request, Response, StatusCode};
+use tokio::sync::Semaphore;
 
+use crate::body::{Body, Unpacked};
 use crate::files;
-use crate::rules::{self, Encoding};
+use crate::rules;
 
-/// One body in one encoding.
-struct Body {
+/// How many files are unpacked at once. Each takes up to 6 MB for as long as its client reads, so
+/// without a limit a few hundred slow ones would use up the memory.
+const UNPACKING: usize = 16;
+
+struct File {
+    content_type: &'static str,
+    /// Compressed when there is a `brotli_etag`.
     bytes: Bytes,
     etag: HeaderValue,
+    brotli_etag: Option<HeaderValue>,
 }
 
-impl Body {
-    fn new(bytes: Vec<u8>, encoding: Encoding) -> anyhow::Result<Self> {
+impl File {
+    fn new(url: &str, bytes: Vec<u8>, brotli: bool) -> anyhow::Result<Self> {
         Ok(Self {
-            etag: rules::etag(&bytes, encoding).try_into()?,
+            content_type: rules::content_type(url),
+            etag: rules::etag(&bytes, false).try_into()?,
+            brotli_etag: brotli
+                .then(|| rules::etag(&bytes, true).try_into())
+                .transpose()?,
             bytes: bytes.into(),
         })
     }
 }
 
-struct File {
-    content_type: &'static str,
-    identity: Body,
-    brotli: Option<Body>,
-    gzip: Option<Body>,
-}
-
-impl File {
-    fn available(&self) -> Vec<Encoding> {
-        let brotli = self.brotli.as_ref().map(|_| Encoding::Brotli);
-        let gzip = self.gzip.as_ref().map(|_| Encoding::Gzip);
-        brotli.into_iter().chain(gzip).collect()
-    }
-
-    fn body(&self, encoding: Encoding) -> &Body {
-        match encoding {
-            Encoding::Brotli => self.brotli.as_ref(),
-            Encoding::Gzip => self.gzip.as_ref(),
-            Encoding::Identity => None,
-        }
-        .unwrap_or(&self.identity)
-    }
-}
-
 pub struct Site {
     files: HashMap<String, File>,
+    unpacking: Arc<Semaphore>,
 }
 
 impl Site {
     /// Reads `root`; `homeserver` goes into `/config.json`.
     pub fn load(root: &Path, homeserver: Option<&str>) -> anyhow::Result<Self> {
         let mut files = HashMap::new();
-        for (url, path) in files::list(root)? {
-            let read = |encoding| -> anyhow::Result<Option<Body>> {
-                let Some(path) = files::variant(&path, encoding).filter(|path| path.is_file())
-                else {
-                    return Ok(None);
-                };
-                let bytes =
-                    fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-                Ok(Some(Body::new(bytes, encoding)?))
-            };
-            let bytes =
-                fs::read(&path).with_context(|| format!("cannot read {}", path.display()))?;
-            let file = File {
-                content_type: rules::content_type(&url),
-                identity: Body::new(bytes, Encoding::Identity)?,
-                brotli: read(Encoding::Brotli)?,
-                gzip: read(Encoding::Gzip)?,
-            };
-            files.insert(url, file);
+        for found in files::list(root)? {
+            let file = File::new(&found.url, files::read(&found.path)?, found.brotli)?;
+            files.insert(found.url, file);
         }
         // A wrong or empty directory would otherwise look like a healthy server.
         anyhow::ensure!(
@@ -88,19 +60,15 @@ impl Site {
             root.display()
         );
         let config = serde_json::json!({ "homeserver": homeserver }).to_string();
-        files.insert(
-            "/config.json".to_owned(),
-            File {
-                content_type: rules::content_type("config.json"),
-                identity: Body::new(config.into_bytes(), Encoding::Identity)?,
-                brotli: None,
-                gzip: None,
-            },
-        );
-        Ok(Self { files })
+        let url = "/config.json";
+        files.insert(url.to_owned(), File::new(url, config.into_bytes(), false)?);
+        Ok(Self {
+            files,
+            unpacking: Arc::new(Semaphore::new(UNPACKING)),
+        })
     }
 
-    pub fn respond(&self, request: &Request<impl Sized>) -> Response<Full<Bytes>> {
+    pub fn respond(&self, request: &Request<impl Sized>) -> Response<Body> {
         let head = request.method() == Method::HEAD;
         let key = rules::lookup_key(request.uri().path());
         let mut response = if request.method() != Method::GET && !head {
@@ -113,7 +81,7 @@ impl Site {
             plain(StatusCode::OK, "ok\n")
         } else {
             match key.as_ref().and_then(|key| self.files.get(key)) {
-                Some(file) => serve(file, request.headers()),
+                Some(file) => serve(file, request.headers(), &self.unpacking),
                 None => plain(StatusCode::NOT_FOUND, "Not Found\n"),
             }
         };
@@ -130,14 +98,14 @@ impl Site {
         }
         if head {
             // Keeps Content-Length: hyper sends no body for HEAD but would count the empty one.
-            *response.body_mut() = Full::default();
+            *response.body_mut() = Either::Left(Full::default());
         }
         response
     }
 }
 
-fn plain(status: StatusCode, text: &'static str) -> Response<Full<Bytes>> {
-    let mut response = Response::new(Full::new(Bytes::from_static(text.as_bytes())));
+fn plain(status: StatusCode, text: &'static str) -> Response<Body> {
+    let mut response = Response::new(Either::Left(Full::from(text)));
     *response.status_mut() = status;
     let headers = response.headers_mut();
     headers.insert(
@@ -149,16 +117,19 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Full<Bytes>> {
     response
 }
 
-fn serve(file: &File, request: &HeaderMap) -> Response<Full<Bytes>> {
+fn serve(file: &File, request: &HeaderMap, unpacking: &Arc<Semaphore>) -> Response<Body> {
     let value = |name| request.get(name).and_then(|value| value.to_str().ok());
-    let encoding = rules::pick_encoding(value(header::ACCEPT_ENCODING), &file.available());
-    let body = file.body(encoding);
-    let unchanged = body.etag.to_str().is_ok_and(|etag| {
+    let brotli_etag = file
+        .brotli_etag
+        .as_ref()
+        .filter(|_| rules::accepts_brotli(value(header::ACCEPT_ENCODING)));
+    let etag = brotli_etag.unwrap_or(&file.etag);
+    let unchanged = etag.to_str().is_ok_and(|etag| {
         value(header::IF_NONE_MATCH).is_some_and(|tags| rules::etag_matches(tags, etag))
     });
-    let mut response = Response::new(Full::default());
+    let mut response = Response::new(Either::Left(Full::default()));
     let headers = response.headers_mut();
-    headers.insert(header::ETAG, body.etag.clone());
+    headers.insert(header::ETAG, etag.clone());
     // The names carry no hash: asking every time is what lets an update of the container reach
     // people at once.
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
@@ -171,10 +142,44 @@ fn serve(file: &File, request: &HeaderMap) -> Response<Full<Bytes>> {
         header::CONTENT_TYPE,
         HeaderValue::from_static(file.content_type),
     );
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(body.bytes.len()));
-    if let Some(value) = encoding.header() {
-        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(value));
+    if brotli_etag.is_some() {
+        headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+    } else if file.brotli_etag.is_some() {
+        // Without a length: it is known only at the end.
+        let Ok(slot) = Arc::clone(unpacking).try_acquire_owned() else {
+            return plain(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Try again, or accept Brotli\n",
+            );
+        };
+        *response.body_mut() = Either::Right(Unpacked::new(file.bytes.clone(), slot));
+        return response;
     }
-    *response.body_mut() = Full::new(body.bytes.clone());
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from(file.bytes.len()));
+    *response.body_mut() = Either::Left(Full::new(file.bytes.clone()));
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_clients_without_brotli_do_not_use_up_the_memory() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("index.html"), "x".repeat(4096)).unwrap();
+        files::compress(directory.path()).unwrap();
+        let site = Site::load(directory.path(), None).unwrap();
+        let ask = |accept: &str| {
+            let request = Request::get("/").header(header::ACCEPT_ENCODING, accept);
+            site.respond(&request.body(()).unwrap())
+        };
+
+        let mut reading: Vec<_> = (0..UNPACKING).map(|_| ask("gzip")).collect();
+        assert!(reading.iter().all(|one| one.status() == StatusCode::OK));
+        assert_eq!(ask("gzip").status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(ask("br").status(), StatusCode::OK);
+        reading.pop();
+        assert_eq!(ask("gzip").status(), StatusCode::OK);
+    }
 }

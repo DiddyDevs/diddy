@@ -23,11 +23,14 @@ Then open <http://localhost:8080>. [`compose.yaml`](compose.yaml) is an example 
 and player files. The `client` stage of the [Dockerfile](Dockerfile) assembles them.
 
 ```sh
-cargo run -p diddy-browser-server -- --compress /path/to/client   # optional
+cargo run -p diddy-browser-server -- --compress /path/to/client   # optional, replaces files
 DIDDY_BROWSER_DIR=/path/to/client cargo run -p diddy-browser-server
 ```
 
 Files are read once at startup: restart after changing them.
+
+`--compress` replaces every file worth it with a `.br`. The server holds only that one and unpacks
+it for clients that do not take Brotli. Browsers do over HTTPS, so this is for `curl` and the like.
 
 ## Plugins
 
@@ -84,7 +87,8 @@ chat.example.org {
 }
 ```
 
-Let the proxy pass `Accept-Encoding` and the response headers through unchanged, and add
+Let the proxy pass `Accept-Encoding` and the response headers through unchanged (without `br` in
+it the client is a download of 50 MB instead of 13), and add
 `Strict-Transport-Security` there if you want it.
 
 

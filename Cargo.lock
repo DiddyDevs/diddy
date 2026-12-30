@@ -2323,7 +2323,6 @@ dependencies = [
  "base64 0.23.1",
  "brotli 9.1.6",
  "bytes",
- "flate2",
  "http-body-util",
  "hyper",
  "hyper-util",
