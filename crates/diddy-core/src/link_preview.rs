@@ -500,9 +500,16 @@ fn absolute_http(value: &str, base: &str) -> Option<String> {
     (allowed_url(&url) && Source::of(&url) == Source::Web).then(|| url.to_string())
 }
 
-/// Whether `bytes` contain the end of the head (`</head>`, any case).
+/// Whether `bytes` contain the end of the head (`</head>`, any case). Whitespace
+/// before the closing angle is allowed, but a longer name is not the tag, nor
+/// is an incomplete `</head` at the end of a chunk.
 pub fn head_ended(bytes: &[u8]) -> bool {
-    bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"</head>"))
+    bytes.windows(6).enumerate().any(|(start, tag)| {
+        tag.eq_ignore_ascii_case(b"</head")
+            && bytes
+                .get(start + 6)
+                .is_some_and(|b| b.is_ascii_whitespace() || matches!(*b, b'>' | b'/'))
+    })
 }
 
 /// Finds the earliest ASCII case-insensitive match of any needle in `haystack`.
@@ -1879,6 +1886,10 @@ mod tests {
     #[test]
     fn head_end_is_found_in_any_case() {
         assert!(head_ended(b"<meta>\n</HEAD><body>"));
+        assert!(head_ended(b"</head >"));
+        assert!(head_ended(b"</head\n>"));
+        assert!(!head_ended(b"</headed>"));
+        assert!(!head_ended(b"</head"));
         assert!(!head_ended(b"<head><meta property=og:title>"));
     }
 
