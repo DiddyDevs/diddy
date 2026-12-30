@@ -41,7 +41,7 @@ pub(super) fn init(cx: &mut App) {
 }
 
 /// Whether the key moves the focus forwards or backwards, if it does.
-fn tab_direction(keystroke: &Keystroke) -> Option<bool> {
+pub(super) fn tab_direction(keystroke: &Keystroke) -> Option<bool> {
     let modifiers = keystroke.modifiers;
     let others = modifiers.control || modifiers.alt || modifiers.platform || modifiers.function;
     (keystroke.key == "tab" && !others).then_some(!modifiers.shift)
