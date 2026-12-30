@@ -53,7 +53,8 @@ pub struct LinkPreview {
     pub description: Option<String>,
     pub site_name: Option<String>,
     pub image: Option<PreviewImage>,
-    /// `theme-color` of the page as `#rgb`/`#rrggbb`, the card's accent stripe.
+    /// `theme-color` of the page as `#rgb`, `#rrggbb` or `#rrggbbaa`, the
+    /// card's accent stripe.
     pub color: Option<String>,
     /// A link to a video page: the picture gets a play badge.
     pub video: bool,
@@ -588,7 +589,7 @@ pub fn parse_open_graph(html: &str, page_url: &str) -> Option<LinkPreview> {
 
 fn is_hex_color(value: &str) -> bool {
     value.strip_prefix('#').is_some_and(|hex| {
-        (3..=8).contains(&hex.len()) && hex.chars().all(|c| c.is_ascii_hexdigit())
+        matches!(hex.len(), 3 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
     })
 }
 
@@ -1692,6 +1693,27 @@ mod tests {
         assert_eq!(preview.description.as_deref(), Some("Some text"));
         assert_eq!(preview.image, None);
         assert!(preview.video);
+    }
+
+    #[test]
+    fn theme_color_takes_only_whole_hex_colors() {
+        for (value, valid) in [
+            ("#f0a", true),
+            ("#ff6fa5", true),
+            ("#ff6fa588", true),
+            ("#ff6f", false),
+            ("#12345", false),
+            ("#1234567", false),
+            ("#123456789", false),
+            ("ff6fa5", false),
+            ("#gggggg", false),
+        ] {
+            let html = format!(
+                "<head><meta name=\"theme-color\" content=\"{value}\"><title>x</title></head>"
+            );
+            let preview = parse_open_graph(&html, "https://example.com").unwrap();
+            assert_eq!(preview.color.is_some(), valid, "{value}");
+        }
     }
 
     #[test]
