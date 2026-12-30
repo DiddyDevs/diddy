@@ -567,13 +567,22 @@ pub fn unread_for(
 }
 
 /// The phone rail in display order, with the same badges as [`unread_for`].
-/// Build one index for the entire rail, and none when it has no spaces.
+/// Skip indexing and walking the space graph when no room can contribute.
+/// A room with an unknown parent can still be named in a space's children.
 pub fn top_level_badges<'s>(
     rooms: &[RoomSummary],
     spaces: &'s [SpaceSummary],
 ) -> impl Iterator<Item = (&'s SpaceSummary, Unread)> {
+    let roots = top_level_spaces(spaces);
+    let has_unread = !roots.is_empty()
+        && rooms
+            .iter()
+            .any(|room| !room.is_direct && !Unread::of(room).is_empty() && room.is_listed());
     let mut index = None;
-    top_level_spaces(spaces).into_iter().map(move |space| {
+    roots.into_iter().map(move |space| {
+        if !has_unread {
+            return (space, Unread::default());
+        }
         let index = index.get_or_insert_with(|| SpaceIndex::new(rooms, spaces));
         (space, Unread::of_listed(&index.rooms_below(&space.id)))
     })
@@ -1719,6 +1728,35 @@ mod tests {
             highlights: 2,
         };
         assert_eq!(badges, [(&spaces[1], first), (&spaces[2], shared)]);
+    }
+
+    #[test]
+    fn phone_badges_skip_the_index_until_a_room_can_contribute() {
+        let (mut rooms, mut spaces) = fixture();
+        spaces.push(space("!other", &[], &["!sub"]));
+        rooms[0].unread_notifications = 0;
+        rooms[2].is_replaced = true;
+        rooms[4].notification_level = NotificationLevel::Mute;
+        rooms[4].unread_highlights = 0;
+        let before = INDEXES_BUILT.get();
+        let empty = [
+            (&spaces[1], Unread::default()),
+            (&spaces[2], Unread::default()),
+        ];
+        assert_eq!(top_level_badges(&rooms, &spaces).collect::<Vec<_>>(), empty);
+        assert_eq!(INDEXES_BUILT.get(), before);
+
+        rooms[4].unread_highlights = 1;
+        let mention = Unread::of(&rooms[4]);
+        assert_eq!(
+            top_level_badges(&rooms, &spaces).collect::<Vec<_>>(),
+            [(&spaces[1], mention), (&spaces[2], mention)]
+        );
+        assert_eq!(INDEXES_BUILT.get(), before + 1);
+
+        rooms[4].unread_highlights = 0;
+        assert_eq!(top_level_badges(&rooms, &spaces).collect::<Vec<_>>(), empty);
+        assert_eq!(INDEXES_BUILT.get(), before + 1);
     }
 
     #[test]
