@@ -71,6 +71,15 @@ pub enum ReadersDialog {
     Of(Vec<UserRef>),
 }
 
+fn dialog_readers<'a>(
+    users: &'a [UserRef],
+    own_id: Option<&'a str>,
+) -> impl Iterator<Item = &'a UserRef> {
+    users
+        .iter()
+        .filter(move |user| Some(user.id.as_str()) != own_id)
+}
+
 /// "Seen by Ava" for one reader, "Seen by 3" for more; nothing for nobody.
 pub fn seen_by_text(users: &[UserRef]) -> Option<String> {
     match users {
@@ -240,27 +249,24 @@ impl Workspace {
     /// The dialog listing everyone who read up to our last message, or up to
     /// the message whose "Read Receipts" was picked. We are left out.
     pub(super) fn render_readers_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.readers.as_ref()?;
         let own = self.state.read(cx).own_user_id().map(str::to_owned);
-        let users: Vec<UserRef> = match self.readers.as_ref()? {
-            ReadersDialog::Latest => self
-                .timeline
-                .read(cx)
-                .readers(own.as_deref())?
-                .users
-                .clone(),
-            ReadersDialog::Of(users) => users
-                .iter()
-                .filter(|user| Some(user.id.as_str()) != own.as_deref())
-                .cloned()
-                .collect(),
+        let latest;
+        let users = match dialog {
+            ReadersDialog::Latest => {
+                latest = self.timeline.read(cx).readers(own.as_deref())?;
+                &latest.users
+            }
+            ReadersDialog::Of(users) => users,
         };
+        let mut users = dialog_readers(users, own.as_deref()).peekable();
         let close = Button::new("readers-close", diddy_i18n::t!("Close"))
             .ghost()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.readers = None;
                 cx.notify();
             }));
-        let empty = users.is_empty().then(|| {
+        let empty = users.peek().is_none().then(|| {
             div()
                 .px(px(8.))
                 .py(px(12.))
@@ -268,7 +274,7 @@ impl Workspace {
                 .text_color(cx.theme().muted_foreground)
                 .child(diddy_i18n::t!("Nobody has read this yet."))
         });
-        let rows = users.iter().enumerate().map(|(index, user)| {
+        let rows = users.enumerate().map(|(index, user)| {
             let hover = cx.theme().list_hover;
             let target = user.clone();
             h_flex()
@@ -337,6 +343,17 @@ mod tests {
             name: name.into(),
             avatar_url: None,
         }
+    }
+
+    #[test]
+    fn dialog_borrows_readers_in_order_and_skips_our_account() {
+        let users = [user("me", "Me"), user("b", "Ben"), user("a", "Ava")];
+        let mut readers = dialog_readers(&users, Some("me"));
+        assert!(std::ptr::eq(readers.next().expect("Ben"), &users[1]));
+        assert!(std::ptr::eq(readers.next().expect("Ava"), &users[2]));
+        assert_eq!(readers.next(), None);
+        assert_eq!(dialog_readers(&users, None).count(), 3);
+        assert_eq!(dialog_readers(&users[..1], Some("me")).next(), None);
     }
 
     #[test]
