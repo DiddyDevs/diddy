@@ -505,14 +505,22 @@ pub fn head_ended(bytes: &[u8]) -> bool {
     bytes.windows(7).any(|w| w.eq_ignore_ascii_case(b"</head>"))
 }
 
-/// Finds the earliest ASCII case-insensitive match of any needle in `haystack`.
+/// Finds the earliest ASCII case-insensitive match of any whole tag name in
+/// `haystack`. Text such as `<bodyguard>` or `</headed>` is not the tag.
 fn find_ascii_icase_min(haystack: &[u8], needles: &[&[u8]]) -> Option<usize> {
     needles
         .iter()
         .filter_map(|needle| {
             haystack
                 .windows(needle.len())
-                .position(|w| w.eq_ignore_ascii_case(needle))
+                .enumerate()
+                .find_map(|(start, window)| {
+                    (window.eq_ignore_ascii_case(needle)
+                        && haystack
+                            .get(start + needle.len())
+                            .is_none_or(|b| b.is_ascii_whitespace() || matches!(*b, b'>' | b'/')))
+                    .then_some(start)
+                })
         })
         .min()
 }
@@ -552,9 +560,9 @@ pub fn parse_open_graph(html: &str, page_url: &str) -> Option<LinkPreview> {
             meta.entry(key).or_insert_with(|| content.clone());
         }
     }
-    let title_tag = head_lower.find("<title").and_then(|start| {
+    let title_tag = find_ascii_icase_min(head.as_bytes(), &[b"<title"]).and_then(|start| {
         let open_end = tag_end(head, start)? + 1;
-        let close = head_lower[open_end..].find("</title")? + open_end;
+        let close = open_end + find_ascii_icase_min(&head.as_bytes()[open_end..], &[b"</title"])?;
         Some(&head[open_end..close])
     });
     let first = |keys: &[&str]| -> Option<&String> { keys.iter().find_map(|key| meta.get(*key)) };
@@ -1681,6 +1689,19 @@ mod tests {
         );
         assert_eq!(preview.color.as_deref(), Some("#ff6fa5"));
         assert!(!preview.video);
+    }
+
+    #[test]
+    fn open_graph_does_not_take_longer_names_for_head_tags() {
+        let html = r##"<html><head><script>const a = "</headed>"; const b = "<bodyguard>";</script>
+            <meta property="og:title" content="Still in the head">
+            </head><body><p>Body</p></body></html>"##;
+        let preview = parse_open_graph(html, "https://example.com/post").expect("a card");
+        assert_eq!(preview.title.as_deref(), Some("Still in the head"));
+        let html = r#"<html><head><titlerelated>Not a title</titlerelated>
+            <title>Actual title</title></head><body></body></html>"#;
+        let preview = parse_open_graph(html, "https://example.com/post").expect("a card");
+        assert_eq!(preview.title.as_deref(), Some("Actual title"));
     }
 
     #[test]
