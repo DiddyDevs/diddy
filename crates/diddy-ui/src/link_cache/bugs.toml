@@ -1,0 +1,6 @@
+[[bug]]
+name = "card-redraw-does-not-refresh-recency"
+file = "link_cache.rs"
+find = "self.card_order.touch(key)"
+plant = "()"
+rule = "redraws keep the most recently used cards"
