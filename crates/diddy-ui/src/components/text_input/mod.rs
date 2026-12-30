@@ -6,7 +6,6 @@
 mod layout;
 mod pills;
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ops::Range;
@@ -18,8 +17,8 @@ use gpui::{
     Focusable, GlobalElementId, KeyBinding, LayoutId, LongPressEvent, Modifiers, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
     SharedString, Style, Subscription, TextInputAction, TextInputConfiguration, TextRun,
-    TouchPhase, TruncateFrom, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred,
-    div, fill, point, prelude::*, px, relative, size,
+    TouchPhase, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div, fill,
+    point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -264,6 +263,7 @@ struct Snapshot {
 const UNDO_STEPS: usize = 100;
 
 struct MultiLayoutCache {
+    placeholder: bool,
     text: SharedString,
     runs: Rc<Vec<TextRun>>,
     width: Pixels,
@@ -485,32 +485,29 @@ impl TextInput {
         line_height: Pixels,
         window: &mut Window,
     ) -> Rc<TextLayout> {
-        let (text, runs) = &self.fitted(text, runs, font_size, width, window);
-        // What a cut placeholder is still too wide by must not wrap either.
-        let width = if self.content.is_empty() {
-            width * 2.
-        } else {
-            width
-        };
+        let placeholder = self.content.is_empty();
         if let Some(cached) = self.multi_layout_cache.borrow().as_ref()
+            && cached.placeholder == placeholder
             && cached.width == width
             && cached.font_size == font_size
             && cached.line_height == line_height
-            && cached.text == *text
+            && cached.text == text
             && (Rc::ptr_eq(&cached.runs, runs) || *cached.runs == **runs)
         {
             return cached.layout.clone();
         }
+        let (display, styles) = self.fitted(text.clone(), runs, font_size, width, window);
         let layout = Rc::new(TextLayout::shape(
-            text.clone(),
+            display,
             font_size,
-            runs,
+            &styles,
             width,
             line_height,
             window,
         ));
         *self.multi_layout_cache.borrow_mut() = Some(MultiLayoutCache {
-            text: text.clone(),
+            placeholder,
+            text,
             runs: runs.clone(),
             width,
             font_size,
@@ -534,15 +531,31 @@ impl TextInput {
         let Some(run) = runs.first().filter(|_| self.content.is_empty()) else {
             return (text, runs.clone());
         };
-        let mut wrapper = window
-            .text_system()
-            .line_wrapper(run.font.clone(), font_size);
-        let (text, cut) = wrapper.truncate_line(text, width, "…", runs, TruncateFrom::End);
-        let runs = match cut {
-            Cow::Borrowed(_) => runs.clone(),
-            Cow::Owned(cut) => Rc::new(cut),
+        let text = if text.contains(['\n', '\r']) {
+            single_line(&text).into()
+        } else {
+            text
         };
-        (text, runs)
+        let mut style = run.clone();
+        let cut = fit_placeholder(&text, |candidate| {
+            style.len = candidate.len();
+            window
+                .text_system()
+                .shape_line(
+                    candidate.to_owned().into(),
+                    font_size,
+                    std::slice::from_ref(&style),
+                    None,
+                )
+                .width
+                <= width
+        });
+        if cut.is_none() && run.len == text.len() {
+            return (text, runs.clone());
+        }
+        let display = cut.map(SharedString::from).unwrap_or(text);
+        style.len = display.len();
+        (display, Rc::new(vec![style]))
     }
 
     /// Returns a cached single-line [`ShapedLine`] across cursor-blink redraws.
@@ -2698,6 +2711,22 @@ fn single_line(text: &str) -> String {
     text.replace("\r\n", " ").replace(['\n', '\r'], " ")
 }
 
+/// Measure the translated label, including its ellipsis, in the field's font.
+/// None keeps the original text and runs. Only cut between grapheme clusters.
+fn fit_placeholder(text: &str, mut fits: impl FnMut(&str) -> bool) -> Option<String> {
+    if fits(text) {
+        return None;
+    }
+    let boundaries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+    let candidate = |end: usize| format!("{}…", text[..end].trim_end());
+    let count = boundaries.partition_point(|&end| fits(&candidate(end)));
+    Some(if count == 0 {
+        String::new()
+    } else {
+        candidate(boundaries[count - 1])
+    })
+}
+
 fn grapheme_before(text: &str, offset: usize) -> usize {
     text.grapheme_indices(true)
         .rev()
@@ -2776,6 +2805,16 @@ mod tests {
         // Neither do passwords nor fields that never check spelling.
         assert!(!checks_spelling(true, true, "secret"));
         assert!(!checks_spelling(false, false, "a search"));
+    }
+
+    #[test]
+    fn placeholder_measures_the_translation_and_keeps_whole_graphemes() {
+        let fit = |text: &str, width| fit_placeholder(text, |s| s.graphemes(true).count() <= width);
+        assert_eq!(fit("An 👩‍💻é!", 6), None);
+        assert_eq!(fit("An 👩‍💻é!", 5).as_deref(), Some("An 👩‍💻…"));
+        assert_eq!(fit("équipe", 2).as_deref(), Some("é…"));
+        assert_eq!(fit("Nachricht an Mia", 1).as_deref(), Some("…"));
+        assert_eq!(fit("Message", 0).as_deref(), Some(""));
     }
 
     #[test]
