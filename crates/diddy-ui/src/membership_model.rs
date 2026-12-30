@@ -209,6 +209,7 @@ pub struct ReadMembers {
     pub list: Arc<RoomMembers>,
     pub index: MemberSearchIndex,
     pub joined: usize,
+    pub knocked: usize,
     /// The rows in the view it was read for. Not in a small room, where they
     /// also depend on who is online (see [`groups_offline`]).
     pub rows: Option<(MemberView, MemberList)>,
@@ -217,11 +218,15 @@ pub struct ReadMembers {
 impl ReadMembers {
     pub fn new(list: Arc<RoomMembers>, view: MemberView) -> Self {
         let index = MemberSearchIndex::build(&list.members);
-        let joined = list
-            .members
-            .iter()
-            .filter(|member| member.membership == Membership::Joined)
-            .count();
+        let mut joined = 0;
+        let mut knocked = 0;
+        for member in &list.members {
+            match member.membership {
+                Membership::Joined => joined += 1,
+                Membership::Knocked => knocked += 1,
+                _ => {}
+            }
+        }
         let rows = (!groups_offline(joined)).then(|| {
             let rows = view.rows(&list, &index, None, |_| Standing::Unknown);
             (view, rows)
@@ -230,6 +235,7 @@ impl ReadMembers {
             list,
             index,
             joined,
+            knocked,
             rows,
         }
     }
@@ -262,13 +268,8 @@ pub fn searched_id<'a>(address: &'a str, typed: &str) -> &'a str {
 /// How many people wait for an answer to their request to join, for the line
 /// above the list: only for those who may let them in, and not while the list
 /// shows them already.
-pub fn waiting_requests(list: &RoomMembers, filter: Membership) -> Option<usize> {
-    let waiting = list
-        .members
-        .iter()
-        .filter(|member| member.membership == Membership::Knocked)
-        .count();
-    (list.can_invite && filter != Membership::Knocked && waiting > 0).then_some(waiting)
+pub fn waiting_requests(knocked: usize, can_invite: bool, filter: Membership) -> Option<usize> {
+    (can_invite && filter != Membership::Knocked && knocked > 0).then_some(knocked)
 }
 
 pub fn member_rows(
@@ -522,18 +523,29 @@ mod tests {
 
     #[test]
     fn requests_to_join_are_counted_for_those_who_can_answer() {
-        let mut list = RoomMembers {
-            members: members(),
-            can_invite: true,
-            ..Default::default()
+        assert_eq!(waiting_requests(0, true, Membership::Joined), None);
+        assert_eq!(waiting_requests(2, true, Membership::Joined), Some(2));
+        assert_eq!(waiting_requests(2, true, Membership::Knocked), None);
+        assert_eq!(waiting_requests(2, false, Membership::Joined), None);
+    }
+
+    #[test]
+    fn request_count_follows_the_snapshot_even_during_a_search() {
+        let view = MemberView {
+            filter: Membership::Joined,
+            sort: MemberSort::AToZ,
+            search: "Member0001".into(),
+            one_list: true,
         };
-        assert_eq!(waiting_requests(&list, Membership::Joined), None);
-        list.members.push(member("Kim", 0, Membership::Knocked));
-        list.members.push(member("Lou", 0, Membership::Knocked));
-        assert_eq!(waiting_requests(&list, Membership::Joined), Some(2));
-        assert_eq!(waiting_requests(&list, Membership::Knocked), None);
-        list.can_invite = false;
-        assert_eq!(waiting_requests(&list, Membership::Joined), None);
+        let mut list = room(600);
+        let members = &mut Arc::make_mut(&mut list).members;
+        members.push(member("Kim", 0, Membership::Knocked));
+        members.push(member("Lou", 0, Membership::Knocked));
+        let before = ReadMembers::new(list.clone(), view.clone());
+        assert_eq!((before.joined, before.knocked), (600, 2));
+        Arc::make_mut(&mut list).members.pop();
+        let after = ReadMembers::new(list, view);
+        assert_eq!((after.joined, after.knocked), (600, 1));
     }
 
     #[test]
