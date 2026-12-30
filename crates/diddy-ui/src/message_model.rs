@@ -1,6 +1,8 @@
 //! View-model logic for replies, edits, reactions and threads, kept apart
 //! from GPUI so it can be unit-tested.
 
+use std::rc::Rc;
+
 use diddy_core::{
     EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, PrivateQuote,
     ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem,
@@ -474,31 +476,31 @@ pub fn viewer_people(group: &ReactionGroup) -> Vec<UserRef> {
         .collect()
 }
 
-/// Compact inputs for [`ReactionTooltip::format`], so chips defer shortcode lookup
-/// and text formatting until hovered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReactionTooltip {
-    key: String,
-    senders: Vec<String>,
-    total: usize,
+/// Keep the index tied to the immutable event that supplied the chip. A later
+/// reorder cannot redirect a pending click or hover to a different reaction.
+#[derive(Clone)]
+pub(crate) struct ReactionChip {
+    event: Rc<EventItem>,
+    index: usize,
 }
 
-impl ReactionTooltip {
-    pub fn from_group(group: &ReactionGroup) -> Self {
-        Self {
-            key: group.key.clone(),
-            senders: group.senders.iter().take(TOOLTIP_NAMES).cloned().collect(),
-            total: group.count.max(group.senders.len()),
-        }
+impl ReactionChip {
+    pub fn for_event(event: &Rc<EventItem>) -> impl Iterator<Item = Self> + '_ {
+        (0..event.relations.reactions.len()).map(move |index| Self {
+            event: event.clone(),
+            index,
+        })
     }
 
-    pub fn format(&self) -> String {
-        reaction_tooltip_parts(&self.key, &self.senders, self.total)
+    pub fn group(&self) -> &ReactionGroup {
+        &self.event.relations.reactions[self.index]
     }
 }
 
-fn reaction_tooltip_parts(key: &str, senders: &[String], count: usize) -> String {
-    let who = reactors_label(senders, count);
+/// Look up the shortcode and format names only on hover.
+pub fn reaction_tooltip(group: &ReactionGroup) -> String {
+    let key = &group.key;
+    let who = reactors_label(&group.senders, group.count);
     if is_custom_reaction(key) {
         return diddy_i18n::t!("{{who}} reacted with a custom emoji", who = who);
     }
@@ -921,7 +923,7 @@ pub(crate) mod tests {
         let mut custom = group(2, &["Ava", "Leo"]);
         custom.key = "mxc://example.org/abc".into();
         assert_eq!(
-            ReactionTooltip::from_group(&custom).format(),
+            reaction_tooltip(&custom),
             "Ava and Leo reacted with a custom emoji"
         );
     }
@@ -1137,8 +1139,36 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn chips_share_the_rendered_groups_across_reorders() {
+        let mut item = event_of(event("a", false, false));
+        let mut custom = group(1, &["A", "B", "C", "D"]);
+        custom.key = "mxc://example.org/abc".into();
+        custom.own = true;
+        item.relations.reactions = vec![group(1, &["Leo"]), custom];
+        let mut snapshot = Rc::new(item);
+        let chip = ReactionChip::for_event(&snapshot).nth(1).unwrap();
+        assert!(std::ptr::eq(chip.group(), &snapshot.relations.reactions[1]));
+
+        let groups = &mut Rc::make_mut(&mut snapshot).relations.reactions;
+        groups.swap(0, 1);
+        groups[0].own = false;
+        groups[0].count = 8;
+        let updated = ReactionChip::for_event(&snapshot).next().unwrap();
+        assert_eq!(updated.group().key, chip.group().key);
+        assert!(chip.group().own);
+        assert!(!updated.group().own);
+        assert_eq!(
+            reaction_tooltip(chip.group()),
+            "A, B, C and 1 other reacted with a custom emoji"
+        );
+        assert_eq!(
+            reaction_tooltip(updated.group()),
+            "A, B, C and 5 others reacted with a custom emoji"
+        );
+    }
+
+    #[test]
     fn reaction_tooltips_name_the_senders() {
-        let reaction_tooltip = |group: &ReactionGroup| ReactionTooltip::from_group(group).format();
         let thumbs = reaction_shortcode("👍");
         assert_eq!(
             reaction_tooltip(&group(1, &["Ava"])),
