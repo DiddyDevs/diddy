@@ -424,6 +424,19 @@ pub struct Completion {
     bots_read: Option<Instant>,
 }
 
+impl Completion {
+    /// Discard both halves of the request. Only a mention menu needs closing.
+    fn member_load_failed(&mut self) -> bool {
+        self.load = Default::default();
+        self.members.clear();
+        self.permissions = None;
+        self.searching_members = false;
+        self.menu
+            .as_ref()
+            .is_some_and(|menu| menu.query.trigger == Trigger::Mention)
+    }
+}
+
 impl Workspace {
     /// The composer gets another text, to which no name of the old one
     /// belongs.
@@ -750,8 +763,12 @@ pub trait Completes: Sized + 'static {
                             this.update_autocomplete(window, cx);
                         }
                     }
-                    // Asked again at the next `@`.
-                    Err(_) => this.completion_mut().load = Default::default(),
+                    Err(_) => {
+                        // Recomputing here would immediately start another request.
+                        if this.completion_mut().member_load_failed() {
+                            this.close_autocomplete(cx);
+                        }
+                    }
                 }
             })
             .ok();
@@ -1066,6 +1083,34 @@ pub trait Completes: Sized + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn member_failure_discards_early_permissions_and_closes_only_mentions() {
+        for (text, close) in [("@ro", true), (":wave", false)] {
+            let mut completion = Completion {
+                menu: Some(Menu {
+                    query: detect(text).unwrap(),
+                    items: Vec::new(),
+                    selected: 0,
+                    header: None,
+                    scroll: ScrollHandle::new(),
+                }),
+                searching_members: close,
+                ..Default::default()
+            };
+            let request = completion.load.begin("me".into()).unwrap();
+            completion.permissions = Some(RoomPermissions {
+                can_notify_room: true,
+                ..Default::default()
+            });
+
+            assert_eq!(completion.member_load_failed(), close);
+            assert!(completion.permissions.is_none());
+            assert!(!completion.searching_members);
+            assert!(!completion.load.accepts(&request, "me"));
+            assert!(completion.load.begin("me".into()).is_some());
+        }
+    }
 
     #[test]
     fn detects_the_four_triggers() {
