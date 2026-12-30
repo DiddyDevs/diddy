@@ -272,19 +272,26 @@ pub fn video_container(head: &[u8]) -> Option<&'static str> {
     // MPEG-4 and QuickTime: boxes of a 4-byte size and a 4-byte type. The size
     // of a first box starts below a space unless it is 512 MiB or more, so a
     // program or script ("MZ…", "#!…") never passes for one.
-    if head.len() >= 8 && head[0] < b' ' {
-        match &head[4..8] {
+    if let Some((kind, header_size, size)) = iso_box_header(head) {
+        match kind {
             b"ftyp" => {
-                let brand = head.get(8..12)?;
-                return Some(match brand {
-                    b"qt  " => "mov",
-                    b"M4V " => "m4v",
-                    _ if brand.starts_with(b"3g") => "3gp",
-                    _ => "mp4",
-                });
+                // major_brand and minor_version must lie inside the declared box.
+                let payload_start = header_size;
+                if size >= header_size as u64 + 8 {
+                    let payload = head.get(payload_start..payload_start + 8)?;
+                    let brand = &payload[..4];
+                    return Some(match brand {
+                        b"qt  " => "mov",
+                        b"M4V " => "m4v",
+                        _ if brand.starts_with(b"3g") => "3gp",
+                        _ => "mp4",
+                    });
+                }
             }
-            // QuickTime from before `ftyp`.
-            b"moov" | b"mdat" | b"wide" | b"free" => return Some("mov"),
+            // QuickTime from before `ftyp`; size 0 reaches the end of the file.
+            b"moov" | b"mdat" | b"wide" | b"free" if size == 0 || size >= header_size as u64 => {
+                return Some("mov");
+            }
             _ => {}
         }
     }
@@ -302,6 +309,26 @@ pub fn video_container(head: &[u8]) -> Option<&'static str> {
         return Some("avi");
     }
     head.starts_with(&[0, 0, 1, 0xBA]).then_some("mpg")
+}
+
+/// A top-level ISO-BMFF box header: its kind, header length and declared box size.
+fn iso_box_header(head: &[u8]) -> Option<(&[u8], usize, u64)> {
+    if head.len() < 8 || head[0] >= b' ' {
+        return None;
+    }
+    let size = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+    let kind = &head[4..8];
+    if size == 1 {
+        // A complete 16-byte header carries the 64-bit size after the type.
+        let extended = u64::from_be_bytes(head.get(8..16)?.try_into().ok()?);
+        (extended >= 16).then_some((kind, 16, extended))
+    } else if size == 0 {
+        Some((kind, 8, 0))
+    } else if size >= 8 {
+        Some((kind, 8, u64::from(size)))
+    } else {
+        None
+    }
 }
 
 /// The `DocType` in the EBML header that `head` starts with.
@@ -606,6 +633,14 @@ mod tests {
     #[test]
     fn video_containers_are_told_by_their_content() {
         let iso = |brand: &[u8]| [b"\0\0\0\x18ftyp", brand, b"\0\0\x02\0"].concat();
+        let extended = |kind: &[u8], size: u64, payload: &[u8]| {
+            let mut head = [b"\0\0\0\x01".as_slice(), kind].concat();
+            head.extend(size.to_be_bytes());
+            head.extend(payload);
+            head
+        };
+        let extended_ftyp =
+            |brand: &[u8], size: u64| extended(b"ftyp", size, &[brand, b"\0\0\x02\0"].concat());
         let ebml = |doc: &[u8]| {
             let mut head = vec![0x1A, 0x45, 0xDF, 0xA3, 0x80 | (7 + doc.len() as u8)];
             // EBMLVersion 1, then the DocType.
@@ -613,13 +648,19 @@ mod tests {
             head.extend(doc);
             head
         };
-        let cases: [(Vec<u8>, &str); 16] = [
+        let cases: [(Vec<u8>, &str); 22] = [
             (iso(b"isom"), "mp4"),
             (iso(b"mp42"), "mp4"),
             (iso(b"qt  "), "mov"),
             (iso(b"3gp4"), "3gp"),
             (iso(b"3g2a"), "3gp"),
             (iso(b"M4V "), "m4v"),
+            (extended_ftyp(b"isom", 24), "mp4"),
+            (extended_ftyp(b"qt  ", 24), "mov"),
+            (extended_ftyp(b"isom", 1 << 40), "mp4"),
+            (extended_ftyp(b"qt  ", 1 << 40), "mov"),
+            (extended(b"mdat", 16, &[]), "mov"),
+            (extended(b"moov", 16, &[]), "mov"),
             (b"\0\0\x01\0moov".to_vec(), "mov"),
             (b"\x08\0\0\0mdat".to_vec(), "mov"),
             (b"\0\0\0\x08wide\0\0\0\0mdat".to_vec(), "mov"),
@@ -639,7 +680,7 @@ mod tests {
 
     #[test]
     fn what_is_not_a_video_is_never_one() {
-        let cases: [&[u8]; 18] = [
+        let cases: [&[u8]; 29] = [
             b"",
             b"\0\0\0",
             b"MZ\x90\0\x03\0\0\0\x04\0\0\0",
@@ -655,6 +696,20 @@ mod tests {
             b"\x7fELF\x02\x01\x01\0",
             b"RIFF\x10\0\0\0WAVEfmt ",
             b"\0\0\0\x18ftyp",
+            // A box header that is too short to hold its own type.
+            b"\0\0\0\x05ftypisom",
+            b"\0\0\0\x01ftypisom",
+            b"\0\0\0\x01moov",
+            // Extended-size markers without the complete 64-bit header.
+            b"\0\0\0\x01ftyp\0\0\0\x18",
+            b"\0\0\0\x01ftyp\0\0\0\x18\0\0\0\x18\0\0\0\x18",
+            b"\0\0\0\x01mdat\0\0\0\x10",
+            // Declared ftyp boxes that do not hold major_brand and minor_version.
+            b"\0\0\0\x08ftypisomqt  ",
+            b"\0\0\0\x0fftypisomqt  ",
+            b"\0\0\0\x18ftypisom",
+            b"\0\0\0\x01ftyp\0\0\0\0\0\0\0\x17isom\0\0\x02\0",
+            b"\0\0\0\x01mdat\0\0\0\0\0\0\0\x0f",
             b"\x1A\x45\xDF\xA3",
             b"\x1A\x45\xDF\xA3\x87\x42\x82\x84evil",
             b"\x1A\x45\xDF\xA3\xFF\x42\x82\x01\xFF\xFF\xFF\xFF\xFF\xFF\xFF",
