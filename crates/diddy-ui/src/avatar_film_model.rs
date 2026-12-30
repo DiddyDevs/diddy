@@ -11,6 +11,16 @@ use std::hash::Hash;
 
 use crate::film_model::played_delay;
 
+/// One whole-film decode. The same avatar can be evicted and loaded again while it runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Decode(pub u64);
+
+impl Decode {
+    pub fn accepts(self, job: Decode) -> bool {
+        self == job
+    }
+}
+
 /// How long a picture is on screen before its original is asked for.
 pub const DWELL_MS: u64 = 800;
 /// How long after a failed download it is asked for again.
@@ -254,6 +264,13 @@ mod spec;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reloading_an_avatar_rejects_the_previous_decode() {
+        let pending = Decode(2);
+        assert!(!pending.accepts(Decode(1)));
+        assert!(pending.accepts(Decode(2)));
+    }
 
     #[test]
     fn a_picture_that_stays_is_asked_for_and_one_that_flies_past_is_not() {

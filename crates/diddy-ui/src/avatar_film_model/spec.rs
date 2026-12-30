@@ -237,3 +237,91 @@ impl Model for Row {
 fn a_picture_starts_to_move_and_goes_on_in_every_order() {
     check(&Row);
 }
+
+/// Two loads of one thumbnail, with either decode free to finish first.
+struct Reload;
+
+#[derive(Clone, Debug)]
+struct Thumbnail {
+    pending: Option<Decode>,
+    jobs: Vec<Decode>,
+    loaded: u64,
+    accepted: Option<Decode>,
+}
+
+#[derive(Clone, Debug)]
+enum Event {
+    Load,
+    Evict,
+    Finish(Decode),
+}
+
+impl Model for Reload {
+    type State = Thumbnail;
+    type Action = Event;
+
+    fn start(&self) -> Thumbnail {
+        Thumbnail {
+            pending: None,
+            jobs: Vec::new(),
+            loaded: 0,
+            accepted: None,
+        }
+    }
+
+    fn actions(&self, s: &Thumbnail) -> Vec<Event> {
+        let mut events: Vec<_> = s.jobs.iter().copied().map(Event::Finish).collect();
+        if s.pending.is_some() || s.accepted.is_some() {
+            events.push(Event::Evict);
+        } else if s.loaded < 2 {
+            events.push(Event::Load);
+        }
+        events
+    }
+
+    fn must_happen(&self, event: &Event) -> bool {
+        matches!(event, Event::Finish(_))
+    }
+
+    fn apply(&self, s: &mut Thumbnail, event: &Event) {
+        match *event {
+            Event::Load => {
+                s.loaded += 1;
+                let id = Decode(s.loaded);
+                s.pending = Some(id);
+                s.jobs.push(id);
+            }
+            Event::Evict => {
+                s.pending = None;
+                s.accepted = None;
+            }
+            Event::Finish(id) => {
+                s.jobs.retain(|job| *job != id);
+                if s.pending.is_some_and(|pending| pending.accepts(id)) {
+                    s.pending = None;
+                    s.accepted = Some(id);
+                }
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::always(
+                "only the latest avatar decode can replace the first frame",
+                "□ (accepted ≠ ∅ ⇒ accepted = loaded)",
+                |_, s: &Thumbnail| s.accepted.is_none_or(|id| id.0 == s.loaded),
+            ),
+            Rule::possible(
+                "the new avatar can finish before the old one",
+                "∃◇ (accepted = 2 ∧ 1 ∈ jobs)",
+                |_, s: &Thumbnail| s.accepted == Some(Decode(2)) && s.jobs.contains(&Decode(1)),
+            ),
+        ]
+    }
+}
+
+#[test]
+fn avatar_decodes_finish_in_every_order_across_eviction() {
+    check(&Reload);
+}
