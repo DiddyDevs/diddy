@@ -97,20 +97,18 @@ impl ChildOrder {
                 && order.bytes().all(|b| (LOWEST..=HIGHEST).contains(&b))
         })
     }
+
+    /// Explicit orders ignore the event time. Room IDs break ties in both groups.
+    pub(crate) fn sort_key(&self) -> (bool, Option<&str>, u64, &str) {
+        let order = self.valid_order();
+        let sent = if order.is_none() { self.sent } else { 0 };
+        (order.is_none(), order, sent, &self.id)
+    }
 }
 
 /// Sorts children the way every client lists them.
 pub fn sort_children(children: &mut [ChildOrder]) {
-    children.sort_by(|a, b| {
-        let key = |child: &ChildOrder| {
-            let order = child.valid_order().map(str::to_owned);
-            // Without an order the time of the event counts, with one the
-            // order alone, then the ID.
-            let sent = if order.is_none() { child.sent } else { 0 };
-            (order.is_none(), order, sent, child.id.clone())
-        };
-        key(a).cmp(&key(b))
-    });
+    children.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
 }
 
 /// The orders to write so that `moved` comes right after `after`, or first
