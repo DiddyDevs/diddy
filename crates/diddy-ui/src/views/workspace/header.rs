@@ -435,8 +435,15 @@ impl Workspace {
                 .child(icon(header_glyph(room), px(18.)).color(theme.muted_foreground))
                 .into_any_element()
         };
-        h_flex()
+        let title = h_flex()
             .id("phone-room")
+            .role(gpui::Role::Button)
+            .aria_label(format!(
+                "{} — {}",
+                room.title(),
+                diddy_i18n::t!("More Options")
+            ))
+            .cursor_pointer()
             .relative()
             .flex_1()
             .min_w_0()
@@ -464,7 +471,9 @@ impl Workspace {
                             .child(detail)
                     })),
             )
-            .child(rounded_press_mark(px(10.), theme.ghost_active))
+            .child(icon(Icon::ChevronRight, px(14.)).color(theme.muted_foreground))
+            .child(rounded_press_mark(px(10.), theme.ghost_active));
+        focus::control(title, &theme)
             .on_click(cx.listener(|this, _, _, cx| this.open_room_menu(Point::default(), cx)))
     }
 
@@ -481,12 +490,6 @@ impl Workspace {
             phone::go_back,
         )?;
         let pane = phone::glass::pane("room-name", None, window, cx)?;
-        let this = cx.weak_entity();
-        let info = GlassButton::new("room-menu", Icon::Info, diddy_i18n::t!("More Options"))
-            .render(window, cx, move |_, cx| {
-                this.update(cx, |this, cx| this.open_room_menu(Point::default(), cx))
-                    .ok();
-            })?;
         let (picture, presence) = self.room_picture(room, cx);
         let count = count_label(room.is_direct, room.member_count, None, presence);
         let who = self.phone_room_name(room, picture, presence, count, cx);
@@ -509,8 +512,7 @@ impl Workspace {
                 .gap(px(8.))
                 .child(back)
                 .child(who)
-                .child(self.call_button.clone())
-                .child(info),
+                .child(self.call_button.clone()),
         )
     }
 
@@ -551,7 +553,6 @@ impl Workspace {
             .children(phone::back_button(cx))
             .child(who)
             .child(self.call_button.clone())
-            .child(self.render_room_menu_button(cx))
     }
 
     /// The field that opens the message search, with its shortcut.
@@ -596,11 +597,7 @@ impl Workspace {
         let bounds = self.header.menu_button.clone();
         let button = IconButton::new(
             "room-menu",
-            if self.state.read(cx).phone {
-                Icon::Info
-            } else {
-                Icon::VerticalDots
-            },
+            Icon::VerticalDots,
             diddy_i18n::t!("More Options"),
         )
         .active(open)

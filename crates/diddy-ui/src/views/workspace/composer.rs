@@ -25,33 +25,14 @@ use crate::views::unsent_bar::unsent_bar;
 /// Beside the field of a phone.
 const PHONE_MARGIN: f32 = 10.;
 
-/// The longest name the placeholder spells out, so that it stays one line.
-const PLACEHOLDER_NAME: usize = 32;
-/// The same on a phone, between the buttons of the field.
-const PLACEHOLDER_NAME_ON_PHONE: usize = 17;
-
-/// How much of a name the placeholder has room for at a text size of `scale` percent.
-fn placeholder_room(phone: bool, scale: u16) -> usize {
-    if phone {
-        (PLACEHOLDER_NAME_ON_PHONE * 100 / usize::from(scale.max(100))).max(8)
-    } else {
-        PLACEHOLDER_NAME
-    }
-}
-
-/// What the empty message field says in the room called `name`.
-pub(super) fn placeholder(name: &str, most: usize) -> String {
+/// Keep the entire translation for accessibility. TextInput fits it at layout time.
+fn placeholder(name: &str) -> String {
     let name = name.trim();
     if name.is_empty() {
-        return diddy_i18n::t!("Send a message...").to_owned();
-    }
-    let name = if name.chars().count() > most {
-        let start: String = name.chars().take(most - 1).collect();
-        format!("{}…", start.trim_end())
+        diddy_i18n::t!("Send a message...").to_owned()
     } else {
-        name.to_owned()
-    };
-    diddy_i18n::t!("Message {{name}}", name = name)
+        diddy_i18n::t!("Message {{name}}", name = name)
+    }
 }
 
 /// The glass under the parts of the composer, where the system has some.
@@ -77,8 +58,7 @@ impl Workspace {
     /// Names the selected room in the message field.
     pub(super) fn sync_placeholder(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        let most = placeholder_room(state.phone, crate::settings::get(cx).font_scale);
-        let text = placeholder(state.selected_room().map_or("", |room| room.title()), most);
+        let text = placeholder(state.selected_room().map_or("", |room| room.title()));
         self.composer
             .update(cx, |input, cx| input.set_placeholder(text, cx));
     }
@@ -412,40 +392,43 @@ impl Workspace {
     fn send_button(&self, ready: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let phone = self.state.read(cx).phone;
-        let button = div()
+        let button = h_flex()
             .id("send")
-            .size(px(if phone { 30. } else { 32. }))
+            .role(gpui::Role::Button)
+            .aria_label(diddy_i18n::t!("Send"))
             .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .map(|el| {
-                if phone {
-                    el.m(px(7.)).rounded_full()
-                } else {
-                    el.rounded(radius::SMALL)
-                }
-            })
-            .map(|el| {
-                if ready {
-                    el.bg(theme.primary)
-                        .text_color(theme.primary_foreground)
-                        .hover(|el| el.bg(theme.primary_hover))
-                        .active(|el| el.bg(theme.primary_active))
-                } else {
-                    el.text_color(theme.foreground.opacity(0.4))
-                        .hover(|el| el.bg(theme.ghost_hover))
-                }
-            })
-            // A long press opens the Send Later menu on a phone.
-            .when(!phone, |el| {
-                el.tooltip(|_, cx| Tooltip::text(diddy_i18n::text(send_later::SEND_TOOLTIP), cx))
-            })
-            .child(if phone {
-                icon(Icon::ArrowTop, px(18.))
-            } else {
-                icon(Icon::Send, px(20.))
-            });
+            .justify_center();
+        let button = if phone {
+            // The whole slot receives taps and the secondary click from a long press.
+            button.group("send").size(px(TOUCH_TARGET)).child(
+                h_flex()
+                    .id("send-circle")
+                    .size(px(30.))
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .group_active("send", |el| el.bg(theme.primary_active))
+                    .child(icon(Icon::ArrowTop, px(18.))),
+            )
+        } else {
+            button
+                .size(px(32.))
+                .rounded(radius::SMALL)
+                .map(|el| {
+                    if ready {
+                        el.bg(theme.primary)
+                            .text_color(theme.primary_foreground)
+                            .hover(|el| el.bg(theme.primary_hover))
+                            .active(|el| el.bg(theme.primary_active))
+                    } else {
+                        el.text_color(theme.foreground.opacity(0.4))
+                            .hover(|el| el.bg(theme.ghost_hover))
+                    }
+                })
+                .tooltip(|_, cx| Tooltip::text(diddy_i18n::text(send_later::SEND_TOOLTIP), cx))
+                .child(icon(Icon::Send, px(20.)))
+        };
         focus::control(button, &theme)
             .cursor_pointer()
             .on_mouse_down(
@@ -464,24 +447,12 @@ mod tests {
 
     #[test]
     fn the_placeholder_names_the_room() {
-        let placeholder = |name| placeholder(name, PLACEHOLDER_NAME);
         assert_eq!(placeholder("studio-chat"), "Message studio-chat");
         assert_eq!(placeholder(" Mia Chen "), "Message Mia Chen");
         assert_eq!(placeholder("  "), "Send a message...");
         assert_eq!(
             placeholder("very-long-room-name-for-quarterly-planning-and-budget"),
-            "Message very-long-room-name-for-quarter…"
-        );
-    }
-
-    #[test]
-    fn the_placeholder_stays_one_line_on_a_phone() {
-        assert_eq!(placeholder_room(false, 150), PLACEHOLDER_NAME);
-        assert_eq!(placeholder_room(true, 100), 17);
-        assert_eq!(placeholder_room(true, 140), 12);
-        assert_eq!(
-            placeholder("Ruth Abernathy-Goldsworthy", placeholder_room(true, 100)),
-            "Message Ruth Abernathy-G…"
+            "Message very-long-room-name-for-quarterly-planning-and-budget"
         );
     }
 }
