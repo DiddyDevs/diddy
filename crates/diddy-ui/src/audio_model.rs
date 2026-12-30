@@ -27,24 +27,19 @@ pub fn rate_label(rate: f32) -> String {
     format!("{rate}×")
 }
 
-/// `count` bar heights from 0.08 to 1 for a waveform; a missing waveform is a
-/// flat line of small bars.
-pub fn waveform_bars(waveform: &[u16], count: usize) -> Vec<f32> {
-    if count == 0 {
-        return Vec::new();
-    }
+/// Keep the fixed number of bar heights inline on every playback redraw.
+/// A missing waveform is a flat line of small bars.
+pub fn waveform_bars<const N: usize>(waveform: &[u16]) -> [f32; N] {
     if waveform.is_empty() {
-        return vec![0.15; count];
+        return [0.15; N];
     }
-    (0..count)
-        .map(|i| {
-            let from = i * waveform.len() / count;
-            let to = ((i + 1) * waveform.len() / count).max(from + 1);
-            let part = &waveform[from..to];
-            let average = part.iter().map(|v| f32::from(*v)).sum::<f32>() / part.len() as f32;
-            (average / WAVEFORM_MAX).clamp(0.08, 1.)
-        })
-        .collect()
+    std::array::from_fn(|i| {
+        let from = i * waveform.len() / N;
+        let to = ((i + 1) * waveform.len() / N).max(from + 1);
+        let part = &waveform[from..to];
+        let average = part.iter().map(|v| f32::from(*v)).sum::<f32>() / part.len() as f32;
+        (average / WAVEFORM_MAX).clamp(0.08, 1.)
+    })
 }
 
 /// 0..1 position of a pointer at `x` on a bar that starts at `left` and is
@@ -208,16 +203,25 @@ mod tests {
     }
 
     #[test]
+    fn redraws_keep_bars_inline_and_use_the_current_samples() {
+        let bars: [f32; BAR_COUNT] = waveform_bars(&[0, 512, 2048]);
+        assert_eq!(&bars[..14], &[0.08; 14]);
+        assert_eq!(&bars[14..27], &[0.5; 13]);
+        assert_eq!(&bars[27..], &[1.; 13]);
+        assert_eq!(waveform_bars::<BAR_COUNT>(&[]), [0.15; BAR_COUNT]);
+    }
+
+    #[test]
     fn bars_average_the_waveform() {
-        assert_eq!(waveform_bars(&[], 3), [0.15, 0.15, 0.15]);
-        assert!(waveform_bars(&[1], 0).is_empty());
-        let bars = waveform_bars(&[0, 1024, 512, 512], 2);
+        assert_eq!(waveform_bars::<3>(&[]), [0.15, 0.15, 0.15]);
+        assert_eq!(waveform_bars::<0>(&[1]), [0.0; 0]);
+        let bars = waveform_bars::<2>(&[0, 1024, 512, 512]);
         assert_eq!(bars, [0.5, 0.5]);
         // Fewer values than bars: each value is stretched over several bars.
-        let stretched = waveform_bars(&[1024], 4);
+        let stretched = waveform_bars::<4>(&[1024]);
         assert_eq!(stretched, [1., 1., 1., 1.]);
         // Silence still draws a stub.
-        assert_eq!(waveform_bars(&[0, 0], 2), [0.08, 0.08]);
+        assert_eq!(waveform_bars::<2>(&[0, 0]), [0.08, 0.08]);
     }
 
     #[test]

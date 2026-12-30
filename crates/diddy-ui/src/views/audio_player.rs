@@ -1,10 +1,11 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use diddy_core::MediaContent;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, DispatchPhase, ElementId, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, TouchPhase, Window, canvas, div, px,
+    MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, TouchPhase, canvas, div, px,
 };
 
 use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
@@ -47,8 +48,7 @@ fn shown_fraction(track: &Track, state: &Playback, cx: &mut App) -> f32 {
 /// seeking. The drag state lives in [`track_player`], so it survives the
 /// redraws that moving the pointer causes.
 /// Without `fingers` a finger only taps it: one that moves scrolls the messages.
-fn scrub_area(track: &Track, fingers: bool) -> AnyElement {
-    let media = track.clone();
+fn scrub_area(media: Rc<Track>, fingers: bool) -> AnyElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, cx| {
@@ -60,20 +60,21 @@ fn scrub_area(track: &Track, fingers: bool) -> AnyElement {
                     bounds.size.width.into(),
                 )
             };
-            let touched = media.clone();
-            let key = format!("scrub {:?}", media.key);
-            let drag = move |phase, position: Point<Pixels>, _: &mut Window, cx: &mut App| {
-                let fraction = fraction_at(position);
-                match phase {
-                    TouchPhase::Started => track_player::begin_scrub(&touched.key, fraction, cx),
-                    TouchPhase::Moved => track_player::move_scrub(&touched.key, fraction, cx),
-                    TouchPhase::Ended | TouchPhase::Cancelled => {
-                        track_player::end_scrub(&touched, fraction, cx)
-                    }
-                }
-            };
             if fingers {
-                follow_finger(key, bounds, window, drag);
+                let touched = media.clone();
+                let key = format!("scrub {:?}", media.key);
+                follow_finger(key, bounds, window, move |phase, position, _, cx| {
+                    let fraction = fraction_at(position);
+                    match phase {
+                        TouchPhase::Started => {
+                            track_player::begin_scrub(&touched.key, fraction, cx)
+                        }
+                        TouchPhase::Moved => track_player::move_scrub(&touched.key, fraction, cx),
+                        TouchPhase::Ended | TouchPhase::Cancelled => {
+                            track_player::end_scrub(&touched, fraction, cx)
+                        }
+                    }
+                });
             }
             let down = media.clone();
             window.on_mouse_event(move |event: &MouseDownEvent, phase, _, cx| {
@@ -92,7 +93,7 @@ fn scrub_area(track: &Track, fingers: bool) -> AnyElement {
                     track_player::move_scrub(&moved.key, fraction, cx);
                 }
             });
-            let up = media.clone();
+            let up = media;
             window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
                 if phase == DispatchPhase::Bubble && event.button == MouseButton::Left {
                     let fraction = fraction_at(event.position);
@@ -107,10 +108,15 @@ fn scrub_area(track: &Track, fingers: bool) -> AnyElement {
 }
 
 /// The round play/pause button (or a spinner while the file loads).
-fn play_button(key: &str, media: &Track, state: &Playback, size: f32, theme: &Theme) -> AnyElement {
+fn play_button(
+    key: &str,
+    media: Rc<Track>,
+    state: &Playback,
+    size: f32,
+    theme: &Theme,
+) -> AnyElement {
     let playing = matches!(state, Playback::Active { paused: false, .. });
     let busy = matches!(state, Playback::Loading);
-    let media = media.clone();
     div()
         .id(ElementId::Name(SharedString::from(format!("play-{key}"))))
         .size(px(size))
@@ -158,7 +164,7 @@ pub(super) fn render_voice(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let track = Track::media(media);
+    let track = Rc::new(Track::media(media));
     let state = track_player::playback(&track.key, cx);
     let rate = track_player::rate(cx);
     let waveform = media
@@ -166,7 +172,7 @@ pub(super) fn render_voice(
         .as_ref()
         .map(|voice| voice.waveform.as_slice())
         .unwrap_or_default();
-    let bars = waveform_bars(waveform, BAR_COUNT);
+    let bars = waveform_bars::<BAR_COUNT>(waveform);
     let fraction = shown_fraction(&track, &state, cx);
     let duration = match &state {
         Playback::Active { duration, .. } => *duration,
@@ -199,7 +205,7 @@ pub(super) fn render_voice(
                 .gap(px(10.))
                 .py(px(8.))
                 .px(px(CARD_PADDING - 2.))
-                .child(play_button(key, &track, &state, 36., &theme))
+                .child(play_button(key, track.clone(), &state, 36., &theme))
                 .child(
                     h_flex()
                         .relative()
@@ -223,7 +229,7 @@ pub(super) fn render_voice(
                                 })
                         }))
                         .when(seekable, |el| {
-                            el.cursor_pointer().child(scrub_area(&track, false))
+                            el.cursor_pointer().child(scrub_area(track, false))
                         }),
                 )
                 .children(time.map(|time| {
@@ -274,7 +280,7 @@ pub(super) fn render_audio(
     cx: &mut App,
 ) -> AnyElement {
     let theme = cx.theme().clone();
-    let track = Track::media(media);
+    let track = Rc::new(Track::media(media));
     let state = track_player::playback(&track.key, cx);
     let (volume, muted) = track_player::volume(cx);
     let fraction = shown_fraction(&track, &state, cx);
@@ -323,7 +329,7 @@ pub(super) fn render_audio(
                 .child(
                     h_flex()
                         .gap(px(12.))
-                        .child(play_button(key, &track, &state, 40., &theme))
+                        .child(play_button(key, track.clone(), &state, 40., &theme))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -349,7 +355,7 @@ pub(super) fn render_audio(
                                 .items_center()
                                 .cursor_pointer()
                                 .child(slider_bar(gpui::relative(1.).into(), fraction, &theme))
-                                .when(error.is_none(), |el| el.child(scrub_area(&track, true))),
+                                .when(error.is_none(), |el| el.child(scrub_area(track, true))),
                         )
                         .child(
                             div()
