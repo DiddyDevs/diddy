@@ -287,7 +287,6 @@ fn stays_on_page(url: &str, page_url: &str) -> bool {
 /// Navigation within the page is allowed only when every path segment stays below the
 /// plugin's page; a segment that climbs out with `..`, an encoded form, or a backslash
 /// could reach another route on the same origin.
-// clippy::needless? no.
 pub fn navigation_allowed(url: &str, page_url: &str, frame_hosts: &[String]) -> bool {
     if stays_on_page(url, page_url) {
         return true;
@@ -397,8 +396,11 @@ mod tests {
         let frames = ["www.youtube-nocookie.com".to_owned()];
         let allowed = |url: &str| navigation_allowed(url, page, &frames);
         assert!(allowed("http://127.0.0.1:4000/abc123/"));
+        assert!(allowed("http://127.0.0.1:4000/abc123/?view=1"));
         assert!(allowed("http://127.0.0.1:4000/abc123/#browser"));
-        assert!(allowed("http://127.0.0.1:4000/abc123/sub/page?view=1"));
+        assert!(allowed("http://127.0.0.1:4000/abc123/?view=1#browser"));
+        assert!(allowed("http://127.0.0.1:4000/abc123/sub/page"));
+        assert!(allowed("http://127.0.0.1:4000/abc123/sub/page?view=1#clip"));
         let host = "https://player.example/app";
         assert!(navigation_allowed(
             "https://player.example/app",
@@ -406,7 +408,17 @@ mod tests {
             &frames
         ));
         assert!(navigation_allowed(
+            "https://player.example/app?view=1#clip",
+            host,
+            &frames
+        ));
+        assert!(navigation_allowed(
             "https://player.example/app/next",
+            host,
+            &frames
+        ));
+        assert!(navigation_allowed(
+            "https://player.example/app/next/?view=1#clip",
             host,
             &frames
         ));
