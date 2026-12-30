@@ -799,7 +799,11 @@ fn thumbnail_of(scaled: &image::DynamicImage, original_len: usize) -> Option<Thu
 #[derive(Clone, Debug)]
 pub enum AttachmentSource {
     Path(PathBuf),
-    Bytes { filename: String, bytes: Vec<u8> },
+    /// Shared by previews, the send request and the copy kept for retry.
+    Bytes {
+        filename: String,
+        bytes: Arc<Vec<u8>>,
+    },
 }
 
 impl AttachmentSource {
@@ -811,7 +815,7 @@ impl AttachmentSource {
             let bytes = crate::chosen_files::take(path)?;
             Ok(Self::Bytes {
                 filename: name.to_owned(),
-                bytes,
+                bytes: Arc::new(bytes),
             })
         }
         #[cfg(not(target_family = "wasm"))]
@@ -822,9 +826,9 @@ impl AttachmentSource {
     }
 
     /// The contents, `None` if they cannot be read.
-    pub fn read(self) -> Option<Vec<u8>> {
+    pub fn read(self) -> Option<Arc<Vec<u8>>> {
         match self {
-            Self::Path(path) => std::fs::read(path).ok(),
+            Self::Path(path) => std::fs::read(path).ok().map(Arc::new),
             Self::Bytes { bytes, .. } => Some(bytes),
         }
     }
@@ -896,9 +900,21 @@ async fn prepare_ahead<T, P, Preparing, Sending>(
 struct Prepared {
     filename: String,
     mime: mime::Mime,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     info: AttachmentInfo,
     thumbnail: Option<Thumbnail>,
+}
+
+/// The SDK needs an owned Vec. Only the current send pays for a copy
+/// when the original is still held for retry.
+async fn upload_bytes(bytes: Arc<Vec<u8>>) -> Result<Vec<u8>> {
+    match Arc::try_unwrap(bytes) {
+        Ok(bytes) => Ok(bytes),
+        Err(shared) => crate::tasks::task::spawn_blocking(move || Arc::unwrap_or_clone(shared))
+            .await
+            .map_err(crate::tasks::error)
+            .context("preparing the file was interrupted"),
+    }
 }
 
 /// What [`Core::send_prepared`] needs of a request besides the file.
@@ -951,7 +967,7 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
             let size = std::fs::metadata(&path).with_context(unreadable)?.len();
             check_upload_size(size, max_size)?;
             let bytes = std::fs::read(&path).with_context(unreadable)?;
-            (filename, bytes)
+            (filename, Arc::new(bytes))
         }
     };
     if bytes.is_empty() {
@@ -962,18 +978,12 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
     let mime: mime::Mime = mime_text.parse().unwrap_or(mime::APPLICATION_OCTET_STREAM);
     // Header first, so the video starts while it downloads (#640).
     let bytes = match kind_for_mime(&mime_text) {
-        MediaKind::Video => crate::faststart::faststart(&bytes).unwrap_or(bytes),
+        MediaKind::Video => crate::faststart::faststart(&bytes)
+            .map(Arc::new)
+            .unwrap_or(bytes),
         _ => bytes,
     };
     let size = UInt::new(bytes.len() as u64);
-    let (bytes, video) = match kind_for_mime(&mime_text) {
-        MediaKind::Video => {
-            let bytes = Arc::new(bytes);
-            let plan = crate::video_still::plan(bytes.clone());
-            (Arc::unwrap_or_clone(bytes), plan)
-        }
-        _ => (bytes, None),
-    };
     let (info, thumbnail) = match kind_for_mime(&mime_text) {
         MediaKind::Image => match plan_image(&bytes) {
             Some(plan) => (
@@ -994,7 +1004,7 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
                 None,
             ),
         },
-        MediaKind::Video => match video {
+        MediaKind::Video => match crate::video_still::plan(bytes.clone()) {
             Some(video) => {
                 let picture = video.picture.map(image::DynamicImage::ImageRgb8);
                 (
@@ -1192,6 +1202,7 @@ impl Core {
             };
             let extra_content =
                 spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
+            let bytes = upload_bytes(prepared.bytes).await?;
             let txn_id = TransactionId::new();
             if request.spoiler && extra_content.is_some() {
                 record_spoiler_echo(txn_id.to_string());
@@ -1206,7 +1217,7 @@ impl Core {
                 extra_content,
             };
             room.send_queue()
-                .send_attachment(prepared.filename, prepared.mime, prepared.bytes, config)
+                .send_attachment(prepared.filename, prepared.mime, bytes, config)
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
@@ -1330,7 +1341,7 @@ mod tests {
         let clip = include_bytes!("../../diddy-video/src/fixtures/clip.mp4");
         let source = |bytes: &[u8]| AttachmentSource::Bytes {
             filename: "clip.mp4".into(),
-            bytes: bytes.to_vec(),
+            bytes: Arc::new(bytes.to_vec()),
         };
         let prepared = prepare(source(clip), None).unwrap();
         let AttachmentInfo::Video(info) = &prepared.info else {
@@ -1884,11 +1895,35 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn previews_and_preparation_share_the_original_kept_for_retry() {
+        let original = Arc::new(png(100, 50));
+        let retry = AttachmentSource::Bytes {
+            filename: "pasted.png".into(),
+            bytes: original.clone(),
+        };
+        let preview = retry.clone().read().unwrap();
+        let prepared = prepare(retry.clone(), None).unwrap();
+        assert!(Arc::ptr_eq(&original, &preview));
+        assert!(Arc::ptr_eq(&original, &prepared.bytes));
+
+        let mut upload = upload_bytes(prepared.bytes).await.unwrap();
+        assert_eq!(upload.as_slice(), original.as_slice());
+        upload.clear();
+        assert_eq!(retry.read().unwrap().as_slice(), original.as_slice());
+        assert!(!original.is_empty());
+
+        drop(preview);
+        let address = original.as_ptr();
+        let unique = upload_bytes(original).await.unwrap();
+        assert_eq!(address, unique.as_ptr());
+    }
+
     #[test]
     fn preparing_an_in_memory_picture_fills_the_info() {
         let pasted = AttachmentSource::Bytes {
             filename: "pasted.png".into(),
-            bytes: png(100, 50),
+            bytes: Arc::new(png(100, 50)),
         };
         let prepared = prepare(pasted, None).expect("prepared");
         assert_eq!(prepared.mime, mime::IMAGE_PNG);
@@ -1900,7 +1935,7 @@ mod tests {
         assert!(info.blurhash.is_some());
         let empty = AttachmentSource::Bytes {
             filename: "empty".into(),
-            bytes: Vec::new(),
+            bytes: Arc::new(Vec::new()),
         };
         assert!(prepare(empty, None).is_err());
     }
@@ -1916,7 +1951,7 @@ mod tests {
 
         let in_memory = AttachmentSource::Bytes {
             filename: "a.bin".into(),
-            bytes: vec![0; 100],
+            bytes: Arc::new(vec![0; 100]),
         };
         assert!(prepare(in_memory, Some(99)).is_err());
     }

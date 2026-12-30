@@ -115,9 +115,9 @@ fn has_preview(name: &str) -> bool {
 }
 
 /// The picture of a file, still encoded: itself, or one out of a video. Blocking.
-fn picture_of(source: AttachmentSource, film: bool) -> Option<Vec<u8>> {
+fn picture_of(source: AttachmentSource, film: bool) -> Option<Arc<Vec<u8>>> {
     if film {
-        diddy_core::video_poster(source)
+        diddy_core::video_poster(source).map(Arc::new)
     } else {
         source.read()
     }
@@ -366,7 +366,7 @@ impl Attachments {
                 for (index, image) in images.enumerate() {
                     let source = AttachmentSource::Bytes {
                         filename: pasted_name(image.format, index),
-                        bytes: image.bytes.clone(),
+                        bytes: Arc::new(image.bytes.clone()),
                     };
                     let id = self.stage(
                         pasted_name(image.format, index),
