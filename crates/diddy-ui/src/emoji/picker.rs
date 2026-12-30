@@ -1,6 +1,7 @@
 //! The emoji picker: search, a button for each section, one virtualized list
 //! of all sections and a footer that names the emoji under the pointer.
 
+use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -149,6 +150,19 @@ struct CustomPack {
     name: String,
     picture: Option<String>,
     emoji: Vec<CustomEmojiPicked>,
+    // Packs are replaced as a whole. Browsing without searching needs no index.
+    lower_shortcodes: OnceCell<Vec<String>>,
+}
+
+impl CustomPack {
+    fn search_codes(&self) -> &[String] {
+        self.lower_shortcodes.get_or_init(|| {
+            self.emoji
+                .iter()
+                .map(|image| image.shortcode.to_lowercase())
+                .collect()
+        })
+    }
 }
 
 fn custom_packs(packs: &[StickerPack]) -> Vec<CustomPack> {
@@ -157,6 +171,7 @@ fn custom_packs(packs: &[StickerPack]) -> Vec<CustomPack> {
         .filter(|pack| !pack.emoticons.is_empty())
         .map(|pack| CustomPack {
             name: pack.label().to_owned(),
+            lower_shortcodes: OnceCell::new(),
             picture: pack
                 .avatar_url
                 .clone()
@@ -184,9 +199,8 @@ enum Cell {
 fn search_custom(packs: &[CustomPack], query: &str) -> Vec<Cell> {
     let query = query.trim().trim_matches(':').to_lowercase();
     let mut hits: Vec<(bool, Cell)> = Vec::new();
-    for (pack, emoji) in packs.iter().enumerate() {
-        for (index, image) in emoji.emoji.iter().enumerate() {
-            let shortcode = image.shortcode.to_lowercase();
+    for (pack, custom) in packs.iter().enumerate() {
+        for (index, shortcode) in custom.search_codes().iter().enumerate() {
             if shortcode.contains(&query) {
                 hits.push((!shortcode.starts_with(&query), Cell::Custom { pack, index }));
             }
@@ -992,6 +1006,24 @@ mod tests {
         assert_eq!(packs.len(), 1);
         assert_eq!(packs[0].name, "Room");
         assert_eq!(packs[0].picture.as_deref(), Some("mxc://s/party"));
+    }
+
+    #[test]
+    fn custom_search_reuses_unicode_lowercase_without_changing_the_pick() {
+        let packs = custom_packs(&[pack("A", &["xİz", "İz", "İZ"])]);
+        assert!(packs[0].lower_shortcodes.get().is_none());
+        let expected = [
+            Cell::Custom { pack: 0, index: 1 },
+            Cell::Custom { pack: 0, index: 2 },
+            Cell::Custom { pack: 0, index: 0 },
+        ];
+        assert_eq!(search_custom(&packs, " :İ: "), expected);
+        let codes = packs[0].lower_shortcodes.get().unwrap();
+        assert_eq!(codes[1], "i\u{307}z");
+        assert_eq!(search_custom(&packs, "i\u{307}z"), expected);
+        assert!(std::ptr::eq(codes.as_slice(), packs[0].search_codes()));
+        assert_eq!(packs[0].emoji[1].shortcode, "İz");
+        assert_eq!(packs[0].emoji[1].mxc_uri, "mxc://s/İz");
     }
 
     #[test]
