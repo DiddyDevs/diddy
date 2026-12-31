@@ -48,9 +48,15 @@ pub fn device_account_url(
         return None;
     }
     {
+        let preserved = url
+            .query_pairs()
+            .into_owned()
+            .filter(|(name, _)| !matches!(name.as_str(), "action" | "device_id"))
+            .collect::<Vec<_>>();
         let mut query = url.query_pairs_mut();
+        query.clear().extend_pairs(preserved);
         query.append_pair("action", action.param());
-        if let Some(device_id) = device_id {
+        if let (DeviceAccountAction::SignOut, Some(device_id)) = (action, device_id) {
             query.append_pair("device_id", device_id);
         }
     }
@@ -331,5 +337,37 @@ mod tests {
             device_account_url("file:///etc/passwd", DeviceAccountAction::List, None),
             None
         );
+    }
+
+    #[test]
+    fn sign_out_replaces_all_issuer_actions_and_device_ids() {
+        assert_eq!(
+            device_account_url(
+                "https://auth.example.org/account?action=list&device_id=old&lang=de\
+                 &%61ction=other&device%5Fid=older&lang=en#devices",
+                DeviceAccountAction::SignOut,
+                Some("A&B=+#"),
+            )
+            .as_deref(),
+            Some(
+                "https://auth.example.org/account?lang=de&lang=en\
+                 &action=org.matrix.device_delete&device_id=A%26B%3D%2B%23#devices"
+            )
+        );
+    }
+
+    #[test]
+    fn dashboard_omits_issuer_and_caller_device_ids() {
+        for device_id in [None, Some("ignored")] {
+            assert_eq!(
+                device_account_url(
+                    "https://auth.example.org/account?device_id=old&action=delete&lang=de#top",
+                    DeviceAccountAction::List,
+                    device_id,
+                )
+                .as_deref(),
+                Some("https://auth.example.org/account?lang=de&action=org.matrix.devices_list#top")
+            );
+        }
     }
 }
