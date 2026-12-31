@@ -57,6 +57,29 @@ fn own_program() -> std::io::Result<PathBuf> {
 }
 
 impl Starter {
+    /// Keep competing launchers out until the host answers. The host takes
+    /// its own profile lock, so it must never need this one.
+    async fn lock_start(&self, deadline: Instant) -> Outcome<std::fs::File> {
+        use diddy_core::private_file;
+        use std::fs::TryLockError;
+
+        std::fs::create_dir_all(&self.dir)?;
+        let file = private_file::open(&self.dir.join("start.lock"), &private_file::options())?;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(TryLockError::Error(err)) => return Err(err.into()),
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => {
+                    return Err(Failure::new(
+                        Code::Timeout,
+                        "Another Diddy is still starting.",
+                    ));
+                }
+                Err(TryLockError::WouldBlock) => tokio::time::sleep(POLL).await,
+            }
+        }
+    }
+
     fn background(&self) -> std::io::Result<Child> {
         let log = diddy_core::private_file::create(&self.dir.join(LOG_FILE))?;
         let mut program = Program::new(own_program()?);
@@ -318,9 +341,20 @@ impl Client {
     }
 
     async fn start(&self, place: Place) -> Outcome<Connection> {
+        let _launch;
         let (mut child, wait) = match place {
             Place::Anywhere => {
-                std::fs::create_dir_all(&self.starter.dir)?;
+                _launch = self
+                    .starter
+                    .lock_start(Instant::now() + START_TIMEOUT)
+                    .await?;
+                // Another client may have started a host since our first dial.
+                // A redundant child could otherwise claim the profile after stop.
+                if let Some(found) = self.dial().await
+                    && (found.hello.desktop || found.hello.version == env!("CARGO_PKG_VERSION"))
+                {
+                    return Ok(found);
+                }
                 self.started.store(true, Ordering::Relaxed);
                 (self.starter.background()?, START_TIMEOUT)
             }
@@ -512,6 +546,22 @@ mod tests {
 
     use super::*;
     use crate::events::Events;
+
+    #[tokio::test]
+    async fn only_one_client_can_start_a_host_per_profile_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let starter = Starter {
+            dir: dir.path().into(),
+            flavor: Flavor::Slim,
+        };
+        let first = starter.lock_start(Instant::now()).await.unwrap();
+        assert_eq!(
+            starter.lock_start(Instant::now()).await.unwrap_err().code,
+            Code::Timeout
+        );
+        drop(first);
+        assert!(starter.lock_start(Instant::now()).await.is_ok());
+    }
 
     #[test]
     fn the_app_is_not_this_program_under_the_same_name() {
