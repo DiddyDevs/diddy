@@ -19,6 +19,8 @@ pub struct Credit {
 pub struct ViewerEntry {
     pub media: MediaContent,
     pub credit: Credit,
+    pub event_id: Option<String>,
+    pub item_id: String,
     /// The picture in the message, see [`picture_key`].
     pub key: String,
     /// The message, if one can reply to it.
@@ -35,7 +37,12 @@ pub fn picture_key(event: &EventItem, media: &MediaContent) -> String {
 impl ViewerEntry {
     /// The same message: the same upload can be in several.
     fn is(&self, other: &Self) -> bool {
-        self.media.source == other.media.source && self.credit == other.credit
+        // The timeline item survives confirmation even when the upload URI
+        // changes. Once confirmed, only the event ID survives a timeline rebuild.
+        match (&self.event_id, &other.event_id) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.item_id == other.item_id,
+        }
     }
 }
 
@@ -111,10 +118,16 @@ impl Gallery {
         self.gone = found.is_none();
         self.at = found.unwrap_or_else(|| {
             // Where it was in time, so that the arrows go on from there.
+            // Keep a surviving successor on the right even for tied timestamps.
+            let successors = &self.pictures[self.at + 1..];
             let at = pictures
                 .iter()
-                .take_while(|entry| entry.credit.timestamp_ms <= shown.credit.timestamp_ms)
-                .count();
+                .position(|entry| {
+                    entry.credit.timestamp_ms > shown.credit.timestamp_ms
+                        || (entry.credit.timestamp_ms == shown.credit.timestamp_ms
+                            && successors.iter().any(|next| next.is(entry)))
+                })
+                .unwrap_or(pictures.len());
             pictures.insert(at, shown);
             at
         });
@@ -165,6 +178,50 @@ impl Gallery {
 mod tests {
     use super::spec::entry;
     use super::*;
+
+    #[test]
+    fn a_rename_refreshes_the_shown_message_in_place() {
+        let mut shown = entry("a", 1, MediaKind::Image, false);
+        let mut gallery = Gallery::open(vec![shown.clone()], &shown.media);
+        shown.credit.sender = "Renamed".into();
+        shown.item_id = "rebuilt".into();
+        gallery.loaded(vec![shown]);
+        assert_eq!(gallery.position(), Some((0, 1)));
+        assert_eq!(gallery.beside(0).unwrap().credit.sender, "Renamed");
+    }
+
+    #[test]
+    fn identical_posts_stay_separate_even_when_one_is_deleted() {
+        let first = entry("a", 1, MediaKind::Image, false);
+        let mut second = entry("b", 1, MediaKind::Image, false);
+        second.media = first.media.clone();
+        second.credit = first.credit.clone();
+        let entries = vec![first.clone(), second.clone()];
+        let mut gallery = Gallery::open(entries.clone(), &first.media);
+        assert_eq!(gallery.position(), Some((1, 2)));
+        assert_eq!(gallery.step(false).unwrap().key, "a");
+        gallery.loaded(entries);
+        assert_eq!(gallery.position(), Some((0, 2)));
+        gallery.loaded(vec![second]);
+        assert_eq!(gallery.beside(0).unwrap().key, "a");
+        assert_eq!(gallery.step(true).unwrap().key, "b");
+        assert!(!gallery.can_step(false));
+    }
+
+    #[test]
+    fn confirmation_follows_the_local_item_then_the_event() {
+        let mut local = entry("local", 1, MediaKind::Image, false);
+        local.event_id = None;
+        let mut gallery = Gallery::open(vec![local.clone()], &local.media);
+        let mut sent = entry("sent", 2, MediaKind::Image, false);
+        sent.item_id = local.item_id;
+        gallery.loaded(vec![sent.clone()]);
+        assert_eq!(gallery.position(), Some((0, 1)));
+        assert_eq!(gallery.beside(0).unwrap().key, "sent");
+        sent.item_id = "new".into();
+        gallery.loaded(vec![sent]);
+        assert_eq!(gallery.position(), Some((0, 1)));
+    }
 
     #[test]
     fn the_arrows_stop_at_pictures_only() {

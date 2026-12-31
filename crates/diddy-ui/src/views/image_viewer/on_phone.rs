@@ -79,6 +79,11 @@ impl OnPhone {
         self.reply_to = entry.and_then(|entry| entry.reply_to.clone());
     }
 
+    pub fn refresh(&mut self, entry: &ViewerEntry) {
+        self.key = Some(entry.key.clone());
+        self.reply_to = entry.reply_to.clone();
+    }
+
     /// `entry` takes the place of the picture `before`.
     pub fn turned(
         &mut self,
@@ -86,8 +91,7 @@ impl OnPhone {
         before: Option<(MediaSourceRef, Original)>,
         cx: &mut Context<ImageViewer>,
     ) {
-        self.key = Some(entry.key.clone());
-        self.reply_to = entry.reply_to.clone();
+        self.refresh(entry);
         self.slow = false;
         self.slow_timer = None;
         self.forget_before(cx);
