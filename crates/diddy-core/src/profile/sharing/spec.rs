@@ -46,7 +46,7 @@ enum Action {
 
 impl State {
     fn wanted(&self) -> Published {
-        Published::wanted(&self.my_profile, &self.sharing)
+        Published::wanted("@me:x", &self.my_profile, &self.sharing)
     }
 
     fn publish(&mut self, device: usize) {

@@ -4,8 +4,9 @@ use diddy_core::profile::sharing::{Audience, ProfileSharing, Shared};
 use diddy_i18n::{t, t_mark};
 
 /// The choices, in the order of the settings.
-pub const AUDIENCES: [(Audience, &str); 2] = [
+pub const AUDIENCES: [(Audience, &str); 3] = [
     (Audience::Everyone, t_mark!("Everyone")),
+    (Audience::Contacts, t_mark!("Contacts")),
     (Audience::Nobody, t_mark!("Nobody")),
 ];
 
@@ -23,6 +24,7 @@ pub fn value(sharing: Option<ProfileSharing>) -> &'static str {
         Some(sharing) if !sharing.supported => t!("Not supported by your homeserver"),
         Some(sharing) => match sharing.audience {
             Audience::Everyone => t!("Everyone"),
+            Audience::Contacts => t!("Contacts"),
             Audience::Nobody => t!("Nobody"),
         },
     }
@@ -37,7 +39,12 @@ pub fn who_sees_it(sharing: ProfileSharing) -> &'static str {
         (Audience::Everyone, true) => {
             t!("Everyone who uses Diddy can see your profile card, name colour and badges.")
         }
-        (Audience::Everyone, false) => t!(
+        (Audience::Contacts, true) => {
+            t!(
+                "People you have a direct chat with can see your profile card, name colour and badges."
+            )
+        }
+        (_, false) => t!(
             "Your homeserver does not support Diddy profiles, so others see only your display name and picture."
         ),
     }
@@ -46,7 +53,7 @@ pub fn who_sees_it(sharing: ProfileSharing) -> &'static str {
 /// What to say after saving, if others do not see it.
 pub fn saved_notice(shared: Shared) -> Option<&'static str> {
     match shared {
-        Shared::Everyone => None,
+        Shared::Everyone | Shared::Contacts => None,
         Shared::Nobody => Some(t!(
             "Saved to your account. You share your Diddy profile with nobody."
         )),
@@ -72,7 +79,7 @@ mod tests {
         let everyone = Some(sharing(Audience::Everyone, true));
         assert_eq!(marked(None, None), None);
         assert_eq!(marked(everyone, None), Some(0));
-        assert_eq!(marked(everyone, Some(Audience::Nobody)), Some(1));
+        assert_eq!(marked(everyone, Some(Audience::Nobody)), Some(2));
     }
 
     #[test]

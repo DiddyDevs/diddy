@@ -258,7 +258,7 @@ pub fn items(
             value: profile_sharing_model::value(sharing).to_owned(),
             scope: diddy_i18n::t!("Kept on your account."),
             detail: diddy_i18n::t!(
-                "Your profile card, name colour, status and badges. Your display name and picture are part of your Matrix account and always public. After a change, other servers may show the old version for a while."
+                "Your profile card, name colour, status and badges. Contacts are the people you have a direct chat with. Your display name and picture are part of your Matrix account and always public. After a change, other servers may show the old version for a while."
             ),
             page: Page::Profile,
         },

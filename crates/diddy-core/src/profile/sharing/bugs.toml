@@ -3,7 +3,7 @@
 [[bug]]
 name = "sharing-nobody-is-ignored"
 file = "profile/sharing.rs"
-find = "Audience::of(sharing) == Audience::Nobody"
+find = "audience == Audience::Nobody"
 plant = "false"
 rule = "nothing stays public for nobody"
 

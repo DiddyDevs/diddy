@@ -44,6 +44,10 @@ unicode-segmentation.workspace = true
 bytes = "1"
 semver = "1"
 sha2 = "0.11"
+# Profiles for contacts only (src/profile/contacts.rs): the versions the Matrix SDK uses.
+hmac = "0.13"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+base64 = "0.23"
 # Decrypting media while it downloads (#640), as the SDK does it.
 aes = "0.9.4"
 ctr = "0.10.1"

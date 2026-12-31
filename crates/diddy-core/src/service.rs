@@ -1407,6 +1407,7 @@ impl Core {
         self.watch_account_lists(&client);
         self.watch_own_profile(&client);
         self.watch_given_badges(&client);
+        self.watch_profile_keys(&client);
         self.watch_closed_dms(&client);
         crate::settings_sync::watch(&client, self.inner.events.clone());
 
