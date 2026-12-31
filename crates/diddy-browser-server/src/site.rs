@@ -81,7 +81,7 @@ impl Site {
             plain(StatusCode::OK, "ok\n")
         } else {
             match key.as_ref().and_then(|key| self.files.get(key)) {
-                Some(file) => serve(file, request.headers(), &self.unpacking),
+                Some(file) => serve(file, request.headers(), head, &self.unpacking),
                 None => plain(StatusCode::NOT_FOUND, "Not Found\n"),
             }
         };
@@ -117,7 +117,12 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Body> {
     response
 }
 
-fn serve(file: &File, request: &HeaderMap, unpacking: &Arc<Semaphore>) -> Response<Body> {
+fn serve(
+    file: &File,
+    request: &HeaderMap,
+    head: bool,
+    unpacking: &Arc<Semaphore>,
+) -> Response<Body> {
     let value = |name| request.get(name).and_then(|value| value.to_str().ok());
     let brotli_etag = file
         .brotli_etag
@@ -145,6 +150,9 @@ fn serve(file: &File, request: &HeaderMap, unpacking: &Arc<Semaphore>) -> Respon
     if brotli_etag.is_some() {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
     } else if file.brotli_etag.is_some() {
+        if head {
+            return response;
+        }
         // Without a length: it is known only at the end.
         let Ok(slot) = Arc::clone(unpacking).try_acquire_owned() else {
             return plain(
@@ -163,6 +171,7 @@ fn serve(file: &File, request: &HeaderMap, unpacking: &Arc<Semaphore>) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyper::body::Body as _;
 
     #[test]
     fn slow_clients_without_brotli_do_not_use_up_the_memory() {
@@ -179,6 +188,19 @@ mod tests {
         assert!(reading.iter().all(|one| one.status() == StatusCode::OK));
         assert_eq!(ask("gzip").status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(ask("br").status(), StatusCode::OK);
+
+        let request = Request::head("/")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(())
+            .unwrap();
+        let head = site.respond(&request);
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers()[header::ETAG],
+            reading[0].headers()[header::ETAG]
+        );
+        assert!(head.body().is_end_stream());
+
         reading.pop();
         assert_eq!(ask("gzip").status(), StatusCode::OK);
     }

@@ -97,16 +97,22 @@ pub fn parse_matrix_link(link: &str) -> Option<MatrixLink> {
         return None;
     }
     let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
-    // An empty segment makes ruma's parser panic. The sigils are part of the ID
-    // only in `matrix.to`, but some write them in `matrix:` as well.
-    let segments: Vec<&str> = path
-        .split('/')
-        .map(|segment| match kind {
-            Kind::MatrixTo => segment,
-            Kind::Matrix => segment.trim_start_matches(['@', '!', '$']),
-        })
-        .filter(|segment| !segment.is_empty())
-        .collect();
+    // An empty segment makes ruma's parser panic.
+    let mut segments: Vec<_> = path.split('/').filter(|s| !s.is_empty()).collect();
+    if let Kind::Matrix = kind {
+        // Some links include the sigil. Other punctuation belongs to the ID.
+        for pair in segments.as_chunks_mut::<2>().0 {
+            let sigil = match pair[0] {
+                "u" | "user" => '@',
+                "r" | "room" => '#',
+                "roomid" => '!',
+                "e" | "event" => '$',
+                _ => continue,
+            };
+            pair[1] = pair[1].strip_prefix(sigil).unwrap_or(pair[1]);
+        }
+        segments.retain(|s| !s.is_empty());
+    }
     // A room with something other than a message behind it is still a room.
     let per_id = kind.segments_per_id();
     let id = [2 * per_id, per_id]
@@ -272,6 +278,43 @@ mod tests {
         ] {
             assert_eq!(parse_matrix_link(matrix_to), leads_to, "{matrix_to}");
             assert_eq!(parse_matrix_link(matrix), leads_to, "{matrix}");
+        }
+    }
+
+    #[test]
+    fn matrix_aliases_keep_leading_punctuation() {
+        for (written, alias) in [
+            ("!team", "!team"),
+            ("@team", "@team"),
+            ("$team", "$team"),
+            ("!!@@$$team", "!!@@$$team"),
+            ("%21%21%40%40%24%24team", "!!@@$$team"),
+        ] {
+            let link = format!("matrix:r/{written}:example.org");
+            assert_eq!(
+                parse_matrix_link(&link),
+                room(&format!("#{alias}:example.org"), None, &[]),
+                "{link}"
+            );
+        }
+    }
+
+    #[test]
+    fn matrix_links_accept_one_optional_sigil_per_id() {
+        for (link, expected) in [
+            ("matrix:u/@alice:s.org", user("@alice:s.org")),
+            ("matrix:user/@alice:s.org", user("@alice:s.org")),
+            ("matrix:room/#rust:s.org", room("#rust:s.org", None, &[])),
+            (
+                "matrix:roomid/!abc:s.org/e/$ev",
+                room("!abc:s.org", Some("$ev"), &[]),
+            ),
+            (
+                "matrix:roomid/!!abc:s.org/event/$$ev",
+                room("!!abc:s.org", Some("$$ev"), &[]),
+            ),
+        ] {
+            assert_eq!(parse_matrix_link(link), expected, "{link}");
         }
     }
 

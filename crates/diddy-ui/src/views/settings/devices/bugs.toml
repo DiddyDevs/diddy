@@ -1,0 +1,6 @@
+[[bug]]
+name = "devices-old-logout-answers-a-new-attempt"
+file = "views/settings/devices.rs"
+find = "attempt.generation != self.generation"
+plant = "false"
+rule = "only the active logout can update or dismiss the form"

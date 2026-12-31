@@ -124,12 +124,10 @@ impl SampleTable {
         start
     }
 
-    /// The key frame to go on from, instead of sample `next`, when `time` is
-    /// already playing: the one that [`Self::start_for`] gives, if it is
-    /// still ahead.
-    pub(crate) fn catch_up(&self, next: usize, time: Duration) -> Option<Duration> {
+    /// The key frame index from [`Self::start_for`] if it is ahead of `next`.
+    pub(crate) fn catch_up(&self, next: usize, time: Duration) -> Option<usize> {
         let key = self.start_for(time);
-        (key > next).then(|| self.time(self.pts[key]))
+        (key > next).then_some(key)
     }
 
     /// When the frame that is on screen at `time` was shown: the latest
@@ -204,11 +202,20 @@ mod tests {
         let keys: Vec<u32> = (0..4).map(|i| i * 30 + 1).collect();
         let table = SampleTable::new(30, 120, &[(120, 1)], &[], Some(&keys));
         let ms = Duration::from_millis;
-        assert_eq!(table.catch_up(10, ms(2500)), Some(ms(2000)));
+        assert_eq!(table.catch_up(10, ms(2500)), Some(60));
         // None between the next sample and the moment that plays.
         assert_eq!(table.catch_up(10, ms(900)), None);
         assert_eq!(table.catch_up(60, ms(2500)), None);
         assert_eq!(table.catch_up(95, ms(9000)), None);
+    }
+
+    #[test]
+    fn catch_up_selects_the_key_frame_at_the_first_nanosecond_after_tick_3003() {
+        let table = SampleTable::new(90_000, 3, &[(3, 3003)], &[], None);
+        let ns = Duration::from_nanos;
+        assert_eq!(table.catch_up(0, ns(33_366_666)), None);
+        assert_eq!(table.catch_up(0, ns(33_366_667)), Some(1));
+        assert_eq!(table.catch_up(1, ns(66_733_334)), Some(2));
     }
 
     #[test]
