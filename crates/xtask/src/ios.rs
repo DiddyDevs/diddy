@@ -14,10 +14,11 @@ pub const ASSET: &str = "-ios.ipa";
 
 /// Our crates the app is not built from. A new crate counts as part of it until it is listed
 /// here, which costs a build too many at worst.
-const OTHER_CRATES: [&str; 10] = [
+const OTHER_CRATES: [&str; 11] = [
     "diddy",
     "diddy-browser",
     "diddy-browser-server",
+    "diddy-cli",
     "diddy-games",
     "diddy-games-plugin",
     "diddy-spec",

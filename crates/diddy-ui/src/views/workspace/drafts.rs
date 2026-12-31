@@ -71,9 +71,9 @@ impl Draft {
     }
 
     /// What is left once `sent` went out: a reply begun since. `None` if the
-    /// draft says something else by now.
+    /// text or any mention target has changed since.
     fn without(&self, sent: &Draft) -> Option<Draft> {
-        (self.text == sent.text).then(|| Draft {
+        (self.text == sent.text && self.mentions == sent.mentions).then(|| Draft {
             reply: self
                 .reply
                 .clone()
@@ -176,7 +176,16 @@ pub(super) struct Drafts {
 
 #[derive(Serialize, Deserialize)]
 struct File {
-    drafts: BTreeMap<String, Draft>,
+    drafts: BTreeMap<String, StoredDraft>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredDraft {
+    // Older files have no age. Ties retain their previous room ID order.
+    #[serde(default)]
+    age: u64,
+    #[serde(flatten)]
+    draft: Draft,
 }
 
 impl Drafts {
@@ -215,9 +224,17 @@ impl Drafts {
     /// Whether a message of `room_id` that could not be sent can be its draft
     /// again. Files (`staged`: there are some by now) only wait in an open
     /// composer.
-    pub fn takes(&self, room_id: &str, message: &Unsent, open: bool, staged: bool) -> bool {
-        let free = self.get(room_id).is_none() && !staged;
-        free && message.voice.is_none() && (open || message.files.is_empty())
+    pub fn takes(
+        &self,
+        room_id: &str,
+        message: &Unsent,
+        mode: Option<&ComposerMode>,
+        staged: bool,
+    ) -> bool {
+        // Edits are deliberately absent from the draft map.
+        let editing = matches!(mode, Some(ComposerMode::Edit { .. }));
+        let free = self.get(room_id).is_none() && !staged && !editing;
+        free && message.voice.is_none() && (mode.is_some() || message.files.is_empty())
     }
 
     /// Has the draft of `room_id` answer `quote`, instead of what it answered.
@@ -265,12 +282,19 @@ impl Drafts {
             return None;
         }
         self.dirty = false;
-        let mut ordered: Vec<_> = self.map.iter().collect();
-        ordered.sort_by_key(|(_, (age, _))| *age);
         let file = File {
-            drafts: ordered
-                .into_iter()
-                .map(|(room, (_, draft))| (room.clone(), draft.clone()))
+            drafts: self
+                .map
+                .iter()
+                .map(|(room, (age, draft))| {
+                    (
+                        room.clone(),
+                        StoredDraft {
+                            age: *age,
+                            draft: draft.clone(),
+                        },
+                    )
+                })
                 .collect(),
         };
         serde_json::to_string(&file).ok()
@@ -278,7 +302,10 @@ impl Drafts {
 
     fn from_file(file: File) -> Self {
         let mut drafts = Self::default();
-        for (room, draft) in file.drafts {
+        // Replay changes to rebuild a compact clock even for very large stored ages.
+        let mut ordered: Vec<_> = file.drafts.into_iter().collect();
+        ordered.sort_by_key(|(_, stored)| stored.age);
+        for (room, StoredDraft { draft, .. }) in ordered {
             drafts.set(&room, draft);
         }
         drafts.dirty = false;
@@ -485,7 +512,8 @@ impl Workspace {
                 .update(cx, |state, cx| state.tell_not_sent(&place, &message, cx));
         }
         let staged = open && self.attachments.read(cx).has_staged();
-        if self.drafts.takes(&place.room_id, &message, open, staged) {
+        let mode = open.then(|| self.composer_mode());
+        if self.drafts.takes(&place.room_id, &message, mode, staged) {
             // The bar of a message that waits tells the reason itself.
             if open {
                 self.set_notice(message.error_text(), false, cx);
@@ -787,6 +815,26 @@ mod tests {
     }
 
     #[test]
+    fn scheduling_only_clears_the_same_mention_target() {
+        let sent = Draft {
+            mentions: vec![("@Al".into(), "@al:x".into())],
+            ..draft("hello @Al")
+        };
+        let changed = Draft {
+            mentions: vec![("@Al".into(), "@al:y".into())],
+            ..sent.clone()
+        };
+        let mut drafts = Drafts::default();
+        drafts.set("!a:x", changed.clone());
+        assert!(!drafts.sent("!a:x", &sent));
+        assert_eq!(drafts.get("!a:x"), Some(&changed));
+
+        drafts.set("!a:x", sent.clone());
+        assert!(drafts.sent("!a:x", &sent));
+        assert_eq!(drafts.get("!a:x"), None);
+    }
+
+    #[test]
     fn what_was_sent_goes_from_its_own_room_only() {
         let reply = |event_id: &str| {
             Some(DraftReply {
@@ -917,6 +965,23 @@ mod tests {
         let again = Drafts::load(&path);
         assert_eq!(again.get("!a:x"), drafts.get("!a:x"));
         assert!(!again.is_dirty());
+    }
+
+    #[test]
+    fn a_restart_keeps_the_most_recently_changed_drafts() {
+        let mut drafts = Drafts::default();
+        for n in 0..MAX_DRAFTS {
+            drafts.set(&format!("!{n:03}:x"), draft("text"));
+        }
+        drafts.set("!000:x", draft("updated"));
+        let json = drafts.take_json().unwrap();
+        let mut again = Drafts::from_file(serde_json::from_str(&json).unwrap());
+        again.set("!new:x", draft("new"));
+
+        assert_eq!(again.map.len(), MAX_DRAFTS);
+        assert_eq!(again.get("!001:x"), None);
+        assert_eq!(again.get("!000:x"), Some(&draft("updated")));
+        assert_eq!(again.get("!new:x"), Some(&draft("new")));
     }
 
     #[test]

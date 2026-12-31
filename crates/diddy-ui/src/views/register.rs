@@ -316,6 +316,7 @@ impl RegisterView {
             return;
         }
         self.problem = None;
+        self.server_menu.problem = None;
         cx.notify();
         oauth::start(
             OAuthLoginRequest {
@@ -328,7 +329,12 @@ impl RegisterView {
                 // just returns to this step.
                 if let Err(err) = result {
                     let server = oauth::server_label(this.homeserver.read(cx).value());
-                    this.problem = Some(auth::request_problem(&format!("{err:#}"), &server));
+                    let problem = auth::request_problem(&format!("{err:#}"), &server);
+                    this.server_menu.place_problem(
+                        problem,
+                        shows_server(this.step.as_ref()),
+                        &mut this.problem,
+                    );
                 }
             },
         );
@@ -460,7 +466,12 @@ impl RegisterView {
 
     /// Says what is wrong at its field and puts the cursor there.
     fn show_problem(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
-        let input = match problem.field {
+        let field = self.server_menu.place_problem(
+            problem,
+            shows_server(self.step.as_ref()),
+            &mut self.problem,
+        );
+        let input = match field {
             Field::Server => Some(&self.homeserver),
             Field::Username => Some(&self.username),
             Field::Password => Some(&self.password),
@@ -471,12 +482,6 @@ impl RegisterView {
         };
         if let Some(input) = input {
             window.focus(&input.focus_handle(cx), cx);
-        }
-        if problem.field == Field::Server && self.step.is_none() {
-            self.server_menu.problem = Some(problem.message);
-            self.problem = None;
-        } else {
-            self.problem = Some(problem);
         }
         cx.notify();
     }
@@ -979,10 +984,14 @@ impl RegisterView {
     }
 }
 
+fn shows_server(step: Option<&RegistrationStep>) -> bool {
+    step.is_none()
+}
+
 impl Render for RegisterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut content = v_flex().gap(px(16.));
-        if self.step.is_none() {
+        if shows_server(self.step.as_ref()) {
             content = content.child(self.server_section(diddy_i18n::t!("Your account on"), cx));
         }
         content = content.children(self.render_stages(cx));
@@ -1055,5 +1064,33 @@ fn step_field(step: &RegistrationStep) -> Field {
         RegistrationStep::Token => Field::Token,
         RegistrationStep::EmailAddress { .. } => Field::Email,
         _ => Field::Form,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_signup_failure_uses_the_initial_server_field() {
+        let mut menu = ServerMenu::default();
+        let mut form = None;
+        let problem = auth::request_problem("Could not connect to the homeserver.", "example.org");
+        let message = problem.message.clone();
+        menu.place_problem(problem, shows_server(None), &mut form);
+        assert_eq!(menu.problem, Some(message));
+        assert!(form.is_none());
+    }
+
+    #[test]
+    fn offline_token_submission_shows_a_form_error() {
+        let visible = shows_server(Some(&RegistrationStep::Token));
+        let mut menu = ServerMenu::default();
+        let mut form = None;
+        let problem = auth::request_problem("Could not connect to the homeserver.", "example.org");
+        let message = problem.message.clone();
+        assert_eq!(menu.place_problem(problem, visible, &mut form), Field::Form);
+        assert_eq!(problem_at(&form, Field::Form), Some(message));
+        assert!(menu.problem.is_none());
     }
 }

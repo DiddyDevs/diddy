@@ -5,6 +5,9 @@ import {changePush, forgetPush, pushEnabled} from "./push.js";
 const byId = id => document.getElementById(id);
 const panel = byId("access");
 let invoke, current;
+// Each login owns its pending rooms, even when the same user signs back in.
+let pendingRooms = new Set();
+let composerVersion = 0;
 globalThis.diddyReading = () => panel.open;
 async function act(action, a = "", b = "", c = "") {
   byId("feedback").textContent = "";
@@ -63,10 +66,24 @@ byId("compose").onsubmit = async event => {
   const text = field.value;
   const room = current?.room;
   if (!room || !text.trim() || field.disabled) return;
+  const rooms = pendingRooms;
+  const version = composerVersion;
+  rooms.add(room);
   field.disabled = true;
-  if (await act("send", room, text) && current?.room === room) field.value = "";
-  field.disabled = false;
-  field.focus();
+  const focused = document.activeElement;
+  byId("feedback").textContent = "";
+  try {
+    await invoke("send", room, text, "");
+    if (version === composerVersion) field.value = "";
+  } catch (error) {
+    if (version === composerVersion) byId("feedback").textContent = String(error);
+  } finally {
+    rooms.delete(room);
+    if (rooms === pendingRooms && current?.room === room) {
+      field.disabled = false;
+      if (panel.open && version === composerVersion && document.activeElement === focused) field.focus();
+    }
+  }
 };
 byId("push").onclick = async event => {
   const button = event.currentTarget;
@@ -91,6 +108,9 @@ globalThis.diddyAccount = data => {
     byId("access-user").value = "";
   }
   if (current?.room !== next?.room || current?.user !== next?.user) {
+    composerVersion++;
+    if (current?.user !== next?.user) pendingRooms = new Set();
+    byId("message").disabled = pendingRooms.has(next?.room);
     byId("messages").replaceChildren();
     byId("message").value = "";
     byId("feedback").textContent = "";
@@ -99,6 +119,10 @@ globalThis.diddyAccount = data => {
   byId("access-login").hidden = next !== null;
   byId("access-client").hidden = !next;
   byId("access-status").textContent = next ? next.user : next === false ? "Connecting…" : "Sign in";
+  const heading = byId("room-heading");
+  const name = next?.room ? next.rooms.find(([id]) => id === next.room)?.[1] ?? "" : "";
+  if (heading.textContent !== name) heading.textContent = name;
+  heading.hidden = !name;
   if (!panel.open || !next) return;
   byId("call-actions").hidden = !next.audio;
   if (next.audio) {
@@ -109,6 +133,9 @@ globalThis.diddyAccount = data => {
   byId("compose").hidden = !next.room;
   const list = byId("rooms");
   const old = new Map([...list.children].map(el => [el.value, el]));
+  const scrollTop = list.scrollTop;
+  const focused = document.activeElement;
+  let previous = null;
   for (const [id, name, unread] of next.rooms) {
     const button = old.get(id) || document.createElement("button");
     old.delete(id);
@@ -116,29 +143,47 @@ globalThis.diddyAccount = data => {
     const label = unread ? name + " (" + unread + " unread)" : name;
     if (button.textContent !== label) button.textContent = label;
     button.setAttribute("aria-current", String(id === next.room));
-    if (id === next.room) byId("room-heading").textContent = name;
-    if (!button.parentNode) {
-      button.onclick = () => act("room", id);
-      list.append(button);
-    }
+    if (!button.parentNode) button.onclick = () => act("room", id);
+    // Moving the focused button would blur it. Move its siblings around it instead.
+    const before = previous ? previous.nextSibling : list.firstChild;
+    if (button !== focused && button !== before) list.insertBefore(button, before);
+    previous = button;
   }
   for (const el of old.values()) el.remove();
-  byId("room-heading").hidden = !next.room;
+  list.scrollTop = scrollTop;
 };
 
 globalThis.diddyTranscript = (room, data) => {
   if (!panel.open || !current || current.room !== room) return;
   const log = byId("messages");
   const old = new Map([...log.children].map(el => [el.dataset.id, el]));
+  const lines = JSON.parse(data);
+  const retained = new Set(lines.map(([id]) => id));
+  // Allow a small gap for fractional scrolling. Measure before the log grows.
+  const follow = !old.size || log.scrollHeight - log.clientHeight - log.scrollTop <= 8;
+  const top = log.getBoundingClientRect().top;
+  const anchor = !follow && [...old.values()].find(line =>
+    retained.has(line.dataset.id) && line.getBoundingClientRect().bottom > top);
+  const offset = anchor && anchor.getBoundingClientRect().top - top;
+
+  // Evict first so a sliding window doesn't reinsert every retained live region entry.
+  for (const [id, line] of old) {
+    if (!retained.has(id)) line.remove();
+  }
   let previous = null;
-  for (const [id, text] of JSON.parse(data)) {
+  for (const [id, text] of lines) {
     const line = old.get(id) || document.createElement("p");
-    old.delete(id);
     line.dataset.id = id;
     if (line.textContent !== text) line.textContent = text;
     const before = previous ? previous.nextSibling : log.firstChild;
     if (line !== before) log.insertBefore(line, before);
     previous = line;
   }
-  for (const el of old.values()) el.remove();
+  if (follow) {
+    log.scrollTop = log.scrollHeight;
+  } else if (anchor) {
+    // Correct only the displacement left after native scroll anchoring.
+    const delta = anchor.getBoundingClientRect().top - log.getBoundingClientRect().top - offset;
+    if (delta) log.scrollTop += delta;
+  }
 };

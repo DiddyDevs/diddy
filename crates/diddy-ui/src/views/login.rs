@@ -71,6 +71,26 @@ pub(super) struct ServerMenu {
 }
 
 impl ServerMenu {
+    /// Store the message where this step can show it and return the field to focus.
+    pub(super) fn place_problem(
+        &mut self,
+        mut problem: Problem,
+        shows_server: bool,
+        form: &mut Option<Problem>,
+    ) -> Field {
+        if problem.field == Field::Server {
+            if shows_server {
+                self.problem = Some(problem.message);
+                *form = None;
+                return Field::Server;
+            }
+            problem.field = Field::Form;
+        }
+        let field = problem.field;
+        *form = Some(problem);
+        field
+    }
+
     /// Whether the homeserver shows as a field rather than as one line: also
     /// while there is something wrong with it or there is none. From then on
     /// it stays a field: the first letter one types there takes the problem
@@ -468,12 +488,15 @@ impl LoginView {
         }
         self.browser_wait.begin();
         self.problem = None;
+        self.server_menu.problem = None;
         cx.notify();
         let done = |this: &mut Self, result: anyhow::Result<bool>, cx: &mut Context<Self>| {
             // Success switches the app to the signed-in view.
             if let Err(err) = result {
                 let server = oauth::server_label(this.homeserver.read(cx).value());
-                this.problem = Some(auth::request_problem(&format!("{err:#}"), &server));
+                let problem = auth::request_problem(&format!("{err:#}"), &server);
+                this.server_menu
+                    .place_problem(problem, true, &mut this.problem);
             }
         };
         match login {
@@ -513,6 +536,20 @@ impl LoginView {
             .update(cx, |input, cx| input.set_value(server, window, cx));
     }
 
+    pub(super) fn reset_password_field(
+        &self,
+        reset: PasswordReset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.password.update(cx, |input, cx| {
+            input.set_value(reset.value, window, cx);
+            if input.is_masked() != reset.masked {
+                input.toggle_masked(cx);
+            }
+        });
+    }
+
     /// Puts the cursor into the first field left to fill in.
     pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         let input = if self.username.read(cx).value().is_empty() {
@@ -548,7 +585,10 @@ impl LoginView {
     }
 
     fn show_problem(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
-        let input = match problem.field {
+        let field = self
+            .server_menu
+            .place_problem(problem, true, &mut self.problem);
+        let input = match field {
             Field::Server => Some(&self.homeserver),
             Field::Username => Some(&self.username),
             Field::Password => Some(&self.password),
@@ -556,12 +596,6 @@ impl LoginView {
         };
         if let Some(input) = input {
             window.focus(&input.focus_handle(cx), cx);
-        }
-        if problem.field == Field::Server {
-            self.server_menu.problem = Some(problem.message);
-            self.problem = None;
-        } else {
-            self.problem = Some(problem);
         }
         cx.notify();
     }
@@ -598,18 +632,9 @@ impl LoginView {
             let result = login.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                match result {
-                    Ok(()) => {
-                        // The form outlives the session: after signing out it
-                        // would otherwise still hold the password, one Enter
-                        // away from signing back in.
-                        this.password
-                            .update(cx, |password, cx| password.set_value("", window, cx));
-                    }
-                    Err(err) => {
-                        let problem = auth::login_problem(&format!("{err:#}"), &server);
-                        this.show_problem(problem, window, cx);
-                    }
+                if let Err(err) = result {
+                    let problem = auth::login_problem(&format!("{err:#}"), &server);
+                    this.show_problem(problem, window, cx);
                 }
                 cx.notify();
             })
@@ -817,6 +842,20 @@ impl Render for LoginView {
     }
 }
 
+pub(super) struct PasswordReset {
+    value: &'static str,
+    masked: bool,
+}
+
+// The login form outlives logout. Only entering a session commits a sign-in,
+// including when the user left the password form for a browser or registration.
+pub(super) fn password_reset(was_logged_in: bool, logged_in: bool) -> Option<PasswordReset> {
+    (!was_logged_in && logged_in).then_some(PasswordReset {
+        value: "",
+        masked: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     const SAMPLE: [&str; 5] = [
@@ -828,6 +867,25 @@ mod tests {
     ];
     use super::*;
     use gpui::size;
+
+    #[test]
+    fn signing_out_returns_to_an_empty_masked_password() {
+        // Password, browser and registration all report the same session change.
+        let mut field = ("revealed password", false);
+        for (before, after) in [(false, true), (true, true), (true, false)] {
+            if let Some(reset) = password_reset(before, after) {
+                field = (reset.value, reset.masked);
+            }
+            assert_eq!(field, ("", true));
+        }
+    }
+
+    #[test]
+    fn failed_sign_in_leaves_the_password_editable() {
+        assert!(password_reset(false, false).is_none());
+        assert!(password_reset(true, true).is_none());
+        assert!(password_reset(true, false).is_none());
+    }
 
     #[test]
     fn the_last_sign_in_is_the_one_of_the_account_on_screen() {
@@ -882,6 +940,18 @@ mod tests {
         );
         assert_eq!(matching_servers(&SAMPLE, "https://conv"), ["conv.example"]);
         assert!(matching_servers(&SAMPLE, "nothing.example").is_empty());
+    }
+
+    #[test]
+    fn browser_login_failure_expands_the_server_field() {
+        let mut menu = ServerMenu::default();
+        let mut form = None;
+        let problem = auth::request_problem("Could not connect to the homeserver.", "example.org");
+        let message = problem.message.clone();
+        assert_eq!(menu.place_problem(problem, true, &mut form), Field::Server);
+        assert!(menu.shows_field("example.org"));
+        assert_eq!(menu.problem, Some(message));
+        assert!(form.is_none());
     }
 
     #[test]

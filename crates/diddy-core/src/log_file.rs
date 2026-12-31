@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 /// The file is moved aside once it would grow past this.
@@ -46,16 +46,31 @@ pub fn read_recent() -> io::Result<Vec<crate::log_redact::LogText>> {
     read_recent_in(&dir)
 }
 
+const REPORT_BYTES: u64 = 2 * MAX_LOG_BYTES;
+
+fn read_suffix(mut file: File, len: u64) -> io::Result<Vec<u8>> {
+    // Keep a full UTF-8 character of context so tail can detect truncation
+    // and skip the first partial line even at a character boundary.
+    let count = len.min(REPORT_BYTES + 4);
+    file.seek(SeekFrom::Start(len - count))?;
+    let mut bytes = Vec::with_capacity(count as usize);
+    // Appends after the length check must not extend the read.
+    file.take(count).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 fn read_recent_in(dir: &Path) -> io::Result<Vec<crate::log_redact::LogText>> {
     let mut files = Vec::new();
     for name in [OLD_FILE_NAME, FILE_NAME] {
-        let bytes = match std::fs::read(dir.join(name)) {
-            Ok(bytes) => bytes,
+        let file = match File::open(dir.join(name)) {
+            Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             Err(err) => return Err(err),
         };
+        let len = file.metadata()?.len();
+        let bytes = read_suffix(file, len)?;
         let text = String::from_utf8_lossy(&bytes);
-        let text = crate::log_redact::tail(&text, 2 * MAX_LOG_BYTES as usize);
+        let text = crate::log_redact::tail(&text, REPORT_BYTES as usize);
         files.push(crate::log_redact::LogText {
             name: name.to_owned(),
             text: text.to_owned(),
@@ -179,6 +194,35 @@ mod tests {
         let names: Vec<_> = files.iter().map(|file| file.name.as_str()).collect();
         assert_eq!(names, ["app.log.old", "app.log"]);
         assert_eq!(files[0].text, "old\n");
+        assert_eq!(files[1].text, "new\n");
+        std::fs::remove_file(dir.path().join(FILE_NAME)).unwrap();
+        let files = read_recent_in(dir.path()).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, OLD_FILE_NAME);
+    }
+
+    #[test]
+    fn sparse_log_reads_only_the_suffix_present_before_an_append() {
+        let mut file = tempfile::tempfile().unwrap();
+        file.seek(SeekFrom::Start(16 * REPORT_BYTES)).unwrap();
+        file.write_all(b"last\n").unwrap();
+        let len = file.metadata().unwrap().len();
+        file.write_all(b"later\n").unwrap();
+        let bytes = read_suffix(file, len).unwrap();
+        assert_eq!(bytes.len(), REPORT_BYTES as usize + 4);
+        assert!(bytes.ends_with(b"last\n"));
+    }
+
+    #[test]
+    fn oversized_logs_keep_utf8_and_drop_the_first_partial_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        // The cutoff falls inside the four-byte character.
+        let rest = "x".repeat(REPORT_BYTES as usize - 2);
+        std::fs::write(&path, format!("prefix🌍{rest}")).unwrap();
+        assert_eq!(read_recent_in(dir.path()).unwrap()[0].text, rest);
+        std::fs::write(&path, format!("{rest}partial\n最新\n")).unwrap();
+        assert_eq!(read_recent_in(dir.path()).unwrap()[0].text, "最新\n");
     }
 
     #[test]

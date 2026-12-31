@@ -33,6 +33,7 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 const RELEASE_LIST_SIZE: u8 = 30;
 /// How many pages of the release list a channel looks through.
 const MAX_RELEASE_PAGES: u8 = 3;
+const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 const CHECKSUMS: &str = "SHA256SUMS";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -42,6 +43,7 @@ pub struct UpdateAsset {
     strategy: InstallStrategy,
     tag: String,
     name: String,
+    size: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +144,8 @@ struct Release {
 #[derive(Clone, Deserialize)]
 struct ReleaseAsset {
     name: String,
+    #[serde(default)]
+    size: u64,
 }
 
 impl Release {
@@ -182,14 +186,17 @@ impl Release {
 
     fn asset_for(&self, version: &Version, strategy: &InstallStrategy) -> Option<UpdateAsset> {
         let name = strategy.asset_name(version)?;
-        let has_asset = |name| self.assets.iter().any(|asset| asset.name == name);
-        if !has_asset(name.as_str()) || !has_asset(CHECKSUMS) {
+        let size = self.assets.iter().find(|asset| asset.name == name)?.size;
+        if !(1..=MAX_INSTALLER_BYTES).contains(&size)
+            || !self.assets.iter().any(|asset| asset.name == CHECKSUMS)
+        {
             return None;
         }
         Some(UpdateAsset {
             strategy: strategy.clone(),
             tag: self.tag_name.clone(),
             name,
+            size,
         })
     }
 }
@@ -337,7 +344,16 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
     if std::env::var_os("DIDDY_NO_UPDATE_CHECK").is_some_and(|value| value == "1") {
         return;
     }
-    let mut client: Option<Client> = None;
+    watch_with_client(events, config, http_client).await;
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn watch_with_client<S: ReleaseSource>(
+    events: async_channel::Sender<CoreEvent>,
+    config: Arc<Config>,
+    mut make_client: impl FnMut() -> Result<S>,
+) {
+    let mut client = None;
     let strategy = this_install();
     let mut checks = time::interval_at(Instant::now() + FIRST_CHECK_DELAY, CHECK_INTERVAL);
     checks.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -354,17 +370,17 @@ pub(crate) async fn watch(events: async_channel::Sender<CoreEvent>, config: Arc<
         }
         let client = match client.as_ref() {
             Some(existing) => existing,
-            None => match http_client() {
+            None => match make_client() {
                 Ok(built) => client.insert(built),
                 Err(error) => {
                     tracing::debug!(%error, "could not initialize the update checker");
-                    return;
+                    continue;
                 }
             },
         };
         let repository = config.repository();
         let channel = config.channel();
-        match releases(client, &repository, channel).await {
+        match fetch_releases(client, &repository, channel).await {
             Ok(releases) => {
                 if config.repository() != repository
                     || config.channel() != channel
@@ -401,7 +417,7 @@ pub(crate) async fn check_now(config: &Config) -> Result<Option<CoreEvent>> {
     let client = http_client()?;
     let repository = config.repository();
     let channel = config.channel();
-    let releases = releases(&client, &repository, channel)
+    let releases = fetch_releases(&client, &repository, channel)
         .await
         .map_err(|error| anyhow::anyhow!("Could not reach GitHub: {}", error.without_url()))?;
     Ok(highest_release(&releases, channel)
@@ -416,14 +432,9 @@ trait ReleaseSource {
     ) -> impl Future<Output = reqwest::Result<Vec<Release>>> + crate::tasks::SendOutsideWasm;
 }
 
-struct GitHubReleaseSource<'a> {
-    client: &'a Client,
-}
-
-impl ReleaseSource for GitHubReleaseSource<'_> {
+impl ReleaseSource for Client {
     async fn fetch_page(&self, repository: &str, page: u8) -> reqwest::Result<Vec<Release>> {
-        self.client
-            .get(releases_api_url(repository, page))
+        self.get(releases_api_url(repository, page))
             .header(reqwest::header::ACCEPT, "application/vnd.github+json")
             .timeout(METADATA_TIMEOUT)
             .send()
@@ -453,14 +464,6 @@ async fn fetch_releases<S: ReleaseSource>(
         }
     }
     Ok(all)
-}
-
-async fn releases(
-    client: &Client,
-    repository: &str,
-    channel: UpdateChannel,
-) -> reqwest::Result<Vec<Release>> {
-    fetch_releases(&GitHubReleaseSource { client }, repository, channel).await
 }
 
 #[cfg(test)]
@@ -718,14 +721,14 @@ mod tests {
 
     struct MockReleaseSource {
         pages: Vec<Vec<Release>>,
-        calls: Mutex<Vec<(String, u8)>>,
+        calls: Arc<Mutex<Vec<(String, u8)>>>,
     }
 
     impl MockReleaseSource {
         fn new(pages: Vec<Vec<Release>>) -> Self {
             Self {
                 pages,
-                calls: Mutex::new(Vec::new()),
+                calls: Arc::default(),
             }
         }
 
@@ -746,6 +749,40 @@ mod tests {
                 .cloned()
                 .unwrap_or_default())
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn watcher_retries_failed_initialization_on_recheck_and_reuses_client() {
+        let config = Arc::new(Config::new());
+        let (events, _receiver) = async_channel::unbounded();
+        let source = MockReleaseSource::new(vec![]);
+        let calls = source.calls.clone();
+        let mut source = Some(source);
+        let mut attempts = 0;
+        config.set_repository("owner/repo");
+        {
+            let watcher = watch_with_client(events, config.clone(), || {
+                attempts += 1;
+                if attempts == 1 {
+                    anyhow::bail!("temporary initialization failure");
+                }
+                Ok(source.take().expect("reuse the initialized client"))
+            });
+            tokio::pin!(watcher);
+            assert!(futures_util::poll!(&mut watcher).is_pending());
+            assert!(calls.lock().unwrap().is_empty());
+
+            config.set_channel(UpdateChannel::Nightly);
+            assert!(futures_util::poll!(&mut watcher).is_pending());
+            config.set_repository("owner/other");
+            assert!(futures_util::poll!(&mut watcher).is_pending());
+        }
+        assert_eq!(attempts, 2);
+        assert_eq!(
+            *calls.lock().unwrap(),
+            vec![("owner/repo".to_owned(), 1), ("owner/other".to_owned(), 1)]
+        );
     }
 
     fn nightlies(count: usize) -> Vec<Release> {
@@ -1069,6 +1106,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_offers_installers_with_a_bounded_size() {
+        let version = Version::new(1, 10, 0);
+        let strategy = InstallStrategy::MacDiskImage;
+        let mut release = release(&["Diddy-1.10.0-macos-arm64.dmg", CHECKSUMS]);
+        for size in [0, MAX_INSTALLER_BYTES + 1] {
+            release.assets[0].size = size;
+            assert!(release.asset_for(&version, &strategy).is_none());
+        }
+        release.assets[0].size = MAX_INSTALLER_BYTES;
+        assert_eq!(
+            release.asset_for(&version, &strategy).unwrap().size,
+            MAX_INSTALLER_BYTES
+        );
+    }
+
     fn release(assets: &[&str]) -> Release {
         Release {
             tag_name: "v1.10.0".into(),
@@ -1078,6 +1131,7 @@ mod tests {
                 .iter()
                 .map(|name| ReleaseAsset {
                     name: (*name).into(),
+                    size: 3,
                 })
                 .collect(),
         }

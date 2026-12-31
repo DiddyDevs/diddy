@@ -13,3 +13,10 @@ file = "viewer_gallery_model.rs"
 find = "std::mem::take(&mut self.gone)"
 plant = "false"
 rule = "there is an arrow exactly where there is a picture"
+
+[[bug]]
+name = "gallery-loses-the-confirmed-echo"
+file = "viewer_gallery_model.rs"
+find = "self.item_id == other.item_id"
+plant = "self.key == other.key"
+rule = "refresh keeps exactly one copy of the shown message"

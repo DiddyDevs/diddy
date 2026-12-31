@@ -1,0 +1,13 @@
+[[bug]]
+name = "refresh-falls-back-to-plaintext"
+file = "session.rs"
+find = "store_secrets(keychain, &refreshed)"
+plant = "store_secrets(keychain, &refreshed).or_else(|_| write_file(path, &refreshed, false))"
+rule = "refresh preserves the credential store until logout"
+
+[[bug]]
+name = "refresh-migrates-file-secrets"
+file = "session.rs"
+find = "write_file(path, &refreshed, false)"
+plant = "write_file(path, &refreshed, store_secrets(keychain, &refreshed).is_ok())"
+rule = "refresh preserves the credential store until logout"

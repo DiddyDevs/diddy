@@ -47,6 +47,7 @@ livekit = [
     "dep:objc2",
     "dep:objc2-av-foundation",
     "dep:objc2-foundation",
+    "dep:x11rb",
     "dep:pulseaudio",
     "dep:windows",
     "dep:windows-core",
@@ -141,6 +142,8 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 # The PulseAudio protocol in Rust, for sharing the system sound: no libpulse to link, and
 # PipeWire speaks it too (pipewire-pulse).
 pulseaudio = { version = "0.3.2", optional = true }
+# Asks the X server whether windows can be listed (src/screen/desktop.rs).
+x11rb = { version = "0.13.1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Core Audio process tap, for sharing the system sound. The versions cpal and GPUI use.
