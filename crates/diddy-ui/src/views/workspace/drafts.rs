@@ -224,9 +224,17 @@ impl Drafts {
     /// Whether a message of `room_id` that could not be sent can be its draft
     /// again. Files (`staged`: there are some by now) only wait in an open
     /// composer.
-    pub fn takes(&self, room_id: &str, message: &Unsent, open: bool, staged: bool) -> bool {
-        let free = self.get(room_id).is_none() && !staged;
-        free && message.voice.is_none() && (open || message.files.is_empty())
+    pub fn takes(
+        &self,
+        room_id: &str,
+        message: &Unsent,
+        mode: Option<&ComposerMode>,
+        staged: bool,
+    ) -> bool {
+        // Edits are deliberately absent from the draft map.
+        let editing = matches!(mode, Some(ComposerMode::Edit { .. }));
+        let free = self.get(room_id).is_none() && !staged && !editing;
+        free && message.voice.is_none() && (mode.is_some() || message.files.is_empty())
     }
 
     /// Has the draft of `room_id` answer `quote`, instead of what it answered.
@@ -504,7 +512,8 @@ impl Workspace {
                 .update(cx, |state, cx| state.tell_not_sent(&place, &message, cx));
         }
         let staged = open && self.attachments.read(cx).has_staged();
-        if self.drafts.takes(&place.room_id, &message, open, staged) {
+        let mode = open.then(|| self.composer_mode());
+        if self.drafts.takes(&place.room_id, &message, mode, staged) {
             // The bar of a message that waits tells the reason itself.
             if open {
                 self.set_notice(message.error_text(), false, cx);

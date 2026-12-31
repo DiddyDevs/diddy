@@ -259,19 +259,7 @@ pub fn save(path: &Path, session: &StoredSession) -> Result<()> {
 
 fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> Result<()> {
     let _guard = PERSISTENCE.lock().unwrap_or_else(|err| err.into_inner());
-    save_locked(keychain, path, session)
-}
-
-fn save_locked(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> Result<()> {
-    let meta = session.session.meta();
-    let tokens = session.session.tokens();
-    let account = keychain_account(meta.user_id.as_str(), meta.device_id.as_str());
-    let secrets = KeychainSecrets {
-        access_token: tokens.access_token.clone(),
-        refresh_token: tokens.refresh_token.clone(),
-        store_passphrase: session.store_passphrase.clone(),
-    };
-    let in_keychain = match keychain.store(&account, &secrets) {
+    let in_keychain = match store_secrets(keychain, session) {
         Ok(()) => true,
         Err(err) => {
             // Headless or without a Secret Service: keep the session alive
@@ -281,6 +269,18 @@ fn save_locked(keychain: &dyn Keychain, path: &Path, session: &StoredSession) ->
         }
     };
     write_file(path, session, in_keychain)
+}
+
+fn store_secrets(keychain: &dyn Keychain, session: &StoredSession) -> Result<()> {
+    let meta = session.session.meta();
+    let tokens = session.session.tokens();
+    let account = keychain_account(meta.user_id.as_str(), meta.device_id.as_str());
+    let secrets = KeychainSecrets {
+        access_token: tokens.access_token.clone(),
+        refresh_token: tokens.refresh_token.clone(),
+        store_passphrase: session.store_passphrase.clone(),
+    };
+    keychain.store(&account, &secrets)
 }
 
 /// Persists tokens the server rotated, if the file still belongs to that
@@ -297,14 +297,23 @@ fn save_refreshed_with(
     tokens: SessionTokens,
 ) -> Result<()> {
     let _guard = PERSISTENCE.lock().unwrap_or_else(|err| err.into_inner());
-    if !read_file(path)?.is_some_and(|file| names_session(path, file, session)) {
+    let Some(file) = read_file(path)? else {
+        return Ok(());
+    };
+    let in_keychain = file.secrets_in_keychain;
+    if !names_session(path, file, session) {
         return Ok(());
     }
     let refreshed = StoredSession {
         session: session.session.with_tokens(tokens),
         ..session.clone()
     };
-    save_locked(keychain, path, &refreshed)
+    // Rotation changes only secrets. Never retry a failed keychain write in plaintext.
+    if in_keychain {
+        store_secrets(keychain, &refreshed)
+    } else {
+        write_file(path, &refreshed, false)
+    }
 }
 
 /// Deletes the session file and the keychain entry that belongs to it.
@@ -387,6 +396,9 @@ pub fn random_string(len: usize) -> String {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use anyhow::bail;
@@ -431,7 +443,7 @@ pub(crate) mod tests {
         remove(&file(&one)).unwrap();
     }
 
-    fn sample_oauth(dir: &Path) -> StoredSession {
+    pub(super) fn sample_oauth(dir: &Path) -> StoredSession {
         let mut stored = sample(dir);
         stored.session = StoredAuth::OAuth {
             client_id: "01HCLIENT".into(),
@@ -453,7 +465,7 @@ pub(crate) mod tests {
 
     /// In-memory fake of the OS keychain.
     #[derive(Default)]
-    struct MemoryKeychain {
+    pub(super) struct MemoryKeychain {
         entries: Mutex<HashMap<String, KeychainSecrets>>,
         pause_next_store: Mutex<Option<StorePause>>,
     }
@@ -502,7 +514,7 @@ pub(crate) mod tests {
 
     /// A keychain that cannot be reached, like a headless machine without a
     /// Secret Service.
-    struct UnavailableKeychain;
+    pub(super) struct UnavailableKeychain;
 
     impl Keychain for UnavailableKeychain {
         fn store(&self, _account: &str, _secrets: &KeychainSecrets) -> Result<()> {
@@ -773,6 +785,41 @@ pub(crate) mod tests {
         // Saving it again does not add anything an older version would trip on.
         save_with(&keychain, &path, &loaded).unwrap();
         assert!(!fs::read_to_string(&path).unwrap().contains("oauth"));
+    }
+
+    #[test]
+    fn failed_keychain_refresh_leaves_metadata_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let stored = sample_oauth(dir.path());
+        let keychain = MemoryKeychain::default();
+        save_with(&keychain, &path, &stored).unwrap();
+        let before = fs::read(&path).unwrap();
+        let tokens = SessionTokens {
+            access_token: "rotated".into(),
+            refresh_token: Some("rotated-refresh".into()),
+        };
+        let result = save_refreshed_with(&UnavailableKeychain, &path, &stored, tokens);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn file_refresh_stays_readable_without_a_keychain() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let stored = sample_oauth(dir.path());
+        save_with(&UnavailableKeychain, &path, &stored).unwrap();
+        let tokens = SessionTokens {
+            access_token: "rotated".into(),
+            refresh_token: Some("rotated-refresh".into()),
+        };
+        let keychain = MemoryKeychain::default();
+        save_refreshed_with(&keychain, &path, &stored, tokens.clone()).unwrap();
+        assert!(keychain.entries.lock().unwrap().is_empty());
+        let loaded = load_with(&UnavailableKeychain, &path).unwrap().unwrap();
+        assert_eq!(loaded.session, stored.session.with_tokens(tokens));
+        assert_eq!(loaded.store_passphrase, stored.store_passphrase);
     }
 
     #[test]

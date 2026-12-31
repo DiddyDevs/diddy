@@ -476,6 +476,70 @@ test("the sound of a share is only sent while that is switched on", async t => {
   assert.equal(live(), 0);
 });
 
+function addVoice(player, name) {
+  const track = {kind:"audio", attach() {}, detach() {}};
+  player.levels[name] = [1, 0];
+  player.attach(track, name, "microphone");
+  return player.streams.get(track).element;
+}
+
+test("a failed speaker change restores voices and keeps the previous choice for arrivals", async t => {
+  browser(t);
+  const player = new Player();
+  const voices = ["one", "two", "three"].map(name => addVoice(player, name));
+  await player.choose("old");
+  voices[1].setSinkId = async () => {
+    assert.equal(voices[0].sink, "new");
+    assert.equal(player.sink, "old");
+    voices.push(addVoice(player, "during"));
+    throw new Error("gone");
+  };
+  await assert.rejects(player.choose("new"), /gone/);
+  assert.equal(player.sink, "old");
+  voices.push(addVoice(player, "after"));
+  await turn();
+  assert.deepEqual(voices.map(element => element.sink), Array(5).fill("old"));
+  assert.ok(voices.every(element => !element.muted));
+});
+
+test("a failed speaker restoration stays muted until routing succeeds", async t => {
+  browser(t);
+  const player = new Player();
+  const first = addVoice(player, "one");
+  const second = addVoice(player, "two");
+  first.setSinkId = async id => {
+    if (!id) throw new Error("cannot restore");
+    first.sink = id;
+  };
+  second.setSinkId = async id => {
+    if (id === "new") throw new Error("gone");
+    second.sink = id;
+  };
+  await assert.rejects(player.choose("new"), /gone/);
+  player.mix();
+  assert.ok(first.muted);
+  assert.ok(!second.muted);
+  await player.choose("working");
+  assert.ok(!first.muted);
+  assert.equal(first.sink, "working");
+});
+
+test("a successful speaker change includes a voice attached during routing", async t => {
+  browser(t);
+  const player = new Player();
+  const first = addVoice(player, "one");
+  await player.choose("old");
+  let arrival;
+  first.setSinkId = async id => {
+    arrival = addVoice(player, "two");
+    assert.ok(arrival.muted);
+    first.sink = id;
+  };
+  await player.choose("new");
+  assert.equal(arrival.sink, "new");
+  assert.ok(!arrival.muted);
+});
+
 function routedPlayer(t) {
   browser(t);
   const player = new Player();
