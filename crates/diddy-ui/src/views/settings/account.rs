@@ -22,11 +22,47 @@ enum Area {
     Blocked,
 }
 
+#[derive(Default, Debug, PartialEq, Eq)]
+enum LoadStatus {
+    #[default]
+    Loading,
+    Ready,
+    Failed,
+}
+
+#[derive(Default)]
+struct AccountList {
+    saved: Option<Vec<ConnectionProfile>>,
+    status: LoadStatus,
+}
+
+impl AccountList {
+    fn begin(&mut self) {
+        self.status = LoadStatus::Loading;
+    }
+
+    fn finish(&mut self, result: anyhow::Result<Vec<ConnectionProfile>>) {
+        self.status = match result {
+            Ok(accounts) => {
+                self.saved = Some(accounts);
+                LoadStatus::Ready
+            }
+            Err(_) => LoadStatus::Failed,
+        };
+    }
+
+    fn show_current_only(&self) -> bool {
+        self.status == LoadStatus::Ready && self.saved.as_ref().is_some_and(Vec::is_empty)
+    }
+}
+
 pub struct AccountState {
     /// `None` while loading.
     profile: Option<Result<OwnProfile, SharedString>>,
     name: Entity<TextInput>,
-    accounts: Option<Vec<ConnectionProfile>>,
+    accounts: AccountList,
+    // Replacing the task cancels an older read before it can overwrite a newer list.
+    accounts_task: Option<gpui::Task<()>>,
     /// The account whose Remove was clicked once.
     confirm_remove: Option<String>,
     /// Why opening or removing an account failed.
@@ -80,7 +116,8 @@ impl AccountState {
         Self {
             profile: None,
             name,
-            accounts: None,
+            accounts: AccountList::default(),
+            accounts_task: None,
             confirm_remove: None,
             accounts_error: None,
             contact: None,
@@ -90,6 +127,20 @@ impl AccountState {
             busy: false,
             copied: false,
         }
+    }
+
+    fn load_accounts(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
+        self.accounts.begin();
+        let list = state.read(cx).core().connection_profiles();
+        self.accounts_task = Some(cx.spawn(async move |this, cx| {
+            let result = list.await;
+            this.update(cx, |this, cx| {
+                this.account.accounts.finish(result);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     /// Loads what the page shows.
@@ -105,18 +156,16 @@ impl AccountState {
         self.accounts_error = None;
         let core = state.read(cx).core().clone();
         let profile = core.own_profile();
-        let accounts = core.connection_profiles();
+        self.load_accounts(state, cx);
         let contact = core.third_party_ids();
         let blocked = core.ignored_users();
         cx.spawn_in(window, async move |this, cx| {
             let profile = profile.await;
-            let accounts = accounts.await;
             let contact = contact.await;
             let blocked = blocked.await;
             this.update_in(cx, |this, window, cx| {
                 let account = &mut this.account;
                 account.profile = Some(profile.map_err(|e| format!("{e:#}").into()));
-                account.accounts = accounts.ok();
                 account.contact = Some(contact.map_err(|e| format!("{e:#}").into()));
                 account.blocked = Some(blocked.map_err(|e| format!("{e:#}").into()));
                 if let Some(Ok(OwnProfile {
@@ -205,25 +254,20 @@ impl SettingsView {
         self.account.busy = true;
         self.account.accounts_error = None;
         self.account.confirm_remove = None;
-        let core = self.state.read(cx).core().clone();
         // Stops the account first if it syncs in the background.
         let remove = self
             .state
             .update(cx, |state, cx| state.remove_account(id, cx));
         cx.spawn(async move |this, cx| {
             let removed = remove.await;
-            // The entry may be gone even if deleting its data failed.
-            let accounts = core.connection_profiles().await;
             this.update(cx, |this, cx| {
                 this.account.busy = false;
                 if removed.is_err() {
                     this.account.accounts_error =
                         Some(diddy_i18n::t!("The account could not be removed.").into());
                 }
-                if let Ok(accounts) = accounts {
-                    this.account.accounts = Some(accounts);
-                }
-                cx.notify();
+                // The entry may be gone even if deleting its data failed.
+                this.account.load_accounts(&this.state, cx);
             })
             .ok();
         })
@@ -457,10 +501,12 @@ impl SettingsView {
 
     /// The accounts of this app.
     fn accounts_section(&mut self, user_id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let accounts = self.account.accounts.clone().unwrap_or_default();
+        let accounts = &self.account.accounts;
         let armed = self.account.confirm_remove.clone();
         let mut account_rows: Vec<AnyElement> = accounts
+            .saved
             .iter()
+            .flatten()
             .map(|account| {
                 let title = account_title(account).to_owned();
                 let detail = account_detail(account).map(SharedString::from);
@@ -496,13 +542,33 @@ impl SettingsView {
                 row(cx, title, detail, Some(actions.into_any_element()))
             })
             .collect();
-        if account_rows.is_empty() {
+        if accounts.show_current_only() {
             account_rows.push(row(
                 cx,
                 user_id.to_owned(),
                 Some(diddy_i18n::t!("This window").into()),
                 None,
             ));
+        }
+        match accounts.status {
+            LoadStatus::Loading => {
+                account_rows.push(row(cx, diddy_i18n::t!("Loading accounts …"), None, None))
+            }
+            LoadStatus::Failed => {
+                let retry = button(
+                    "retry-accounts",
+                    diddy_i18n::t!("Retry"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| this.account.load_accounts(&this.state, cx)),
+                );
+                account_rows.push(row(
+                    cx,
+                    diddy_i18n::t!("Could not load accounts."),
+                    None,
+                    Some(retry.into_any_element()),
+                ));
+            }
+            LoadStatus::Ready => {}
         }
         let add_account = button(
             "add-account",
@@ -635,7 +701,7 @@ fn email_value(contact: Option<&Result<Vec<ThirdPartyId>, SharedString>>) -> Sha
 /// The account's pages of a phone.
 impl SettingsView {
     pub(super) fn account_count(&self) -> Option<usize> {
-        self.account.accounts.as_ref().map(Vec::len)
+        self.account.accounts.saved.as_ref().map(Vec::len)
     }
 
     pub(super) fn blocked_count(&self) -> Option<usize> {
@@ -651,9 +717,9 @@ impl SettingsView {
             state.own_user_id().unwrap_or_default().to_owned(),
             state.own_avatar_url.clone(),
         );
-        let accounts = self.account.accounts.clone().unwrap_or_default();
-        let rows = accounts.into_iter().map(|account| {
-            let title = account_title(&account).to_owned();
+        let accounts = &self.account.accounts;
+        let rows = accounts.saved.iter().flatten().map(|account| {
+            let title = account_title(account).to_owned();
             // Only accounts in the background have one.
             let unread = (state.account_unread(&account.id)).map_or(0, |unread| unread.count());
             let picture = Avatar::new(title.clone())
@@ -670,7 +736,7 @@ impl SettingsView {
                 title.clone(),
             )
             .picture(picture, 38.)
-            .detail(Some(detail.unwrap_or(account.name).into()))
+            .detail(Some(detail.unwrap_or_else(|| account.name.clone()).into()))
             .badge(unread as usize);
             if account.current {
                 return cell.end(End::Check(true));
@@ -705,7 +771,21 @@ impl SettingsView {
             };
             cell.on_press(cx.listener(move |this, _, _, cx| this.open_account(id.clone(), cx)))
         });
-        let rows: Vec<_> = rows.collect();
+        let mut rows: Vec<_> = rows.collect();
+        match accounts.status {
+            LoadStatus::Loading => rows.push(Cell::new(
+                "loading-accounts",
+                diddy_i18n::t!("Loading accounts …"),
+            )),
+            LoadStatus::Failed => rows.push(
+                Cell::new("retry-accounts", diddy_i18n::t!("Could not load accounts."))
+                    .value(Some(diddy_i18n::t!("Retry").into()))
+                    .on_press(
+                        cx.listener(|this, _, _, cx| this.account.load_accounts(&this.state, cx)),
+                    ),
+            ),
+            LoadStatus::Ready => {}
+        }
         let add = Cell::new("account-add", diddy_i18n::t!("Add an account or server"))
             .color(theme.primary)
             .picture(
@@ -818,6 +898,36 @@ mod tests {
             original: false,
             current,
         }
+    }
+
+    #[test]
+    fn initial_failure_and_retry_are_distinct_from_an_empty_list() {
+        let mut list = AccountList::default();
+        list.finish(Err(anyhow::anyhow!("read failed")));
+        assert_eq!(list.status, LoadStatus::Failed);
+        assert!(list.saved.is_none());
+        assert!(!list.show_current_only());
+
+        list.begin();
+        assert_eq!(list.status, LoadStatus::Loading);
+        assert!(!list.show_current_only());
+        list.finish(Ok(vec![profile(true, "example.org")]));
+        assert_eq!(list.status, LoadStatus::Ready);
+        assert_eq!(list.saved.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_refresh_keeps_accounts_until_a_successful_empty_read() {
+        let mut list = AccountList::default();
+        list.finish(Ok(vec![profile(false, "example.org")]));
+        list.begin();
+        list.finish(Err(anyhow::anyhow!("read failed")));
+        assert_eq!(list.status, LoadStatus::Failed);
+        assert_eq!(list.saved.as_ref().unwrap()[0].server, "example.org");
+        list.begin();
+        assert_eq!(list.saved.as_ref().unwrap().len(), 1);
+        list.finish(Ok(vec![]));
+        assert!(list.show_current_only());
     }
 
     #[test]
