@@ -441,6 +441,60 @@ test("the sound of a share is only sent while that is switched on", async t => {
   assert.equal(live(), 0);
 });
 
+function routedPlayer(t) {
+  browser(t);
+  const player = new Player();
+  player.sink = "headphones";
+  player.levels = {mia:[1, 1]};
+  const routes = [];
+  const track = {kind:"audio", attach() {}, detach() {}};
+  const element = document.createElement("audio");
+  element.setSinkId = id => new Promise((resolve, reject) => routes.push({id, resolve, reject}));
+  t.mock.method(document, "createElement").mock.mockImplementationOnce(() => element);
+  player.attach(track, "mia", "microphone");
+  return {player, track, routes, element};
+}
+
+test("mixing waits for the selected speakers and uses the latest volume", async t => {
+  const {player, routes, element} = routedPlayer(t);
+  assert.ok(element.muted);
+  player.volume = 0.4;
+  player.mix();
+  player.mix();
+  assert.ok(element.muted);
+  assert.equal(routes[0].id, "headphones");
+  routes[0].resolve();
+  await turn();
+  assert.deepEqual([element.muted, element.volume], [false, 0.4]);
+});
+
+test("a failed speaker route is reported and stays muted across mixes", async t => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const {player, routes, element} = routedPlayer(t);
+  routes[0].reject(new Error("device gone"));
+  await turn();
+  assert.match(warn.mock.calls[0].arguments.join(" "), /device gone/);
+  player.volume = 0.5;
+  player.mix();
+  player.mix();
+  assert.ok(element.muted);
+});
+
+test("an earlier speaker route cannot unmute a switching or detached track", async t => {
+  const {player, track, routes, element} = routedPlayer(t);
+  const switching = player.choose("");
+  await turn();
+  routes[0].resolve();
+  await turn();
+  assert.equal(routes[1].id, "");
+  player.mix();
+  assert.ok(element.muted);
+  player.detach(track);
+  routes[1].resolve();
+  await switching;
+  assert.ok(element.muted);
+});
+
 test("nobody is heard before it is known who they are", t => {
   browser(t);
   const player = new Player();
