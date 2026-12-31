@@ -127,8 +127,32 @@ fn spawn(mut program: Program) -> std::io::Result<Child> {
         const DETACHED_PROCESS: u32 = 0x0000_0008;
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         program.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        keep_own_streams();
     }
     program.spawn()
+}
+
+/// Has nothing that is started from here inherit the standard streams of this program. On Windows a
+/// new process gets every handle that can be inherited, whatever it is told to use as its streams.
+/// Whoever reads our output to its end would wait for the process in the background to end.
+#[cfg(windows)]
+fn keep_own_streams() {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::{
+        HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation,
+    };
+    let streams = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for stream in streams.into_iter().filter(|stream| !stream.is_null()) {
+        // SAFETY: changes a flag of a handle of this process that stays open as long as it runs.
+        // For one that is not valid it fails, which leaves things as they were.
+        #[allow(unsafe_code)]
+        let _ =
+            unsafe { SetHandleInformation(HANDLE(stream), HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+    }
 }
 
 /// Waits for a child when it ends, so that none stays as a zombie of a server that runs for long.

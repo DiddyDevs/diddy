@@ -8,8 +8,17 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+# The workspace forbids `unsafe`. Windows has no safe way to keep a handle from being inherited, so
+# this crate denies it instead and the one call that needs it (src/link.rs) opts in. Everything
+# else is as in the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
 
 # `diddy` (crates/diddy) runs the same commands. This one is for computers without a desktop:
 # it is built without GPUI and without the media stack of calls.
@@ -45,6 +54,9 @@ tokio = { workspace = true, features = ["io-std", "io-util", "net", "signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation"] }
 
 [dev-dependencies]
 diddy-spec.workspace = true

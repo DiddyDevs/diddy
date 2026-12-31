@@ -105,7 +105,8 @@ pub(crate) mod tests {
     pub(crate) fn nowhere(words: &[&str], account: Option<&str>) -> Gateway {
         let words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
         let starter = Starter {
-            dir: "/dev/null/nowhere".into(),
+            // No folder can be made in a file.
+            dir: std::env::current_exe().unwrap().join("nowhere"),
             flavor: Flavor::Slim,
         };
         let account = account.map(str::to_owned);
