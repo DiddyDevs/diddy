@@ -342,7 +342,7 @@ impl DiddyRoot {
     }
 
     /// Opens the settings on the page called `name`, as `notifications`. Whether there is one.
-    #[cfg(feature = "test-control")]
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn show_settings_page(
         &mut self,
         name: Option<&str>,

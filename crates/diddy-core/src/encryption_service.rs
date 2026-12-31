@@ -30,13 +30,13 @@ use tokio::sync::Notify;
 use tracing::{debug, info, warn};
 
 use crate::encryption::{
-    CrossSigningStatus, DeviceVerification, EncryptionStatus, LogoutCheck, PasswordRequired,
-    QrImage, RecoveryStatus, VerificationFlow, VerificationStage, can_receive_request,
-    cancelled_stage, describe_device, emoji_entries, format_recovery_key, is_request_fresh,
+    CrossSigningStatus, DeviceVerification, EncryptionStatus, LogoutCheck, QrImage, RecoveryStatus,
+    VerificationFlow, VerificationStage, can_receive_request, cancelled_stage,
+    compact_recovery_key, describe_device, emoji_entries, format_recovery_key, is_request_fresh,
     recovery_input, withdrawn_if_unanswered,
 };
 use crate::events::CoreEvent;
-use crate::service::{Core, CoreFuture};
+use crate::service::{Core, CoreFuture, challenge_password};
 
 /// How often the status is re-read even without a change notification:
 /// private cross-signing keys can arrive through to-device messages that no
@@ -82,7 +82,7 @@ pub struct SetupRecovery {
     pub passphrase: Option<String>,
     /// Account password, for servers that ask for it when creating the
     /// cross-signing keys. Leave empty first and retry when
-    /// [`PasswordRequired`] comes back.
+    /// [`PasswordRequired`](crate::encryption::PasswordRequired) comes back.
     pub password: Option<String>,
 }
 
@@ -706,12 +706,16 @@ impl Core {
                 bail!(diddy_i18n::t!("Enter your recovery key or passphrase."));
             }
             let client = core.client().await?;
-            client
-                .encryption()
-                .recovery()
-                .recover(&input)
-                .await
-                .map_err(recover_error)?;
+            let recovery = client.encryption().recovery();
+            if let Err(err) = recovery.recover(&input).await {
+                if !is_wrong_recovery_key(&err) {
+                    return Err(recover_error(err));
+                }
+                let Some(key) = compact_recovery_key(&input) else {
+                    return Err(recover_error(err));
+                };
+                recovery.recover(&key).await.map_err(recover_error)?;
+            }
             core.refresh_encryption();
             Ok(())
         })
@@ -767,9 +771,12 @@ impl Core {
             if let Some(handle) = handle {
                 match handle.auth_type() {
                     CrossSigningResetAuthType::Uiaa(info) => {
-                        let Some(password) = password.filter(|p| !p.is_empty()) else {
-                            handle.cancel().await;
-                            return Err(PasswordRequired.into());
+                        let password = match challenge_password(info.auth_info(), password) {
+                            Ok(password) => password,
+                            Err(err) => {
+                                handle.cancel().await;
+                                return Err(err);
+                            }
                         };
                         let auth = password_auth(&client, info.session().to_owned(), password)?;
                         handle.reset(auth).await.map_err(uiaa_failure)?;
@@ -1045,7 +1052,7 @@ async fn status_snapshot(client: &Client) -> EncryptionStatus {
 
 /// Creates the cross-signing identity if the account has none. The server may
 /// ask for the account password; without one this fails with
-/// [`PasswordRequired`].
+/// [`PasswordRequired`](crate::encryption::PasswordRequired).
 async fn ensure_cross_signing(client: &Client, password: Option<String>) -> Result<()> {
     let encryption = client.encryption();
     let err = match encryption.bootstrap_cross_signing_if_needed(None).await {
@@ -1055,9 +1062,7 @@ async fn ensure_cross_signing(client: &Client, password: Option<String>) -> Resu
     let Some(info) = err.as_uiaa_response() else {
         return Err(crate::tasks::error(err));
     };
-    let Some(password) = password.filter(|p| !p.is_empty()) else {
-        return Err(PasswordRequired.into());
-    };
+    let password = challenge_password(info, password)?;
     let auth = password_auth(client, info.session.clone().unwrap_or_default(), password)?;
     encryption
         .bootstrap_cross_signing(Some(auth))
@@ -1133,6 +1138,51 @@ mod tests {
     use matrix_sdk::test_utils::mocks::{MatrixMockServer, encryption::PendingToDeviceMessages};
 
     use super::*;
+    use crate::encryption::PasswordRequired;
+
+    #[test]
+    fn unsupported_cross_signing_flows_never_prompt_or_accept_a_password() {
+        use matrix_sdk::ruma::api::client::uiaa::{AuthFlow, AuthType};
+
+        for flows in [
+            vec![],
+            vec![AuthFlow::new(vec![AuthType::Sso])],
+            vec![AuthFlow::new(vec![
+                AuthType::Password,
+                AuthType::EmailIdentity,
+            ])],
+        ] {
+            let info = UiaaInfo::new(flows);
+            for password in [None, Some(String::new()), Some("secret".into())] {
+                let err = challenge_password(&info, password).unwrap_err();
+                assert!(!err.is::<PasswordRequired>());
+            }
+        }
+    }
+
+    #[test]
+    fn password_only_alternative_allows_cross_signing() {
+        use matrix_sdk::ruma::api::client::uiaa::{AuthFlow, AuthType};
+
+        let password_flow = || AuthFlow::new(vec![AuthType::Password]);
+        for flows in [
+            vec![password_flow()],
+            vec![AuthFlow::new(vec![AuthType::Sso]), password_flow()],
+        ] {
+            let info = UiaaInfo::new(flows);
+            for password in [None, Some(String::new())] {
+                assert!(
+                    challenge_password(&info, password)
+                        .unwrap_err()
+                        .is::<PasswordRequired>()
+                );
+            }
+            assert_eq!(
+                challenge_password(&info, Some("secret".into())).unwrap(),
+                "secret"
+            );
+        }
+    }
 
     #[test]
     fn the_backup_is_asked_once_about_each_session() {

@@ -12,7 +12,7 @@ use matrix_sdk::ruma::events::poll::unstable_start::{
     NewUnstablePollStartEventContent, UnstablePollAnswer, UnstablePollAnswers,
     UnstablePollStartContentBlock, UnstablePollStartEventContent,
 };
-use matrix_sdk::ruma::{EventId, RoomId, TransactionId, UInt};
+use matrix_sdk::ruma::{EventId, OwnedEventId, RoomId, TransactionId, UInt};
 use matrix_sdk_ui::timeline::PollResult;
 
 use crate::service::{Core, CoreFuture};
@@ -58,6 +58,11 @@ pub struct PollTally {
     pub top: Vec<usize>,
 }
 
+// Clamp before narrowing to usize so large Matrix limits cannot wrap on wasm32.
+fn selection_limit(requested: u64, answers: usize) -> usize {
+    requested.clamp(1, answers.max(1) as u64) as usize
+}
+
 impl PollContent {
     pub(crate) fn from_result(result: PollResult) -> Self {
         let mut votes: HashMap<String, Vec<String>> = result
@@ -76,7 +81,7 @@ impl PollContent {
             .collect();
         Self {
             question: result.question,
-            max_selections: (result.max_selections as usize).clamp(1, answers.len().max(1)),
+            max_selections: selection_limit(result.max_selections, answers.len()),
             answers,
             disclosed: result.kind == PollKind::Disclosed,
             ended: result.end_time.is_some(),
@@ -289,10 +294,9 @@ pub fn stable_start(content: &serde_json::Value) -> Option<PollContent> {
             voters: Vec::new(),
         })
         .collect();
-    let max_selections = u64::from(poll.max_selections) as usize;
     Some(PollContent {
         question: poll.question.text.find_plain()?.to_owned(),
-        max_selections: max_selections.clamp(1, answers.len().max(1)),
+        max_selections: selection_limit(u64::from(poll.max_selections), answers.len()),
         answers,
         disclosed: poll.kind == PollKind::Disclosed,
         ended: false,
@@ -450,15 +454,38 @@ fn start_content(draft: &PollDraft) -> Result<NewUnstablePollStartEventContent> 
     ))
 }
 
+/// The event that starts a poll.
+pub(crate) fn start_event(draft: &PollDraft) -> Result<AnyMessageLikeEventContent> {
+    let content = UnstablePollStartEventContent::New(start_content(draft)?);
+    Ok(AnyMessageLikeEventContent::UnstablePollStart(content))
+}
+
+/// The event that votes for `answers`. A stable poll is answered with the stable type.
+pub(crate) fn vote_event(
+    poll: OwnedEventId,
+    answers: Vec<String>,
+    stable: bool,
+) -> AnyMessageLikeEventContent {
+    if stable {
+        AnyMessageLikeEventContent::PollResponse(PollResponseEventContent::new(
+            answers.into(),
+            poll,
+        ))
+    } else {
+        AnyMessageLikeEventContent::UnstablePollResponse(UnstablePollResponseEventContent::new(
+            answers, poll,
+        ))
+    }
+}
+
 impl Core {
     /// Sends a new poll to the room.
     pub fn send_poll(&self, room_id: String, draft: PollDraft) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
-            let content = UnstablePollStartEventContent::New(start_content(&draft)?);
             timeline
-                .send(AnyMessageLikeEventContent::UnstablePollStart(content))
+                .send(start_event(&draft)?)
                 .await
                 .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not send the poll. Please try again."))?;
@@ -481,21 +508,11 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let event_id = EventId::parse(&poll_event_id)?;
-            // A stable poll is answered with the stable type.
             let stable = timeline
                 .item_by_event_id(&event_id)
                 .await
                 .is_some_and(|item| crate::timeline::stable_poll_start(&item).is_some());
-            let content = if stable {
-                AnyMessageLikeEventContent::PollResponse(PollResponseEventContent::new(
-                    answers.into(),
-                    event_id,
-                ))
-            } else {
-                AnyMessageLikeEventContent::UnstablePollResponse(
-                    UnstablePollResponseEventContent::new(answers, event_id),
-                )
-            };
+            let content = vote_event(event_id, answers, stable);
             timeline.send(content).await.map_err(crate::tasks::error)?;
             Ok(())
         })
@@ -728,6 +745,17 @@ mod tests {
     }
 
     #[test]
+    fn selection_limits_are_bounded_by_the_answer_count() {
+        assert_eq!(selection_limit(0, 3), 1);
+        assert_eq!(selection_limit(1, 3), 1);
+        assert_eq!(selection_limit(2, 3), 2);
+        assert_eq!(selection_limit(4, 3), 3);
+        assert_eq!(selection_limit(1_u64 << 32, 3), 3);
+        assert_eq!(selection_limit(u64::from(UInt::MAX), 3), 3);
+        assert_eq!(selection_limit(2, 0), 1);
+    }
+
+    #[test]
     fn recounts_keep_only_the_allowed_number_of_answers() {
         let mut multi = poll(&[&[], &[], &[]]);
         multi.max_selections = 2;
@@ -856,7 +884,7 @@ mod tests {
 
     #[test]
     fn stable_polls_count_their_votes_like_unstable_ones() {
-        let content = serde_json::json!({
+        let mut content = serde_json::json!({
             "m.text": [{"body": "Lunch?"}],
             "m.poll": {
                 "question": {"m.text": [{"body": "Lunch?"}]},
@@ -876,6 +904,11 @@ mod tests {
         let counted = poll.recount(&votes, Some(5));
         assert!(counted.ended);
         assert_eq!(counted.tally(None).counts, vec![0, 2]);
+
+        content["m.poll"]["max_selections"] = (1_u64 << 32).into();
+        let multi = stable_start(&content).unwrap();
+        let counted = multi.recount(&[vote("@a:x", 1, &["p", "q"])], None);
+        assert_eq!(counted.tally(None).counts, vec![1, 1]);
     }
 
     #[test]

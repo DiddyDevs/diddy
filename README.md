@@ -35,6 +35,17 @@ Linux · macOS · Windows · iPhone · iPad · [Self-hosted web preview](crates/
 
 <p align="center"><img src="assets/brand/crew.webp" width="520" alt="The Diddy crew"></p>
 
+## From a terminal, for agents and automations
+
+```sh
+diddy message send Lounge "The build is done"
+diddy event wait --for-me
+diddy mcp       # the same as tools for Claude Code and other agents
+diddy serve     # the same over HTTP, with webhooks
+```
+
+It works next to the app and without it: on a server or in a container `diddy-cli` is all you need. [How to use it](docs/command-line.md)
+
 ## Built with Rust
 
 Diddy is built in Rust with [GPUI](https://www.gpui.rs) and the [Matrix Rust SDK](https://github.com/matrix-org/matrix-rust-sdk). The desktop, iOS and web apps share the same interface and Matrix code.

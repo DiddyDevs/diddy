@@ -99,6 +99,13 @@ impl Notified {
         }
     }
 
+    /// Messages and calls belonging to the session that ended.
+    pub fn drain_account(&mut self, account_id: &str) -> impl Iterator<Item = String> {
+        self.0
+            .extract_if(move |tag, _| crate::desktop::parse_tag(tag).0 == Some(account_id))
+            .map(|(tag, _)| tag)
+    }
+
     /// Whether to take the notification back because of `mark`. It is then
     /// forgotten, so that happens once.
     pub fn take_seen(&mut self, tag: &str, mark: &ReadMark) -> bool {
@@ -229,6 +236,24 @@ mod tests {
         ];
         assert_eq!(newly_read(&before, &after), ["read", "mention"]);
         assert!(newly_read(&[], &after).is_empty());
+    }
+
+    #[test]
+    fn ending_a_session_only_drains_that_accounts_messages_and_calls_once() {
+        use crate::desktop::notification_tag;
+
+        let mut notified = Notified::default();
+        for account in ["a", "ab"] {
+            notified.note(notification_tag(account, "!shared"), message(None));
+            notified.note(notification_tag(account, "!call"), About::Call);
+        }
+
+        let mut tags: Vec<_> = notified.drain_account("a").collect();
+        tags.sort();
+        assert_eq!(tags, ["a/!call", "a/!shared"]);
+        assert_eq!(notified.drain_account("a").count(), 0);
+        assert!(notified.take_read("ab/!shared"));
+        assert!(notified.take_ended_call("ab/!call"));
     }
 
     #[test]

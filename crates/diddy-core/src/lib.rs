@@ -10,6 +10,8 @@ mod account_lists;
 pub mod accounts;
 pub mod agent_voice;
 mod asked_state;
+#[cfg(not(target_family = "wasm"))]
+pub mod automation;
 mod bot_announcements;
 pub mod bot_card;
 pub mod bot_commands;

@@ -33,7 +33,12 @@ impl Storage {
     /// a plugin from starting. One that cannot be read takes no values.
     pub fn open(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
-        let (values, blocked) = match read_json(&path) {
+        let result = read_json(&path);
+        Self::from_read(path, result)
+    }
+
+    fn from_read(path: PathBuf, result: io::Result<Option<BTreeMap<String, String>>>) -> Self {
+        let (values, blocked) = match result {
             Ok(values) => (values.unwrap_or_default(), false),
             Err(err) => {
                 tracing::warn!("reading {} failed: {err}", path.display());
@@ -165,12 +170,54 @@ fn browser_storage() -> io::Result<web_sys::Storage> {
 }
 #[cfg(target_family = "wasm")]
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
-    browser_storage()?
-        .get_item(&format!("diddy:{}", path.display()))
-        .map_err(|_| io::Error::other("Cannot read plugin settings"))?
-        .map(|s| serde_json::from_str(&s).map_err(io::Error::other))
-        .transpose()
+    let storage = browser_storage()?;
+    read_browser_json(
+        &format!("diddy:{}", path.display()),
+        |key| {
+            storage
+                .get_item(key)
+                .map_err(|_| io::Error::other("Cannot read plugin settings"))
+        },
+        |key, value| {
+            storage
+                .set_item(key, value)
+                .map_err(|_| io::Error::other("Cannot back up plugin settings"))
+        },
+    )
 }
+
+// Leave the original in place until the next write, just like keep_copy.
+#[cfg(any(target_family = "wasm", test))]
+fn read_browser_json<T: DeserializeOwned>(
+    key: &str,
+    get: impl Fn(&str) -> io::Result<Option<String>>,
+    put: impl FnOnce(&str, &str) -> io::Result<()>,
+) -> io::Result<Option<T>> {
+    let Some(raw) = get(key)? else {
+        return Ok(None);
+    };
+    match serde_json::from_str(&raw) {
+        Ok(value) => return Ok(Some(value)),
+        Err(err) => tracing::warn!("{key} is damaged: {err}"),
+    }
+    for number in 1..100 {
+        let backup = if number == 1 {
+            format!("{key}.unreadable")
+        } else {
+            format!("{key}.unreadable-{number}")
+        };
+        match get(&backup)? {
+            Some(copy) if copy == raw => return Ok(None),
+            Some(_) => {}
+            None => {
+                put(&backup, &raw)?;
+                return Ok(None);
+            }
+        }
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 #[cfg(target_family = "wasm")]
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     browser_storage()?
@@ -191,6 +238,59 @@ pub(crate) fn remove(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const KEY: &str = "diddy:storage.json";
+
+    fn open_browser(items: &mut BTreeMap<String, String>, full: bool) -> Storage {
+        let items = std::cell::RefCell::new(items);
+        let result = read_browser_json(
+            KEY,
+            |key| Ok(items.borrow().get(key).cloned()),
+            |key, value| {
+                if full {
+                    return Err(io::Error::other("quota exceeded"));
+                }
+                items.borrow_mut().insert(key.into(), value.into());
+                Ok(())
+            },
+        );
+        Storage::from_read(KEY.into(), result)
+    }
+
+    #[test]
+    fn browser_reuses_a_backup_before_allowing_new_values() {
+        let mut items = BTreeMap::from([
+            (KEY.into(), " broken {".into()),
+            ("diddy:storage.json.unreadable".into(), "older".into()),
+        ]);
+        let mut store = open_browser(&mut items, false);
+        store.set("a", "1").expect("recovered");
+        assert_eq!(items[KEY], " broken {");
+        assert_eq!(items["diddy:storage.json.unreadable"], "older");
+        assert_eq!(items["diddy:storage.json.unreadable-2"], " broken {");
+
+        let mut reopened = open_browser(&mut items, true);
+        reopened.set("a", "2").expect("no second backup needed");
+        assert_eq!(items.len(), 3);
+        items.insert(
+            KEY.into(),
+            serde_json::to_string(&reopened.values).expect("serialize"),
+        );
+        assert_eq!(open_browser(&mut items, false).get("a"), Some("2"));
+        assert_eq!(items["diddy:storage.json.unreadable-2"], " broken {");
+    }
+
+    #[test]
+    fn browser_blocks_writes_until_the_backup_fits() {
+        let mut items = BTreeMap::from([(KEY.into(), "not json".into())]);
+        assert!(open_browser(&mut items, true).set("a", "1").is_err());
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[KEY], "not json");
+        open_browser(&mut items, false)
+            .set("a", "1")
+            .expect("retry");
+        assert_eq!(items["diddy:storage.json.unreadable"], "not json");
+    }
 
     #[test]
     fn a_file_that_cannot_be_used_is_not_lost() {
