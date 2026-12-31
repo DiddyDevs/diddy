@@ -16,7 +16,7 @@ use super::RoomSettingsDialog;
 use crate::components::{Avatar, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::members_page_model::{
-    UnbanRights, count_label, member_detail, show_more_label, visible_count,
+    MemberLoads, UnbanRights, count_label, member_detail, show_more_label, visible_count,
 };
 use crate::membership_model::{
     MemberList, MemberQuery, MemberRow, SettingsMembers, no_members_label,
@@ -32,9 +32,7 @@ pub(super) struct MembersState {
     search: Entity<TextInput>,
     /// `None` until the first load has arrived.
     members: Option<Rc<SettingsMembers>>,
-    /// Whether a load was started, so the page loads once when first shown.
-    started: bool,
-    loading: bool,
+    loads: MemberLoads,
     failed: Option<SharedString>,
     /// Which memberships the list shows.
     filter: Membership,
@@ -67,8 +65,7 @@ impl MembersState {
         Self {
             search,
             members: None,
-            started: false,
-            loading: false,
+            loads: MemberLoads::default(),
             failed: None,
             filter: Membership::Joined,
             list: Rc::default(),
@@ -81,17 +78,15 @@ impl MembersState {
 impl RoomSettingsDialog {
     /// Loads the members when the page is shown for the first time.
     pub(super) fn open_members_page(&mut self, cx: &mut Context<Self>) {
-        if !self.members.started {
-            self.load_members(cx);
+        if !self.members.loads.started() {
+            self.load_members(false, cx);
         }
     }
 
-    fn load_members(&mut self, cx: &mut Context<Self>) {
-        if self.members.loading {
+    fn load_members(&mut self, after_unban: bool, cx: &mut Context<Self>) {
+        let Some(generation) = self.members.loads.begin(after_unban) else {
             return;
-        }
-        self.members.started = true;
-        self.members.loading = true;
+        };
         self.members.failed = None;
         let request = self
             .state
@@ -101,7 +96,9 @@ impl RoomSettingsDialog {
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                this.members.loading = false;
+                let Some(result) = this.members.loads.finish(generation, result) else {
+                    return;
+                };
                 match result {
                     Ok(list) => {
                         this.members.members = Some(Rc::new(SettingsMembers::new(list)));
@@ -170,8 +167,7 @@ impl RoomSettingsDialog {
                     Err(err) => this.error = Some(format!("{err:#}").into()),
                 }
                 // Also after a failure, which may have taken effect.
-                this.members.loading = false;
-                this.load_members(cx);
+                this.load_members(true, cx);
                 cx.notify();
             })
             .ok();
@@ -310,7 +306,7 @@ impl RoomSettingsDialog {
                         "room-members-retry",
                         diddy_i18n::t!("Retry"),
                         Tone::Secondary,
-                        cx.listener(|this, _, _, cx| this.load_members(cx)),
+                        cx.listener(|this, _, _, cx| this.load_members(false, cx)),
                     );
                     h_flex()
                         .w_full()
