@@ -3,7 +3,7 @@
 [[bug]]
 name = "drafts-scheduled-clears-what-was-typed-since"
 file = "views/workspace/drafts.rs"
-find = "(self.text == sent.text)"
+find = "self.text == sent.text"
 plant = "true"
 rule = "nothing typed is lost"
 
@@ -30,6 +30,13 @@ plant = """draft = Draft {
     ..Draft::default()
 }"""
 rule = "nothing typed is lost"
+
+[[bug]]
+name = "drafts-scheduled-clears-a-changed-mention"
+file = "views/workspace/drafts.rs"
+find = "self.mentions == sent.mentions"
+plant = "true"
+rule = "scheduling preserves a changed mention"
 
 [[bug]]
 name = "drafts-late-failure-replaces-an-edit"
