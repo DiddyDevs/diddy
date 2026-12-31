@@ -33,9 +33,14 @@ export class Player {
     element.autoplay = true;
     element.playsInline = true;
     element.muted = true;
-    if (track.kind === "audio" && this.sink) void this.route(element, this.sink).catch(() => {});
     track.attach(element);
-    this.streams.set(track, {identity, kind, element});
+    const stream = {identity, kind, element, routed:true};
+    this.streams.set(track, stream);
+    if (track.kind === "audio" && this.sink) {
+      void this.routeStream(track, stream, this.sink).catch(error => {
+        console.warn("Routing call audio:", short(error));
+      });
+    }
     this.mix();
   }
 
@@ -49,11 +54,11 @@ export class Player {
   }
 
   mix() {
-    for (const {identity, kind, element} of this.streams.values()) {
+    for (const {identity, kind, element, routed} of this.streams.values()) {
       if (element.tagName !== "AUDIO") continue;
       const level = this.levels[identity]?.[kind === "screen_share_audio" ? 1 : 0] ?? 0;
       element.volume = Math.min(1, Math.max(0, level * this.volume));
-      element.muted = !element.volume || this.deafened;
+      element.muted = !routed || !element.volume || this.deafened;
     }
   }
 
@@ -62,13 +67,41 @@ export class Player {
     return element.setSinkId(id);
   }
 
+  routeStream(track, stream, id) {
+    stream.routed = false;
+    stream.element.muted = true;
+    // A late setSinkId can change the physical output even if we ignore its result.
+    // Finish the previous switch before starting another on this element.
+    const request = stream.request = {};
+    const current = () => this.streams.get(track) === stream && stream.request === request;
+    const previous = stream.pending;
+    return stream.pending = (async () => {
+      if (previous) await previous.catch(() => {});
+      if (!current()) return;
+      try {
+        await this.route(stream.element, id);
+      } catch (error) {
+        if (current()) throw error;
+        return;
+      }
+      if (!current()) return;
+      stream.routed = true;
+      this.mix();
+    })();
+  }
+
   async choose(id) {
     // Asks one that plays nothing, so that a device that is gone changes nothing.
+    const choice = this.choice = {};
     await this.route(document.createElement("audio"), id);
+    if (choice !== this.choice) throw new Error("speaker choice superseded");
     this.sink = id;
-    for (const {element} of this.streams.values()) {
-      if (element.tagName === "AUDIO") await this.route(element, id);
+    const routes = [];
+    for (const [track, stream] of this.streams) {
+      if (stream.element.tagName === "AUDIO") routes.push(this.routeStream(track, stream, id));
     }
+    await Promise.all(routes);
+    if (choice !== this.choice) throw new Error("speaker choice superseded");
   }
 
   // Browsers keep a page quiet until somebody clicks into it.
