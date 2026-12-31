@@ -37,3 +37,10 @@ file = "views/workspace/drafts.rs"
 find = " && self.mentions == sent.mentions"
 plant = ""
 rule = "scheduling preserves a changed mention"
+
+[[bug]]
+name = "drafts-late-failure-replaces-an-edit"
+file = "views/workspace/drafts.rs"
+find = "matches!(mode, Some(ComposerMode::Edit { .. }))"
+plant = "matches!(mode, Some(ComposerMode::Reply { .. }))"
+rule = "a failed send waits exactly once during an edit"

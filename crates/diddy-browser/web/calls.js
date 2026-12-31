@@ -27,6 +27,7 @@ export class Player {
   volume = 1;
   deafened = false;
   sink = "";
+  switching = Promise.resolve();
 
   attach(track, identity, kind) {
     const element = document.createElement(track.kind);
@@ -90,18 +91,39 @@ export class Player {
     })();
   }
 
-  async choose(id) {
-    // Asks one that plays nothing, so that a device that is gone changes nothing.
-    const choice = this.choice = {};
+  choose(id) {
+    // A second choice must wait for any restoration from the first.
+    const choice = this.switching.then(() => this.switchTo(id));
+    this.switching = choice.catch(() => {});
+    return choice;
+  }
+
+  async switchTo(id) {
+    // Probe the device before changing any playing element.
     await this.route(document.createElement("audio"), id);
-    if (choice !== this.choice) throw new Error("speaker choice superseded");
-    this.sink = id;
-    const routes = [];
-    for (const [track, stream] of this.streams) {
-      if (stream.element.tagName === "AUDIO") routes.push(this.routeStream(track, stream, id));
+    const changed = [];
+    try {
+      // The live iterator includes arrivals while earlier routes are pending.
+      for (const [track, stream] of this.streams) {
+        if (stream.element.tagName !== "AUDIO") continue;
+        const routed = stream.routed;
+        try {
+          await this.routeStream(track, stream, id);
+        } catch (error) {
+          // A rejected setSinkId leaves a previously confirmed output unchanged.
+          stream.routed = routed;
+          throw error;
+        }
+        changed.push([track, stream]);
+      }
+      this.sink = id;
+    } catch (error) {
+      // Wait for every restoration. Failed routes stay muted across mixes.
+      await Promise.allSettled(changed.map(([track, stream]) =>
+        this.routeStream(track, stream, this.sink)));
+      this.mix();
+      throw error;
     }
-    await Promise.all(routes);
-    if (choice !== this.choice) throw new Error("speaker choice superseded");
   }
 
   // Browsers keep a page quiet until somebody clicks into it.

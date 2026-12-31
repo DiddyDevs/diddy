@@ -25,6 +25,7 @@ struct Request {
 struct State {
     open: usize,
     composer: Draft,
+    edit: Option<ComposerMode>,
     staged: bool,
     drafts: Drafts,
     waiting: UnsentMessages,
@@ -44,6 +45,7 @@ struct State {
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Type,
+    Edit,
     /// Attach a file.
     Stage,
     Open(usize),
@@ -82,11 +84,14 @@ fn place(room: usize) -> Place {
 impl State {
     /// As `Workspace::sync_draft`.
     fn sync(&mut self) {
-        self.drafts.set(ROOMS[self.open], self.composer.clone());
+        if self.edit.is_none() {
+            self.drafts.set(ROOMS[self.open], self.composer.clone());
+        }
     }
 
     /// As `Workspace::restore_draft`.
     fn restore(&mut self) {
+        self.edit = None;
         self.composer = self
             .drafts
             .get(ROOMS[self.open])
@@ -157,6 +162,7 @@ impl Model for Composer {
         State {
             open: 0,
             composer: Draft::default(),
+            edit: None,
             staged: false,
             drafts: Drafts::default(),
             waiting: UnsentMessages::default(),
@@ -174,6 +180,16 @@ impl Model for Composer {
         let mut actions: Vec<_> = (0..s.requests.len())
             .flat_map(|at| [Action::Answer(at, true), Action::Answer(at, false)])
             .collect();
+        // While editing, explore outstanding answers and leaving the room.
+        if s.edit.is_some() {
+            if s.changes < 2 {
+                actions.push(Action::Open(1 - s.open));
+            }
+            return actions;
+        }
+        if s.composer.is_empty() && !s.staged && s.requests.iter().any(|r| !r.schedule) {
+            actions.push(Action::Edit);
+        }
         if s.typed.len() < WORDS.len() {
             actions.push(Action::Type);
         }
@@ -213,6 +229,14 @@ impl Model for Composer {
 
     fn apply(&self, s: &mut State, action: &Action) {
         match *action {
+            Action::Edit => {
+                s.edit = Some(ComposerMode::Edit {
+                    event_id: "$edit".into(),
+                    original: "original".into(),
+                });
+                s.composer.text = "ask @Al".into();
+                s.composer.mentions = vec![("@Al".into(), "@al:x".into())];
+            }
             Action::Type => {
                 s.composer.text += WORDS[s.typed.len()];
                 s.typed.push(s.open);
@@ -286,9 +310,13 @@ impl Model for Composer {
                 } else if !schedule {
                     // As `Workspace::not_sent`.
                     let open = room == s.open;
-                    if s.drafts
-                        .takes(ROOMS[room], &written, open, open && s.staged)
-                    {
+                    let mode = s.edit.clone().unwrap_or_else(|| s.composer.mode());
+                    if s.drafts.takes(
+                        ROOMS[room],
+                        &written,
+                        open.then_some(&mode),
+                        open && s.staged,
+                    ) {
                         s.put_back(room, written);
                     } else {
                         s.waiting.keep(place(room), written);
@@ -320,6 +348,24 @@ impl Model for Composer {
 
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
+            Rule::step(
+                "a failed send waits exactly once during an edit",
+                "□ (fail(open) ∧ editing ⇒ edit′ = edit ∧ composer′ = composer ∧ waiting′ = waiting + 1 ∧ draft′ = ∅)",
+                |_, s: &State, action, after: &State| {
+                    let Action::Answer(at, false) = action else {
+                        return true;
+                    };
+                    let request = &s.requests[*at];
+                    if s.edit.is_none() || request.schedule || request.room != s.open {
+                        return true;
+                    }
+                    let here = place(s.open);
+                    after.edit == s.edit
+                        && after.composer == s.composer
+                        && after.drafts.get(ROOMS[s.open]).is_none()
+                        && after.waiting.at(&here).count() == s.waiting.at(&here).count() + 1
+                },
+            ),
             Rule::always(
                 "nothing typed is lost",
                 "□ (typed(w, r) ⇒ gone(w) ∨ holds(r, w))",
@@ -483,4 +529,36 @@ impl Model for ScheduledMention {
 #[test]
 fn scheduled_mention_in_open_and_saved_drafts() {
     check(&ScheduledMention);
+}
+
+#[test]
+fn late_failure_after_returning_to_an_edit_waits_once() {
+    use Action::*;
+    let mut s = Composer.start();
+    for action in [Type, Send, Open(1), Open(0), Edit] {
+        Composer.apply(&mut s, &action);
+    }
+    let edit = s.edit.clone();
+    let composer = s.composer.clone();
+    Composer.apply(&mut s, &Answer(0, false));
+    assert_eq!(s.edit, edit);
+    assert_eq!(s.composer, composer);
+    assert!(s.drafts.get(ROOMS[0]).is_none());
+    let here = place(0);
+    let id = s.waiting.at(&here).next().unwrap().0;
+    assert_eq!(s.waiting.take(id).unwrap().text, WORDS[0]);
+    assert!(s.waiting.take(id).is_none());
+    assert_eq!(s.waiting.at(&here).count(), 0);
+}
+
+#[test]
+fn editing_elsewhere_does_not_block_recovery_in_the_original_room() {
+    use Action::*;
+    let mut s = Composer.start();
+    for action in [Type, Send, Open(1), Edit, Answer(0, false)] {
+        Composer.apply(&mut s, &action);
+    }
+    assert!(s.edit.is_some());
+    assert_eq!(s.drafts.get(ROOMS[0]).unwrap().text, WORDS[0]);
+    assert_eq!(s.waiting.at(&place(0)).count(), 0);
 }
