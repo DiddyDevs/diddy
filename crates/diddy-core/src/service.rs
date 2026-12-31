@@ -471,10 +471,6 @@ fn session_store_configs(path: &Path, passphrase: &str, on_screen: bool) -> Sess
 }
 
 /// The stores of a client in the browser.
-///
-/// The SDK expects others to use them as well and renews a lease every 50 ms,
-/// each time with a write. `start.js` lets only one tab run Diddy, so there is
-/// nobody to keep out.
 #[cfg(target_family = "wasm")]
 impl Core {
     async fn browser_store(
@@ -490,12 +486,7 @@ impl Core {
             matrix_sdk_indexeddb::IndexeddbStores::open(&path.to_string_lossy(), Some(passphrase))
                 .await
                 .map_err(crate::tasks::error)?;
-        let lock = if crate::browser_storage::only_tab() {
-            CrossProcessLockConfig::SingleProcess
-        } else {
-            self.store_lock()
-        };
-        let config = StoreConfig::new(lock)
+        let config = StoreConfig::new(self.store_lock())
             .state_store(stores.state)
             .event_cache_store(stores.event_cache)
             .media_store(stores.media)

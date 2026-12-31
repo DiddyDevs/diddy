@@ -65,10 +65,17 @@ pub(crate) fn store_lock(root: &Path) -> CrossProcessLockConfig {
     lock_for(claim(root))
 }
 
-/// The tabs of a browser share its storage.
+/// The tabs of a browser share its storage, but `start.js` lets only one of them run Diddy.
+///
+/// Both the stores and the client ask here. A client that is told of other processes renews the
+/// lock even if its stores were opened without it.
 #[cfg(target_family = "wasm")]
 pub(crate) fn store_lock(_: &Path) -> CrossProcessLockConfig {
-    lock_for(Claim::Unknown)
+    lock_for(if crate::browser_storage::only_tab() {
+        Claim::Ours
+    } else {
+        Claim::Unknown
+    })
 }
 
 fn lock_for(claim: Claim) -> CrossProcessLockConfig {
