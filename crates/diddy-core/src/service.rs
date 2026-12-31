@@ -728,10 +728,8 @@ impl Core {
         self.inner.paths.data_dir().to_path_buf()
     }
 
-    /// Downloaded media for playing, shared by all accounts of the profile
-    /// (encrypted files stay encrypted there), see [`crate::media_stream`].
-    pub(crate) fn media_cache_dir(&self) -> std::path::PathBuf {
-        self.inner.paths.root_dir().join("media-cache")
+    pub(crate) fn playback_paths(&self) -> &AppPaths {
+        &self.inner.paths
     }
 
     /// The language files this device loaded, shared by all accounts of the
