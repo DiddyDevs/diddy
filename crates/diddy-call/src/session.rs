@@ -277,10 +277,10 @@ async fn retract(call: Option<&Call>, kind: StreamKind) {
 }
 
 /// Neither producer may keep sending while the server takes down a track.
-async fn stop_share<C>(
+async fn stop_share<C, F: Future<Output = ()>>(
     screen: Option<C>,
     sound: Option<SystemSound>,
-    unpublish: impl AsyncFn(StreamKind),
+    unpublish: impl Fn(StreamKind) -> F,
 ) {
     let had_screen = screen.is_some();
     let had_sound = sound.is_some();
@@ -307,13 +307,16 @@ async fn delayed_video_retraction_cannot_keep_system_sound_alive() {
         }),
     };
     let retracted = std::cell::RefCell::new(Vec::new());
-    let unpublish = async |kind| {
+    let unpublish = |kind| {
         assert!(video.is_closed());
         assert!(audio.is_closed());
-        if kind == StreamKind::ScreenShare {
-            tokio::time::sleep(Duration::from_secs(30)).await;
+        let retracted = &retracted;
+        async move {
+            if kind == StreamKind::ScreenShare {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            retracted.borrow_mut().push(kind);
         }
-        retracted.borrow_mut().push(kind);
     };
     stop_share(Some(screen), Some(sound), unpublish).await;
     assert_eq!(
@@ -326,9 +329,10 @@ async fn delayed_video_retraction_cannot_keep_system_sound_alive() {
 async fn stopping_a_silent_share_only_retracts_video() {
     let (video, screen) = oneshot::channel::<()>();
     let retracted = std::cell::Cell::new(None);
-    stop_share(Some(screen), None, async |kind| {
+    stop_share(Some(screen), None, |kind| {
         assert!(video.is_closed());
         assert_eq!(retracted.replace(Some(kind)), None);
+        std::future::ready(())
     })
     .await;
     assert_eq!(retracted.get(), Some(StreamKind::ScreenShare));
@@ -1011,8 +1015,8 @@ impl Actor {
     async fn stop_screen_share(&mut self) {
         self.system_sound_error = None;
         let call = self.call.as_ref();
-        stop_share(self.screen.take(), self.system_sound.take(), async |kind| {
-            retract(call, kind).await
+        stop_share(self.screen.take(), self.system_sound.take(), move |kind| {
+            retract(call, kind)
         })
         .await;
     }
