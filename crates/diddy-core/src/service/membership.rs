@@ -234,19 +234,11 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = find_room(&client, &room_id)?;
-            let options_room = core.is_own_options_room(&room);
             core.leave_call_in(&room_id).await;
             room.leave()
                 .await
                 .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not leave the room."))?;
-            // Left on purpose: no device joins it by itself again.
-            if options_room
-                && let Err(err) =
-                    super::options_rooms::remember_left(&core, &client, &room_id).await
-            {
-                tracing::warn!("remembering the left options room failed: {err:#}");
-            }
             core.emit_room_state(&client).await;
             Ok(())
         })

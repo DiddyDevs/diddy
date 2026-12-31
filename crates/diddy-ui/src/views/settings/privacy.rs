@@ -3,16 +3,18 @@
 //! page that has the control.
 
 use diddy_core::UpdateChannel;
+use diddy_core::profile::sharing::{Audience, ProfileSharing};
 use diddy_core::settings::Settings;
 use diddy_core::settings_sync::is_synced;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
 
 use super::cells::{Cell, Cells, End};
-use super::kit::{Tone, button, card, fs, hint, row_with, section};
+use super::kit::{Tone, button, card, error_line, fs, hint, row_with, section, segmented};
 use super::layout::Screen;
 use super::{Page, SettingsView};
 use crate::components::v_flex;
+use crate::profile_sharing_model::{self, AUDIENCES};
 use crate::theme::ActiveTheme as _;
 
 /// One choice that touches privacy.
@@ -139,7 +141,12 @@ pub fn message_keys_value(in_force: bool, pending: bool) -> String {
 
 /// The overview for `settings`. `messages_verified` is the value of "Only
 /// verified devices" for messages that the running client has.
-pub fn items(settings: &Settings, messages_verified: bool, pending: bool) -> Vec<Item> {
+pub fn items(
+    settings: &Settings,
+    messages_verified: bool,
+    pending: bool,
+    sharing: Option<ProfileSharing>,
+) -> Vec<Item> {
     vec![
         Item {
             id: "privacy-link-previews",
@@ -247,18 +254,70 @@ pub fn items(settings: &Settings, messages_verified: bool, pending: bool) -> Vec
         },
         Item {
             id: "privacy-profile",
-            title: diddy_i18n::t!("Profile visibility"),
-            value: diddy_i18n::t!("Set on the profile page").to_owned(),
+            title: diddy_i18n::t!("Who can see your Diddy profile"),
+            value: profile_sharing_model::value(sharing).to_owned(),
             scope: diddy_i18n::t!("Kept on your account."),
             detail: diddy_i18n::t!(
-                "Who can see your profile information is stored with your account on your homeserver."
+                "Your profile card, name colour, status and badges. Your display name and picture are part of your Matrix account and always public. After a change, other servers may show the old version for a while."
             ),
             page: Page::Profile,
         },
     ]
 }
 
+/// The choice of who can see the Diddy profile.
+#[derive(Default)]
+pub struct AudienceState {
+    /// Being saved.
+    saving: Option<Audience>,
+    error: Option<SharedString>,
+}
+
 impl SettingsView {
+    fn choose_audience(&mut self, audience: Audience, cx: &mut Context<Self>) {
+        let core = self.state.read(cx).core().clone();
+        if self.audience.saving.is_some()
+            || core
+                .profile_sharing()
+                .is_none_or(|sharing| sharing.audience == audience)
+        {
+            return;
+        }
+        self.audience = AudienceState {
+            saving: Some(audience),
+            error: None,
+        };
+        cx.notify();
+        let request = core.set_profile_audience(audience);
+        cx.spawn(async move |this, cx| {
+            let result = request.await;
+            this.update(cx, |this, cx| {
+                this.audience = AudienceState {
+                    saving: None,
+                    error: result.err().map(|err| format!("{err:#}").into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The marked choice, see [`profile_sharing_model::marked`].
+    fn marked_audience(&self, cx: &gpui::App) -> Option<usize> {
+        let sharing = self.state.read(cx).core().profile_sharing();
+        profile_sharing_model::marked(sharing, self.audience.saving)
+    }
+
+    /// Goes to the choice of who can see the Diddy profile.
+    pub(super) fn open_audience(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.read(cx).phone {
+            self.push(Screen::ProfileAudience, window, cx);
+        } else {
+            self.show_page(Page::Privacy, window, cx);
+        }
+    }
+
     pub(super) fn privacy_page(
         &mut self,
         _window: &mut Window,
@@ -291,7 +350,7 @@ impl SettingsView {
         let note = hint(
             cx,
             diddy_i18n::t!(
-                "The values are the current ones. Each button opens the page where you change them."
+                "The values are the current ones. You can change them here or on the page that a button opens."
             ),
         );
         groups.insert(0, note);
@@ -309,17 +368,40 @@ impl SettingsView {
             diddy_i18n::t!("Open {{name}}", name = page.name()),
             Tone::Secondary,
             cx.listener(move |this, _, window, cx| this.show_page(page, window, cx)),
-        );
+        )
+        .into_any_element();
+        let is_audience = item.id == "privacy-profile";
+        let (value, control) = match self.marked_audience(cx).filter(|_| is_audience) {
+            Some(marked) => {
+                let view = cx.weak_entity();
+                let choices = AUDIENCES.map(|(_, label)| label);
+                let control = segmented(item.id, &choices, marked, move |choice, _, cx| {
+                    view.update(cx, |this, cx| this.choose_audience(AUDIENCES[choice].0, cx))
+                        .ok();
+                });
+                (None, control)
+            }
+            None => (Some(SharedString::from(item.value.clone())), open),
+        };
         row_with(
             cx,
             item.title,
-            Some(SharedString::from(item.value.clone())),
-            Some(open.into_any_element()),
-            div()
-                .text_size(fs(12.))
-                .line_height(fs(16.))
-                .text_color(muted)
-                .child(format!("{} {}", item.scope, item.detail))
+            value,
+            Some(control),
+            v_flex()
+                .gap(px(8.))
+                .children(
+                    (self.audience.error.clone())
+                        .filter(|_| is_audience)
+                        .map(|error| error_line(cx, error)),
+                )
+                .child(
+                    div()
+                        .text_size(fs(12.))
+                        .line_height(fs(16.))
+                        .text_color(muted)
+                        .child(format!("{} {}", item.scope, item.detail)),
+                )
                 .into_any_element(),
         )
     }
@@ -349,6 +431,7 @@ impl SettingsView {
             &settings,
             state.core().message_verified_devices_only_in_force(),
             state.message_trust_pending(settings.message_verified_devices_only),
+            state.core().profile_sharing(),
         )
     }
 
@@ -388,12 +471,31 @@ impl SettingsView {
         let Some(item) = items.into_iter().find(|item| item.id == id) else {
             return Vec::new();
         };
-        let mut groups = vec![
-            Cells::new()
-                .cell(Cell::new("fact", item.value))
-                .note(item.detail)
-                .note(item.scope),
-        ];
+        let fact = match self.marked_audience(cx).filter(|_| id == "privacy-profile") {
+            Some(marked) => {
+                let choices = AUDIENCES
+                    .iter()
+                    .enumerate()
+                    .map(|(index, (choice, label))| {
+                        let choice = *choice;
+                        let end = if self.audience.saving == Some(choice) {
+                            End::Busy
+                        } else {
+                            End::Check(index == marked)
+                        };
+                        Cell::new(("audience", index), diddy_i18n::text(label))
+                            .end(end)
+                            .on_press(
+                                cx.listener(move |this, _, _, cx| this.choose_audience(choice, cx)),
+                            )
+                    });
+                Cells::new()
+                    .cells(choices.collect::<Vec<_>>())
+                    .error(self.audience.error.clone())
+            }
+            None => Cells::new().cell(Cell::new("fact", item.value)),
+        };
+        let mut groups = vec![fact.note(item.detail).note(item.scope)];
         groups.extend(screen_for(id).map(|screen| {
             Cells::new().cell(
                 Cell::new(
@@ -460,7 +562,7 @@ mod tests {
 
     #[test]
     fn the_overview_follows_the_settings() {
-        let defaults = items(&Settings::default(), false, false);
+        let defaults = items(&Settings::default(), false, false, None);
         let ids: Vec<_> = defaults.iter().map(|item| item.id).collect();
         assert_eq!(
             ids,
@@ -503,7 +605,7 @@ mod tests {
             call_verified_devices_only: true,
             ..Settings::default()
         };
-        let strict = items(&Settings::default(), true, false);
+        let strict = items(&Settings::default(), true, false, None);
         assert_eq!(
             value(&strict, "privacy-message-keys"),
             "Only verified devices"
@@ -513,7 +615,7 @@ mod tests {
             message_keys_value(false, true),
             "Every device of the people in the room (changes after a restart)"
         );
-        let items = items(&private, false, false);
+        let items = items(&private, false, false, None);
         assert_eq!(value(&items, "privacy-link-previews"), "Off");
         assert_eq!(
             value(&items, "privacy-activity"),
@@ -534,7 +636,7 @@ mod tests {
     #[test]
     fn every_row_is_in_exactly_one_group() {
         let mut grouped: Vec<_> = GROUPS.iter().flat_map(|(_, ids)| *ids).copied().collect();
-        let mut all: Vec<_> = items(&Settings::default(), false, false)
+        let mut all: Vec<_> = items(&Settings::default(), false, false, None)
             .iter()
             .map(|item| item.id)
             .collect();
@@ -545,7 +647,7 @@ mod tests {
 
     #[test]
     fn a_phone_leaves_out_only_the_updates() {
-        for item in items(&Settings::default(), false, false) {
+        for item in items(&Settings::default(), false, false, None) {
             assert_eq!(
                 screen_for(item.id).is_none(),
                 item.id == "privacy-updates",
@@ -557,7 +659,7 @@ mod tests {
 
     #[test]
     fn every_row_leads_to_a_page_that_can_change_it() {
-        for item in items(&Settings::default(), false, false) {
+        for item in items(&Settings::default(), false, false, None) {
             assert!(
                 matches!(
                     item.page,

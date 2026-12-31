@@ -2090,16 +2090,8 @@ impl AppState {
             CoreEvent::Refused { what, reason } => {
                 self.show_notice("refused", what.title().to_owned(), reason, cx);
             }
-            CoreEvent::OptionsRoomJoined { ref space_name, .. } => {
-                // Joined by the upkeep in the background: tell, do not ask.
-                if !self.session_expired {
-                    let (title, body) = toast_model::diddy_room_joined(space_name);
-                    self.show_notice(toast_model::DIDDY_ROOM_KEY, title, body, cx);
-                }
-                // The guide's room list marks the room as joined.
-                cx.emit(event);
-                return;
-            }
+            // The settings read it from the core.
+            CoreEvent::ProfileSharingChanged => {}
             CoreEvent::Invites(invites) => {
                 let new = new_invite_count(&self.invites, &invites);
                 if self.invites_loaded

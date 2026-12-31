@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "sharing-nobody-is-ignored"
+file = "profile/sharing.rs"
+find = "Audience::of(sharing) == Audience::Nobody"
+plant = "false"
+rule = "nothing stays public for nobody"
+
+[[bug]]
+name = "sharing-only-empty-fields-are-written"
+file = "profile/sharing.rs"
+find = "wanted != there"
+plant = "there.is_none()"
+rule = "the public fields are what the account data asks for"
+
+[[bug]]
+name = "sharing-forgets-what-it-wrote"
+file = "profile/sharing.rs"
+find = "self.there = wanted"
+plant = "()"
+rule = "the public fields are what the account data asks for"

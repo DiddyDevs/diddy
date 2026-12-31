@@ -18,31 +18,11 @@ pub const TOAST_PEEK: f32 = 8.;
 const TOAST_SCALE_STEP: f32 = 0.05;
 /// The key of the toast about new invitations.
 pub const INVITES_KEY: &str = "invites";
-/// The key of the toast that tells Diddy joined a Diddy room by itself.
-pub const DIDDY_ROOM_KEY: &str = "diddy-room";
 /// The key of the toast about a call that ended by itself.
 pub const CALL_OVER_KEY: &str = "call-over";
 /// What the keys of the toasts about messages that were not sent begin with;
 /// the room follows.
 pub const NOT_SENT_KEY: &str = "not-sent:";
-
-/// Title and body of the toast about the Diddy room that was joined in the
-/// background; `space_name` is empty for a space without a name.
-pub fn diddy_room_joined(space_name: &str) -> (String, String) {
-    let space_name = space_name.trim();
-    let body = if space_name.is_empty() {
-        diddy_i18n::t!(
-            "Diddy joined the Diddy room of a space you are in, to show profiles and name styles. Leave it any time and Diddy will not join it again."
-        )
-        .to_owned()
-    } else {
-        diddy_i18n::t!(
-            "Diddy joined the Diddy room of {{space_name}}, to show profiles and name styles. Leave it any time and Diddy will not join it again.",
-            space_name = space_name
-        ).to_owned()
-    };
-    (diddy_i18n::t!("Joined the Diddy room").to_owned(), body)
-}
 
 /// How long a toast with this text stays: two seconds plus the time to read
 /// it at about 15 characters a second, from [`TOAST_DURATION`] to
@@ -149,15 +129,6 @@ mod tests {
     }
 
     #[test]
-    fn the_joined_diddy_room_toast_names_the_space_when_it_has_a_name() {
-        let (title, body) = diddy_room_joined(" Friends ");
-        assert_eq!(title, "Joined the Diddy room");
-        assert!(body.starts_with("Diddy joined the Diddy room of Friends, to show"));
-        assert!(diddy_room_joined("").1.contains("of a space you are in"));
-        assert!(diddy_room_joined("  ").1.contains("of a space you are in"));
-    }
-
-    #[test]
     fn the_newest_toast_is_in_front_and_three_stay() {
         let mut list = Vec::new();
         for (stamp, key) in ["a", "b", "c", "d"].into_iter().enumerate() {
@@ -227,8 +198,7 @@ mod tests {
     #[test]
     fn longer_toasts_stay_longer_up_to_a_limit() {
         assert_eq!(toast_duration("Alice", "hi"), TOAST_DURATION);
-        let (title, body) = diddy_room_joined("Friends");
-        let long = toast_duration(&title, &body);
+        let long = toast_duration("Not sent", &"x".repeat(120));
         assert!(
             long > TOAST_DURATION && long < TOAST_MAX_DURATION,
             "{long:?}"

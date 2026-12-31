@@ -132,7 +132,7 @@ static ENGLISH: Texts = Texts {
         ),
         (
             "Profiles",
-            "Use several Matrix accounts side by side. In spaces with Diddy profiles, other Diddy users can see your name style, frame and badges.",
+            "Use several Matrix accounts side by side. Other Diddy users can see your name style, frame and badges.",
         ),
         (
             "Themes",
@@ -247,7 +247,7 @@ static GERMAN: Texts = Texts {
         ),
         (
             "Profile",
-            "Nutze mehrere Matrix-Konten nebeneinander. In Spaces mit Diddy-Profilen sehen andere Diddy-Nutzer deinen Namensstil, Rahmen und deine Abzeichen.",
+            "Nutze mehrere Matrix-Konten nebeneinander. Andere Diddy-Nutzer sehen deinen Namensstil, Rahmen und deine Abzeichen.",
         ),
         (
             "Themes",

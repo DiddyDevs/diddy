@@ -1,4 +1,5 @@
 pub mod badges;
+pub mod sharing;
 
 use diddy_i18n::{t, tc};
 use std::collections::HashMap;
@@ -9,27 +10,17 @@ use serde_json::{Map, Value};
 use crate::chosen_files;
 use crate::presence::Presence;
 
-/// State event (key = user id) or message-mode event carrying a profile.
-pub const PROFILE_EVENT: &str = "app.diddy.profile";
-/// Custom badge definition (key = badge id).
-pub const BADGE_DEF_EVENT: &str = "app.diddy.badge";
-/// Badge given to a user (key = `badgeId|userId`).
-pub const BADGE_AWARD_EVENT: &str = "app.diddy.badge_award";
-/// Marks a room as the Diddy options room (state key "").
-pub const OPTIONS_MARKER_EVENT: &str = "app.diddy.options";
-/// Copy of the own profile in the account data: `{ v: 1, ts, profile }`.
+/// Field of the global Matrix profile with the Diddy profile, for everybody.
+pub const PROFILE_FIELD: &str = "app.diddy.profile";
+/// Field of the global Matrix profile with the badges, see [`badges`].
+pub const BADGES_FIELD: &str = "app.diddy.badges";
+/// The own profile in the account data: `{ v: 1, ts, profile }`. The public
+/// field is made from it, see [`sharing`].
 pub const OWN_PROFILE_EVENT: &str = "app.diddy.my_profile";
-/// Message mode: the would-be state key travels in this content field.
-pub const KEY_FIELD: &str = "app.diddy.key";
-/// Name the options room is created with.
-pub const OPTIONS_ROOM_NAME: &str = "Diddy Options";
-/// Added to the topic of options rooms so clients can find them.
-pub const TOPIC_TAG: &str = "[diddy-options]";
 
-/// Every reader drops larger events, so a write must stay below this.
+/// Every reader drops larger profiles, so a write must stay below this.
 pub const MAX_CONTENT_CHARS: usize = 4096;
 const MAX_KEY_LENGTH: usize = 300;
-const MAX_FUTURE_MS: u64 = 24 * 60 * 60 * 1000;
 /// At most this many badges are shown next to the name.
 pub const MAX_SHOWN_BADGES: usize = 4;
 /// Most interests on a card.
@@ -397,7 +388,7 @@ impl ProfileStatus {
     }
 }
 
-/// The `app.diddy.profile` content (`{ "v": 1, ... }`).
+/// The content of [`PROFILE_FIELD`] (`{ "v": 1, ... }`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DiddyProfile {
     pub name_style: Option<NameStyle>,
@@ -953,15 +944,6 @@ pub enum AvatarUpdate {
     Remove,
 }
 
-/// One joined room where Diddy publishes profile cards.
-#[derive(Clone, Debug)]
-pub struct ProfileDataRoom {
-    pub id: String,
-    pub name: String,
-    pub encrypted: Option<bool>,
-    pub members: u64,
-}
-
 /// What the edit view saves. `None` leaves a part as it is.
 #[derive(Clone, Debug, Default)]
 pub struct ProfileUpdate {
@@ -976,125 +958,27 @@ pub struct ProfileUpdate {
     pub diddy: Option<DiddyProfile>,
 }
 
-/// Result of saving the own profile.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SaveOutcome {
-    /// Options rooms the profile was written to. Without any, the profile is
-    /// only in the account data: other people cannot see it.
-    pub shared_rooms: usize,
+/// The Diddy profile in somebody's public field; `None` if there is none or it
+/// is not one of ours.
+pub(crate) fn public_profile(field: &Value) -> Option<DiddyProfile> {
+    if field.to_string().len() > MAX_CONTENT_CHARS {
+        return None;
+    }
+    DiddyProfile::from_json(field)
 }
 
 // ---------------------------------------------------------------------------
-// Own-profile copy in the account data (ownProfileBackup.ts)
+// The own profile in the account data
 // ---------------------------------------------------------------------------
 
-/// Content of `app.diddy.my_profile`.
-pub fn backup_content(profile: &Value, ts: u64) -> Value {
-    serde_json::json!({ "v": 1, "ts": ts, "profile": profile })
+/// `content` of `app.diddy.my_profile` with another profile.
+pub(crate) fn with_my_profile(content: &Value, profile: Value, ts: u64) -> Value {
+    sharing::with(&sharing::with(content, "ts", ts.into()), "profile", profile)
 }
 
-/// The stored copy, `None` if there is none.
-///
-/// A time that cannot be right never makes the copy go away: the next change
-/// starts from what is read here, so it would replace the whole profile with
-/// that one change. A time ahead of ours counts as now (one of the two clocks
-/// is wrong, and the account data holds what was written last), a missing one
-/// as the oldest.
-pub fn parse_backup(content: &Value, now_ms: u64) -> Option<StoredProfile> {
-    let profile = content.get("profile")?;
-    let ts = content.get("ts").and_then(Value::as_f64).unwrap_or(0.);
-    profile.is_object().then(|| StoredProfile {
-        content: profile.clone(),
-        ts: (ts as u64).min(now_ms),
-    })
-}
-
-/// A profile content together with when it was written.
-#[derive(Clone, Debug, PartialEq)]
-pub struct StoredProfile {
-    pub content: Value,
-    pub ts: u64,
-}
-
-/// `pickNewestProfile`: the newest candidate that sanitises to a profile.
-/// On equal times the earlier candidate (room order) wins.
-pub fn pick_newest_profile(candidates: &[Option<StoredProfile>]) -> Option<DiddyProfile> {
-    let mut best: Option<(DiddyProfile, u64)> = None;
-    for candidate in candidates.iter().flatten() {
-        if best.as_ref().is_some_and(|(_, ts)| candidate.ts <= *ts) {
-            continue;
-        }
-        if let Some(profile) = DiddyProfile::from_json(&candidate.content) {
-            best = Some((profile, candidate.ts));
-        }
-    }
-    best.map(|(profile, _)| profile)
-}
-
-// ---------------------------------------------------------------------------
-// Events of the options rooms (profiles.ts ingestEvent)
-// ---------------------------------------------------------------------------
-
-/// One version of a value, written by `sender`. Matrix proves who sent an
-/// event, nothing else, so every trust rule is built on the sender.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Candidate {
-    pub content: Map<String, Value>,
-    pub ts: u64,
-    pub sender: String,
-}
-
-/// An accepted Diddy event: `(type, key, candidate)`.
-pub type Ingested = (String, String, Candidate);
-
-pub fn ingest_event(event: &Value, now_ms: u64) -> Option<Ingested> {
-    let kind = event.get("type")?.as_str()?;
-    if ![PROFILE_EVENT, BADGE_DEF_EVENT, BADGE_AWARD_EVENT].contains(&kind) {
-        return None;
-    }
-    let mut content = event.get("content")?.as_object()?.clone();
-    let sender = event.get("sender")?.as_str()?.to_owned();
-    let key = match event.get("state_key").and_then(Value::as_str) {
-        Some(key) if !key.is_empty() => key.to_owned(),
-        _ => content.get(KEY_FIELD)?.as_str()?.to_owned(),
-    };
-    if key.is_empty() || key.len() > MAX_KEY_LENGTH {
-        return None;
-    }
-    if serde_json::to_string(&content).ok()?.len() > MAX_CONTENT_CHARS {
-        return None;
-    }
-    let ts = event.get("origin_server_ts")?.as_u64()?;
-    if ts > now_ms + MAX_FUTURE_MS {
-        return None;
-    }
-    if (kind == PROFILE_EVENT && key != sender)
-        || (kind == BADGE_AWARD_EVENT && parse_award_key(&key).is_none())
-    {
-        return None;
-    }
-    content.remove(KEY_FIELD);
-    Some((
-        kind.to_owned(),
-        key,
-        Candidate {
-            content,
-            ts,
-            sender,
-        },
-    ))
-}
-
-/// The newest candidate of `sender` for the profile of `user_id`.
-pub fn newest_profile_of(user_id: &str, candidates: &[Candidate]) -> Option<StoredProfile> {
-    candidates
-        .iter()
-        .filter(|c| c.sender == user_id)
-        .max_by_key(|c| c.ts)
-        .map(|c| StoredProfile {
-            content: Value::Object(c.content.clone()),
-            ts: c.ts,
-        })
+/// The own profile; `None` if there is none.
+pub fn parse_my_profile(content: &Value) -> Option<DiddyProfile> {
+    DiddyProfile::from_json(content.get("profile")?)
 }
 
 // ---------------------------------------------------------------------------
@@ -1267,88 +1151,6 @@ pub fn badge_id_owner_tag(id: &str) -> Option<&str> {
     (tag.len() == 11 && lower(tag) && !tail.is_empty() && lower(tail)).then_some(tag)
 }
 
-/// The definition to use for a badge id out of every known version.
-/// `is_valid` is the caller's content check.
-pub fn pick_definition<'a>(
-    id: &str,
-    candidates: &'a [Candidate],
-    is_valid: impl Fn(&Candidate) -> bool,
-) -> Option<&'a Candidate> {
-    let tag = badge_id_owner_tag(id);
-    let mut possible: Vec<&Candidate> = candidates
-        .iter()
-        .filter(|c| tag.is_none_or(|tag| owner_tag(&c.sender) == tag))
-        .collect();
-    possible.sort_by_key(|c| c.ts);
-    // Older ids: the first valid writer owns the badge, only they may change it.
-    if tag.is_none() {
-        let owner = possible
-            .iter()
-            .find(|c| is_valid(c))
-            .map(|c| c.sender.clone())?;
-        possible.retain(|c| c.sender == owner);
-    }
-    let newest = possible.last()?;
-    // An invalid (empty) newest version is a deletion of the badge.
-    is_valid(newest).then_some(*newest)
-}
-
-/// An award that is in force.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResolvedAward {
-    pub by: String,
-    pub at: u64,
-    pub ts: u64,
-}
-
-fn is_award(c: &Candidate) -> bool {
-    c.content
-        .get("by")
-        .and_then(Value::as_str)
-        .is_some_and(|by| !by.is_empty())
-}
-
-/// `content.at` may only make an award older than its event, never newer.
-fn award_time(c: &Candidate) -> u64 {
-    match c.content.get("at").and_then(Value::as_f64) {
-        Some(at) if at.is_finite() && at >= 0. => (at as u64).min(c.ts),
-        _ => c.ts,
-    }
-}
-
-/// `resolveAwards`: the awards of one badge for `recipient` in force.
-/// A giver's own empty event removes their award; so can the recipient's.
-pub fn resolve_awards(recipient: &str, candidates: &[Candidate]) -> Vec<ResolvedAward> {
-    let mut newest: HashMap<&str, &Candidate> = HashMap::new();
-    for c in candidates {
-        let replace = match newest.get(c.sender.as_str()) {
-            None => true,
-            Some(known) => c.ts > known.ts || (c.ts == known.ts && is_award(known) && !is_award(c)),
-        };
-        if replace {
-            newest.insert(&c.sender, c);
-        }
-    }
-    let recipient_removed = newest.get(recipient).filter(|c| !is_award(c)).map(|c| c.ts);
-    let mut out: Vec<ResolvedAward> = newest
-        .values()
-        .filter(|c| is_award(c))
-        .filter_map(|c| {
-            let at = award_time(c);
-            if recipient_removed.is_some_and(|removed| removed >= at) {
-                return None;
-            }
-            Some(ResolvedAward {
-                by: c.sender.clone(),
-                at,
-                ts: c.ts,
-            })
-        })
-        .collect();
-    out.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.by.cmp(&b.by)));
-    out
-}
-
 /// `sanitizeBadgeDef`: name, emoji, image and colour of a custom badge.
 pub fn sanitize_badge_def(content: &Map<String, Value>, id: &str) -> Option<Badge> {
     let name = safe_text(content.get("name")?, 32)?;
@@ -1368,106 +1170,12 @@ pub fn sanitize_badge_def(content: &Map<String, Value>, id: &str) -> Option<Badg
     })
 }
 
-/// What one options room holds about badges.
-#[derive(Clone, Debug, Default)]
-pub struct RoomBadges {
-    /// badge id -> versions of its definition, every sender's newest.
-    pub defs: HashMap<String, Vec<Candidate>>,
-    /// award key -> versions, every sender's newest.
-    pub awards: HashMap<String, Vec<Candidate>>,
-}
-
-impl RoomBadges {
-    /// Adds an accepted event; keeps only the newest version per sender.
-    pub fn ingest(&mut self, (kind, key, candidate): Ingested) {
-        let map = match kind.as_str() {
-            BADGE_DEF_EVENT if key.len() <= 64 => &mut self.defs,
-            BADGE_AWARD_EVENT => &mut self.awards,
-            _ => return,
-        };
-        let list = map.entry(key).or_default();
-        match list.iter_mut().find(|c| c.sender == candidate.sender) {
-            Some(known) if known.ts >= candidate.ts => {}
-            Some(known) => *known = candidate,
-            None => list.push(candidate),
-        }
-    }
-}
-
-/// The badges `user_id` holds across all options rooms: awards in force
-/// whose definition is known (built-in, or custom with a valid definition).
-/// The user's `shown` ids come first in their order.
-pub fn badges_for_user(
-    user_id: &str,
-    shown: &[String],
-    rooms: &[impl std::borrow::Borrow<RoomBadges>],
-) -> Vec<Badge> {
-    let mut owned: HashMap<String, (u64, u64, String)> = HashMap::new();
-    for room in rooms {
-        for (key, candidates) in &room.borrow().awards {
-            let Some((badge_id, recipient)) = parse_award_key(key) else {
-                continue;
-            };
-            if recipient != user_id {
-                continue;
-            }
-            for award in resolve_awards(user_id, candidates) {
-                let entry = (award.ts, award.at, award.by);
-                match owned.get(badge_id) {
-                    Some(existing) if existing.0 >= entry.0 => {}
-                    _ => {
-                        owned.insert(badge_id.to_owned(), entry);
-                    }
-                }
-            }
-        }
-    }
-    let mut badges: Vec<(u64, Badge)> = owned
-        .into_iter()
-        .filter_map(|(id, (_, at, by))| {
-            let mut badge = global_badge(&id).or_else(|| custom_badge(&id, rooms))?;
-            badge.given_by = (by != user_id).then_some(by);
-            Some((at, badge))
-        })
-        .collect();
-    badges.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.id.cmp(&b.1.id)));
-    let mut ordered: Vec<Badge> = Vec::new();
-    for id in shown.iter().take(MAX_SHOWN_BADGES) {
-        if let Some(i) = badges.iter().position(|(_, b)| &b.id == id) {
-            ordered.push(badges.remove(i).1);
-        }
-    }
-    ordered.extend(badges.into_iter().map(|(_, b)| b));
-    ordered
-}
-
-/// The definition of a custom badge: every room's versions together.
-fn custom_badge(id: &str, rooms: &[impl std::borrow::Borrow<RoomBadges>]) -> Option<Badge> {
-    let all: Vec<Candidate> = rooms
-        .iter()
-        .filter_map(|room| room.borrow().defs.get(id))
-        .flatten()
-        .cloned()
-        .collect();
-    let chosen = trusted_definition(id, &all)?;
-    sanitize_badge_def(&chosen.content, id)
-}
-
-fn trusted_definition<'a>(id: &str, all: &'a [Candidate]) -> Option<&'a Candidate> {
-    pick_definition(id, all, |c| {
-        sanitize_badge_def(&c.content, id).is_some()
-            && c.content
-                .get("createdBy")
-                .is_none_or(|by| by.as_str() == Some(c.sender.as_str()))
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Cache with invalidation
 // ---------------------------------------------------------------------------
 
-/// How long a fetched profile counts as current. Custom state events do not
-/// come through the sync, so this is the only way another user's change shows
+/// How long a fetched profile counts as current. Servers do not tell when a
+/// profile field changes, so this is the only way another user's change shows
 /// up without a manual refresh.
 pub const PROFILE_TTL: Duration = Duration::from_secs(5 * 60);
 
@@ -1556,46 +1264,6 @@ impl ProfileCache {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Options rooms
-// ---------------------------------------------------------------------------
-
-/// Power level needed to write badge state in an options room: badge state
-/// keys are badge ids, which anyone could overwrite (`badgePower.ts`).
-const BADGE_STATE_LEVEL: u32 = 100;
-
-/// Topic of a new options room; the tag is how clients find it.
-pub fn options_room_topic() -> String {
-    format!(
-        "Used by Diddy clients to share profiles and badges. Please do not rename or delete. \
-         {TOPIC_TAG}"
-    )
-}
-
-/// The `events` part of the power levels of a new options room: every member
-/// may write their own profile as state, only admins write badge state and the
-/// marker (`optionsRoom.ts:createRoomPowerLevels`). The creator keeps the
-/// level the server gives them.
-pub fn options_room_power_levels() -> Value {
-    serde_json::json!({
-        "events": {
-            PROFILE_EVENT: 0,
-            BADGE_DEF_EVENT: BADGE_STATE_LEVEL,
-            BADGE_AWARD_EVENT: BADGE_STATE_LEVEL,
-            OPTIONS_MARKER_EVENT: 100,
-            "m.room.name": 100,
-        }
-    })
-}
-
-/// `connectMarkedRooms`: a room is a Diddy options room when it is named like
-/// one or its topic carries the tag. (The marker state event also makes one,
-/// but sliding sync does not deliver it; see the module docs.)
-pub fn is_options_room(name: Option<&str>, topic: Option<&str>) -> bool {
-    name.is_some_and(|n| n.trim().eq_ignore_ascii_case(OPTIONS_ROOM_NAME))
-        || topic.is_some_and(|t| t.contains(TOPIC_TAG))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -1604,7 +1272,6 @@ mod tests {
 
     const ALICE: &str = "@alice:example.org";
     const BOB: &str = "@bob:example.org";
-    const MALLORY: &str = "@mallory:example.org";
 
     fn old_client_sample() -> Value {
         json!({
@@ -1890,205 +1557,23 @@ mod tests {
         assert!(ImageUpload::from_bytes(big).is_err());
     }
 
-    // --- account data copy and picking ------------------------------------
-
     #[test]
-    fn backup_round_trip_and_clock_skew() {
-        let now = 1_700_000_000_000;
-        let content = backup_content(&json!({ "v": 1, "bio": "x" }), now - 1000);
-        assert_eq!(content["v"], 1);
-        let stored = parse_backup(&content, now).unwrap();
-        assert_eq!(stored.ts, now - 1000);
-        assert_eq!(stored.content["bio"], "x");
-        assert!(parse_backup(&json!({ "v": 1, "ts": 5, "profile": [] }), now).is_none());
-        assert!(parse_backup(&json!({}), now).is_none());
-    }
-
-    /// One device's clock an hour ahead made the profile look like it did not
-    /// exist, and choosing "Do Not Disturb" saved a new one with only that.
-    #[test]
-    fn a_backup_with_a_wrong_time_is_still_the_profile() {
-        let now = 1_700_000_000_000;
-        let bio = json!({ "v": 1, "bio": "x" });
-        let ahead = parse_backup(&backup_content(&bio, now + 3_600_000), now).unwrap();
-        assert_eq!((ahead.ts, &ahead.content), (now, &bio));
-        for ts in [json!(null), json!(-5), json!("yesterday")] {
-            let copy = parse_backup(&json!({ "v": 1, "ts": ts, "profile": bio }), now).unwrap();
-            assert_eq!((copy.ts, &copy.content), (0, &bio));
-        }
+    fn the_own_profile_survives_the_account_data() {
+        let old = json!({ "ts": 3, "future": 1 });
+        let content = with_my_profile(&old, json!({ "v": 1, "bio": "x" }), 5);
+        assert_eq!(content["ts"], 5);
+        assert_eq!(content["future"], 1);
+        let profile = parse_my_profile(&content).unwrap();
+        assert_eq!(profile.bio.as_deref(), Some("x"));
+        assert_eq!(parse_my_profile(&json!({ "v": 1, "profile": [] })), None);
+        assert_eq!(parse_my_profile(&json!({})), None);
     }
 
     #[test]
-    fn newest_valid_profile_wins() {
-        let stored = |bio: &str, ts| {
-            Some(StoredProfile {
-                content: json!({ "v": 1, "bio": bio }),
-                ts,
-            })
-        };
-        let invalid = Some(StoredProfile {
-            content: json!({ "bio": "broken" }),
-            ts: 900,
-        });
-        let picked = pick_newest_profile(&[stored("old", 100), invalid, stored("new", 500), None]);
-        assert_eq!(picked.unwrap().bio.as_deref(), Some("new"));
-        // equal times: room order decides
-        let picked = pick_newest_profile(&[stored("first", 5), stored("second", 5)]);
-        assert_eq!(picked.unwrap().bio.as_deref(), Some("first"));
-        assert!(pick_newest_profile(&[None]).is_none());
-    }
-
-    // --- events -----------------------------------------------------------
-
-    fn state_event(sender: &str, key: &str, ts: u64, content: Value) -> Value {
-        json!({
-            "type": PROFILE_EVENT, "sender": sender, "state_key": key,
-            "origin_server_ts": ts, "content": content
-        })
-    }
-
-    #[test]
-    fn ingests_state_and_message_mode_events() {
-        let now = 1_700_000_000_000;
-        let state = state_event(ALICE, ALICE, now, json!({ "v": 1, "bio": "state" }));
-        let (kind, key, cand) = ingest_event(&state, now).unwrap();
-        assert_eq!((kind.as_str(), key.as_str()), (PROFILE_EVENT, ALICE));
-        assert_eq!(cand.sender, ALICE);
-
-        let message = json!({
-            "type": PROFILE_EVENT, "sender": ALICE, "origin_server_ts": now,
-            "content": { "v": 1, "bio": "message", "app.diddy.key": ALICE }
-        });
-        let (_, key, cand) = ingest_event(&message, now).unwrap();
-        assert_eq!(key, ALICE);
-        assert!(!cand.content.contains_key(KEY_FIELD));
-        assert_eq!(cand.content["bio"], "message");
-    }
-
-    #[test]
-    fn rejects_forged_oversized_and_future_events() {
-        let now = 1_700_000_000_000;
-        // Mallory writes Alice's slot
-        assert!(ingest_event(&state_event(MALLORY, ALICE, now, json!({ "v": 1 })), now).is_none());
-        // too large
-        let big = json!({ "v": 1, "bio": "x".repeat(MAX_CONTENT_CHARS) });
-        assert!(ingest_event(&state_event(ALICE, ALICE, now, big), now).is_none());
-        // far in the future
-        let future = now + MAX_FUTURE_MS + 1;
-        assert!(ingest_event(&state_event(ALICE, ALICE, future, json!({ "v": 1 })), now).is_none());
-        // message mode without a key
-        let keyless = json!({
-            "type": PROFILE_EVENT, "sender": ALICE, "origin_server_ts": now, "content": { "v": 1 }
-        });
-        assert!(ingest_event(&keyless, now).is_none());
-        // other event types
-        let other = json!({ "type": "m.room.message", "sender": ALICE, "origin_server_ts": now, "content": {} });
-        assert!(ingest_event(&other, now).is_none());
-        // an award key needs a badge id
-        let award = json!({
-            "type": BADGE_AWARD_EVENT, "sender": ALICE, "state_key": "|@bob:x",
-            "origin_server_ts": now, "content": { "by": ALICE }
-        });
-        assert!(ingest_event(&award, now).is_none());
-    }
-
-    #[test]
-    fn newest_profile_only_counts_from_its_owner() {
-        let cand = |sender: &str, ts, bio: &str| Candidate {
-            content: json!({ "v": 1, "bio": bio }).as_object().unwrap().clone(),
-            ts,
-            sender: sender.into(),
-        };
-        let list = [
-            cand(ALICE, 100, "old"),
-            cand(ALICE, 200, "new"),
-            cand(MALLORY, 900, "fake"),
-        ];
-        let stored = newest_profile_of(ALICE, &list).unwrap();
-        assert_eq!(stored.ts, 200);
-        assert_eq!(stored.content["bio"], "new");
-        assert!(newest_profile_of(BOB, &list).is_none());
-    }
-
-    // --- trust rules (ported from cinny/tests/trust.test.cjs) -------------
-
-    fn award(sender: &str, ts: u64, at: u64) -> Candidate {
-        Candidate {
-            content: json!({ "by": sender, "at": at })
-                .as_object()
-                .unwrap()
-                .clone(),
-            ts,
-            sender: sender.into(),
-        }
-    }
-
-    fn revoke(sender: &str, ts: u64) -> Candidate {
-        Candidate {
-            content: Map::new(),
-            ts,
-            sender: sender.into(),
-        }
-    }
-
-    fn def(sender: &str, ts: u64, name: &str) -> Candidate {
-        Candidate {
-            content: json!({ "name": name, "createdBy": sender })
-                .as_object()
-                .unwrap()
-                .clone(),
-            ts,
-            sender: sender.into(),
-        }
-    }
-
-    fn givers(awards: Vec<ResolvedAward>) -> Vec<String> {
-        let mut by: Vec<String> = awards.into_iter().map(|a| a.by).collect();
-        by.sort();
-        by
-    }
-
-    #[test]
-    fn an_outsider_cannot_remove_somebody_elses_award() {
-        let list = [
-            award(ALICE, 100, 100),
-            revoke(MALLORY, 200),
-            award(MALLORY, 300, 300),
-        ];
-        assert_eq!(givers(resolve_awards(BOB, &list)), [ALICE, MALLORY]);
-        let list = [award(ALICE, 100, 100), revoke(MALLORY, 200)];
-        assert_eq!(givers(resolve_awards(BOB, &list)), [ALICE]);
-    }
-
-    #[test]
-    fn the_giver_removes_their_own_award() {
-        assert!(resolve_awards(BOB, &[award(ALICE, 100, 100), revoke(ALICE, 200)]).is_empty());
-        let again = [
-            award(ALICE, 100, 100),
-            revoke(ALICE, 200),
-            award(ALICE, 300, 300),
-        ];
-        assert_eq!(resolve_awards(BOB, &again).len(), 1);
-    }
-
-    #[test]
-    fn the_recipient_can_remove_a_badge_they_were_given() {
-        assert!(resolve_awards(BOB, &[award(ALICE, 100, 100), revoke(BOB, 200)]).is_empty());
-        // a late re-announce of an old award keeps its original time: still removed
-        assert!(resolve_awards(BOB, &[award(ALICE, 900, 100), revoke(BOB, 200)]).is_empty());
-        // a genuinely new award counts again
-        assert_eq!(
-            resolve_awards(BOB, &[award(ALICE, 300, 300), revoke(BOB, 200)]).len(),
-            1
-        );
-        // a self-award is not affected by that rule
-        assert_eq!(resolve_awards(BOB, &[award(BOB, 100, 100)]).len(), 1);
-    }
-
-    #[test]
-    fn an_award_cannot_claim_to_be_newer_than_its_event() {
-        let a = award(ALICE, 100, 9_999);
-        assert_eq!(resolve_awards(BOB, &[a])[0].at, 100);
+    fn an_oversized_public_profile_is_dropped() {
+        assert!(public_profile(&json!({ "v": 1, "bio": "x" })).is_some());
+        let big = json!({ "v": 1, "x": "x".repeat(MAX_CONTENT_CHARS) });
+        assert_eq!(public_profile(&big), None);
     }
 
     #[test]
@@ -2099,73 +1584,10 @@ mod tests {
     }
 
     #[test]
-    fn owner_bound_badge_ids_can_only_be_defined_by_their_creator() {
+    fn badge_ids_name_their_owner() {
         let id = format!("c.{}.lq3x8f2k9a1b", owner_tag(ALICE));
         assert_eq!(badge_id_owner_tag(&id), Some(owner_tag(ALICE).as_str()));
-        let valid = |_: &Candidate| true;
-        let list = [def(MALLORY, 50, "Fake"), def(ALICE, 100, "Real")];
-        assert_eq!(pick_definition(&id, &list, valid).unwrap().sender, ALICE);
-        // old ids without a tag: the first writer owns the badge
-        let old = "c.lq3x8f2k9a1b";
-        assert_eq!(badge_id_owner_tag(old), None);
-        let list = [def(MALLORY, 500, "Fake"), def(ALICE, 100, "Real")];
-        let picked = pick_definition(old, &list, valid).unwrap();
-        assert_eq!(picked.sender, ALICE);
-        let list = [def(ALICE, 100, "Real"), def(MALLORY, 500, "Fake")];
-        assert_eq!(pick_definition(old, &list, valid).unwrap().sender, ALICE);
-    }
-
-    #[test]
-    fn an_empty_newest_definition_deletes_the_badge() {
-        let id = format!("c.{}.abc", owner_tag(ALICE));
-        let list = [def(ALICE, 100, "Real"), revoke(ALICE, 200)];
-        let valid = |c: &Candidate| sanitize_badge_def(&c.content, &id).is_some();
-        assert!(pick_definition(&id, &list, valid).is_none());
-    }
-
-    #[test]
-    fn badges_for_a_user_combine_awards_and_definitions() {
-        let custom_id = format!("c.{}.abc1", owner_tag(ALICE));
-        let mut room = RoomBadges::default();
-        let now = 1_700_000_000_000;
-        let events = [
-            json!({
-                "type": BADGE_AWARD_EVENT, "sender": ALICE, "state_key": award_key("g.star", BOB),
-                "origin_server_ts": now - 100, "content": { "by": ALICE, "at": now - 100 }
-            }),
-            json!({
-                "type": BADGE_AWARD_EVENT, "sender": ALICE, "state_key": award_key(&custom_id, BOB),
-                "origin_server_ts": now - 50, "content": { "by": ALICE, "at": now - 50 }
-            }),
-            json!({
-                "type": BADGE_DEF_EVENT, "sender": ALICE, "state_key": custom_id,
-                "origin_server_ts": now - 200,
-                "content": { "name": "Cool", "emoji": "😎", "color": "#ABCDEF", "createdBy": ALICE }
-            }),
-            // an award for a badge nobody defined is not shown
-            json!({
-                "type": BADGE_AWARD_EVENT, "sender": ALICE, "state_key": award_key("c.unknown", BOB),
-                "origin_server_ts": now, "content": { "by": ALICE }
-            }),
-            // an award for somebody else
-            json!({
-                "type": BADGE_AWARD_EVENT, "sender": ALICE, "state_key": award_key("g.fire", MALLORY),
-                "origin_server_ts": now, "content": { "by": ALICE }
-            }),
-        ];
-        for event in &events {
-            room.ingest(ingest_event(event, now).unwrap());
-        }
-        let badges = badges_for_user(BOB, &[], std::slice::from_ref(&room));
-        let ids: Vec<&str> = badges.iter().map(|b| b.id.as_str()).collect();
-        assert_eq!(ids, ["g.star", custom_id.as_str()]);
-        assert_eq!(badges[1].name, "Cool");
-        assert_eq!(badges[1].color.as_deref(), Some("#abcdef"));
-        assert_eq!(badges[0].given_by.as_deref(), Some(ALICE));
-        // the badges the user chose to show come first
-        let shown = [custom_id.clone()];
-        let badges = badges_for_user(BOB, &shown, std::slice::from_ref(&room));
-        assert_eq!(badges[0].id, custom_id);
+        assert_eq!(badge_id_owner_tag("c.lq3x8f2k9a1b"), None);
     }
 
     #[test]
@@ -2295,19 +1717,7 @@ mod tests {
         assert!(ImageUpload::read(&dir.path().join("missing")).is_err());
     }
 
-    // --- options rooms and cache -------------------------------------------
-
-    #[test]
-    fn options_rooms_are_found_by_name_or_topic() {
-        assert!(is_options_room(Some("Diddy Options"), None));
-        assert!(is_options_room(Some("  diddy options "), None));
-        assert!(is_options_room(
-            Some("Other"),
-            Some("Used by Diddy [diddy-options]")
-        ));
-        assert!(!is_options_room(Some("General"), Some("Chat")));
-        assert!(!is_options_room(None, None));
-    }
+    // --- cache ---------------------------------------------------------------
 
     fn user(id: &str, bio: &str) -> UserProfile {
         UserProfile {

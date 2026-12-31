@@ -18,7 +18,6 @@ use crate::direct;
 use crate::events::{CoreEvent, RoomSummary, SpaceSummary};
 use crate::latest_message::{self, LatestMessage};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
-use crate::profile;
 use crate::retention;
 use crate::spaces::{self, RawSpace};
 use crate::trust;
@@ -86,12 +85,10 @@ fn changed<T: Clone + PartialEq>(last: &mut Option<T>, next: T) -> Option<T> {
     Some(next)
 }
 
-/// `show_options_rooms` keeps the rooms that only carry profile data.
 /// `reads` holds what earlier calls read of rooms that have not changed
 /// since; pass an empty one to read everything.
 pub(crate) async fn load(
     client: &Client,
-    show_options_rooms: bool,
     stale: &StaleServerCounts,
     reads: &mut RoomReads,
 ) -> RoomState {
@@ -118,11 +115,6 @@ pub(crate) async fn load(
                 children: children.listed,
                 removed: children.removed,
             });
-            continue;
-        }
-        if !show_options_rooms
-            && profile::is_options_room(room.name().as_deref(), room.topic().as_deref())
-        {
             continue;
         }
         let successor = room.successor_room().map(|new| new.room_id);

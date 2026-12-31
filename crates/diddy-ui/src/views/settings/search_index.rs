@@ -173,7 +173,7 @@ pub const INDEX: [Entry; 12] = [
             t_mark!("Update checks"),
             t_mark!("Diagnostics"),
             t_mark!("Local data"),
-            t_mark!("Profile visibility"),
+            t_mark!("Who can see your Diddy profile"),
         ],
     },
     Entry {

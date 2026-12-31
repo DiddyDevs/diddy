@@ -96,12 +96,10 @@ mod membership;
 pub(crate) mod message_actions;
 mod message_trust;
 mod oauth;
-mod options_rooms;
 #[cfg(test)]
 mod pack_sync_tests;
 pub(crate) mod packs;
 mod room_intro;
-mod space_survey;
 pub use oauth::{OAuthAuthorization, OAuthLoginRequest};
 mod password_reset;
 mod pins;
@@ -310,16 +308,12 @@ struct Inner {
     /// background account and later promoted to the foreground), and aborts it
     /// when this `Core` drops on the shared runtime.
     update_watcher: std::sync::Mutex<Option<JoinHandle<()>>>,
-    /// See [`Core::set_show_options_rooms`].
-    show_options_rooms: AtomicBool,
     calls: crate::call::Calls,
     message_trust: message_trust::MessageTrust,
     members: members::MemberWatch,
     /// Pages of `/hierarchy` the space browser has opened; see
     /// [`Core::load_space_children`].
     space_listings: SpaceListings,
-    /// See [`crate::space_survey`].
-    space_survey: tokio::sync::Mutex<space_survey::Surveyed>,
     notification_rules: NotificationRules,
     /// A password reset whose mail is out, see [`Core::request_password_reset`].
     password_reset: Mutex<Option<password_reset::PendingReset>>,
@@ -652,12 +646,10 @@ impl Core {
                 public_receipts: AtomicBool::new(true),
                 update_checks,
                 update_watcher: std::sync::Mutex::new(update_watcher),
-                show_options_rooms: AtomicBool::new(false),
                 calls: Default::default(),
                 message_trust: Default::default(),
                 members: Default::default(),
                 space_listings: Default::default(),
-                space_survey: Default::default(),
                 notification_rules: Default::default(),
                 password_reset: Mutex::new(None),
                 profiles: Default::default(),
@@ -718,21 +710,6 @@ impl Core {
         self.inner
             .public_receipts
             .store(send_read_receipts, Ordering::Relaxed);
-    }
-
-    pub fn set_show_options_rooms(&self, show: bool) {
-        if self.inner.show_options_rooms.swap(show, Ordering::Relaxed) != show {
-            let core = self.clone();
-            self.spawn(async move {
-                if let Ok(client) = core.client().await {
-                    core.emit_room_state(&client).await;
-                }
-            });
-        }
-    }
-
-    pub(crate) fn show_options_rooms(&self) -> bool {
-        self.inner.show_options_rooms.load(Ordering::Relaxed)
     }
 
     /// See [`AppPaths::drafts_file`].
@@ -1148,10 +1125,6 @@ impl Core {
         &self.inner.encryption
     }
 
-    pub(crate) fn space_survey(&self) -> &tokio::sync::Mutex<space_survey::Surveyed> {
-        &self.inner.space_survey
-    }
-
     pub(crate) fn space_listings(&self) -> &SpaceListings {
         &self.inner.space_listings
     }
@@ -1432,6 +1405,8 @@ impl Core {
 
         crate::space_order::watch_space_order(&client, self.inner.events.clone()).await;
         self.watch_account_lists(&client);
+        self.watch_own_profile(&client);
+        self.watch_given_badges(&client);
         self.watch_closed_dms(&client);
         crate::settings_sync::watch(&client, self.inner.events.clone());
 
@@ -1488,6 +1463,7 @@ impl Core {
                 self.clone()
                     .ask_for_own_profile(stored.session.meta().user_id.to_string()),
             ),
+            self.spawn(self.clone().keep_own_profile_published(client.clone())),
             self.spawn(self.clone().prepare_first_rooms()),
             self.spawn(self.clone().run_sync(sync.clone(), sync_requests)),
             self.spawn(self.clone().watch_session(
@@ -1653,9 +1629,7 @@ impl Core {
     /// [`Self::emit_room_state`], reading again only what `reads` does not
     /// hold.
     async fn emit_room_state_with(&self, client: &Client, reads: &mut room_state::RoomReads) {
-        let show_options_rooms = self.show_options_rooms();
-        let mut state =
-            room_state::load(client, show_options_rooms, &self.inner.stale_counts, reads).await;
+        let mut state = room_state::load(client, &self.inner.stale_counts, reads).await;
         let closed = self.closed_dms(client).await;
         crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
@@ -2421,7 +2395,7 @@ mod tests {
         let stale = room_state::StaleServerCounts::default();
         let mut reads = room_state::RoomReads::default();
         let name = async |reads: &mut room_state::RoomReads| {
-            let state = room_state::load(&client, false, &stale, reads).await;
+            let state = room_state::load(&client, &stale, reads).await;
             state.invites[0].name.clone()
         };
         assert_eq!(name(&mut reads).await, "Tea");
