@@ -81,7 +81,7 @@ impl Site {
             plain(StatusCode::OK, "ok\n")
         } else {
             match key.as_ref().and_then(|key| self.files.get(key)) {
-                Some(file) => serve(file, request.headers(), &self.unpacking),
+                Some(file) => serve(file, request.headers(), head, &self.unpacking),
                 None => plain(StatusCode::NOT_FOUND, "Not Found\n"),
             }
         };
@@ -117,7 +117,12 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Body> {
     response
 }
 
-fn serve(file: &File, request: &HeaderMap, unpacking: &Arc<Semaphore>) -> Response<Body> {
+fn serve(
+    file: &File,
+    request: &HeaderMap,
+    head: bool,
+    unpacking: &Arc<Semaphore>,
+) -> Response<Body> {
     let values = |name| {
         request
             .get_all(name)
@@ -150,6 +155,9 @@ fn serve(file: &File, request: &HeaderMap, unpacking: &Arc<Semaphore>) -> Respon
     if brotli_etag.is_some() {
         headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
     } else if file.brotli_etag.is_some() {
+        if head {
+            return response;
+        }
         // Without a length: it is known only at the end.
         let Ok(slot) = Arc::clone(unpacking).try_acquire_owned() else {
             return plain(
@@ -168,6 +176,7 @@ fn serve(file: &File, request: &HeaderMap, unpacking: &Arc<Semaphore>) -> Respon
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hyper::body::Body as _;
 
     #[test]
     fn split_accept_encoding_preserves_order_and_specificity() {
@@ -178,7 +187,7 @@ mod tests {
             for field in fields {
                 headers.append(header::ACCEPT_ENCODING, field.parse().unwrap());
             }
-            let response = serve(&file, &headers, &unpacking);
+            let response = serve(&file, &headers, false, &unpacking);
             assert_eq!(response.status(), StatusCode::OK);
             response.headers().contains_key(header::CONTENT_ENCODING)
         };
@@ -202,7 +211,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.append(header::IF_NONE_MATCH, HeaderValue::from_static("\"old\""));
         headers.append(header::IF_NONE_MATCH, file.etag.clone());
-        let response = serve(&file, &headers, &Arc::new(Semaphore::new(1)));
+        let response = serve(&file, &headers, false, &Arc::new(Semaphore::new(1)));
         assert_eq!(response.status(), StatusCode::NOT_MODIFIED);
     }
 
@@ -221,6 +230,19 @@ mod tests {
         assert!(reading.iter().all(|one| one.status() == StatusCode::OK));
         assert_eq!(ask("gzip").status(), StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(ask("br").status(), StatusCode::OK);
+
+        let request = Request::head("/")
+            .header(header::ACCEPT_ENCODING, "gzip")
+            .body(())
+            .unwrap();
+        let head = site.respond(&request);
+        assert_eq!(head.status(), StatusCode::OK);
+        assert_eq!(
+            head.headers()[header::ETAG],
+            reading[0].headers()[header::ETAG]
+        );
+        assert!(head.body().is_end_stream());
+
         reading.pop();
         assert_eq!(ask("gzip").status(), StatusCode::OK);
     }
