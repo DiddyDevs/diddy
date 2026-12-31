@@ -1,11 +1,13 @@
 //! Device verification, recovery key and key backup: the "verify this
 //! session" banner, the Security panel and every dialog they lead to.
 
+mod save;
+
 use std::collections::HashSet;
 
 use diddy_core::{
     BackupStatus, DeviceVerification, EncryptionStatus, LogoutCheck, RecoveryStatus, SetupRecovery,
-    VerificationFlow, VerificationStage, is_password_required,
+    VerificationFlow, VerificationId, VerificationStage, is_password_required,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -70,6 +72,7 @@ enum Dialog {
     ShowKey {
         key: String,
         changed: bool,
+        save: save::Feedback,
     },
     ChangeKey,
     DisableRecovery,
@@ -92,8 +95,6 @@ pub struct SecurityCenter {
     /// The server asked for the account password; show its field.
     needs_password: bool,
     copied: bool,
-    /// Where the recovery key was saved, or why it was not.
-    saved: Option<Result<SharedString, SharedString>>,
     /// Error from the last verification action, shown in its dialog.
     flow_error: Option<SharedString>,
     /// Opened from the Security panel, so Cancel goes back to it.
@@ -162,7 +163,6 @@ impl SecurityCenter {
             error: None,
             needs_password: false,
             copied: false,
-            saved: None,
             flow_error: None,
             from_panel: false,
             from_choice: false,
@@ -423,7 +423,6 @@ impl SecurityCenter {
         self.error = None;
         self.needs_password = false;
         self.copied = false;
-        self.saved = None;
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
@@ -506,6 +505,7 @@ impl SecurityCenter {
                     this.dialog = Some(Dialog::ShowKey {
                         key,
                         changed: false,
+                        save: Default::default(),
                     });
                     this.reset_form_state();
                 });
@@ -513,7 +513,11 @@ impl SecurityCenter {
             Some(Dialog::ChangeKey) => {
                 let passphrase = self.passphrase(cx);
                 self.run(core.change_recovery_key(passphrase), cx, |this, key, _| {
-                    this.dialog = Some(Dialog::ShowKey { key, changed: true });
+                    this.dialog = Some(Dialog::ShowKey {
+                        key,
+                        changed: true,
+                        save: Default::default(),
+                    });
                     this.reset_form_state();
                 });
             }
@@ -535,12 +539,13 @@ impl SecurityCenter {
     /// "Save…": writes the shown recovery key to a file only its owner can
     /// read.
     fn save_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Dialog::ShowKey { key, .. }) = &self.dialog else {
+        let Some(Dialog::ShowKey { key, save, .. }) = &mut self.dialog else {
             return;
         };
+        let attempt = save.begin();
+        cx.notify();
         let content = format!("{key}\n");
         let prompt = crate::choose_place(cx, KEY_FILE_NAME);
-        self.saved = None;
         cx.spawn_in(window, async move |this, cx| {
             let result = match prompt.await {
                 Ok(Ok(Some(path))) => {
@@ -557,9 +562,9 @@ impl SecurityCenter {
                 _ => return,
             };
             this.update(cx, |this, cx| {
-                // The dialog with that key may be gone by now.
-                if matches!(this.dialog, Some(Dialog::ShowKey { .. })) {
-                    this.saved = Some(result.map(Into::into).map_err(Into::into));
+                if let Some(Dialog::ShowKey { save, .. }) = &mut this.dialog
+                    && save.finish(&attempt, result)
+                {
                     cx.notify();
                 }
             })
@@ -595,7 +600,11 @@ impl SecurityCenter {
             .before(icon(Icon::Download, px(16.)))
             .secondary()
             .on_click(cx.listener(|this, _, window, cx| this.save_key(window, cx)));
-        let status = self.saved.as_ref().map(|saved| {
+        let saved = match &self.dialog {
+            Some(Dialog::ShowKey { save, .. }) => save.result.as_ref(),
+            _ => None,
+        };
+        let status = saved.map(|saved| {
             let (glyph, color, text) = match saved {
                 Ok(text) => (Icon::Check, theme.success, text.clone()),
                 Err(text) => (Icon::Warning, theme.danger, text.clone()),
@@ -655,7 +664,7 @@ impl SecurityCenter {
 
     /// Declines or aborts, then closes the dialog without waiting for the
     /// cancellation to be acknowledged.
-    fn cancel_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+    fn cancel_flow(&mut self, flow_id: &VerificationId, cx: &mut Context<Self>) {
         let cancel = self
             .state
             .read(cx)
@@ -670,7 +679,7 @@ impl SecurityCenter {
     /// Leaves a failed flow the way the user picked.
     fn after_failure(
         &mut self,
-        flow_id: &str,
+        flow_id: &VerificationId,
         action: FailureAction,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -692,7 +701,7 @@ impl SecurityCenter {
         }
     }
 
-    fn close_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+    fn close_flow(&mut self, flow_id: &VerificationId, cx: &mut Context<Self>) {
         self.flow_error = None;
         let flow_id = flow_id.to_owned();
         self.state
@@ -1360,13 +1369,13 @@ impl SecurityCenter {
 
     fn render_flow(&self, flow: &VerificationFlow, cx: &mut Context<Self>) -> Modal {
         let theme = cx.theme().clone();
-        let flow_id = flow.flow_id.clone();
+        let flow_id = flow.id.clone();
         let (core, encryption) = {
             let state = self.state.read(cx);
             (state.core().clone(), state.encryption)
         };
         let text = flow_text(flow, encryption.device == DeviceVerification::Verified);
-        let id = SharedString::from(format!("verification-{}", flow.flow_id));
+        let id = SharedString::from(format!("verification-{}", flow.id.generation));
         let finished = flow.stage.is_finished();
         let close_id = flow_id.clone();
         let mut modal = Modal::new(id, flow_title(flow_subject(flow)))
@@ -1791,7 +1800,7 @@ impl Render for SecurityCenter {
             Some(Dialog::EnterKey) => self.render_enter_key(cx).into_any_element(),
             Some(Dialog::Recovered) => self.render_recovered(cx).into_any_element(),
             Some(Dialog::SetupRecovery) => self.render_setup(cx).into_any_element(),
-            Some(Dialog::ShowKey { key, changed }) => {
+            Some(Dialog::ShowKey { key, changed, .. }) => {
                 let (key, changed) = (key.clone(), *changed);
                 self.render_show_key(&key, changed, cx).into_any_element()
             }

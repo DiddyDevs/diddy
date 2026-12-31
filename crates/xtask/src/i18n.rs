@@ -153,28 +153,10 @@ pub fn extract(text: &str) -> Result<Vec<Found>> {
                 line += 1;
                 i += 1;
             }
-            '/' if next == Some('/') => {
-                while i < chars.len() && chars[i] != '\n' {
-                    i += 1;
-                }
-            }
-            '/' if next == Some('*') => {
-                let mut depth = 0;
-                while i < chars.len() {
-                    if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                        depth += 1;
-                        i += 2;
-                    } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                        depth -= 1;
-                        i += 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else {
-                        line += usize::from(chars[i] == '\n');
-                        i += 1;
-                    }
-                }
+            '/' if matches!(next, Some('/' | '*')) => {
+                let end = skip_trivia(&chars, i);
+                line += chars[i..end].iter().filter(|c| **c == '\n').count();
+                i = end;
             }
             '"' => {
                 let (_, end) = string(&chars, i)?;
@@ -196,20 +178,26 @@ pub fn extract(text: &str) -> Result<Vec<Found>> {
                 let Some((_, literals)) = MACROS.iter().find(|(m, _)| *m == name) else {
                     continue;
                 };
-                if chars.get(i) != Some(&'!') || chars.get(i + 1) != Some(&'(') {
+                // Look ahead without moving the scanner, which counts lines as it goes.
+                let mut at = skip_trivia(&chars, i);
+                if chars.get(at) != Some(&'!') {
                     continue;
                 }
-                let mut at = i + 2;
+                at = skip_trivia(&chars, at + 1);
+                if !matches!(chars.get(at), Some('(' | '{' | '[')) {
+                    continue;
+                }
+                at += 1;
                 let mut texts = Vec::new();
                 for n in 0..*literals {
                     if n > 0 {
-                        at = skip_space(&chars, at);
+                        at = skip_trivia(&chars, at);
                         if chars.get(at) != Some(&',') {
                             break;
                         }
                         at += 1;
                     }
-                    at = skip_space(&chars, at);
+                    at = skip_trivia(&chars, at);
                     let start = if chars.get(at) == Some(&'"') {
                         Some(at)
                     } else {
@@ -240,6 +228,37 @@ pub fn extract(text: &str) -> Result<Vec<Found>> {
         }
     }
     Ok(found)
+}
+
+fn skip_trivia(chars: &[char], mut at: usize) -> usize {
+    loop {
+        at = skip_space(chars, at);
+        match &chars[at..] {
+            ['/', '/', ..] => {
+                while at < chars.len() && chars[at] != '\n' {
+                    at += 1;
+                }
+            }
+            ['/', '*', ..] => {
+                at += 2;
+                let mut depth = 1;
+                while depth > 0 && at < chars.len() {
+                    match &chars[at..] {
+                        ['/', '*', ..] => {
+                            depth += 1;
+                            at += 2;
+                        }
+                        ['*', '/', ..] => {
+                            depth -= 1;
+                            at += 2;
+                        }
+                        _ => at += 1,
+                    }
+                }
+            }
+            _ => return at,
+        }
+    }
 }
 
 fn skip_space(chars: &[char], mut at: usize) -> usize {
@@ -300,7 +319,10 @@ fn string(chars: &[char], start: usize) -> Result<(String, usize)> {
             return Ok((value, at + 1 + hashes));
         }
         if c == '\\' && !raw {
-            let escaped = chars.get(at + 1).copied().unwrap_or_default();
+            let escaped = chars
+                .get(at + 1)
+                .copied()
+                .context("unfinished string escape")?;
             at += 2;
             match escaped {
                 'n' => value.push('\n'),
@@ -310,17 +332,45 @@ fn string(chars: &[char], start: usize) -> Result<(String, usize)> {
                 '\\' | '"' | '\'' => value.push(escaped),
                 '\n' => at = skip_space(chars, at),
                 'u' => {
-                    let close = chars[at..].iter().position(|c| *c == '}').unwrap_or(0);
-                    let hex: String = chars[at + 1..at + close].iter().collect();
-                    let code = u32::from_str_radix(&hex, 16).context("a \\u escape")?;
-                    value.extend(char::from_u32(code));
-                    at += close + 1;
+                    if chars.get(at) != Some(&'{') {
+                        bail!("expected opening brace after \\u");
+                    }
+                    at += 1;
+                    let mut code = 0;
+                    let mut digits = 0;
+                    loop {
+                        let c = *chars.get(at).context("unterminated \\u escape")?;
+                        at += 1;
+                        match c {
+                            '}' if digits > 0 => break,
+                            '_' if digits > 0 => continue,
+                            _ => {
+                                let digit =
+                                    c.to_digit(16).context("expected hex digit in \\u escape")?;
+                                if digits == 6 {
+                                    bail!("more than six digits in \\u escape");
+                                }
+                                code = code * 16 + digit;
+                                digits += 1;
+                            }
+                        }
+                    }
+                    value.push(
+                        char::from_u32(code).context("invalid Unicode scalar in \\u escape")?,
+                    );
                 }
                 'x' => {
-                    let hex: String = chars[at..at + 2].iter().collect();
-                    value.push(char::from(
-                        u8::from_str_radix(&hex, 16).context("a \\x escape")?,
-                    ));
+                    let hex = chars.get(at..at + 2).context("truncated \\x escape")?;
+                    let high = hex[0]
+                        .to_digit(16)
+                        .context("invalid first digit in \\x escape")?;
+                    let low = hex[1]
+                        .to_digit(16)
+                        .context("invalid second digit in \\x escape")?;
+                    if high > 7 && chars[start] != 'b' {
+                        bail!("non-ASCII \\x escape in string literal");
+                    }
+                    value.push(char::from((high * 16 + low) as u8));
                     at += 2;
                 }
                 other => bail!("unknown escape \\{other}"),
@@ -396,6 +446,50 @@ mod tests {
     }
 
     #[test]
+    fn macro_delimiters_and_comments_preserve_keys_and_lines() {
+        for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+            let source = format!(
+                r#"// t!["ignored"]
+                t /* nested /* tc!("ignored", "too") */
+                  */ ! // t_mark!{{"ignored"}}
+                  {open} /* label */ "Settings" {close};
+                tc!{open}"verb" /* context */, // translation
+                    "Open"{close};
+                tn ! /* plural */ {open} "member", /* nested /* comment */ */
+                    "members", n {close};
+                t_mark!{open}r"Title"{close};"#
+            );
+            let found = extract(&source).unwrap();
+            assert_eq!(
+                found.iter().map(|f| f.line).collect::<Vec<_>>(),
+                [2, 5, 7, 9]
+            );
+            assert_eq!(found[2].one.as_deref(), Some("member"));
+            let file =
+                source_file(found.into_iter().map(|f| ("a.rs".into(), f)).collect()).unwrap();
+            let keys: Vec<_> = file.entries.into_iter().map(|(key, _)| key).collect();
+            assert_eq!(
+                keys,
+                [
+                    Key::new(None, "Settings"),
+                    Key::new(Some("verb"), "Open"),
+                    Key::new(None, "members"),
+                    Key::new(None, "Title"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn missing_literal_reports_the_macro_line() {
+        let error = extract("\n tc /*\n */ ! [\"verb\", // missing\n TEXT]").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "line 2: tc! needs 2 string literal(s) first"
+        );
+    }
+
+    #[test]
     fn comments_strings_and_lookalikes_are_skipped() {
         let found = texts(
             r#"
@@ -416,6 +510,43 @@ mod tests {
             continued")"#,
         );
         assert_eq!(found, [single("A\tB … \"q\" continued")]);
+    }
+
+    #[test]
+    fn rust_hex_and_unicode_escapes() {
+        let found = texts(r#"b"\xFF"; t!("\x41\n\u{1F_600}\u{4__2_}\\")"#);
+        assert_eq!(found, [single("A\n😀B\\")]);
+    }
+
+    #[test]
+    fn malformed_escapes_return_errors() {
+        for escape in [
+            r"\u",
+            r"\u123}",
+            r"\u{",
+            r"\u{41",
+            r"\u{}",
+            r"\u{_1}",
+            r"\u{0000001}",
+            r"\u{D800}",
+            r"\u{110000}",
+            r"\x",
+            r"\x4",
+            r"\x+1",
+            r"\xFG",
+            r"\x80",
+        ] {
+            for suffix in ["", "\")"] {
+                let source = format!("t!(\"{escape}{suffix}");
+                let Err(error) = extract(&source) else {
+                    panic!("accepted {source}");
+                };
+                assert!(
+                    error.to_string().contains(&escape[..2]),
+                    "{source}: {error}"
+                );
+            }
+        }
     }
 
     #[test]

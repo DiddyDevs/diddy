@@ -276,6 +276,10 @@ impl Workspace {
 
     /// The messages of the room that could not be sent, to be put back.
     fn render_unsent(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Putting a queued message back would replace the edit.
+        if self.is_editing() {
+            return None;
+        }
         let room_id = self.composer_room()?.to_owned();
         let view = cx.weak_entity();
         unsent_bar(

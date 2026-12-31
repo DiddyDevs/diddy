@@ -38,6 +38,10 @@ Then open <http://localhost:8080>. Anywhere but on localhost it needs HTTPS and 
 
 The browser prototype supports calls, media playback and voice messages. Use a test account. The [client's README](../crates/diddy-browser/README.md) lists the limits and what the browser stores.
 
+## Without a desktop
+
+There is a `diddy` without the graphical parts for servers, containers, agents and scripts: `diddy-cli-*.tar.gz` for Linux in every [release](https://github.com/DiddyDevs/diddy/releases). See [Diddy on the command line](command-line.md). The desktop app has the same commands.
+
 ## Nix and NixOS
 
 ```sh
