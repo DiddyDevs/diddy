@@ -359,7 +359,7 @@ impl BadgeWrite {
             ensure!(
                 Audience::of(sharing) == Audience::Everyone,
                 diddy_i18n::t!(
-                    "You share your Diddy profile with nobody, so others could not see that this badge is from you. You can change this in Settings > Privacy."
+                    "Not everyone can see your Diddy profile, so others could not check that this badge is from you. You can change this in Settings > Privacy."
                 )
             );
             let key = award_key(&self.id, &self.recipient);

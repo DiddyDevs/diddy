@@ -1,4 +1,5 @@
 pub mod badges;
+pub mod contacts;
 pub mod sharing;
 
 use diddy_i18n::{t, tc};

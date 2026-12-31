@@ -9,19 +9,27 @@
 //! The choice is an event of its own and not part of the profile: a version of
 //! Diddy that does not know it writes the whole profile, and would drop it.
 
+use matrix_sdk::ruma::api::client::profile::get_profile;
 use serde_json::{Value, json};
 
 use super::badges::Badges;
+use super::contacts::{Circle, KnownKeys, open, seal, sealed_with};
 use super::{BADGES_FIELD, DiddyProfile, PROFILE_FIELD};
 
-/// Account data: `{ v: 1, audience, badges, declined }`.
+/// Account data: `{ v: 1, audience, badges, declined, contacts }`.
 pub const SHARING_EVENT: &str = "app.diddy.profile_sharing";
+
+/// The names of the two parts in a field for contacts.
+const PROFILE: &str = "profile";
+const BADGES: &str = "badges";
 
 /// Who can see the Diddy profile. Display name and picture are not part of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Audience {
     #[default]
     Everyone,
+    /// The people one has a direct chat with, see [`super::contacts`].
+    Contacts,
     Nobody,
 }
 
@@ -32,6 +40,7 @@ impl Audience {
         match sharing.get("audience") {
             None => Self::Everyone,
             Some(choice) if choice == "everyone" => Self::Everyone,
+            Some(choice) if choice == "contacts" => Self::Contacts,
             Some(_) => Self::Nobody,
         }
     }
@@ -39,6 +48,7 @@ impl Audience {
     fn as_str(self) -> &'static str {
         match self {
             Self::Everyone => "everyone",
+            Self::Contacts => "contacts",
             Self::Nobody => "nobody",
         }
     }
@@ -63,6 +73,8 @@ pub(crate) fn with(content: &Value, field: &str, value: Value) -> Value {
 pub enum Shared {
     /// Everyone can see it.
     Everyone,
+    /// The user's contacts can.
+    Contacts,
     /// The user shares it with nobody.
     Nobody,
     /// The homeserver has no such profile fields, or does not allow ours.
@@ -73,8 +85,9 @@ impl Shared {
     pub(crate) fn new(audience: Audience, supported: bool) -> Self {
         match (audience, supported) {
             (Audience::Nobody, _) => Self::Nobody,
+            (_, false) => Self::Unsupported,
             (Audience::Everyone, true) => Self::Everyone,
-            (Audience::Everyone, false) => Self::Unsupported,
+            (Audience::Contacts, true) => Self::Contacts,
         }
     }
 }
@@ -95,17 +108,57 @@ pub(crate) struct Published {
 }
 
 impl Published {
-    /// What the account data asks for.
-    pub(crate) fn wanted(my_profile: &Value, sharing: &Value) -> Self {
-        if Audience::of(sharing) == Audience::Nobody {
+    /// What is in somebody's profile.
+    pub(crate) fn of(response: &get_profile::v3::Response) -> Self {
+        Self {
+            profile: response.data.get(PROFILE_FIELD).cloned(),
+            badges: response.data.get(BADGES_FIELD).cloned(),
+        }
+    }
+
+    /// What the account data of `me` asks for.
+    pub(crate) fn wanted(me: &str, my_profile: &Value, sharing: &Value) -> Self {
+        let audience = Audience::of(sharing);
+        if audience == Audience::Nobody {
             return Self::default();
         }
         let badges = Badges::from_json(sharing.get("badges").unwrap_or(&Value::Null));
-        Self {
+        let public = Self {
             profile: DiddyProfile::from_json(my_profile.get("profile").unwrap_or(&Value::Null))
                 .map(|profile| profile.to_json()),
             badges: (!badges.is_empty()).then(|| badges.to_json()),
+        };
+        if audience == Audience::Contacts {
+            return public.sealed(me, sharing);
         }
+        public
+    }
+
+    /// Both fields in one that only contacts can read; nothing while there is
+    /// no key yet.
+    fn sealed(self, me: &str, sharing: &Value) -> Self {
+        if self == Self::default() {
+            return self;
+        }
+        let content = json!({ PROFILE: self.profile, BADGES: self.badges });
+        Self {
+            profile: Circle::of(sharing).and_then(|circle| seal(&circle.key, me, &content)),
+            badges: None,
+        }
+    }
+
+    /// What `user` has in the fields, those for contacts opened with `keys`.
+    pub(crate) fn opened(self, user: &str, keys: &KnownKeys) -> Self {
+        let opened = |field: &Value| {
+            let mut content = open(keys.get(user, sealed_with(field)?)?, user, field)?;
+            let mut take = |name| Some(content.get_mut(name)?.take()).filter(|v| !v.is_null());
+            Some(Self {
+                profile: take(PROFILE),
+                badges: take(BADGES),
+            })
+        };
+        let opened = self.profile.as_ref().and_then(opened);
+        opened.unwrap_or(self)
     }
 
     /// The fields that differ from `other`, with their value here.
@@ -153,6 +206,9 @@ mod spec;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::contacts::ProfileKey;
+
+    const ME: &str = "@alice:example.org";
 
     fn my_profile(bio: &str) -> Value {
         json!({ "v": 1, "ts": 5, "profile": { "v": 1, "bio": bio } })
@@ -164,7 +220,7 @@ mod tests {
             assert_eq!(Audience::of(&sharing), Audience::Everyone, "{sharing}");
         }
         // The last ones: from a newer Diddy, and broken.
-        for audience in [json!("nobody"), json!("contacts"), json!(null), json!(3)] {
+        for audience in [json!("nobody"), json!("family"), json!(null), json!(3)] {
             let sharing = json!({ "audience": audience });
             assert_eq!(Audience::of(&sharing), Audience::Nobody, "{sharing}");
         }
@@ -192,7 +248,7 @@ mod tests {
                 "badges": { "v": 1, "held": [{ "id": "g.star" }] },
             })
         };
-        let public = Published::wanted(&my_profile("hi"), &sharing("everyone"));
+        let public = Published::wanted(ME, &my_profile("hi"), &sharing("everyone"));
         assert_eq!(public.profile, Some(json!({ "v": 1, "bio": "hi" })));
         // What the user turned down is nobody's business.
         assert_eq!(
@@ -200,19 +256,56 @@ mod tests {
             Some(json!({ "v": 1, "held": [{ "id": "g.star" }] }))
         );
         assert_eq!(
-            Published::wanted(&my_profile("hi"), &sharing("nobody")),
+            Published::wanted(ME, &my_profile("hi"), &sharing("nobody")),
             Published::default()
         );
         // Somebody without either gets no fields.
         assert_eq!(
-            Published::wanted(&Value::Null, &Value::Null),
+            Published::wanted(ME, &Value::Null, &Value::Null),
             Published::default()
         );
     }
 
     #[test]
+    fn contacts_get_both_parts_in_one_field() {
+        let mut sharing = json!({
+            "audience": "contacts", "badges": { "v": 1, "held": [{ "id": "g.star" }] },
+        });
+        // Rather nothing than something everybody can read.
+        let wanted = |sharing: &Value| Published::wanted(ME, &my_profile("hi"), sharing);
+        assert_eq!(wanted(&sharing), Published::default());
+
+        let key = ProfileKey::new([1; 32]);
+        sharing["contacts"] = json!({ "key": key.to_text(), "members": [] });
+        let public = wanted(&sharing);
+        assert_eq!(public.badges, None);
+        assert_eq!(public, wanted(&sharing));
+        // Without the key it is no profile at all.
+        let closed = public.clone().opened(ME, &KnownKeys::default());
+        assert!(
+            closed
+                .profile
+                .as_ref()
+                .and_then(DiddyProfile::from_json)
+                .is_none()
+        );
+
+        let mut keys = KnownKeys::default();
+        keys.add(ME, key);
+        let opened = public.opened(ME, &keys);
+        assert_eq!(opened.profile, Some(json!({ "v": 1, "bio": "hi" })));
+        assert_eq!(
+            opened.badges,
+            Some(json!({ "v": 1, "held": [{ "id": "g.star" }] }))
+        );
+        // What is for everyone needs no key.
+        let open = Published::wanted(ME, &my_profile("hi"), &Value::Null);
+        assert_eq!(open.clone().opened(ME, &keys), open);
+    }
+
+    #[test]
     fn only_what_differs_is_written() {
-        let wanted = |bio| Published::wanted(&my_profile(bio), &Value::Null);
+        let wanted = |bio| Published::wanted(ME, &my_profile(bio), &Value::Null);
         let mut publisher = Publisher::new(wanted("old"));
         assert!(publisher.next(wanted("old")).is_empty());
         assert_eq!(
@@ -230,6 +323,7 @@ mod tests {
     fn a_server_without_the_fields_shares_nothing() {
         assert_eq!(Shared::new(Audience::Everyone, true), Shared::Everyone);
         assert_eq!(Shared::new(Audience::Everyone, false), Shared::Unsupported);
+        assert_eq!(Shared::new(Audience::Contacts, false), Shared::Unsupported);
         assert_eq!(Shared::new(Audience::Nobody, false), Shared::Nobody);
     }
 }

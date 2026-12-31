@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "contacts-former-ones-keep-the-key"
+file = "profile/contacts.rs"
+find = "circle.members.iter().all(known)"
+plant = "true"
+rule = "nobody else can read the profile"
+
+[[bug]]
+name = "contacts-new-ones-are-not-told-and-not-answered"
+file = "profile/contacts.rs"
+find = "members == circle.members"
+plant = "true"
+rule = "every contact can read the profile"
+
+[[bug]]
+name = "contacts-anybody-gets-an-answer"
+file = "profile/contacts.rs"
+find = "circle.members.contains(sender)"
+plant = "true"
+rule = "a key goes only to contacts"

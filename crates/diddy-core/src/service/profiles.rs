@@ -7,6 +7,7 @@
 //! else gave takes a look at the giver's profile.
 
 mod badges;
+mod contacts;
 mod publish;
 
 use diddy_i18n::t;
@@ -32,11 +33,12 @@ use super::{Core, CoreFuture};
 use crate::events::{CoreEvent, UserPresence};
 use crate::presence::Presence;
 use crate::profile::badges::{Badges, own_badges};
-use crate::profile::sharing::{ProfileSharing, SHARING_EVENT, Shared};
+use crate::profile::contacts::{KnownKeys, sealed_with};
+use crate::profile::sharing::{ProfileSharing, Published, SHARING_EVENT, Shared};
 use crate::profile::{
-    self, AvatarUpdate, BADGES_FIELD, DiddyProfile, ImageUpload, MAX_CONTENT_CHARS,
-    OWN_PROFILE_EVENT, OwnProfile, PROFILE_FIELD, PROFILE_TTL, ProfileCache, ProfileStatus,
-    ProfileUpdate, UserProfile,
+    self, AvatarUpdate, DiddyProfile, ImageUpload, MAX_CONTENT_CHARS, OWN_PROFILE_EVENT,
+    OwnProfile, PROFILE_FIELD, PROFILE_TTL, ProfileCache, ProfileStatus, ProfileUpdate,
+    UserProfile,
 };
 
 /// What a profile says about badges it gave changes rarely.
@@ -73,6 +75,11 @@ pub(crate) struct Profiles {
     writing: AsyncMutex<()>,
     /// What the public fields were made from last.
     source: std::sync::Mutex<Option<publish::Source>>,
+    /// Held while a key of somebody's profile is added to the stored ones.
+    keeping_keys: AsyncMutex<()>,
+    /// The profile keys we asked for, and who asked us.
+    asked: contacts::Recently,
+    answered: contacts::Recently,
     /// See [`Core::profile_sharing`].
     sharing: std::sync::Mutex<Option<ProfileSharing>>,
     /// Asks [`Core::keep_own_profile_published`] to publish.
@@ -88,6 +95,9 @@ impl Default for Profiles {
             refreshes: ProfileLoads::new(2),
             writing: Default::default(),
             source: Default::default(),
+            keeping_keys: Default::default(),
+            asked: Default::default(),
+            answered: Default::default(),
             sharing: Default::default(),
             publish: Default::default(),
         }
@@ -116,6 +126,8 @@ impl Profiles {
 
     pub(crate) fn clear(&self) {
         self.clear_cache();
+        self.asked.clear();
+        self.answered.clear();
         if let Ok(mut source) = self.source.lock() {
             *source = None;
         }
@@ -497,7 +509,7 @@ impl Core {
                 });
             }
         };
-        let (mut profile, field) = name_and_picture(&client, &user, preview).await;
+        let (mut profile, field, missing_key) = name_and_picture(&client, &user, preview).await;
         drop(matrix_slot);
         // A refresh may have replaced this row while the server answered.
         anyhow::ensure!(current(), "superseded profile request");
@@ -517,6 +529,9 @@ impl Core {
                 }
             }
         } else {
+            if let Some(id) = missing_key {
+                self.ask_for_key(&client, &user, &id);
+            }
             self.take_badges_from(&client, &user, field.clone());
             field
         };
@@ -611,18 +626,23 @@ struct Answer {
     matrix: OwnProfile,
     diddy: Option<DiddyProfile>,
     badges: Badges,
+    /// The profile is for contacts, and we do not have the key of this ID.
+    missing_key: Option<String>,
 }
 
 impl Answer {
-    fn new(response: &get_profile::v3::Response) -> Self {
+    fn new(user: &UserId, response: &get_profile::v3::Response, keys: &KnownKeys) -> Self {
         let text = |field| response.data.get(field).and_then(Value::as_str);
+        let public = Published::of(response).opened(user.as_str(), keys);
+        let still_sealed = public.profile.as_ref().and_then(sealed_with);
         Self {
+            missing_key: still_sealed.map(str::to_owned),
             matrix: OwnProfile {
                 display_name: text("displayname").map(str::to_owned),
                 avatar_url: text("avatar_url").map(str::to_owned),
             },
-            diddy: (response.data.get(PROFILE_FIELD)).and_then(profile::public_profile),
-            badges: (response.data.get(BADGES_FIELD))
+            diddy: (public.profile.as_ref()).and_then(profile::public_profile),
+            badges: (public.badges.as_ref())
                 .map(Badges::from_json)
                 .unwrap_or_default(),
         }
@@ -633,7 +653,14 @@ impl Answer {
 /// one. Fails when the server cannot or will not say.
 async fn ask_for_profile(client: &Client, user: &UserId) -> Result<Answer> {
     match crate::other_servers::profile(client, user).await {
-        Ok(response) => Ok(Answer::new(&response)),
+        Ok(response) => {
+            let sealed = response.data.get(PROFILE_FIELD).and_then(sealed_with);
+            let keys = match sealed {
+                Some(_) => contacts::known_keys(client).await,
+                None => KnownKeys::default(),
+            };
+            Ok(Answer::new(user, &response, &keys))
+        }
         Err(err) if err.client_api_error_kind() == Some(&ErrorKind::NotFound) => {
             Ok(Answer::default())
         }
@@ -652,14 +679,15 @@ async fn matrix_profile(client: &Client, user: &UserId) -> Result<OwnProfile> {
     Ok(ask_for_profile(client, user).await?.matrix)
 }
 
-/// What the server says about `user`, and their badge field. `preview` gets each
+/// What the server says about `user`, their badge field, and the ID of the key
+/// that is missing to read the rest. `preview` gets each
 /// thing worth showing until all is there. The signed-in user keeps the name
 /// and picture they had until the server answers, and when it does not.
 async fn name_and_picture(
     client: &Client,
     user: &UserId,
     preview: impl Fn(&UserProfile),
-) -> (UserProfile, Arc<Badges>) {
+) -> (UserProfile, Arc<Badges>, Option<String>) {
     let mut profile = UserProfile {
         user_id: user.to_string(),
         ..UserProfile::default()
@@ -671,6 +699,7 @@ async fn name_and_picture(
     }
     // Servers may hide it from strangers.
     let mut badges = Badges::default();
+    let mut missing_key = None;
     match ask_for_profile(client, user).await {
         Ok(answer) => {
             if own {
@@ -679,11 +708,12 @@ async fn name_and_picture(
             set_matrix_profile(&mut profile, answer.matrix);
             profile.diddy = answer.diddy;
             badges = answer.badges;
+            missing_key = answer.missing_key;
             preview(&profile);
         }
         Err(err) => debug!("no Matrix profile for {user}: {err:#}"),
     }
-    (profile, Arc::new(badges))
+    (profile, Arc::new(badges), missing_key)
 }
 
 fn set_matrix_profile(profile: &mut UserProfile, matrix: OwnProfile) {

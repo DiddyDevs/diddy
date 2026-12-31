@@ -19,7 +19,9 @@ use serde_json::json;
 
 use super::*;
 use crate::AppPaths;
+use crate::profile::BADGES_FIELD;
 use crate::profile::badges::{BADGE_GIVEN_EVENT, BadgeEdit, prepare};
+use crate::profile::contacts::Circle;
 use crate::profile::sharing::Audience;
 
 const ROOM: &str = "!room:mock";
@@ -114,6 +116,41 @@ fn nobody_takes_the_profile_back_and_everyone_shows_it_again() {
 }
 
 #[test]
+fn a_profile_for_contacts_opens_only_with_the_key() {
+    let server = Profiles::default();
+    server.set_account(SHARING_EVENT, json!({ "audience": "contacts" }));
+    // Eve is in no room of mine that has been synced, so she may be one.
+    server.set_account(
+        "m.direct",
+        json!({ ALICE: [ROOM], EVE: ["!elsewhere:mock"] }),
+    );
+    let me = user_id!("@me:mock");
+    with_core(&server, async |core, client| {
+        let saved = core.save_own_profile(client, saving(bio("hi"))).await;
+        assert_eq!(saved.unwrap(), Some(Shared::Contacts));
+        // As others see it.
+        let closed = ask_for_profile(client, me).await.unwrap();
+        assert_eq!(closed.diddy, None);
+        assert!(closed.missing_key.is_some());
+
+        let circle = Circle::of(&server.account(SHARING_EVENT)).unwrap();
+        let mut keys = KnownKeys::default();
+        keys.add(ME, circle.key);
+        let store = client.state_store();
+        let bytes = keys.to_json().to_string().into_bytes();
+        let kept = store.set_custom_value_no_read(b"app.diddy.profile_keys", bytes);
+        kept.await.unwrap();
+        let open = ask_for_profile(client, me).await.unwrap();
+        assert_eq!(open.diddy.unwrap().bio.as_deref(), Some("hi"));
+        assert_eq!(open.missing_key, None);
+    });
+    let public = server.field(ME, PROFILE_FIELD).unwrap();
+    assert!(!public.to_string().contains("bio"));
+    let members = &server.account(SHARING_EVENT)["contacts"]["members"];
+    assert_eq!(*members, json!([ALICE]));
+}
+
+#[test]
 fn nothing_becomes_public_while_the_choice_is_unknown() {
     let server = Profiles::default();
     server.state.lock().unwrap().refused = Some(SHARING_EVENT);
@@ -165,7 +202,8 @@ fn somebody_elses_card_needs_one_request_and_the_givers_of_badges() {
         ] }),
     );
     with_core(&server, async |core, client| {
-        let (mut profile, field) = name_and_picture(client, user_id!("@alice:mock"), |_| {}).await;
+        let (mut profile, field, _) =
+            name_and_picture(client, user_id!("@alice:mock"), |_| {}).await;
         assert_eq!(profile.name(), "Alice");
         let diddy = profile.diddy.as_ref().unwrap();
         assert_eq!(diddy.bio.as_deref(), Some("hello"));
@@ -243,7 +281,7 @@ fn the_user_keeps_their_name_until_the_server_answers() {
     run(&server, async |client| {
         let shown = Mutex::new(Vec::new());
         let load = async |user: &UserId| {
-            let (profile, _) = name_and_picture(&client, user, |preview| {
+            let (profile, ..) = name_and_picture(&client, user, |preview| {
                 shown.lock().unwrap().push(preview.name().to_owned());
             })
             .await;

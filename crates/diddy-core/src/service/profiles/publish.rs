@@ -11,11 +11,16 @@ use tracing::{debug, warn};
 
 use super::{Core, CoreFuture, own_profile_wait};
 use crate::account_lists::fetch;
+use crate::direct::DIRECT_EVENT;
 use crate::events::CoreEvent;
+use crate::ignored_users::IGNORED_USERS_TYPE;
 use crate::profile::sharing::{
     Audience, ProfileSharing, Published, Publisher, SHARING_EVENT, Shared,
 };
 use crate::profile::{BADGES_FIELD, OWN_PROFILE_EVENT, PROFILE_FIELD};
+
+/// How long until the public fields and the contacts are looked at again.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// The own account data that the public fields were made from last.
 #[derive(Clone)]
@@ -54,11 +59,12 @@ impl Core {
         };
         loop {
             // An error here ends it: nothing is public that we are not sure of.
+            let sharing = fetch(client, SHARING_EVENT).await?;
             let source = Source {
+                sharing: self.with_circle(client, sharing).await?,
                 my_profile: fetch(client, OWN_PROFILE_EVENT).await?,
-                sharing: fetch(client, SHARING_EVENT).await?,
             };
-            let wanted = Published::wanted(&source.my_profile, &source.sharing);
+            let wanted = Published::wanted(own.as_str(), &source.my_profile, &source.sharing);
             let changes = match &mut publisher {
                 Some(publisher) => publisher.next(wanted),
                 None => Vec::new(),
@@ -103,7 +109,9 @@ impl Core {
                     Err(err) => warn!("publishing the own profile failed: {err:#}"),
                 }
             }
-            self.inner.profiles.publish.notified().await;
+            // Who is a contact also changes without a word to us.
+            let asked = self.inner.profiles.publish.notified();
+            crate::tasks::time::timeout(LOOK_AGAIN, asked).await.ok();
         }
     }
 
@@ -122,6 +130,13 @@ impl Core {
                     ) else {
                         return;
                     };
+                    if [DIRECT_EVENT, IGNORED_USERS_TYPE].contains(&kind.as_str())
+                        && core
+                            .profile_sharing()
+                            .is_some_and(|sharing| sharing.audience == Audience::Contacts)
+                    {
+                        core.inner.profiles.publish.notify_one();
+                    }
                     if ![OWN_PROFILE_EVENT, SHARING_EVENT].contains(&kind.as_str())
                         || core.inner.profiles.is_published(&kind, &content)
                     {
@@ -195,8 +210,5 @@ async fn there(client: &Client, own: &matrix_sdk::ruma::UserId) -> Result<Publis
         }
         Err(err) => return Err(crate::tasks::error(err)),
     };
-    Ok(Published {
-        profile: response.data.get(PROFILE_FIELD).cloned(),
-        badges: response.data.get(BADGES_FIELD).cloned(),
-    })
+    Ok(Published::of(&response))
 }
