@@ -12,6 +12,7 @@ use anyhow::{Context as _, bail, ensure};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as BASE64;
 use bytes::Bytes;
+use futures_util::{StreamExt as _, stream};
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper::body::Body;
 use hyper::header::{self, HeaderValue};
@@ -35,6 +36,7 @@ const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_BODY_BYTES: usize = 65_536;
 const MAX_DEVICES: usize = 32;
+const SENDS_PER_REQUEST: usize = 4;
 const MAX_REQUESTS: usize = 16;
 
 /// Where to push, and what to encrypt for.
@@ -113,17 +115,29 @@ where
     if event.is_none_or(str::is_empty) {
         return Ok(rejected);
     }
-    for device in devices {
-        let delivery = match subscription(device) {
-            Some(subscription) => send(subscription).await?,
-            None => Delivery::Gone,
-        };
-        if let (Delivery::Gone, Some(key)) =
-            (delivery, device.get("pushkey").and_then(Value::as_str))
-        {
-            rejected.push(key.to_owned());
+    // Overlap slow sends while keeping rejected keys in the homeserver's order.
+    let deliveries = (0..devices.len()).map(|index| {
+        let sending = subscription(&devices[index]).map(&send);
+        async move {
+            let result = match sending {
+                Some(sending) => sending.await,
+                None => Ok(Delivery::Gone),
+            };
+            (index, result)
+        }
+    });
+    let mut deliveries = stream::iter(deliveries).buffered(SENDS_PER_REQUEST);
+    let mut failures = Vec::new();
+    while let Some((index, result)) = deliveries.next().await {
+        let key = devices[index].get("pushkey").and_then(Value::as_str);
+        match (key, result) {
+            (Some(key), Ok(Delivery::Gone)) => rejected.push(key.to_owned()),
+            (_, Err(error)) => failures.push(format!("{error:#}")),
+            _ => {}
         }
     }
+    // A retry covers the whole notification. Finish every send before requesting it.
+    ensure!(failures.is_empty(), "{}", failures.join("; "));
     Ok(rejected)
 }
 
@@ -409,6 +423,59 @@ mod tests {
         let foreign = [json!({ "app_id": "another.app", "pushkey": "theirs" })];
         let rejected = notify(&event, &foreign, |_| async { bail!("sent") }).await;
         assert_eq!(rejected.expect("rejected"), ["theirs"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_push_does_not_skip_later_devices() {
+        let browser = browser();
+        let mut expected = (0..=SENDS_PER_REQUEST)
+            .map(|i| format!("{FCM}/{i}"))
+            .collect::<Vec<_>>();
+        let devices = expected
+            .iter()
+            .map(|url| device(url, &browser))
+            .collect::<Vec<_>>();
+        let attempted = RefCell::new(Vec::new());
+        let result = notify(&json!({ "event_id": "$e" }), &devices, |to| {
+            let attempted = &attempted;
+            async move {
+                attempted.borrow_mut().push(to.endpoint.to_string());
+                ensure!(!to.endpoint.path().ends_with("/0"), "503");
+                Ok(Delivery::Sent)
+            }
+        })
+        .await;
+        assert!(result.is_err());
+        let mut attempted = attempted.into_inner();
+        attempted.sort();
+        expected.sort();
+        assert_eq!(attempted, expected);
+    }
+
+    #[tokio::test]
+    async fn expired_subscriptions_do_not_mask_multiple_failures() {
+        let browser = browser();
+        let devices = ["busy", "expired", "unavailable"]
+            .map(|name| device(&format!("{FCM}/{name}"), &browser));
+        let expired = RefCell::new(false);
+        let error = notify(&json!({ "event_id": "$e" }), &devices, |to| {
+            let expired = &expired;
+            async move {
+                match to.endpoint.path() {
+                    "/fcm/send/test/busy" => bail!("429"),
+                    "/fcm/send/test/unavailable" => bail!("503"),
+                    _ => {
+                        *expired.borrow_mut() = true;
+                        Ok(Delivery::Gone)
+                    }
+                }
+            }
+        })
+        .await
+        .expect_err("retry")
+        .to_string();
+        assert!(expired.into_inner());
+        assert!(error.contains("429") && error.contains("503"));
     }
 
     #[tokio::test]
