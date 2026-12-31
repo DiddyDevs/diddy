@@ -198,7 +198,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     is_selecting: bool,
     /// From the last paint, for mouse and IME hit testing.
-    last_layout: Option<ShapedLine>,
+    last_layout: Option<Painted<ShapedLine>>,
     last_bounds: Option<Bounds<Pixels>>,
     /// How far the text is scrolled left to keep the cursor visible.
     scroll_x: Pixels,
@@ -217,7 +217,7 @@ pub struct TextInput {
     /// Horizontal position kept while moving up and down over short rows.
     goal_x: Option<Pixels>,
     /// From the last paint of a multi-line field.
-    last_multi: Option<Rc<TextLayout>>,
+    last_multi: Option<Painted<Rc<TextLayout>>>,
     /// Cached shaped multiline layout reused across `request_layout`,
     /// `prepaint`, and cursor-blink redraws while text, runs, width, and
     /// typography stay unchanged.
@@ -1106,9 +1106,17 @@ impl TextInput {
         }
     }
 
+    fn current_multi(&self) -> Option<&Rc<TextLayout>> {
+        self.last_multi.as_ref()?.current(self.content_version)
+    }
+
+    fn current_line(&self) -> Option<&ShapedLine> {
+        self.last_layout.as_ref()?.current(self.content_version)
+    }
+
     /// The offset one row above or below the cursor, if there is one.
     fn vertical_target(&mut self, up: bool) -> Option<usize> {
-        let layout = self.last_multi.clone()?;
+        let layout = self.current_multi()?.clone();
         let cursor = self.cursor_offset();
         let goal = match self.goal_x {
             Some(goal) => goal,
@@ -1237,7 +1245,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(layout) = self.last_multi.clone().filter(|_| self.is_multiline()) else {
+        let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) else {
             return;
         };
         let Some(bounds) = self.last_bounds else {
@@ -1604,14 +1612,14 @@ impl TextInput {
         if self.content.is_empty() {
             return 0;
         }
-        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
+        if let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) {
             let local = point(
                 position.x - bounds.left(),
                 position.y - bounds.top() + self.scroll_y,
             );
             return layout.offset_for_point(local, &self.content);
         }
-        let Some(line) = self.last_layout.as_ref() else {
+        let Some(line) = self.current_line() else {
             return 0;
         };
         if position.y < bounds.top() {
@@ -1825,7 +1833,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
+        if let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) {
             let from = layout.point_for_offset(range.start);
             let to = layout.point_for_offset(range.end);
             let top = bounds.top() - self.scroll_y;
@@ -1837,7 +1845,7 @@ impl EntityInputHandler for TextInput {
                 ),
             ));
         }
-        let line = self.last_layout.as_ref()?;
+        let line = self.current_line()?;
         let x =
             |offset| bounds.left() + line.x_for_index(self.display_offset(offset)) - self.scroll_x;
         Some(Bounds::from_corners(
@@ -1865,12 +1873,12 @@ impl EntityInputHandler for TextInput {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let local = self.last_bounds?.localize(&point)?;
-        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
+        if let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) {
             let local = gpui::point(local.x, local.y + self.scroll_y);
             let offset = layout.offset_for_point(local, &self.content);
             return Some(utf8_to_utf16(&self.content, offset));
         }
-        let line = self.last_layout.as_ref()?;
+        let line = self.current_line()?;
         let display = line.closest_index_for_x(local.x + self.scroll_x);
         Some(utf8_to_utf16(&self.content, self.content_offset(display)))
     }
@@ -1999,7 +2007,21 @@ struct TextElement {
     input: Entity<TextInput>,
 }
 
+/// Offsets belong to the text shaped during prepaint. An edit can arrive
+/// before the next frame, even when the new text has the same byte length.
+struct Painted<T> {
+    content_version: u64,
+    layout: T,
+}
+
+impl<T> Painted<T> {
+    fn current(&self, content_version: u64) -> Option<&T> {
+        (self.content_version == content_version).then_some(&self.layout)
+    }
+}
+
 struct PrepaintState {
+    content_version: u64,
     single: Option<ShapedLine>,
     multi: Option<Rc<TextLayout>>,
     origin: Point<Pixels>,
@@ -2383,6 +2405,7 @@ impl Element for TextElement {
         }
         let input = self.input.read(cx);
         let font_size = style.font_size.to_pixels(window.rem_size());
+        let content_version = input.content_version;
         let cursor_width = px(2.);
 
         if input.is_multiline() {
@@ -2457,9 +2480,9 @@ impl Element for TextElement {
             self.input.update(cx, |input, _| {
                 input.scroll_y = scroll_y;
                 input.follow_cursor = false;
-                input.last_multi = Some(layout.clone());
             });
             return PrepaintState {
+                content_version,
                 single: None,
                 multi: Some(layout),
                 origin,
@@ -2516,6 +2539,7 @@ impl Element for TextElement {
         let cursor = if selection.is_some() { None } else { cursor };
 
         PrepaintState {
+            content_version,
             single: Some(line),
             multi: None,
             origin,
@@ -2603,9 +2627,16 @@ impl Element for TextElement {
             }
         });
 
-        let line = prepaint.single.clone();
+        let content_version = prepaint.content_version;
         self.input.update(cx, |input, _| {
-            input.last_layout = line;
+            input.last_layout = prepaint.single.take().map(|layout| Painted {
+                content_version,
+                layout,
+            });
+            input.last_multi = prepaint.multi.take().map(|layout| Painted {
+                content_version,
+                layout,
+            });
             input.last_bounds = Some(bounds);
         });
     }
@@ -2794,6 +2825,38 @@ fn unmasked_offset(text: &str, masked: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_before_repaint_rejects_a_row_start_inside_an_emoji() {
+        let old = "a\nbc";
+        let painted = Painted {
+            content_version: 7,
+            layout: old.find('b').unwrap(),
+        };
+        let down = |version| painted.current(version).copied();
+        assert_eq!(down(7), Some(2));
+
+        let replacement = "😀";
+        assert_eq!(old.len(), replacement.len());
+        assert!(!replacement.is_char_boundary(painted.layout));
+        assert_eq!(down(8), None);
+    }
+
+    #[test]
+    fn selection_before_repaint_rejects_a_hit_past_shorter_text() {
+        let old = "first\nsecond";
+        let painted = Painted {
+            content_version: 3,
+            layout: old.find("second").unwrap(),
+        };
+        let hit = |version| painted.current(version).copied();
+        assert_eq!(hit(3), Some(6));
+
+        let replacement = "a\nb";
+        assert!(painted.layout > replacement.len());
+        assert_eq!(hit(4), None);
+        assert_eq!(&replacement[..hit(4).unwrap_or(0)], "");
+    }
 
     #[test]
     fn spelling_is_checked_in_unmasked_fields_with_text_only() {
