@@ -29,6 +29,18 @@ struct Alerts {
 
 impl Global for Alerts {}
 
+impl Alerts {
+    fn update_access(&mut self, access: Access) -> bool {
+        if self.prompt.access == access {
+            return false;
+        }
+        self.prompt.access = access;
+        // iOS may have ignored the last badge request before permission was granted.
+        self.badge = None;
+        true
+    }
+}
+
 pub(crate) fn init(cx: &mut App) {
     if native::native(cx).is_none() {
         return;
@@ -53,7 +65,12 @@ fn changed(cx: &mut App) {
         (native.badge)(badge);
     }
     write_sounds(cx);
-    consider(cx.global::<Alerts>().prompt.access, cx);
+    let now = moment(cx);
+    let enabled = prefs::get(cx).show_notifications;
+    let prompt = &mut cx.global_mut::<Alerts>().prompt;
+    if prompt.consider(prompt.access, enabled, now) {
+        ask(cx);
+    }
 }
 
 fn moment(cx: &App) -> Moment {
@@ -62,21 +79,6 @@ fn moment(cx: &App) -> Moment {
         signed_in: matches!(state.session, SessionState::LoggedIn { .. }) && !state.session_expired,
         chats_listed: !state.rooms.is_empty(),
         in_front: state.window_focused(),
-    }
-}
-
-// Activation can change eligibility even when the phone reports the same permission.
-fn consider(access: Access, cx: &mut App) {
-    let now = moment(cx);
-    let enabled = prefs::get(cx).show_notifications;
-    let prompt = &mut cx.global_mut::<Alerts>().prompt;
-    let previous = prompt.access;
-    let start = prompt.consider(access, enabled, now);
-    if previous != access {
-        cx.refresh_windows();
-    }
-    if start {
-        ask(cx);
     }
 }
 
@@ -110,11 +112,11 @@ fn ask(cx: &mut App) {
         if let Some(access) = access {
             let access = access.await;
             cx.update(|cx| {
-                let prompt = &mut cx.global_mut::<Alerts>().prompt;
-                prompt.pending = false;
-                if prompt.access != access {
-                    prompt.access = access;
+                let alerts = cx.global_mut::<Alerts>();
+                alerts.prompt.pending = false;
+                if alerts.update_access(access) {
                     cx.refresh_windows();
+                    changed(cx);
                 }
             });
         }
@@ -130,7 +132,13 @@ pub(crate) fn refresh_access(cx: &mut App) {
     let access = (native.notification_access)(false);
     cx.spawn(async move |cx| {
         let access = access.await;
-        cx.update(|cx| consider(access, cx));
+        cx.update(|cx| {
+            if cx.global_mut::<Alerts>().update_access(access) {
+                cx.refresh_windows();
+            }
+            // Activation can change eligibility even when permission is unchanged.
+            changed(cx);
+        });
     })
     .detach();
 }
@@ -386,6 +394,29 @@ pub fn look(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn granting_access_retries_an_unchanged_badge_once() {
+        for access in [Access::NotAsked, Access::Denied] {
+            for count in [0, 7] {
+                let mut alerts = Alerts {
+                    prompt: Prompt {
+                        access,
+                        pending: true,
+                    },
+                    badge: Some(count),
+                    ..Default::default()
+                };
+                assert!(alerts.update_access(Access::Allowed));
+                assert!(alerts.prompt.pending);
+                assert_eq!(alerts.badge, None);
+
+                alerts.badge = Some(count);
+                assert!(!alerts.update_access(Access::Allowed));
+                assert_eq!(alerts.badge, Some(count));
+            }
+        }
+    }
 
     #[test]
     fn foreground_and_background_alerts_share_the_sound_switches_and_volume() {

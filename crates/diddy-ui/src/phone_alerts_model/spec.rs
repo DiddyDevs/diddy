@@ -66,7 +66,7 @@ impl Model for Activation {
             Rule::step(
                 "activation starts exactly one eligible prompt",
                 "□ (activate ⇒ pending′ ∧ (started′ ⇔ ¬pending))",
-                |_, before: &State, action, after| {
+                |_, before: &State, action, after: &State| {
                     !matches!(action, Action::Activate)
                         || (after.prompt.pending && after.started != before.prompt.pending)
                 },
@@ -74,7 +74,7 @@ impl Model for Activation {
             Rule::step(
                 "the delay releases a background prompt",
                 "□ (delay ⇒ (pending′ ⇔ focused))",
-                |_, before: &State, action, after| {
+                |_, before: &State, action, after: &State| {
                     !matches!(action, Action::Delay) || after.prompt.pending == before.focused
                 },
             ),

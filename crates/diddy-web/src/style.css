@@ -227,14 +227,17 @@ a {
 
 .site-header,
 .site-header nav,
+.site-header .controls,
 .brand,
 .site-footer .wrap {
   display: flex;
   align-items: center;
 }
 .site-header {
-  justify-content: space-between;
   padding-block: 24px;
+}
+.site-header nav {
+  margin-left: auto;
 }
 .brand {
   gap: 10px;
@@ -245,17 +248,19 @@ a {
   border-radius: 10px;
   box-shadow: 0 0 0 2px #fff;
 }
-.site-header nav {
+.site-header,
+.site-header nav,
+.site-header .controls {
   gap: clamp(16px, 2.6vw, 36px);
   font-weight: 700;
 }
-.site-header nav a {
+.site-header :is(nav, .controls) a {
   display: flex;
   align-items: center;
   min-height: 44px;
   text-decoration: none;
 }
-.site-header nav a:hover {
+.site-header :is(nav, .controls) a:hover {
   text-decoration: underline;
   text-decoration-thickness: 2px;
 }
@@ -718,9 +723,17 @@ a {
   }
   .site-header {
     padding-block: 14px;
+    flex-wrap: wrap;
+    row-gap: 0;
+    justify-content: space-between;
+    reading-flow: flex-visual;
   }
-  .site-header .section {
-    display: none;
+  .site-header nav {
+    order: 1;
+    flex: 0 0 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 0;
   }
   .stage,
   .download .stage {

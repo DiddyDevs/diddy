@@ -121,6 +121,15 @@ jobs:
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         uses: ./.github/actions/linux-deps
+      - name: Windows Matrix protocol ownership
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+          & $iscc "/O$env:RUNNER_TEMP" packaging\windows\test-matrix-links.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $test = Start-Process "$env:RUNNER_TEMP\test-matrix-links.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES' -Wait -PassThru
+          exit $test.ExitCode
       # Windows builds on a trusted Dev Drive (ReFS, no Defender scan of every object file), as
       # release-windows.yml does: on NTFS this was the slowest job. The workspace itself is copied
       # there (DEV_DRIVE_WORKSPACE) rather than only CARGO_TARGET_DIR: rust-cache joins its target
