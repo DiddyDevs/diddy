@@ -130,6 +130,7 @@ mod trust;
 mod update;
 pub mod user_directory;
 pub mod user_pack;
+mod verification_requests;
 mod video_still;
 pub mod visible_text;
 pub mod voice;
@@ -254,6 +255,7 @@ pub use update::{
     is_skipped as is_skipped_update, is_valid_repository as is_valid_update_repository,
 };
 pub use user_directory::UserSuggestion;
+pub use verification_requests::VerificationId;
 pub use video_still::{video_picture, video_poster};
 pub use voice::{
     VOICE_MAX_MS, VOICE_MIN_MS, VoiceClip, VoiceDetails, WAVEFORM_BINS, waveform_from_levels,

@@ -8,7 +8,7 @@ use diddy_core::{
     ConnectionProfile, Core, CoreEvent, CoreFuture, EncryptionStatus, IncomingCall,
     IncomingCallKind, InviteSummary, LeftRoomSummary, MatrixLink, NotificationDefaults, Presence,
     PresenceSettings, RoomSummary, RoomThreads, SessionState, SpaceSummary, SwitchedAccount,
-    SyncState, UserPresence, UserProfile, VerificationFlow,
+    SyncState, UserPresence, UserProfile, VerificationFlow, VerificationId,
 };
 use gpui::prelude::*;
 use gpui::{App, Entity, EventEmitter, Global, Task};
@@ -148,7 +148,7 @@ pub struct AppState {
     /// until the user closes their dialog.
     pub verifications: Vec<VerificationFlow>,
     /// Closed flows; late events for them must not reopen the dialog.
-    dismissed_verifications: HashSet<String>,
+    dismissed_verifications: HashSet<VerificationId>,
     window_focused: bool,
     /// The in-app notification toasts, the newest first; see
     /// [`crate::toast_model`].
@@ -1662,8 +1662,8 @@ impl AppState {
     }
 
     /// Closes a flow's dialog and tells the core to stop following it.
-    pub fn dismiss_verification(&mut self, flow_id: &str, cx: &mut Context<Self>) {
-        self.verifications.retain(|flow| flow.flow_id != flow_id);
+    pub fn dismiss_verification(&mut self, flow_id: &VerificationId, cx: &mut Context<Self>) {
+        self.verifications.retain(|flow| &flow.id != flow_id);
         self.dismissed_verifications.insert(flow_id.to_owned());
         self.core.dismiss_verification(flow_id.to_owned());
         cx.notify();
@@ -2176,19 +2176,19 @@ impl AppState {
             }
             CoreEvent::Encryption(status) => self.encryption = status,
             CoreEvent::Verification(flow) => {
-                if self.dismissed_verifications.contains(&flow.flow_id) {
+                if self.dismissed_verifications.contains(&flow.id) {
                     return;
                 }
                 // Declining, aborting or a request taken by another session
                 // needs no further dialog; a mismatch or timeout does.
                 if flow.stage.is_quiet_end() {
-                    self.dismiss_verification(&flow.flow_id, cx);
+                    self.dismiss_verification(&flow.id, cx);
                     return;
                 }
                 match self
                     .verifications
                     .iter_mut()
-                    .find(|known| known.flow_id == flow.flow_id)
+                    .find(|known| known.id == flow.id)
                 {
                     Some(known) => *known = flow,
                     None => self.verifications.push(flow),

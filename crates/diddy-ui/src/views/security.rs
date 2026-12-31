@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use diddy_core::{
     BackupStatus, DeviceVerification, EncryptionStatus, LogoutCheck, RecoveryStatus, SetupRecovery,
-    VerificationFlow, VerificationStage, is_password_required,
+    VerificationFlow, VerificationId, VerificationStage, is_password_required,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -655,7 +655,7 @@ impl SecurityCenter {
 
     /// Declines or aborts, then closes the dialog without waiting for the
     /// cancellation to be acknowledged.
-    fn cancel_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+    fn cancel_flow(&mut self, flow_id: &VerificationId, cx: &mut Context<Self>) {
         let cancel = self
             .state
             .read(cx)
@@ -670,7 +670,7 @@ impl SecurityCenter {
     /// Leaves a failed flow the way the user picked.
     fn after_failure(
         &mut self,
-        flow_id: &str,
+        flow_id: &VerificationId,
         action: FailureAction,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -692,7 +692,7 @@ impl SecurityCenter {
         }
     }
 
-    fn close_flow(&mut self, flow_id: &str, cx: &mut Context<Self>) {
+    fn close_flow(&mut self, flow_id: &VerificationId, cx: &mut Context<Self>) {
         self.flow_error = None;
         let flow_id = flow_id.to_owned();
         self.state
@@ -1360,13 +1360,13 @@ impl SecurityCenter {
 
     fn render_flow(&self, flow: &VerificationFlow, cx: &mut Context<Self>) -> Modal {
         let theme = cx.theme().clone();
-        let flow_id = flow.flow_id.clone();
+        let flow_id = flow.id.clone();
         let (core, encryption) = {
             let state = self.state.read(cx);
             (state.core().clone(), state.encryption)
         };
         let text = flow_text(flow, encryption.device == DeviceVerification::Verified);
-        let id = SharedString::from(format!("verification-{}", flow.flow_id));
+        let id = SharedString::from(format!("verification-{}", flow.id.generation));
         let finished = flow.stage.is_finished();
         let close_id = flow_id.clone();
         let mut modal = Modal::new(id, flow_title(flow_subject(flow)))

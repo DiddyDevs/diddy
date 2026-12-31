@@ -2,7 +2,8 @@
 //! backup. Everything here is `impl Core`; the data types live in
 //! [`crate::encryption`].
 
-use std::collections::{HashMap, HashSet};
+use crate::verification_requests::{Requests, VerificationId};
+use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
@@ -60,7 +61,7 @@ fn our_methods() -> Vec<VerificationMethod> {
 /// watcher to re-read the SDK state.
 #[derive(Default)]
 pub(crate) struct EncryptionRuntime {
-    flows: Mutex<HashMap<String, TrackedFlow>>,
+    flows: Mutex<Requests<TrackedFlow>>,
     refresh: Notify,
 }
 
@@ -70,7 +71,7 @@ struct TrackedFlow {
 }
 
 impl EncryptionRuntime {
-    fn flows(&self) -> std::sync::MutexGuard<'_, HashMap<String, TrackedFlow>> {
+    fn flows(&self) -> std::sync::MutexGuard<'_, Requests<TrackedFlow>> {
         self.flows.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -103,7 +104,7 @@ impl Core {
 
     /// Forgets every verification flow; called on logout.
     pub(crate) fn reset_encryption(&self) {
-        for (_, flow) in self.encryption_runtime().flows().drain() {
+        for flow in self.encryption_runtime().flows().drain() {
             flow.task.abort();
         }
         self.emit(CoreEvent::Encryption(EncryptionStatus::default()));
@@ -310,7 +311,7 @@ impl Core {
     }
 
     /// Accepts an incoming request.
-    pub fn accept_verification(&self, flow_id: String) -> CoreFuture<()> {
+    pub fn accept_verification(&self, flow_id: VerificationId) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let request = core.tracked_request(&flow_id)?;
@@ -323,7 +324,7 @@ impl Core {
     }
 
     /// Switches a ready request to emoji comparison.
-    pub fn start_emoji_verification(&self, flow_id: String) -> CoreFuture<()> {
+    pub fn start_emoji_verification(&self, flow_id: VerificationId) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let request = core.tracked_request(&flow_id)?;
@@ -339,7 +340,7 @@ impl Core {
     }
 
     /// The emojis match, or the other side's QR scan was acknowledged.
-    pub fn confirm_verification(&self, flow_id: String) -> CoreFuture<()> {
+    pub fn confirm_verification(&self, flow_id: VerificationId) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             match core.live_verification(&flow_id).await? {
@@ -352,7 +353,7 @@ impl Core {
     }
 
     /// The emojis do not match: aborts the flow and warns the other side.
-    pub fn emoji_mismatch(&self, flow_id: String) -> CoreFuture<()> {
+    pub fn emoji_mismatch(&self, flow_id: VerificationId) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             match core.live_verification(&flow_id).await? {
@@ -364,23 +365,23 @@ impl Core {
     }
 
     /// Declines or aborts a flow.
-    pub fn cancel_verification(&self, flow_id: String) -> CoreFuture<()> {
-        let core = self.clone();
+    pub fn cancel_verification(&self, flow_id: VerificationId) -> CoreFuture<()> {
+        // The dialog dismisses this request immediately after starting cancellation.
+        let request = self.tracked_request(&flow_id);
         self.run(async move {
-            let request = core.tracked_request(&flow_id)?;
-            request.cancel().await.map_err(crate::tasks::error)?;
+            request?.cancel().await.map_err(crate::tasks::error)?;
             Ok(())
         })
     }
 
     /// Stops following a flow after the UI closed its dialog.
-    pub fn dismiss_verification(&self, flow_id: String) {
+    pub fn dismiss_verification(&self, flow_id: VerificationId) {
         if let Some(flow) = self.encryption_runtime().flows().remove(&flow_id) {
             flow.task.abort();
         }
     }
 
-    fn tracked_request(&self, flow_id: &str) -> Result<VerificationRequest> {
+    fn tracked_request(&self, flow_id: &VerificationId) -> Result<VerificationRequest> {
         self.encryption_runtime()
             .flows()
             .get(flow_id)
@@ -388,12 +389,12 @@ impl Core {
             .context("this verification is no longer active")
     }
 
-    async fn live_verification(&self, flow_id: &str) -> Result<Verification> {
+    async fn live_verification(&self, flow_id: &VerificationId) -> Result<Verification> {
         let request = self.tracked_request(flow_id)?;
         let client = self.client().await?;
         client
             .encryption()
-            .get_verification(request.other_user_id(), flow_id)
+            .get_verification(request.other_user_id(), &flow_id.flow_id)
             .await
             .context("the verification has not started yet")
     }
@@ -459,17 +460,21 @@ impl Core {
     }
 
     fn track_request(&self, request: VerificationRequest) {
-        let flow_id = request.flow_id().to_owned();
-        let mut flows = self.encryption_runtime().flows();
-        if flows.contains_key(&flow_id) {
-            return;
-        }
-        let task = self.spawn(self.clone().run_flow(request.clone()));
-        flows.insert(flow_id, TrackedFlow { request, task });
+        self.encryption_runtime().flows().track(
+            request.other_user_id().as_str(),
+            request.flow_id(),
+            |id| {
+                let task = self.spawn(self.clone().run_flow(request.clone(), id));
+                TrackedFlow {
+                    request: request.clone(),
+                    task,
+                }
+            },
+        );
     }
 
     /// Follows one request through its states and emits them.
-    async fn run_flow(self, request: VerificationRequest) {
+    async fn run_flow(self, request: VerificationRequest, id: VerificationId) {
         // Abort any child SAS/QR task even if `run_flow` itself is aborted.
         struct ChildTask(Option<JoinHandle<()>>);
         impl Drop for ChildTask {
@@ -483,7 +488,7 @@ impl Core {
             let state = client.encryption().verification_state().get();
             DeviceVerification::from(state) == DeviceVerification::Verified
         });
-        let mut meta = FlowMeta::new(&request, !verified);
+        let mut meta = FlowMeta::new(&request, id, !verified);
         let mut child = ChildTask(None);
         let mut qr_tried = false;
         let mut changes = Box::pin(request.changes());
@@ -505,7 +510,7 @@ impl Core {
             }
         }
         // Finished, cancelled or timed-out flows no longer need to be tracked.
-        self.encryption_runtime().flows().remove(request.flow_id());
+        self.encryption_runtime().flows().remove(&meta.id);
     }
 
     /// Returns `true` once the flow is over.
@@ -656,8 +661,7 @@ impl Core {
 
     fn emit_flow(&self, meta: &FlowMeta, stage: VerificationStage) {
         self.emit(CoreEvent::Verification(VerificationFlow {
-            flow_id: meta.flow_id.clone(),
-            other_user_id: meta.other_user_id.clone(),
+            id: meta.id.clone(),
             other_device: meta.other_device.clone(),
             is_self_verification: meta.is_self_verification,
             for_this_session: meta.for_this_session,
@@ -923,8 +927,7 @@ async fn follow_sas(sas: SasVerification, mut report: impl FnMut(VerificationSta
 /// What a flow looks like independent of its stage.
 #[derive(Clone)]
 struct FlowMeta {
-    flow_id: String,
-    other_user_id: String,
+    id: VerificationId,
     other_device: Option<String>,
     is_self_verification: bool,
     for_this_session: bool,
@@ -935,10 +938,13 @@ struct FlowMeta {
 }
 
 impl FlowMeta {
-    fn new(request: &VerificationRequest, this_session_unverified: bool) -> Self {
+    fn new(
+        request: &VerificationRequest,
+        id: VerificationId,
+        this_session_unverified: bool,
+    ) -> Self {
         Self {
-            flow_id: request.flow_id().to_owned(),
-            other_user_id: request.other_user_id().to_string(),
+            id,
             other_device: None,
             is_self_verification: request.is_self_verification(),
             for_this_session: request.is_self_verification() && this_session_unverified,
