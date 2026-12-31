@@ -68,26 +68,26 @@ pub(crate) fn sort_devices(devices: &mut [DeviceInfo]) {
     });
 }
 
-/// The new name of a device: trimmed and not empty.
-pub(crate) fn device_name(name: &str) -> Result<String> {
+/// Only the display name is human input. Matrix device IDs are opaque.
+fn device_rename(id: String, name: &str) -> Result<(OwnedDeviceId, String)> {
     let name = name.trim();
     if name.is_empty() {
         bail!(diddy_i18n::t!("Enter a device name."));
     }
-    Ok(name.to_owned())
+    Ok((id.into(), name.to_owned()))
 }
 
-/// The devices to sign out: trimmed, without blanks and repeats. The current
+/// The devices to sign out: without empty IDs or exact repeats. The current
 /// device is signed out with Logout, not here.
 pub(crate) fn devices_to_sign_out(ids: &[String], current: Option<&str>) -> Result<Vec<String>> {
     let mut out: Vec<String> = Vec::new();
-    for id in ids.iter().map(|id| id.trim()).filter(|id| !id.is_empty()) {
-        if current == Some(id) {
+    for id in ids.iter().filter(|id| !id.is_empty()) {
+        if current == Some(id.as_str()) {
             bail!(diddy_i18n::t!(
                 "This device cannot be signed out here. Use “Log Out” instead."
             ));
         }
-        if !out.iter().any(|known| known == id) {
+        if !out.contains(id) {
             out.push(id.to_owned());
         }
     }
@@ -149,10 +149,10 @@ impl Core {
     pub fn rename_device(&self, device_id: String, name: String) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
-            let name = device_name(&name)?;
+            let (device_id, name) = device_rename(device_id, &name)?;
             let client = core.client().await?;
             client
-                .rename_device(&OwnedDeviceId::from(device_id.trim()), &name)
+                .rename_device(&device_id, &name)
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
@@ -270,16 +270,31 @@ mod tests {
     }
 
     #[test]
-    fn device_names_are_trimmed_and_required() {
-        assert_eq!(device_name("  Laptop ").unwrap(), "Laptop");
-        assert!(device_name("   ").is_err());
+    fn rename_trims_only_the_display_name() {
+        for id in ["ABC", " ABC", "ABC ", "  "] {
+            let (target, name) = device_rename(id.into(), "  Laptop ").unwrap();
+            assert_eq!(target.as_str(), id);
+            assert_eq!(name, "Laptop");
+        }
+        assert!(device_rename("ABC".into(), "   ").is_err());
     }
 
     #[test]
-    fn sign_out_list_drops_blanks_and_repeats() {
-        let ids = ["A".into(), " B ".into(), "".into(), "A".into()];
-        assert_eq!(devices_to_sign_out(&ids, Some("ME")).unwrap(), ["A", "B"]);
-        assert!(devices_to_sign_out(&["  ".into()], None).is_err());
+    fn sign_out_drops_only_empty_ids_and_exact_repeats() {
+        let ids = ["ABC", " ABC", "", "ABC ", " ABC", "  "].map(String::from);
+        assert_eq!(
+            devices_to_sign_out(&ids, Some("ME")).unwrap(),
+            ["ABC", " ABC", "ABC ", "  "]
+        );
+        assert!(devices_to_sign_out(&["".into()], None).is_err());
+    }
+
+    #[test]
+    fn sign_out_checks_the_exact_current_id() {
+        let ids = [" ABC", "ABC "].map(String::from);
+        assert_eq!(devices_to_sign_out(&ids, Some("ABC")).unwrap(), ids);
+        assert!(devices_to_sign_out(&ids, Some(" ABC")).is_err());
+        assert!(devices_to_sign_out(&ids, Some("ABC ")).is_err());
     }
 
     #[test]
