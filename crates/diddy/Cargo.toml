@@ -30,6 +30,7 @@ name = "diddy"
 path = "src/main.rs"
 
 [dependencies]
+diddy-cli.workspace = true
 diddy-core.workspace = true
 diddy-i18n.workspace = true
 diddy-ui.workspace = true
@@ -39,6 +40,9 @@ anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 async-channel.workspace = true
+futures-util.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tiny-skia = "0.12"
 # A window's native handle, to put the app icon on it (X11 and Windows).
 raw-window-handle = "0.6"

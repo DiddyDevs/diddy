@@ -73,18 +73,15 @@ wry = { version = "0.58", default-features = false }
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 diddy-core.workspace = true
-keyring.workspace = true
+diddy-keychain.workspace = true
 # The process's own resident memory for the startup indicator (#484), on all
 # three platforms without unsafe code.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 
 
-# `keyring` chooses no store on iOS; this is the one its other systems choose for Apple's.
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2-core-foundation = "0.3"
 wry = { version = "0.58", default-features = false }
-keyring-core = "1"
-apple-native-keyring-store = { version = "1", default-features = false, features = ["protected"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 diddy-core = { path = "../diddy-core", default-features = false }

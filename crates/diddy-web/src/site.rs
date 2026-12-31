@@ -1,6 +1,7 @@
 //! Everything the server answers, held in memory. Files are compiled into the binary and looked
 //! up by exact path, so requests never touch the file system.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write as _;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -235,12 +236,18 @@ impl Site {
                 .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
             return response;
         }
-        let value = |name| {
-            let value = request.headers().get(name)?;
-            value.to_str().ok()
+        let preferences = |name| {
+            let fields = request.headers().get_all(name);
+            let mut values = fields.iter().filter_map(|value| value.to_str().ok());
+            let mut list = Cow::Borrowed(values.next()?);
+            for value in values {
+                list.to_mut().push(',');
+                list.to_mut().push_str(value);
+            }
+            Some(list)
         };
-        let accept = value(header::ACCEPT_ENCODING);
-        let accept_language = value(header::ACCEPT_LANGUAGE);
+        let encodings = preferences(header::ACCEPT_ENCODING);
+        let accept = encodings.as_deref();
         let path = request.uri().path();
         let mut response = match path {
             "/healthz" | "/api/release" if rules::pick_encoding(accept, &[]).is_none() => {
@@ -260,7 +267,9 @@ impl Site {
                 let (asked, route) =
                     rules::split_language(path.as_deref().unwrap_or("/not a path"));
                 let view = View {
-                    language: asked.unwrap_or_else(|| rules::pick_language(accept_language)),
+                    language: asked.unwrap_or_else(|| {
+                        rules::pick_language(preferences(header::ACCEPT_LANGUAGE).as_deref())
+                    }),
                     explicit: asked.is_some(),
                 };
                 let file = path.and_then(|path| self.files.get(&path));
@@ -439,6 +448,29 @@ mod tests {
                         .to_bytes()
                         .is_empty()
                 );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_preferences_match_comma_separated_fields() {
+        for (encodings, languages, encoding, language) in [
+            (["*", "br;q=0"], ["en;q=0.5", "de"], "gzip", "de"),
+            (["gzip, br;q=0", "br"], ["de", "en"], "br", "de"),
+            (["br, gzip", "br;q=0"], ["en", "de"], "gzip", "en"),
+        ] {
+            let split = Request::get("/")
+                .header(header::ACCEPT_ENCODING, encodings[0])
+                .header(header::ACCEPT_ENCODING, encodings[1])
+                .header(header::ACCEPT_LANGUAGE, languages[0])
+                .header(header::ACCEPT_LANGUAGE, languages[1]);
+            let combined = Request::get("/")
+                .header(header::ACCEPT_ENCODING, encodings.join(", "))
+                .header(header::ACCEPT_LANGUAGE, languages.join(", "));
+            for request in [combined, split] {
+                let response = SITE.respond(request.body(()).expect("request")).await;
+                assert_eq!(response.headers()[header::CONTENT_ENCODING], encoding);
+                assert_eq!(response.headers()[header::CONTENT_LANGUAGE], language);
             }
         }
     }

@@ -1,0 +1,13 @@
+[[bug]]
+name = "activation-starts-another-permission-delay"
+file = "phone_alerts_model.rs"
+find = "!self.pending && asks_now(access, enabled, now)"
+plant = "asks_now(access, enabled, now)"
+rule = "activation starts exactly one eligible prompt"
+
+[[bug]]
+name = "permission-delay-stays-pending-in-background"
+file = "phone_alerts_model.rs"
+find = "self.pending = asks_now(self.access, enabled, now)"
+plant = "self.pending |= asks_now(self.access, enabled, now)"
+rule = "the delay releases a background prompt"

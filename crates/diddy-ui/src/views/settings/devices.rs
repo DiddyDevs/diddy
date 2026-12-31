@@ -39,7 +39,7 @@ pub struct DevicesState {
     selected: Vec<String>,
     /// Shown once the server asks for the account password.
     password: Option<Entity<TextInput>>,
-    deleting: bool,
+    deletion: Deletion,
     delete_error: Option<SharedString>,
     /// The issuer's device list for OAuth sessions, which log devices out
     /// there ("Device Dashboard").
@@ -47,6 +47,70 @@ pub struct DevicesState {
     refreshing: bool,
     inviting: bool,
     security_error: Option<SharedString>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Deletion {
+    generation: usize,
+    busy: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Attempt {
+    generation: usize,
+    targets: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Completion<E> {
+    Ignore,
+    ReloadList,
+    UpdateForm(E),
+    Refresh { dismiss: bool },
+}
+
+impl Deletion {
+    fn cancel(&mut self) {
+        self.generation += 1;
+        self.busy = false;
+    }
+
+    fn begin(&mut self, selected: &[String]) -> Attempt {
+        self.generation += 1;
+        self.busy = true;
+        Attempt {
+            generation: self.generation,
+            targets: selected.to_vec(),
+        }
+    }
+
+    fn finish<E>(
+        &mut self,
+        attempt: &Attempt,
+        selected: &[String],
+        device: Option<&str>,
+        result: Result<(), E>,
+    ) -> Completion<E> {
+        let on_target = device.is_none_or(|id| attempt.targets.iter().any(|target| target == id));
+        if !self.busy
+            || attempt.generation != self.generation
+            || attempt.targets != selected
+            || !on_target
+        {
+            return if result.is_ok() {
+                Completion::ReloadList
+            } else {
+                Completion::Ignore
+            };
+        }
+        self.busy = false;
+        match result {
+            Ok(()) => Completion::Refresh {
+                dismiss: device.is_some(),
+            },
+            Err(err) => Completion::UpdateForm(err),
+        }
+    }
 }
 
 impl DevicesState {
@@ -62,7 +126,7 @@ impl DevicesState {
         self.rename_busy = false;
         self.rename_error = None;
         self.cancel_sign_out();
-        self.load(state, cx);
+        self.load(state, false, cx);
     }
 
     /// Asks for the list again, because it is shown or has changed. What is on
@@ -70,11 +134,16 @@ impl DevicesState {
     pub fn reload(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
         // Without a list the first one is on its way.
         if self.devices.is_some() {
-            self.load(state, cx);
+            self.load(state, false, cx);
         }
     }
 
-    fn load(&mut self, state: &Entity<AppState>, cx: &mut Context<SettingsView>) {
+    fn load(
+        &mut self,
+        state: &Entity<AppState>,
+        preserve_form: bool,
+        cx: &mut Context<SettingsView>,
+    ) {
         self.asked += 1;
         let asked = self.asked;
         let core = state.read(cx).core();
@@ -88,7 +157,7 @@ impl DevicesState {
                 if page.asked != asked {
                     return;
                 }
-                page.arrived(result.map_err(|e| format!("{e:#}").into()));
+                page.arrived(result.map_err(|e| format!("{e:#}").into()), preserve_form);
                 page.dashboard = dashboard;
                 cx.notify();
             })
@@ -98,13 +167,14 @@ impl DevicesState {
     }
 
     /// The answer to the last request. One that failed leaves the list as it was.
-    fn arrived(&mut self, answer: Result<Vec<DeviceInfo>, SharedString>) {
+    fn arrived(&mut self, answer: Result<Vec<DeviceInfo>, SharedString>, preserve_form: bool) {
         if answer.is_err() && matches!(self.devices, Some(Ok(_))) {
             return;
         }
         // The server refuses to log out a device that is gone.
         if let Ok(devices) = &answer
-            && !self.deleting
+            && !preserve_form
+            && !self.deletion.busy
             && !self.selected.is_empty()
         {
             self.selected
@@ -119,7 +189,7 @@ impl DevicesState {
     fn cancel_sign_out(&mut self) {
         self.selected.clear();
         self.password = None;
-        self.deleting = false;
+        self.deletion.cancel();
         self.delete_error = None;
     }
 }
@@ -408,7 +478,7 @@ impl SettingsView {
 
     fn toggle_device_sign_out(&mut self, id: &str, cx: &mut Context<Self>) {
         let page = &mut self.devices_page;
-        if page.deleting {
+        if page.deletion.busy {
             return;
         }
         match page.selected.iter().position(|known| known == id) {
@@ -448,7 +518,7 @@ impl SettingsView {
 
     fn sign_out_selected_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = &mut self.devices_page;
-        if page.deleting || page.selected.is_empty() {
+        if page.deletion.busy || page.selected.is_empty() {
             return;
         }
         let password = page
@@ -458,56 +528,67 @@ impl SettingsView {
         if password.as_deref() == Some("") {
             return;
         }
-        page.deleting = true;
+        let attempt = page.deletion.begin(&page.selected);
         page.delete_error = None;
         let request = self
             .state
             .read(cx)
             .core()
-            .delete_devices(page.selected.clone(), password);
+            .delete_devices(attempt.targets.clone(), password);
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
+                let device = match this.screen() {
+                    Some(Screen::Device(id)) => Some(id.clone()),
+                    _ => None,
+                };
                 let page = &mut this.devices_page;
-                page.deleting = false;
-                match result {
-                    Ok(()) => {
-                        this.devices_page.refresh(&this.state, cx);
-                        // The page of the device that is gone.
-                        if matches!(this.screen(), Some(Screen::Device(_))) {
+                let completion =
+                    page.deletion
+                        .finish(&attempt, &page.selected, device.as_deref(), result);
+                let err = match completion {
+                    Completion::Ignore => return,
+                    Completion::ReloadList => {
+                        // A newer form may even have reselected the same device.
+                        page.load(&this.state, true, cx);
+                        return;
+                    }
+                    Completion::Refresh { dismiss } => {
+                        page.refresh(&this.state, cx);
+                        if dismiss {
                             this.go_back(window, cx);
                         }
+                        cx.notify();
+                        return;
                     }
-                    Err(err) if is_password_required(&err) => {
-                        let input = cx.new(|cx| {
-                            TextInput::new(window, cx)
-                                .kind(FieldKind::Password)
-                                .placeholder(diddy_i18n::t!("Password"))
-                                .masked(true)
-                                .bare(true)
-                                .text_size(kit::field_size(cx))
-                        });
-                        cx.subscribe_in(
-                            &input,
-                            window,
-                            |this, _, event: &InputEvent, window, cx| match event {
-                                InputEvent::PressEnter { .. } => {
-                                    this.sign_out_selected_devices(window, cx)
-                                }
-                                InputEvent::Change => cx.notify(),
-                                _ => {}
-                            },
-                        )
-                        .detach();
-                        window.focus(&input.focus_handle(cx), cx);
-                        page.password = Some(input);
-                    }
-                    Err(err) => {
-                        if let Some(input) = &page.password {
-                            input.update(cx, |input, cx| input.set_value("", window, cx));
+                    Completion::UpdateForm(err) => err,
+                };
+                if is_password_required(&err) {
+                    let input = cx.new(|cx| {
+                        TextInput::new(window, cx)
+                            .kind(FieldKind::Password)
+                            .placeholder(diddy_i18n::t!("Password"))
+                            .masked(true)
+                            .bare(true)
+                            .text_size(kit::field_size(cx))
+                    });
+                    cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                        match event {
+                            InputEvent::PressEnter { .. } => {
+                                this.sign_out_selected_devices(window, cx)
+                            }
+                            InputEvent::Change => cx.notify(),
+                            _ => {}
                         }
-                        page.delete_error = Some(format!("{err:#}").into());
+                    })
+                    .detach();
+                    window.focus(&input.focus_handle(cx), cx);
+                    page.password = Some(input);
+                } else {
+                    if let Some(input) = &page.password {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
                     }
+                    page.delete_error = Some(format!("{err:#}").into());
                 }
                 cx.notify();
             })
@@ -525,7 +606,7 @@ impl SettingsView {
             diddy_i18n::t!("Cancel"),
             Tone::Quiet,
             cx.listener(|this, _, _, cx| {
-                if !this.devices_page.deleting {
+                if !this.devices_page.deletion.busy {
                     this.devices_page.cancel_sign_out();
                     cx.notify();
                 }
@@ -535,7 +616,7 @@ impl SettingsView {
             .password
             .as_ref()
             .is_some_and(|input| input.read(cx).value().is_empty());
-        let logout = if page.deleting || needs_password {
+        let logout = if page.deletion.busy || needs_password {
             disabled_button(
                 "devices-sign-out",
                 diddy_i18n::t!("Log Out"),
@@ -1108,7 +1189,7 @@ impl SettingsView {
         let theme = cx.theme().clone();
         let page = &self.devices_page;
         let log_out = Cell::new("device-log-out", diddy_i18n::t!("Log Out"));
-        if page.deleting {
+        if page.deletion.busy {
             return Cells::new().cell(log_out.color(theme.muted_foreground).end(End::Busy));
         }
         let failed = page
@@ -1225,6 +1306,9 @@ fn device_name(device: &DeviceInfo) -> &str {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1240,20 +1324,59 @@ mod tests {
     }
 
     #[test]
+    fn stale_success_updates_the_list_without_clearing_a_new_form() {
+        let mut page = DevicesState::default();
+        page.selected.push("A".into());
+        let old = page.deletion.begin(&page.selected);
+        page.cancel_sign_out();
+        page.selected.push("A".into());
+        page.delete_error = Some("retry".into());
+        assert_eq!(
+            page.deletion
+                .finish(&old, &page.selected, Some("A"), Ok::<_, ()>(())),
+            Completion::ReloadList
+        );
+        page.arrived(Ok(vec![]), true);
+        assert!(matches!(page.devices, Some(Ok(list)) if list.is_empty()));
+        assert_eq!(page.selected, ["A"]);
+        assert_eq!(page.delete_error.as_deref(), Some("retry"));
+    }
+
+    #[test]
+    fn logout_checks_the_whole_selection_and_the_open_device() {
+        let mut deletion = Deletion::default();
+        let ids = ["A".into(), "B".into()];
+        let attempt = deletion.begin(&ids);
+        assert_eq!(
+            deletion.finish(&attempt, &ids[..1], None, Err("password")),
+            Completion::Ignore
+        );
+        assert_eq!(
+            deletion.finish(&attempt, &ids, Some("C"), Ok::<_, ()>(())),
+            Completion::ReloadList
+        );
+        assert!(deletion.busy);
+        assert_eq!(
+            deletion.finish(&attempt, &ids, None, Ok::<_, ()>(())),
+            Completion::Refresh { dismiss: false }
+        );
+    }
+
+    #[test]
     fn a_newer_list_leaves_the_page_as_it_was() {
         let mut page = DevicesState::default();
-        page.arrived(Ok(vec![device("A"), device("B")]));
+        page.arrived(Ok(vec![device("A"), device("B")]), false);
         page.expanded = Some("A".into());
         page.selected = vec!["A".into(), "B".into()];
         // One device is new, one is gone.
-        page.arrived(Ok(vec![device("A"), device("C")]));
+        page.arrived(Ok(vec![device("A"), device("C")]), false);
         assert_eq!(page.selected, ["A"]);
         assert_eq!(page.expanded.as_deref(), Some("A"));
-        page.arrived(Err("offline".into()));
+        page.arrived(Err("offline".into()), false);
         assert!(matches!(&page.devices, Some(Ok(devices)) if devices.len() == 2));
         // Not while they are being logged out.
-        page.deleting = true;
-        page.arrived(Ok(vec![]));
+        page.deletion.busy = true;
+        page.arrived(Ok(vec![]), false);
         assert_eq!(page.selected, ["A"]);
     }
 

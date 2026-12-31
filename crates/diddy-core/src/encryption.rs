@@ -539,15 +539,16 @@ pub fn looks_like_recovery_key(input: &str) -> bool {
         && compact.chars().all(|c| BASE58.contains(c))
 }
 
-/// Prepares what the user typed for [`crate::Core::recover`]. A key may be
-/// pasted with spaces or line breaks; those are stripped. Anything else is a
-/// passphrase, which must stay exactly as typed apart from the ends.
+/// Setup and restore must agree on every character, including whitespace.
 pub fn recovery_input(input: &str) -> String {
-    if looks_like_recovery_key(input) {
-        input.chars().filter(|c| !c.is_whitespace()).collect()
-    } else {
-        input.trim().to_owned()
-    }
+    input.to_owned()
+}
+
+/// Even a grouped key can be a passphrase. Only use this fallback after
+/// the SDK rejects the exact secret.
+pub(crate) fn compact_recovery_key(input: &str) -> Option<String> {
+    (input.contains(char::is_whitespace) && looks_like_recovery_key(input))
+        .then(|| input.split_whitespace().collect())
 }
 
 #[cfg(test)]
@@ -906,14 +907,29 @@ mod tests {
     }
 
     #[test]
-    fn recovery_input_strips_key_whitespace_only() {
+    fn setup_and_recovery_preserve_exact_passphrases() {
+        for passphrase in [
+            "  correct horse  battery ",
+            "\u{2003}secret\u{a0}",
+            " \t ",
+            KEY,
+        ] {
+            assert_eq!(recovery_input(passphrase), passphrase);
+        }
+        assert!(recovery_input("").is_empty());
+    }
+
+    #[test]
+    fn only_grouped_keys_get_a_compact_retry() {
+        let pasted = format!("  {}\n", KEY.replace(' ', "\r\n"));
         let compact: String = KEY.split_whitespace().collect();
-        assert_eq!(recovery_input(&format!("  {KEY}\n")), compact);
-        // Passphrases keep inner spacing.
+        assert_eq!(recovery_input(&pasted), pasted);
         assert_eq!(
-            recovery_input("  correct horse  battery "),
-            "correct horse  battery"
+            compact_recovery_key(&pasted).as_deref(),
+            Some(compact.as_str())
         );
+        assert_eq!(compact_recovery_key(&compact), None);
+        assert_eq!(compact_recovery_key("  correct horse  battery "), None);
     }
 
     #[test]
