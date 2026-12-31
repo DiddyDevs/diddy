@@ -16,8 +16,7 @@ const GITHUB: &str = "https://github.com/DiddyDevs/diddy";
 const MAIL: &str = "mail@diddy.zip";
 const NIX: &str = "nix run github:DiddyDevs/diddy/channel/nightly --accept-flake-config";
 /// A first look at the command line on the download page.
-const CLI: &str =
-    "diddy message send Lounge \"The build is done\"\nclaude mcp add diddy -- diddy mcp";
+const CLI: &str = "diddy message send Lounge \"The build is done\"\ndiddy mcp install";
 
 /// The hashed URLs of the files under `/assets/`, by their plain name.
 #[derive(Default)]

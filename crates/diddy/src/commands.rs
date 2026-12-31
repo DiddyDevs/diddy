@@ -8,8 +8,10 @@ use std::sync::OnceLock;
 use async_channel::Sender;
 use diddy_cli::failure::{Code, Failure, Outcome};
 use diddy_cli::host::{Engine, Gate, Owner};
+use diddy_cli::terminal;
 use diddy_core::Core;
-use diddy_ui::automation::{self, Observer, Refusal};
+
+use diddy_ui::automation::{self, Observer, Refusal, Terminal, TerminalCommand};
 use futures_util::future::BoxFuture;
 use gpui::App;
 use serde_json::Value;
@@ -134,6 +136,15 @@ pub fn init(cx: &mut App) -> Commands {
     cx.set_global(Observer(Box::new(move |core, event| {
         observing.observe(core, event);
     })));
+    cx.set_global(TerminalCommand {
+        look: || match terminal::look() {
+            terminal::Terminal::Ready => Terminal::Ready,
+            // Setting it up says what is in the way.
+            terminal::Terminal::Missing | terminal::Terminal::Taken(_) => Terminal::Missing,
+            terminal::Terminal::Otherwise(how) => Terminal::Otherwise(how.to_owned()),
+        },
+        set_up: || terminal::set_up().map_err(|failure| failure.message),
+    });
     cx.spawn(async move |cx| {
         while let Ok(ask) = asked.recv().await {
             match ask {

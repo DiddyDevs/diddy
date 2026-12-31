@@ -9,6 +9,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command as Clap};
 use diddy_core::AppPaths;
 use serde_json::{Value, json};
 
+use crate::agents::{self, AGENTS, Agent, Entry};
 use crate::command::{commands, find};
 use crate::events::Filter;
 use crate::failure::{Failure, Outcome};
@@ -53,6 +54,13 @@ fn root(flavor: Flavor) -> Clap {
                  screen), moderate (delete, remove people, leave rooms, change the profile), files \
                  (read and write files of this computer). read-only allows less",
             )
+    };
+    let agents = || {
+        Arg::new("agents")
+            .value_name("agent")
+            .num_args(0..)
+            .value_parser(AGENTS.map(Agent::id))
+            .help("Only these")
     };
     let option = |name: &'static str, value: &'static str, help: &'static str| {
         Arg::new(name).long(name).value_name(value).help(help)
@@ -117,7 +125,19 @@ fn root(flavor: Flavor) -> Clap {
         .subcommand(
             Clap::new("mcp")
                 .about("Offer the commands to an agent as an MCP server on the standard input and output")
-                .arg(allow()),
+                .after_help("To have the agents on this computer start it: `mcp install`.")
+                .arg(allow())
+                .subcommand(
+                    Clap::new("install")
+                        .about("Add it to Claude Code, Codex and Cursor, as far as they are here")
+                        .arg(agents())
+                        .arg(allow()),
+                )
+                .subcommand(
+                    Clap::new("uninstall")
+                        .about("Take it out of Claude Code, Codex and Cursor again")
+                        .arg(agents()),
+                ),
         )
         .subcommand(
             Clap::new("serve")
@@ -275,6 +295,10 @@ async fn run(flavor: Flavor, matches: &ArgMatches) -> Outcome<Option<Value>> {
             let command = find("login.out").expect("a command of the sign-in");
             client.call(command, account, input).await.map(Some)
         }
+        "mcp" if matches.subcommand().is_some() => {
+            let (verb, matches) = matches.subcommand().expect("just seen");
+            change_agents(verb == "install", matches, account).map(Some)
+        }
         "mcp" => {
             let gateway = gateway(client, matches, account)?;
             mcp::on_stdio(gateway).await?;
@@ -319,6 +343,44 @@ fn gateway(client: Arc<Client>, matches: &ArgMatches, account: Option<String>) -
     let allowed = allowed(&list(matches, "allow", "DIDDY_ALLOW")).map_err(Failure::invalid)?;
     let account = account.or_else(|| setting("DIDDY_ACCOUNT"));
     Ok(Gateway::new(client, allowed, account))
+}
+
+/// `diddy mcp install` and `diddy mcp uninstall`
+fn change_agents(add: bool, matches: &ArgMatches, account: Option<String>) -> Outcome {
+    let chosen: Vec<Agent> = matches
+        .get_many::<String>("agents")
+        .into_iter()
+        .flatten()
+        .filter_map(|id| AGENTS.into_iter().find(|agent| agent.id() == id))
+        .collect();
+    if !add {
+        return agents::change_all(&chosen, None);
+    }
+    if std::env::var_os("FLATPAK_ID").is_some() {
+        return Err(Failure::invalid(
+            "The Flatpak cannot reach the settings of other programs. Add an MCP server with the \
+             command `flatpak run app.diddy.Diddy mcp` to your agent.",
+        ));
+    }
+    let words: Vec<String> = matches
+        .get_many::<String>("allow")
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+    // Wrong words are told now and not by an agent that cannot start the server.
+    allowed(&words).map_err(Failure::invalid)?;
+    let mut entry = Entry::new(
+        &crate::terminal::lasting_program()?,
+        &words,
+        account.as_deref(),
+    )?;
+    // An agent does not have the environment of this terminal.
+    if let Some(dir) = std::env::var_os("DIDDY_PROFILE_DIR").filter(|dir| !dir.is_empty()) {
+        let dir = std::path::absolute(dir)?.to_string_lossy().into_owned();
+        entry.env.push(("DIDDY_PROFILE_DIR".to_owned(), dir));
+    }
+    agents::change_all(&chosen, Some(&entry))
 }
 
 async fn watch_events(

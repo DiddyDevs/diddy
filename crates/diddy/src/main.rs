@@ -16,6 +16,8 @@ mod memory;
 mod menus;
 
 fn main() -> Result<ExitCode> {
+    #[cfg(target_os = "macos")]
+    diddy_cli::link::leave_link();
     let args: Vec<_> = std::env::args_os().collect();
     // Not `args()`, which panics on a link that is no UTF-8.
     let words = args.iter().skip(1);

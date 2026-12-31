@@ -40,8 +40,8 @@ Linux · macOS · Windows · iPhone · iPad · [Self-hosted web preview](crates/
 ```sh
 diddy message send Lounge "The build is done"
 diddy event wait --for-me
-diddy mcp       # the same as tools for Claude Code and other agents
-diddy serve     # the same over HTTP, with webhooks
+diddy mcp install   # the same as tools for Claude Code, Codex and Cursor
+diddy serve         # the same over HTTP, with webhooks
 ```
 
 It works next to the app and without it: for a server or a container there is a `diddy` without the graphical parts. [How to use it](docs/command-line.md)

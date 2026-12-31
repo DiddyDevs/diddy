@@ -49,10 +49,26 @@ pub struct Starter {
 
 /// This program, to start it again. An AppImage unpacks itself for as long as it runs, so the file
 /// it runs from is gone when its first process ends.
-fn own_program() -> std::io::Result<PathBuf> {
+pub(crate) fn own_program() -> std::io::Result<PathBuf> {
     match std::env::var_os("APPIMAGE") {
         Some(image) => Ok(image.into()),
         None => std::env::current_exe(),
+    }
+}
+
+/// Starts the program itself if this one was reached through a link, such as the one in
+/// `~/.local/bin`: macOS looks for the parts of an app next to the path it was started by. Does not
+/// return then.
+#[cfg(target_os = "macos")]
+pub fn leave_link() {
+    use std::os::unix::process::CommandExt as _;
+    if let Ok(path) = std::env::current_exe()
+        && let Ok(own) = path.canonicalize()
+        && own != path
+        && path.is_symlink()
+    {
+        let err = Program::new(own).args(std::env::args_os().skip(1)).exec();
+        tracing::warn!("the program behind the link does not start: {err}");
     }
 }
 

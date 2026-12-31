@@ -332,6 +332,8 @@ impl SettingsView {
         self.about.refresh_playback_cache(&self.state, cx);
         self.emojis.refresh(&self.state, cx);
         self.soundboard.refresh(cx);
+        #[cfg(not(target_family = "wasm"))]
+        self.refresh_terminal(cx);
         if self.state.read(cx).phone {
             // Back from there leads to where one was.
             self.start_on(page.map_or(Screen::Root, layout::screen_of), window, cx);

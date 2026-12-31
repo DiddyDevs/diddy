@@ -3,7 +3,8 @@
 use serde_json::Value;
 
 /// The columns of a list, by the fields its entries have.
-const COLUMNS: [&[&str]; 9] = [
+const COLUMNS: [&[&str]; 10] = [
+    &["agent", "state"],
     &["name", "unread", "mentions", "id"],
     &["name", "role", "user_id"],
     &["name", "from", "id"],
