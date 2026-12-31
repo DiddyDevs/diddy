@@ -2441,6 +2441,7 @@
     "Display Name": "Display Name",
     "Shown to others instead of your user ID.": "Shown to others instead of your user ID.",
     "Matrix ID": "Matrix ID",
+    "Could not load accounts.": "Could not load accounts.",
     "Add an account or server": "Add an account or server",
     "Sign in with another account": "Sign in with another account",
     "Every other account opens in this window with its own login. Removing one deletes its saved login and keys; the original login stays.": "Every other account opens in this window with its own login. Removing one deletes its saved login and keys; the original login stays.",
