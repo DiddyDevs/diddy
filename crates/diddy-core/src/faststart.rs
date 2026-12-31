@@ -140,7 +140,14 @@ pub fn faststart(bytes: &[u8]) -> Option<Vec<u8>> {
     }
     let moov = top[moov_index];
     let insert = top[mdat_index].start;
-    let mut header = bytes[moov.start..moov.start + moov.len].to_vec();
+    let original = &bytes[moov.start..moov.start + moov.len];
+    // A zero size extends to EOF, which would now include the samples.
+    let mut header = if original.starts_with(&[0; 4]) {
+        let size = u32::try_from(moov.len).ok()?;
+        [&size.to_be_bytes()[..], &original[4..]].concat()
+    } else {
+        original.to_vec()
+    };
     // Everything from the first `mdat` to the old header moves back by the
     // header's length; what came after the header stays where it was.
     let moved = insert as u64..moov.start as u64;
@@ -259,6 +266,26 @@ mod tests {
         }
         // Already fast: nothing to do.
         assert_eq!(faststart(&fast), None);
+    }
+
+    #[test]
+    fn a_zero_sized_final_moov_ends_before_the_relocated_samples() {
+        let ftyp = atom(b"ftyp", b"isom");
+        let mdat = atom(b"mdat", b"abcdefgh");
+        let base = (ftyp.len() + 8) as u32;
+        let mut header = moov(vec![
+            track(stco(&[base])),
+            track(co64(&[u64::from(base) + 4])),
+        ]);
+        header[..4].fill(0);
+        let shifted = u64::from(base) + header.len() as u64;
+        let slow = [ftyp, mdat.clone(), header].concat();
+
+        let fast = faststart(&slow).expect("moved");
+        assert_eq!(fast.len(), slow.len());
+        assert_eq!(kinds(&fast), ["ftyp", "moov", "mdat"]);
+        assert_eq!(offsets(&fast), [shifted, shifted + 4]);
+        assert_eq!(&fast[shifted as usize - 8..], mdat);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 name: Release Linux
 
 # Builds the Linux packages: .deb, .rpm, AppImage, Flatpak and the Arch package, all from one
-# release binary. Called by release.yml, which publishes them. ubuntu-22.04 keeps the glibc of
+# release binary, and the command line for computers without a desktop (diddy-cli). Called by release.yml, which publishes them. ubuntu-22.04 keeps the glibc of
 # the binary old enough for older distributions.
 on:
   workflow_call:
@@ -87,9 +87,22 @@ jobs:
         run: cargo generate-rpm -p crates/diddy -s "version = \"${VERSION/-/\~}\""
       - name: Build AppImage
         run: packaging/linux/build-appimage.sh target/release/diddy
+      # Without GPUI and the media stack, so with other features of the dependencies.
+      - name: Build the command line
+        run: cargo build --release --locked -p diddy-cli
+      - name: Pack the command line
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist "target/cli/diddy-cli-$VERSION"
+          cp target/release/diddy-cli "target/cli/diddy-cli-$VERSION/diddy"
+          cp LICENSE THIRD_PARTY_NOTICES.md "target/cli/diddy-cli-$VERSION/"
+          cp docs/command-line.md "target/cli/diddy-cli-$VERSION/README.md"
+          tar -C target/cli -czf "dist/diddy-cli-$VERSION-linux-$ARCH.tar.gz" "diddy-cli-$VERSION"
       - name: Collect packages
         run: |
-          mkdir dist
+          mkdir -p dist
           cp target/debian/*.deb target/generate-rpm/*.rpm target/appimage/*.AppImage dist/
           ls -la dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

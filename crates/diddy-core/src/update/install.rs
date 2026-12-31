@@ -20,13 +20,14 @@ pub enum UpdateOutcome {
 pub(crate) async fn install(asset: UpdateAsset) -> Result<UpdateOutcome> {
     let client = http_client()?;
     let expected = fetch_checksum(&client, &asset).await?;
+    let response = request_asset(&client, &asset, &asset.name, Duration::from_secs(30 * 60));
     if let InstallStrategy::AppImage(path) | InstallStrategy::ArmAppImage(path) = &asset.strategy {
-        return replace_appimage(&client, &asset, path, expected).await;
+        return replace_appimage(response, &asset, path, expected).await;
     }
 
     let staging = tempfile::Builder::new().prefix("diddy-update-").tempdir()?;
     let path = staging.path().join(&asset.name);
-    download(&client, &asset, &path, expected).await?;
+    download(response.await?, asset.size, &path, expected).await?;
     let outcome = match asset.strategy {
         InstallStrategy::WindowsInstaller | InstallStrategy::ArmWindowsInstaller => {
             launch_windows_installer(&path).await?;
@@ -70,7 +71,7 @@ async fn launch_windows_installer(path: &Path) -> Result<()> {
 #[cfg(target_os = "linux")]
 #[cfg(not(target_family = "wasm"))]
 async fn replace_appimage(
-    client: &Client,
+    response: impl Future<Output = reqwest::Result<reqwest::Response>>,
     asset: &UpdateAsset,
     path: &Path,
     expected: [u8; 32],
@@ -97,7 +98,7 @@ async fn replace_appimage(
         .prefix(".diddy-update-")
         .tempdir_in(parent)?;
     let staged = staging.path().join(&asset.name);
-    download(client, asset, &staged, expected).await?;
+    download(response.await?, asset.size, &staged, expected).await?;
     fs::set_permissions(&staged, Permissions::from_mode(metadata.mode() & 0o777)).await?;
 
     let current = fs::symlink_metadata(&path).await?;
@@ -115,7 +116,7 @@ async fn replace_appimage(
 #[cfg(not(target_os = "linux"))]
 #[cfg(not(target_family = "wasm"))]
 async fn replace_appimage(
-    _: &Client,
+    _: impl Future<Output = reqwest::Result<reqwest::Response>>,
     _: &UpdateAsset,
     _: &Path,
     _: [u8; 32],
@@ -181,13 +182,15 @@ fn checksum_for(manifest: &str, filename: &str) -> Result<[u8; 32]> {
 
 #[cfg(not(target_family = "wasm"))]
 async fn download(
-    client: &Client,
-    asset: &UpdateAsset,
+    mut response: reqwest::Response,
+    size: u64,
     path: &Path,
     expected: [u8; 32],
 ) -> Result<()> {
-    let mut response =
-        request_asset(client, asset, &asset.name, Duration::from_secs(30 * 60)).await?;
+    if let Some(length) = response.content_length() {
+        ensure!(length == size, "unexpected update content length");
+    }
+    let mut remaining = size;
     let file = crate::private_file::options().create_new(true).open(path)?;
     let mut file = fs::File::from_std(file);
     let mut hasher = Sha256::new();
@@ -196,9 +199,13 @@ async fn download(
         .await
         .map_err(reqwest::Error::without_url)?
     {
+        remaining = remaining
+            .checked_sub(chunk.len() as u64)
+            .context("update exceeds its declared size")?;
         file.write_all(&chunk).await?;
         hasher.update(&chunk);
     }
+    ensure!(remaining == 0, "incomplete update download");
     verify_checksum(hasher, expected)?;
     file.sync_all().await?;
     Ok(())
@@ -240,6 +247,69 @@ mod tests {
             format!("{ABC}  {ASSET}\n{ABC} *{ASSET}"),
         ] {
             assert!(checksum_for(&manifest, ASSET).is_err());
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn streamed(chunks: Vec<&'static str>) -> reqwest::Response {
+        let stream = futures_util::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>));
+        hyper::Response::new(reqwest::Body::wrap_stream(stream)).into()
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn checks_length_before_creation_and_before_each_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(ASSET);
+        let expected = Sha256::digest(b"abc").into();
+        let known = || reqwest::Response::from(hyper::Response::new("abc"));
+        for size in [2, 4] {
+            assert!(download(known(), size, &path, expected).await.is_err());
+            assert!(!path.exists());
+        }
+        for response in [known(), streamed(vec!["a", "bc"])] {
+            download(response, 3, &path, expected).await.unwrap();
+            assert_eq!(fs::read(&path).await.unwrap(), b"abc");
+            fs::remove_file(&path).await.unwrap();
+        }
+        let oversized = streamed(vec!["abcd"]);
+        assert!(oversized.content_length().is_none());
+        assert!(
+            download(oversized, 3, &path, Sha256::digest(b"abcd").into())
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::metadata(&path).await.unwrap().len(), 0);
+        fs::remove_file(&path).await.unwrap();
+        assert!(
+            download(streamed(vec!["abc"]), 4, &path, expected)
+                .await
+                .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failed_download_removes_staging_and_keeps_original_appimage() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(ASSET);
+        fs::write(&path, b"original").await.unwrap();
+        let asset = UpdateAsset {
+            strategy: InstallStrategy::AppImage(path.clone()),
+            tag: "v1.10.0".into(),
+            name: ASSET.into(),
+            size: 3,
+        };
+        for body in ["abcd", "ab", "bad"] {
+            let response = async { Ok(streamed(vec![&body[..1], &body[1..]])) };
+            let expected = Sha256::digest(if body == "bad" { "abc" } else { body }).into();
+            assert!(
+                replace_appimage(response, &asset, &path, expected)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(fs::read(&path).await.unwrap(), b"original");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         }
     }
 

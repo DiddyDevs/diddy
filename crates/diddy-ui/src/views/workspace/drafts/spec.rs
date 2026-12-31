@@ -25,6 +25,7 @@ struct Request {
 struct State {
     open: usize,
     composer: Draft,
+    edit: Option<ComposerMode>,
     staged: bool,
     drafts: Drafts,
     waiting: UnsentMessages,
@@ -44,6 +45,7 @@ struct State {
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Type,
+    Edit,
     /// Attach a file.
     Stage,
     Open(usize),
@@ -82,11 +84,14 @@ fn place(room: usize) -> Place {
 impl State {
     /// As `Workspace::sync_draft`.
     fn sync(&mut self) {
-        self.drafts.set(ROOMS[self.open], self.composer.clone());
+        if self.edit.is_none() {
+            self.drafts.set(ROOMS[self.open], self.composer.clone());
+        }
     }
 
     /// As `Workspace::restore_draft`.
     fn restore(&mut self) {
+        self.edit = None;
         self.composer = self
             .drafts
             .get(ROOMS[self.open])
@@ -157,6 +162,7 @@ impl Model for Composer {
         State {
             open: 0,
             composer: Draft::default(),
+            edit: None,
             staged: false,
             drafts: Drafts::default(),
             waiting: UnsentMessages::default(),
@@ -174,6 +180,16 @@ impl Model for Composer {
         let mut actions: Vec<_> = (0..s.requests.len())
             .flat_map(|at| [Action::Answer(at, true), Action::Answer(at, false)])
             .collect();
+        // While editing, explore outstanding answers and leaving the room.
+        if s.edit.is_some() {
+            if s.changes < 2 {
+                actions.push(Action::Open(1 - s.open));
+            }
+            return actions;
+        }
+        if s.composer.is_empty() && !s.staged && s.requests.iter().any(|r| !r.schedule) {
+            actions.push(Action::Edit);
+        }
         if s.typed.len() < WORDS.len() {
             actions.push(Action::Type);
         }
@@ -213,6 +229,14 @@ impl Model for Composer {
 
     fn apply(&self, s: &mut State, action: &Action) {
         match *action {
+            Action::Edit => {
+                s.edit = Some(ComposerMode::Edit {
+                    event_id: "$edit".into(),
+                    original: "original".into(),
+                });
+                s.composer.text = "ask @Al".into();
+                s.composer.mentions = vec![("@Al".into(), "@al:x".into())];
+            }
             Action::Type => {
                 s.composer.text += WORDS[s.typed.len()];
                 s.typed.push(s.open);
@@ -286,9 +310,13 @@ impl Model for Composer {
                 } else if !schedule {
                     // As `Workspace::not_sent`.
                     let open = room == s.open;
-                    if s.drafts
-                        .takes(ROOMS[room], &written, open, open && s.staged)
-                    {
+                    let mode = s.edit.clone().unwrap_or_else(|| s.composer.mode());
+                    if s.drafts.takes(
+                        ROOMS[room],
+                        &written,
+                        open.then_some(&mode),
+                        open && s.staged,
+                    ) {
                         s.put_back(room, written);
                     } else {
                         s.waiting.keep(place(room), written);
@@ -320,6 +348,24 @@ impl Model for Composer {
 
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
+            Rule::step(
+                "a failed send waits exactly once during an edit",
+                "□ (fail(open) ∧ editing ⇒ edit′ = edit ∧ composer′ = composer ∧ waiting′ = waiting + 1 ∧ draft′ = ∅)",
+                |_, s: &State, action, after: &State| {
+                    let Action::Answer(at, false) = action else {
+                        return true;
+                    };
+                    let request = &s.requests[*at];
+                    if s.edit.is_none() || request.schedule || request.room != s.open {
+                        return true;
+                    }
+                    let here = place(s.open);
+                    after.edit == s.edit
+                        && after.composer == s.composer
+                        && after.drafts.get(ROOMS[s.open]).is_none()
+                        && after.waiting.at(&here).count() == s.waiting.at(&here).count() + 1
+                },
+            ),
             Rule::always(
                 "nothing typed is lost",
                 "□ (typed(w, r) ⇒ gone(w) ∨ holds(r, w))",
@@ -396,4 +442,200 @@ impl Model for Composer {
 #[test]
 fn nothing_typed_is_lost() {
     check(&Composer);
+}
+
+// Start with a schedule in flight so mention choices do not multiply all
+// the states of the send, retry and attachment model.
+struct ScheduledMention;
+
+#[derive(Clone, Debug)]
+enum MentionAction {
+    Retarget,
+    Switch,
+    Complete,
+}
+
+impl Model for ScheduledMention {
+    type State = State;
+    type Action = MentionAction;
+
+    fn start(&self) -> State {
+        let mut s = Composer.start();
+        let written = Unsent {
+            text: "hello @Al".into(),
+            mentions: vec![diddy_core::Mention {
+                label: "@Al".into(),
+                target: "@al:x".into(),
+            }],
+            ..Unsent::default()
+        };
+        s.composer = written.clone().into();
+        s.sync();
+        s.requests.push(Request {
+            room: 0,
+            written,
+            schedule: true,
+        });
+        s
+    }
+
+    fn actions(&self, s: &State) -> Vec<MentionAction> {
+        if s.requests.is_empty() {
+            return vec![];
+        }
+        let mut actions = vec![MentionAction::Complete];
+        if s.open == 0 && s.composer.mentions[0].1 == "@al:x" {
+            actions.push(MentionAction::Retarget);
+        }
+        if s.changes < 2 {
+            actions.push(MentionAction::Switch);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &MentionAction) -> bool {
+        matches!(action, MentionAction::Complete)
+    }
+
+    fn apply(&self, s: &mut State, action: &MentionAction) {
+        match action {
+            MentionAction::Retarget => s.composer.mentions[0].1 = "@al:y".into(),
+            MentionAction::Switch => Composer.apply(s, &Action::Open(1 - s.open)),
+            MentionAction::Complete => Composer.apply(s, &Action::Answer(0, true)),
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![Rule::step(
+            "scheduling preserves a changed mention",
+            "□ (complete ⇒ draft′(r) = (if target(r) = scheduled.target then ∅ else draft(r)))",
+            |_, s: &State, action, after: &State| {
+                if !matches!(action, MentionAction::Complete) {
+                    return true;
+                }
+                let current = if s.open == 0 {
+                    Some(&s.composer)
+                } else {
+                    s.drafts.get(ROOMS[0])
+                };
+                let expected = current.filter(|draft| draft.mentions[0].1 == "@al:y");
+                after.drafts.get(ROOMS[0]) == expected
+                    && (s.open != 0 || after.composer == expected.cloned().unwrap_or_default())
+            },
+        )]
+    }
+}
+
+#[test]
+fn scheduled_mention_in_open_and_saved_drafts() {
+    check(&ScheduledMention);
+}
+
+#[test]
+fn late_failure_after_returning_to_an_edit_waits_once() {
+    use Action::*;
+    let mut s = Composer.start();
+    for action in [Type, Send, Open(1), Open(0), Edit] {
+        Composer.apply(&mut s, &action);
+    }
+    let edit = s.edit.clone();
+    let composer = s.composer.clone();
+    Composer.apply(&mut s, &Answer(0, false));
+    assert_eq!(s.edit, edit);
+    assert_eq!(s.composer, composer);
+    assert!(s.drafts.get(ROOMS[0]).is_none());
+    let here = place(0);
+    let id = s.waiting.at(&here).next().unwrap().0;
+    assert_eq!(s.waiting.take(id).unwrap().text, WORDS[0]);
+    assert!(s.waiting.take(id).is_none());
+    assert_eq!(s.waiting.at(&here).count(), 0);
+}
+
+#[test]
+fn editing_elsewhere_does_not_block_recovery_in_the_original_room() {
+    use Action::*;
+    let mut s = Composer.start();
+    for action in [Type, Send, Open(1), Edit, Answer(0, false)] {
+        Composer.apply(&mut s, &action);
+    }
+    assert!(s.edit.is_some());
+    assert_eq!(s.drafts.get(ROOMS[0]).unwrap().text, WORDS[0]);
+    assert_eq!(s.waiting.at(&place(0)).count(), 0);
+}
+
+struct Persistence;
+
+#[derive(Clone, Copy, Debug)]
+enum FileAction {
+    Edit(usize),
+    Restart,
+}
+
+impl Model for Persistence {
+    type State = Drafts;
+    type Action = FileAction;
+
+    fn start(&self) -> Drafts {
+        Drafts::default()
+    }
+
+    fn actions(&self, drafts: &Drafts) -> Vec<FileAction> {
+        let mut actions = Vec::new();
+        for (i, room) in ROOMS.iter().enumerate() {
+            if drafts.get(room).is_none_or(|draft| draft.text == WORDS[0]) {
+                actions.push(FileAction::Edit(i));
+            }
+        }
+        if drafts.is_dirty() {
+            actions.push(FileAction::Restart);
+        }
+        actions
+    }
+
+    fn must_happen(&self, _: &FileAction) -> bool {
+        false
+    }
+
+    fn apply(&self, drafts: &mut Drafts, action: &FileAction) {
+        match *action {
+            FileAction::Edit(i) => {
+                let text = WORDS[usize::from(drafts.get(ROOMS[i]).is_some())];
+                drafts.set(
+                    ROOMS[i],
+                    Draft {
+                        text: text.into(),
+                        ..Draft::default()
+                    },
+                );
+            }
+            FileAction::Restart => {
+                let json = drafts.take_json().unwrap();
+                *drafts = Drafts::from_file(serde_json::from_str(&json).unwrap());
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![Rule::step(
+            "a restart preserves draft eviction order",
+            "□ (restart ⇒ oldestFirst′ = oldestFirst)",
+            |_, before: &Drafts, action, after: &Drafts| {
+                let oldest_first = |drafts: &Drafts| {
+                    let mut rooms: Vec<_> = ROOMS
+                        .into_iter()
+                        .filter(|room| drafts.get(room).is_some())
+                        .collect();
+                    rooms.sort_by_key(|room| drafts.map[*room].0);
+                    rooms
+                };
+                !matches!(action, FileAction::Restart)
+                    || oldest_first(before) == oldest_first(after)
+            },
+        )]
+    }
+}
+
+#[test]
+fn draft_eviction_order_survives_restarts() {
+    check(&Persistence);
 }

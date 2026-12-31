@@ -72,11 +72,9 @@ mod welcome;
 mod workspace;
 
 pub(crate) use call::bind_keys as bind_call_keys;
-#[cfg(feature = "test-control")]
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use call::join_call;
-#[cfg(any(feature = "test-control", target_family = "wasm"))]
 pub(crate) use call::press_microphone;
-#[cfg(target_family = "wasm")]
 pub(crate) use call::press_sound;
 pub use call::{
     CallHeaderButton, CallView, CallViewEvent, call_panel, chat_call_strip, phone_call_bar,

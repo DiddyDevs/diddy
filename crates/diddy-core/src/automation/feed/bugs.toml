@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "feed-does-not-look-into-a-gap"
+file = "automation/feed.rs"
+find = "gap && first_is_new"
+plant = "false"
+rule = "every new message is told"
+
+[[bug]]
+name = "feed-puts-the-history-behind-the-news"
+file = "automation/feed.rs"
+find = "self.events.push_front((id, sent, event))"
+plant = "self.events.push_back((id, sent, event))"
+rule = "each once and in order"
+
+[[bug]]
+name = "feed-forgets-what-it-told"
+file = "automation/feed.rs"
+find = "!self.knows(room, id)"
+plant = "true"
+rule = "each once and in order"
+
+[[bug]]
+name = "feed-takes-old-messages-for-new"
+file = "automation/feed.rs"
+find = "sent_ms >= self.started_ms"
+plant = "sent_ms > 0"
+rule = "nothing from before the start"
+
+[[bug]]
+name = "feed-cries-gap"
+file = "automation/feed.rs"
+find = "(events.collect(), self.missed)"
+plant = "(events.collect(), true)"
+rule = "it says that something is missing only if so"

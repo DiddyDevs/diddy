@@ -131,6 +131,8 @@ pub fn viewer_entries(
                     sender: event.sender.name.clone(),
                     timestamp_ms: event.timestamp_ms,
                 },
+                event_id: event.event_id.clone(),
+                item_id: item.id.clone(),
                 key: picture_key(event, media),
                 reply_to: Available::for_event(event, permissions, false)
                     .reply
@@ -350,20 +352,28 @@ impl ImageViewer {
                 let room = room.clone();
                 cx.observe(timeline, move |this, timeline, cx| {
                     let entries = room_entries(timeline.read(cx), room.as_deref());
-                    this.gallery.loaded(entries);
+                    this.refresh_gallery(entries);
                     cx.notify();
                 })
                 .detach();
             }
             ViewerSource::Thread(panel) => {
                 cx.observe(panel, |this, panel, cx| {
-                    this.gallery.loaded(panel.read(cx).viewer_entries());
+                    this.refresh_gallery(panel.read(cx).viewer_entries());
                     cx.notify();
                 })
                 .detach();
             }
         }
         self
+    }
+
+    fn refresh_gallery(&mut self, entries: Vec<ViewerEntry>) {
+        self.gallery.loaded(entries);
+        if let Some(entry) = self.gallery.beside(0) {
+            self.credit = Some(entry.credit.clone());
+            self.phone.refresh(entry);
+        }
     }
 
     /// Shows `original`, which arrived. One with more pixels that cannot be

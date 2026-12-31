@@ -67,7 +67,7 @@ pub fn other_party(flow: &VerificationFlow) -> String {
             .clone()
             .unwrap_or_else(|| diddy_i18n::t!("your other session").to_owned())
     } else {
-        flow.other_user_id.clone()
+        flow.id.other_user_id.clone()
     }
 }
 
@@ -254,8 +254,11 @@ mod tests {
 
     fn flow(is_self_verification: bool, kind: CancelKind) -> VerificationFlow {
         VerificationFlow {
-            flow_id: "flow".into(),
-            other_user_id: "@me:example.org".into(),
+            id: diddy_core::VerificationId {
+                flow_id: "flow".into(),
+                other_user_id: "@me:example.org".into(),
+                generation: 1,
+            },
             other_device: Some("Phone (ABC)".into()),
             is_self_verification,
             for_this_session: is_self_verification,
