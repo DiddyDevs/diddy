@@ -54,6 +54,7 @@ pub struct AboutState {
     cache_error: Option<SharedString>,
     /// t!("Check Now") under "Updates".
     update_check: UpdateCheck,
+    update_generation: u64,
 }
 
 /// Where t!("Check Now") is.
@@ -113,7 +114,18 @@ impl AboutState {
             },
         )
         .detach();
+        let store = prefs::store(cx);
+        cx.observe(&store, |this, store, cx| {
+            if this
+                .about
+                .sync_source(store.read(cx).update_source.generation)
+            {
+                cx.notify();
+            }
+        })
+        .detach();
         let state = Self {
+            update_generation: store.read(cx).update_source.generation,
             error: None,
             notice: None,
             report: None,
@@ -130,6 +142,15 @@ impl AboutState {
         };
         state.show_saved_repository(window, cx);
         state
+    }
+
+    fn sync_source(&mut self, generation: u64) -> bool {
+        if self.update_generation == generation {
+            return false;
+        }
+        self.update_generation = generation;
+        self.update_check = UpdateCheck::Idle;
+        true
     }
 
     /// Clears the page's transient state when the settings open again.
@@ -349,14 +370,30 @@ impl SettingsView {
 
     /// Looks for a newer release now, also a skipped one.
     fn check_for_update_now(&mut self, cx: &mut Context<Self>) {
+        let store = prefs::store(cx);
+        let source = &store.read(cx).update_source;
+        let generation = source.generation;
+        self.about.sync_source(generation);
         if self.about.update_check == UpdateCheck::Checking {
             return;
         }
         self.about.update_check = UpdateCheck::Checking;
-        let request = self.state.read(cx).core().check_for_update_now();
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .check_for_update_now(source.repository.clone(), source.channel);
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
+                let source = &store.read(cx).update_source;
+                let accepted = source.accept(generation, result);
+                if this.about.sync_source(source.generation) {
+                    cx.notify();
+                }
+                let Some(result) = accepted else {
+                    return;
+                };
                 this.about.update_check = match result {
                     Ok(found) => {
                         this.state.update(cx, |state, cx| {

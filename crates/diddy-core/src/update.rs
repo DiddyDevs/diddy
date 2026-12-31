@@ -413,10 +413,12 @@ fn this_install() -> InstallStrategy {
 
 /// Looks for a newer release once, right away, whether or not the hourly
 /// checks are on: "Check now" in the settings. The update, if there is one.
-pub(crate) async fn check_now(config: &Config) -> Result<Option<CoreEvent>> {
+pub(crate) async fn check_now(
+    repository: &str,
+    channel: UpdateChannel,
+) -> Result<Option<CoreEvent>> {
     let client = http_client()?;
-    let repository = config.repository();
-    let channel = config.channel();
+    let repository = effective_repository(repository);
     let releases = fetch_releases(&client, &repository, channel)
         .await
         .map_err(|error| anyhow::anyhow!("Could not reach GitHub: {}", error.without_url()))?;
