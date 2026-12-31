@@ -1,6 +1,8 @@
 //! Settings → Account: profile picture and display name, the accounts of this
 //! app, the Matrix ID, contact information and blocked users.
 
+mod refresh;
+
 use diddy_core::{ConnectionProfile, OwnProfile, SessionState, ThirdPartyId};
 use gpui::prelude::*;
 use gpui::{AnyElement, ClipboardItem, Context, Entity, SharedString, Window, div, px};
@@ -26,6 +28,7 @@ pub struct AccountState {
     /// `None` while loading.
     profile: Option<Result<OwnProfile, SharedString>>,
     name: Entity<TextInput>,
+    refreshes: refresh::Refreshes,
     accounts: Option<Vec<ConnectionProfile>>,
     /// The account whose Remove was clicked once.
     confirm_remove: Option<String>,
@@ -80,6 +83,7 @@ impl AccountState {
         Self {
             profile: None,
             name,
+            refreshes: refresh::Refreshes::default(),
             accounts: None,
             confirm_remove: None,
             accounts_error: None,
@@ -99,6 +103,7 @@ impl AccountState {
         window: &mut Window,
         cx: &mut Context<SettingsView>,
     ) {
+        let request = self.refreshes.begin(self.name.read(cx).content_version());
         self.copied = false;
         self.error = None;
         self.confirm_remove = None;
@@ -115,14 +120,21 @@ impl AccountState {
             let blocked = blocked.await;
             this.update_in(cx, |this, window, cx| {
                 let account = &mut this.account;
+                let update = account
+                    .refreshes
+                    .update(request, account.name.read(cx).content_version());
+                if update == refresh::Update::Ignore {
+                    return;
+                }
                 account.profile = Some(profile.map_err(|e| format!("{e:#}").into()));
                 account.accounts = accounts.ok();
                 account.contact = Some(contact.map_err(|e| format!("{e:#}").into()));
                 account.blocked = Some(blocked.map_err(|e| format!("{e:#}").into()));
-                if let Some(Ok(OwnProfile {
-                    display_name: Some(name),
-                    ..
-                })) = &account.profile
+                if update == refresh::Update::IncludeName
+                    && let Some(Ok(OwnProfile {
+                        display_name: Some(name),
+                        ..
+                    })) = &account.profile
                 {
                     let name = name.clone();
                     account
