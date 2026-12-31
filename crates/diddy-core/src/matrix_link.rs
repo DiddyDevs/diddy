@@ -101,7 +101,7 @@ pub fn parse_matrix_link(link: &str) -> Option<MatrixLink> {
     let mut segments: Vec<_> = path.split('/').filter(|s| !s.is_empty()).collect();
     if let Kind::Matrix = kind {
         // Some links include the sigil. Other punctuation belongs to the ID.
-        for pair in segments.chunks_exact_mut(2) {
+        for pair in segments.as_chunks_mut::<2>().0 {
             let sigil = match pair[0] {
                 "u" | "user" => '@',
                 "r" | "room" => '#',
