@@ -1865,8 +1865,19 @@ impl Core {
             .await
             .map_err(crate::tasks::error)
             .context("removing the session was interrupted")??;
-        if let Err(err) = crate::tasks::fs::remove_dir_all(store_dir).await {
-            warn!("failed to delete the store: {err}");
+        // Windows can keep SQLite files locked while SDK workers wind down.
+        // Retry before reporting logout so the store isn't left behind.
+        let mut retries = if cfg!(windows) { 50 } else { 0 };
+        while let Err(err) = crate::tasks::fs::remove_dir_all(store_dir.as_path()).await {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                break;
+            }
+            if retries == 0 {
+                warn!("failed to delete the store: {err}");
+                break;
+            }
+            retries -= 1;
+            crate::tasks::time::sleep(Duration::from_millis(100)).await;
         }
         for path in self.inner.paths.personal_files() {
             match crate::tasks::fs::remove_file(&path).await {
