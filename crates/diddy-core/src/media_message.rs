@@ -17,16 +17,25 @@ use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
 };
 use matrix_sdk::media::{MediaFormat, MediaThumbnailSettings};
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::room::reply::EnforceThread;
+use matrix_sdk::room::reply::Reply;
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::ruma::events::room::message::{AddMentions, ReplyWithinThread};
 use matrix_sdk::ruma::events::room::message::{FormattedBody, MessageFormat, MessageType};
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
-use matrix_sdk::ruma::{EventId, TransactionId, UInt};
+use matrix_sdk::ruma::{EventId, OwnedTransactionId, TransactionId, UInt};
 use matrix_sdk_ui::Timeline;
 
 use crate::image_limits::PictureFormat;
 use crate::outgoing::caption_content;
+#[cfg(not(target_family = "wasm"))]
+use crate::reply_relation::file_answer;
 use crate::service::message_actions::file_reply;
+#[cfg(not(target_family = "wasm"))]
+use crate::service::message_actions::look_up;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
 use crate::visible_text;
@@ -91,7 +100,7 @@ impl MediaSourceRef {
         crate::media_stream::cache_name(&self.to_sdk()?)
     }
 
-    fn from_sdk(source: &MediaSource) -> Self {
+    pub(crate) fn from_sdk(source: &MediaSource) -> Self {
         match source {
             MediaSource::Plain(uri) => Self::Plain(uri.to_string()),
             MediaSource::Encrypted(file) => Self::Encrypted {
@@ -1109,6 +1118,66 @@ fn media_format(format: FetchFormat, encrypted: bool) -> (String, MediaFormat) {
     }
 }
 
+/// What the SDK takes to send a file.
+type Attachment = (String, mime::Mime, Vec<u8>, AttachmentConfig);
+
+async fn attachment(
+    request: Outgoing,
+    prepared: Prepared,
+    reply: Option<Reply>,
+    txn_id: OwnedTransactionId,
+) -> Result<Attachment> {
+    let (caption, mentions) = match request
+        .caption
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())
+        .map(|c| caption_content(c, &request.mentions, request.plain))
+    {
+        Some((caption, mentions)) => (Some(caption), mentions),
+        None => (None, None),
+    };
+    let extra_content =
+        spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
+    let bytes = upload_bytes(prepared.bytes).await?;
+    let config = AttachmentConfig {
+        txn_id: Some(txn_id),
+        info: Some(prepared.info),
+        thumbnail: prepared.thumbnail,
+        caption,
+        mentions,
+        reply,
+        extra_content,
+    };
+    Ok((prepared.filename, prepared.mime, bytes, config))
+}
+
+/// A file to send without a timeline, see `Core::send_file_post`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn prepare_post(
+    core: &Core,
+    room: &matrix_sdk::Room,
+    request: AttachmentRequest,
+    thread_root: Option<&str>,
+    txn_id: OwnedTransactionId,
+    max_size: Option<u64>,
+) -> Result<Attachment> {
+    let (mut request, prepared) = prepare_request(request, max_size).await?;
+    core.link_rooms(&mut request.mentions).await;
+    let reply = match (&request.in_reply_to, thread_root) {
+        (Some(answered), thread) => {
+            let answered = look_up(room, &EventId::parse(answered)?).await?;
+            Some(file_answer(answered.raw(), thread.is_some())?)
+        }
+        (None, Some(root)) => Some(Reply {
+            event_id: crate::automation::last_in_thread(room, &EventId::parse(root)?).await,
+            enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
+            add_mentions: AddMentions::No,
+        }),
+        (None, None) => None,
+    };
+    attachment(request, prepared, reply, txn_id).await
+}
+
 impl Core {
     /// Downloads (and decrypts) a media file. Cached in memory; the SDK also
     /// keeps its own store.
@@ -1237,37 +1306,20 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             core.link_rooms(&mut request.mentions).await;
-            let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
+            let in_reply_to = request.in_reply_to.take().map(EventId::parse).transpose()?;
             let reply =
                 file_reply(&timeline, thread_root.as_deref(), in_reply_to.as_deref()).await?;
-            let room = timeline.room();
-            let (caption, mentions) = match request
-                .caption
-                .map(|c| c.trim().to_owned())
-                .filter(|c| !c.is_empty())
-                .map(|c| caption_content(c, &request.mentions, request.plain))
-            {
-                Some((caption, mentions)) => (Some(caption), mentions),
-                None => (None, None),
-            };
-            let extra_content =
-                spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
-            let bytes = upload_bytes(prepared.bytes).await?;
             let txn_id = TransactionId::new();
-            if request.spoiler && extra_content.is_some() {
+            let spoiler = request.spoiler;
+            let (filename, mime, bytes, config) =
+                attachment(request, prepared, reply, txn_id.clone()).await?;
+            if spoiler && config.extra_content.is_some() {
                 record_spoiler_echo(txn_id.to_string());
             }
-            let config = AttachmentConfig {
-                txn_id: Some(txn_id),
-                info: Some(prepared.info),
-                thumbnail: prepared.thumbnail,
-                caption,
-                mentions,
-                reply,
-                extra_content,
-            };
-            room.send_queue()
-                .send_attachment(prepared.filename, prepared.mime, bytes, config)
+            timeline
+                .room()
+                .send_queue()
+                .send_attachment(filename, mime, bytes, config)
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())

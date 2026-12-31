@@ -12,7 +12,7 @@ use matrix_sdk::ruma::events::poll::unstable_start::{
     NewUnstablePollStartEventContent, UnstablePollAnswer, UnstablePollAnswers,
     UnstablePollStartContentBlock, UnstablePollStartEventContent,
 };
-use matrix_sdk::ruma::{EventId, RoomId, TransactionId, UInt};
+use matrix_sdk::ruma::{EventId, OwnedEventId, RoomId, TransactionId, UInt};
 use matrix_sdk_ui::timeline::PollResult;
 
 use crate::service::{Core, CoreFuture};
@@ -454,15 +454,38 @@ fn start_content(draft: &PollDraft) -> Result<NewUnstablePollStartEventContent> 
     ))
 }
 
+/// The event that starts a poll.
+pub(crate) fn start_event(draft: &PollDraft) -> Result<AnyMessageLikeEventContent> {
+    let content = UnstablePollStartEventContent::New(start_content(draft)?);
+    Ok(AnyMessageLikeEventContent::UnstablePollStart(content))
+}
+
+/// The event that votes for `answers`. A stable poll is answered with the stable type.
+pub(crate) fn vote_event(
+    poll: OwnedEventId,
+    answers: Vec<String>,
+    stable: bool,
+) -> AnyMessageLikeEventContent {
+    if stable {
+        AnyMessageLikeEventContent::PollResponse(PollResponseEventContent::new(
+            answers.into(),
+            poll,
+        ))
+    } else {
+        AnyMessageLikeEventContent::UnstablePollResponse(UnstablePollResponseEventContent::new(
+            answers, poll,
+        ))
+    }
+}
+
 impl Core {
     /// Sends a new poll to the room.
     pub fn send_poll(&self, room_id: String, draft: PollDraft) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let (timeline, _) = core.timeline_for(&RoomId::parse(&room_id)?).await?;
-            let content = UnstablePollStartEventContent::New(start_content(&draft)?);
             timeline
-                .send(AnyMessageLikeEventContent::UnstablePollStart(content))
+                .send(start_event(&draft)?)
                 .await
                 .map_err(crate::tasks::error)
                 .context(diddy_i18n::t!("Could not send the poll. Please try again."))?;
@@ -485,21 +508,11 @@ impl Core {
                 .scoped_timeline(&room_id, thread_root.as_deref())
                 .await?;
             let event_id = EventId::parse(&poll_event_id)?;
-            // A stable poll is answered with the stable type.
             let stable = timeline
                 .item_by_event_id(&event_id)
                 .await
                 .is_some_and(|item| crate::timeline::stable_poll_start(&item).is_some());
-            let content = if stable {
-                AnyMessageLikeEventContent::PollResponse(PollResponseEventContent::new(
-                    answers.into(),
-                    event_id,
-                ))
-            } else {
-                AnyMessageLikeEventContent::UnstablePollResponse(
-                    UnstablePollResponseEventContent::new(answers, event_id),
-                )
-            };
+            let content = vote_event(event_id, answers, stable);
             timeline.send(content).await.map_err(crate::tasks::error)?;
             Ok(())
         })

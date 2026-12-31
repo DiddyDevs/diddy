@@ -37,13 +37,27 @@ fn capturer(kind: DesktopCaptureSourceType) -> Option<DesktopCapturer> {
     DesktopCapturer::new(options)
 }
 
+/// Whether libwebrtc may be asked for windows. On X11 it finds them by the mark that window
+/// managers put on them. Where there never was one, the X server does not know the name of that
+/// mark, and asking for it nevertheless is an error for which Xlib ends the whole process.
+fn windows_can_be_listed() -> bool {
+    #[cfg(target_os = "linux")]
+    if !uses_portal() {
+        use x11rb::protocol::xproto::ConnectionExt as _;
+        let mark = x11rb::connect(None).ok().and_then(|(connection, _)| {
+            let known = connection.intern_atom(true, b"WM_STATE").ok()?;
+            Some(known.reply().ok()?.atom)
+        });
+        return mark.is_some_and(|atom| atom != x11rb::NONE);
+    }
+    true
+}
+
 /// Screens and (where the platform lists them) windows.
 pub fn list_sources() -> Vec<ShareSource> {
     let mut sources = Vec::new();
-    for (kind, is_window) in [
-        (screen_source_type(), false),
-        (DesktopCaptureSourceType::Window, true),
-    ] {
+    let windows = windows_can_be_listed().then_some((DesktopCaptureSourceType::Window, true));
+    for (kind, is_window) in std::iter::once((screen_source_type(), false)).chain(windows) {
         if let Some(capturer) = capturer(kind) {
             sources.extend(
                 capturer

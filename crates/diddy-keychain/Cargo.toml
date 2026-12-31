@@ -1,0 +1,26 @@
+[package]
+name = "diddy-keychain"
+description = "Keeps the secrets of a session in the credential store of the system"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Shared by the app and the command line, which open the same profile.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Without its default features, so that the command line can be built without calls.
+diddy-core = { path = "../diddy-core", default-features = false }
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+keyring.workspace = true
+
+# `keyring` chooses no store on iOS; this is the one its other systems choose for Apple's.
+[target.'cfg(target_os = "ios")'.dependencies]
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", default-features = false, features = ["protected"] }

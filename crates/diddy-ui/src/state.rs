@@ -529,9 +529,24 @@ impl AppState {
         .detach();
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn core_of(&self, serial: u64) -> Option<&Core> {
+        if serial == self.core_serial {
+            return Some(&self.core);
+        }
+        let account = self.background.iter().find(|a| a.serial == serial)?;
+        Some(&account.core)
+    }
+
     /// Hands an event to the screen or to the background account whose core
     /// sent it. `false` once that core is neither.
     fn route(&mut self, serial: u64, event: CoreEvent, cx: &mut Context<Self>) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(observer) = cx.try_global::<crate::automation::Observer>()
+            && let Some(core) = self.core_of(serial)
+        {
+            (observer.0)(core, &event);
+        }
         let started = if serial == self.core_serial {
             self.apply(event, cx);
             has_started(
