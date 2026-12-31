@@ -135,15 +135,33 @@ globalThis.diddyTranscript = (room, data) => {
   if (!panel.open || !current || current.room !== room) return;
   const log = byId("messages");
   const old = new Map([...log.children].map(el => [el.dataset.id, el]));
+  const lines = JSON.parse(data);
+  const retained = new Set(lines.map(([id]) => id));
+  // Allow a small gap for fractional scrolling. Measure before the log grows.
+  const follow = !old.size || log.scrollHeight - log.clientHeight - log.scrollTop <= 8;
+  const top = log.getBoundingClientRect().top;
+  const anchor = !follow && [...old.values()].find(line =>
+    retained.has(line.dataset.id) && line.getBoundingClientRect().bottom > top);
+  const offset = anchor && anchor.getBoundingClientRect().top - top;
+
+  // Evict first so a sliding window doesn't reinsert every retained live region entry.
+  for (const [id, line] of old) {
+    if (!retained.has(id)) line.remove();
+  }
   let previous = null;
-  for (const [id, text] of JSON.parse(data)) {
+  for (const [id, text] of lines) {
     const line = old.get(id) || document.createElement("p");
-    old.delete(id);
     line.dataset.id = id;
     if (line.textContent !== text) line.textContent = text;
     const before = previous ? previous.nextSibling : log.firstChild;
     if (line !== before) log.insertBefore(line, before);
     previous = line;
   }
-  for (const el of old.values()) el.remove();
+  if (follow) {
+    log.scrollTop = log.scrollHeight;
+  } else if (anchor) {
+    // Correct only the displacement left after native scroll anchoring.
+    const delta = anchor.getBoundingClientRect().top - log.getBoundingClientRect().top - offset;
+    if (delta) log.scrollTop += delta;
+  }
 };
