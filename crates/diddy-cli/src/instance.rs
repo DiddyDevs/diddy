@@ -15,10 +15,13 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use diddy_core::profile_lock::{self, Claim};
 
+/// Bound native threads waiting for a token while allowing simultaneous starts.
+const MAX_HANDSHAKES: usize = 8;
 /// How long a second start waits for the running Diddy's answer.
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// How long it waits for the connection. The system makes that one at once,
@@ -242,17 +245,21 @@ pub fn serve(
     leaves: bool,
     on_visit: impl Fn(Visit) + Send + Sync + 'static,
 ) {
-    let on_visit = std::sync::Arc::new(on_visit);
+    let on_visit = Arc::new(on_visit);
+    let handshakes = Arc::new(tokio::sync::Semaphore::new(MAX_HANDSHAKES));
     std::thread::Builder::new()
         .name("single-instance".into())
         .spawn(move || {
             for stream in listener.incoming().flatten() {
-                // A connection that says nothing must not hold up the others.
+                // A second start retries while the profile is busy.
+                let Ok(permit) = handshakes.clone().try_acquire_owned() else {
+                    continue;
+                };
                 let (token, on_visit) = (token.clone(), on_visit.clone());
                 let _ = std::thread::Builder::new()
                     .name("single-instance-visit".into())
                     .spawn(move || {
-                        if let Some(visit) = answer(stream, &token, leaves) {
+                        if let Some(visit) = answer(stream, &token, leaves, permit) {
                             on_visit(visit);
                         }
                     });
@@ -261,11 +268,17 @@ pub fn serve(
         .expect("spawn the single-instance thread");
 }
 
-fn answer(mut stream: TcpStream, token: &str, leaves: bool) -> Option<Visit> {
+fn answer(
+    mut stream: TcpStream,
+    token: &str,
+    leaves: bool,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Option<Visit> {
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
     if !same_token(&read_line(&mut stream, 256).ok()?, token) {
         return None;
     }
+    drop(permit);
     let first = read_line(&mut stream, MAX_REQUEST_BYTES).ok()?;
     if first == CONTROL {
         stream.write_all(format!("{ACK}\n").as_bytes()).ok()?;
@@ -326,13 +339,19 @@ mod tests {
         assert_eq!(Endpoint::parse("41234 a b"), None);
     }
 
+    fn permit() -> tokio::sync::OwnedSemaphorePermit {
+        Arc::new(tokio::sync::Semaphore::new(1))
+            .try_acquire_owned()
+            .unwrap()
+    }
+
     /// What a visit with these bytes gets, and what it is taken for.
     fn visit(leaves: bool, bytes: &[u8]) -> (String, Option<Visit>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let mut visitor = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         visitor.write_all(bytes).unwrap();
         visitor.shutdown(std::net::Shutdown::Write).unwrap();
-        let visit = answer(listener.accept().unwrap().0, "t0k", leaves);
+        let visit = answer(listener.accept().unwrap().0, "t0k", leaves, permit());
         let line = match &visit {
             Some(_) => read_line(&mut visitor, 64).unwrap(),
             None => String::new(),
@@ -395,6 +414,55 @@ mod tests {
         };
         ours.write_all(b"hello\n").unwrap();
         assert_eq!(read_line(&mut theirs, 64).unwrap(), "hello");
+    }
+
+    #[test]
+    fn idle_handshakes_are_capped_and_time_out_before_the_next_start() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = Endpoint {
+            port: listener.local_addr().unwrap().port(),
+            token: random_token(),
+        };
+        let (sender, starts) = mpsc::channel();
+        serve(listener, endpoint.token.clone(), false, move |visit| {
+            if let Visit::Start(args) = visit {
+                sender.send(args).unwrap();
+            }
+        });
+        let mut idle: Vec<_> = (1..MAX_HANDSHAKES)
+            .map(|_| connect(&endpoint).unwrap())
+            .collect();
+        let args = ["--hello".to_owned()];
+        let message = request(&endpoint.token, &args);
+        assert_eq!(hand_over(&endpoint, &message).unwrap(), Answer::Taken);
+        assert_eq!(starts.recv_timeout(TIMEOUT).unwrap(), args);
+        idle.push(connect(&endpoint).unwrap());
+        assert!(hand_over(&endpoint, &message).is_err());
+        for mut stream in idle {
+            stream.set_read_timeout(Some(TIMEOUT * 3)).unwrap();
+            assert_eq!(stream.read(&mut [0]).unwrap(), 0);
+        }
+        assert_eq!(hand_over(&endpoint, &message).unwrap(), Answer::Taken);
+        assert_eq!(starts.recv_timeout(TIMEOUT).unwrap(), args);
+    }
+
+    #[test]
+    fn open_control_sessions_do_not_count_as_handshakes() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = Endpoint {
+            port: listener.local_addr().unwrap().port(),
+            token: random_token(),
+        };
+        serve(listener, endpoint.token.clone(), false, |visit| {
+            if let Visit::Control(mut stream) = visit {
+                let _ = stream.read(&mut [0]);
+            }
+        });
+        let _sessions: Vec<_> = (0..MAX_HANDSHAKES)
+            .map(|_| control_at(&endpoint).unwrap())
+            .collect();
+        let message = request(&endpoint.token, &[]);
+        assert_eq!(hand_over(&endpoint, &message).unwrap(), Answer::Taken);
     }
 
     #[test]
@@ -504,7 +572,7 @@ mod tests {
             let address = listener.local_addr().unwrap();
             let receiver = std::thread::spawn(move || {
                 let (stream, _) = listener.accept().unwrap();
-                answer(stream, "t", false)
+                answer(stream, "t", false, permit())
             });
             let mut stream = TcpStream::connect(address).unwrap();
             let prefix = "x".repeat(MAX_REQUEST_BYTES - 3);
