@@ -254,8 +254,7 @@ pub fn is_password_required(err: &anyhow::Error) -> bool {
 /// One verification flow (a request and whatever it turned into).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerificationFlow {
-    pub flow_id: String,
-    pub other_user_id: String,
+    pub id: crate::VerificationId,
     /// `Display name (DEVICEID)` of the other session, once known.
     pub other_device: Option<String>,
     /// Verifying one of our own sessions rather than another user.
