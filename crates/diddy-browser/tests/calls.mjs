@@ -680,3 +680,82 @@ test("a failed camera switch respects a later off request", async t => {
   assert.equal(call.own.camera, undefined);
   await call.stop();
 });
+
+function switching(t) {
+  const requests = [];
+  browser(t, {getUserMedia:({audio}) => {
+    const request = Promise.withResolvers();
+    requests.push({
+      audio, reject:request.reject,
+      grant() {
+        this.stream = new Stream([new MediaTrack("audio")]);
+        request.resolve(this.stream);
+      },
+    });
+    return request.promise;
+  }});
+  const options = {...config, muted:false, input:"A"};
+  const {call} = start(options);
+  requests[0].grant();
+  return {call, options, requests};
+}
+
+test("volume and voice changes keep the pending microphone", async t => {
+  const {call, options, requests} = switching(t);
+  await until(() => call.microphone.stream);
+  const choice = call.input("B");
+  call.configure({...options, volume:0.5});
+  assert.equal(requests.length, 2);
+  const voice = {noiseSuppression:true};
+  call.configure({...options, voice});
+  assert.deepEqual(requests.map(r => r.audio.deviceId.exact), ["A", "B", "B"]);
+  assert.equal(requests[2].audio.noiseSuppression, true);
+  requests[2].grant();
+  await choice;
+  requests[1].grant();
+  await turn();
+  call.configure({...options, voice, input:"B"});
+  assert.equal(requests.length, 3);
+  assert.equal(call.microphone.stream, requests[2].stream);
+  await call.stop();
+  assert.equal(live(), 0);
+});
+
+test("mute, leave and a newer choice supersede a microphone prompt", async t => {
+  for (const action of ["mute", "leave", "choose"]) {
+    const {call, options, requests} = switching(t);
+    await until(() => call.microphone.stream);
+    const cancelled = assert.rejects(call.input("B"), /AbortError/);
+    if (action === "mute") call.configure({...options, muted:true});
+    if (action === "leave") await call.stop();
+    if (action === "choose") {
+      const current = call.input("C");
+      requests[2].grant();
+      await current;
+    }
+    requests[1].grant();
+    await cancelled;
+    await turn();
+    assert.equal(requests[1].stream.tracks[0].readyState, "ended");
+    assert.equal(call.microphone.stream, action === "choose" ? requests[2].stream : null);
+    await call.stop();
+    assert.equal(live(), 0);
+  }
+});
+
+test("failed microphone choice restores the committed device with current processing", async t => {
+  const {call, options, requests} = switching(t);
+  await until(() => call.microphone.stream);
+  const failed = assert.rejects(call.input("B"), /NotFoundError/);
+  const voice = {echoCancellation:true};
+  call.configure({...options, voice});
+  requests[2].reject(new DOMException("Gone", "NotFoundError"));
+  await failed;
+  assert.deepEqual(requests[3].audio, {...voice, deviceId:{exact:"A"}});
+  requests[3].grant();
+  requests[1].grant();
+  await until(() => call.microphone.stream);
+  assert.equal(call.microphone.stream, requests[3].stream);
+  await call.stop();
+  assert.equal(live(), 0);
+});
