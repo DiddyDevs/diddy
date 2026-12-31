@@ -51,6 +51,7 @@ pub use soundboard::{
     Added, Clip, ClipId, DownloadedClip, MAX_NAME_CHARS, Soundboard, clip_name, prepare_download,
 };
 pub use track::{MAX_TRACK_SAMPLES, TrackHandle, TrackPcm, decode_track};
+pub use voice_encode::downmix_selected;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum AppSound {

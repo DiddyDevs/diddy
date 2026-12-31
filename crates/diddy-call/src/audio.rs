@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, anyhow, bail};
-use diddy_audio::devices;
+use diddy_audio::{devices, downmix_selected};
 use diddy_rtc::media::AudioFrame;
 use livekit::webrtc::native::apm::AudioProcessingModule;
 use nnnoiseless::DenoiseState;
@@ -387,6 +387,45 @@ impl Drop for Capture {
     }
 }
 
+/// Write mono to one contiguous slice of the interleaved hardware output, or
+/// to both stereo channels when no iOS channel map applies.
+fn fill_channels(
+    mono: &[f32],
+    channels: usize,
+    target: Option<(usize, usize)>,
+    out: &mut Vec<f32>,
+) {
+    out.clear();
+    if let Some((start, len)) = target {
+        let end = start.saturating_add(len);
+        for &sample in mono {
+            for channel in 0..channels {
+                out.push(if (start..end).contains(&channel) {
+                    sample
+                } else {
+                    0.0
+                });
+            }
+        }
+    } else {
+        out.extend(mono.iter().flat_map(|&sample| [sample, sample]));
+    }
+}
+
+fn channel_width(channels: usize) -> rodio::ChannelCount {
+    let width = u16::try_from(channels).unwrap_or(1);
+    std::num::NonZeroU16::new(width)
+        .unwrap_or_else(|| std::num::NonZeroU16::new(1).expect("one channel is nonzero"))
+}
+
+fn call_mapping(route: devices::CallRoute) -> Result<Option<devices::CallChannels>> {
+    let channels = route.channels.filter(|channels| channels.valid());
+    if route.required && channels.is_none() {
+        bail!("The dual-route channel mapping is unavailable.");
+    }
+    Ok(channels)
+}
+
 fn open_input(
     wanted: Option<&str>,
     processing: Processing,
@@ -408,6 +447,16 @@ fn open_input(
     let config: cpal::StreamConfig = supported.config();
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
+    let mapping = call_mapping(devices::call_route())?;
+    if let Some(mapping) = mapping
+        && mapping.input_total != channels
+    {
+        bail!(
+            "dual-route microphone has {channels} channels, expected {}",
+            mapping.input_total
+        );
+    }
+    let selected = mapping.map(|mapping| mapping.input);
 
     let mut resampler = Resampler::new(rate, SAMPLE_RATE);
     let mut chunker = Chunker::default();
@@ -416,7 +465,7 @@ fn open_input(
         delivered.store(true, Ordering::Relaxed);
         mono.clear();
         resampled.clear();
-        downmix(samples, channels, &mut mono);
+        downmix_selected(samples, channels, selected, &mut mono);
         resampler.process(&mono, &mut resampled);
         chunker.push(&resampled);
         while let Some(mut frame) = chunker.next_frame() {
@@ -540,7 +589,11 @@ impl Playback {
         let (ready_tx, ready_rx) = std::sync::mpsc::channel();
         let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
         let asked = Arc::new(AtomicBool::new(false));
-        let source = MixSource::new(mix.clone(), processing, asked.clone());
+        let mapping = call_mapping(devices::call_route())?;
+        let output_channels = mapping.map_or(2, |mapping| mapping.output_total);
+        let target = mapping.map(|mapping| (mapping.output_start, mapping.output_len));
+        let source = MixSource::new(mix.clone(), processing, asked.clone())
+            .with_channel_map(output_channels, target);
         let thread = std::thread::Builder::new()
             .name("diddy-speakers".into())
             .spawn(move || {
@@ -622,11 +675,14 @@ fn open_output(
             warn!("speaker error: {err}");
         }
     };
+    let channels = source.channel_override();
     let mut stream = DeviceSinkBuilder::from_device(device)
         .and_then(|builder| {
-            builder
-                .with_error_callback(on_error)
-                .open_sink_or_fallback()
+            let builder = builder.with_error_callback(on_error);
+            match channels {
+                Some(channels) => builder.with_channels(channels).open_stream(),
+                None => builder.open_sink_or_fallback(),
+            }
         })
         .context("could not open the speakers")?;
     stream.log_on_drop(false);
@@ -634,15 +690,19 @@ fn open_output(
     Ok(stream)
 }
 
-/// Endless stereo source that pulls 10 ms of the mix at a time.
+/// Endless hardware-output source that pulls 10 ms of the mix at a time.
 struct MixSource {
     mix: PlaybackMix,
     processing: Processing,
     /// See [`Playback::take_asked`].
     asked: Arc<AtomicBool>,
-    /// Interleaved stereo.
+    /// Interleaved hardware output.
     buffer: Vec<f32>,
     position: usize,
+    /// Number of interleaved channels in the mixer.
+    channels: usize,
+    /// Slice of the flattened output channels that receives sound.
+    target: Option<(usize, usize)>,
 }
 
 impl MixSource {
@@ -653,7 +713,24 @@ impl MixSource {
             asked,
             buffer: Vec::new(),
             position: 0,
+            channels: 2,
+            target: None,
         }
+    }
+
+    fn with_channel_map(mut self, channels: usize, target: Option<(usize, usize)>) -> Self {
+        self.channels = channels;
+        self.target = target;
+        self
+    }
+
+    fn channel_count(&self) -> rodio::ChannelCount {
+        channel_width(self.channels)
+    }
+
+    /// Override the device's preferred channel count only for a dual-route map.
+    fn channel_override(&self) -> Option<rodio::ChannelCount> {
+        self.target.map(|_| self.channel_count())
     }
 
     fn refill(&mut self) {
@@ -672,9 +749,7 @@ impl MixSource {
             }
             self.processing.far_end(&mut reference);
         }
-        self.buffer.clear();
-        self.buffer
-            .extend(mono.iter().flat_map(|&sample| [sample, sample]));
+        fill_channels(&mono, self.channels, self.target, &mut self.buffer);
         self.position = 0;
     }
 }
@@ -698,7 +773,7 @@ impl Source for MixSource {
     }
 
     fn channels(&self) -> rodio::ChannelCount {
-        rodio::nz!(2)
+        self.channel_count()
     }
 
     fn sample_rate(&self) -> rodio::SampleRate {
@@ -835,6 +910,51 @@ mod tests {
             }
         }
         assert_eq!(reopened, [13]);
+    }
+
+    #[test]
+    fn dual_route_takes_only_the_selected_microphone_and_silences_other_speakers() {
+        let mut mono = Vec::new();
+        downmix_selected(
+            &[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+            4,
+            Some(1),
+            &mut mono,
+        );
+        assert_eq!(mono, [2.0, 6.0]);
+
+        let mut fallback = Vec::new();
+        downmix_selected(&[1.0, 3.0], 2, Some(9), &mut fallback);
+        assert_eq!(fallback, [2.0]);
+
+        let mut output = Vec::new();
+        fill_channels(&[0.5_f32, -0.5], 4, Some((2, 2)), &mut output);
+        assert_eq!(output, [0.0, 0.0, 0.5, 0.5, 0.0, 0.0, -0.5, -0.5]);
+        fill_channels(&[0.5], 2, None, &mut output);
+        assert_eq!(output, [0.5, 0.5]);
+    }
+
+    #[test]
+    fn required_mapping_never_falls_back_to_ordinary_stereo() {
+        let mapping = devices::CallChannels {
+            input: 1,
+            input_total: 3,
+            output_start: 2,
+            output_len: 2,
+            output_total: 4,
+        };
+        let route = |channels, required| devices::CallRoute { channels, required };
+        assert!(call_mapping(route(None, false)).unwrap().is_none());
+        assert!(call_mapping(route(None, true)).is_err());
+        assert_eq!(
+            call_mapping(route(Some(mapping), true)).unwrap(),
+            Some(mapping)
+        );
+        let invalid = devices::CallChannels {
+            output_len: 0,
+            ..mapping
+        };
+        assert!(call_mapping(route(Some(invalid), true)).is_err());
     }
 
     #[test]

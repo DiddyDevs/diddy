@@ -17,6 +17,65 @@ pub fn route_revision() -> usize {
     ROUTE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Flattened input and output channel positions of the selected iOS route.
+///
+/// A multi-device route can put one input and one output from different
+/// ports into the same global channel space. Capture reads `input` and
+/// playback silences everything except `output_start..output_start + output_len`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallChannels {
+    pub input: usize,
+    pub input_total: usize,
+    pub output_start: usize,
+    pub output_len: usize,
+    pub output_total: usize,
+}
+
+impl CallChannels {
+    pub fn valid(self) -> bool {
+        self.input_total > 0
+            && self.input < self.input_total
+            && self.output_len > 0
+            && self.output_total > 0
+            && self
+                .output_start
+                .checked_add(self.output_len)
+                .is_some_and(|end| end <= self.output_total)
+    }
+}
+
+/// One iOS route snapshot: the active mapping, and whether dual playout
+/// requires it instead of ordinary stereo.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CallRoute {
+    pub channels: Option<CallChannels>,
+    pub required: bool,
+}
+
+#[cfg(target_os = "ios")]
+static CALL_ROUTE: std::sync::LazyLock<std::sync::Mutex<CallRoute>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(CallRoute::default()));
+
+/// Set the channel mapping and whether the next CPAL streams must use it.
+/// Clearing `required` restores ordinary stereo playout.
+#[cfg(target_os = "ios")]
+pub fn set_call_channels(channels: Option<CallChannels>, required: bool) {
+    let mut route = CALL_ROUTE.lock().expect("iOS route channel mapping");
+    route.channels = channels;
+    route.required = required;
+}
+
+/// One consistent iOS route snapshot for capture and playback.
+#[cfg(target_os = "ios")]
+pub fn call_route() -> CallRoute {
+    *CALL_ROUTE.lock().expect("iOS route channel mapping")
+}
+
+#[cfg(not(target_os = "ios"))]
+pub fn call_route() -> CallRoute {
+    CallRoute::default()
+}
+
 #[cfg(target_os = "ios")]
 static ACTIVATE: std::sync::OnceLock<fn() -> Result<(), String>> = std::sync::OnceLock::new();
 
@@ -204,5 +263,39 @@ mod tests {
         assert!(stream_still_runs(cpal::ErrorKind::DeviceChanged));
         assert!(!stream_still_runs(cpal::ErrorKind::DeviceNotAvailable));
         assert!(!stream_still_runs(cpal::ErrorKind::BackendError));
+    }
+
+    #[test]
+    fn a_call_channel_map_stays_inside_the_flattened_route() {
+        let valid = CallChannels {
+            input: 1,
+            input_total: 2,
+            output_start: 2,
+            output_len: 2,
+            output_total: 4,
+        };
+        assert!(valid.valid());
+        assert!(!CallChannels { input: 2, ..valid }.valid());
+        assert!(
+            !CallChannels {
+                output_len: 0,
+                ..valid
+            }
+            .valid()
+        );
+        assert!(
+            !CallChannels {
+                output_start: 3,
+                ..valid
+            }
+            .valid()
+        );
+        assert!(
+            !CallChannels {
+                output_len: usize::MAX,
+                ..valid
+            }
+            .valid()
+        );
     }
 }

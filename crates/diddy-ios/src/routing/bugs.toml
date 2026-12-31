@@ -6,6 +6,13 @@ plant = "uid.is_none() && !built_in"
 rule = "an external microphone releases the built-in output"
 
 [[bug]]
+name = "ignore-dual-route"
+file = "routing.rs"
+find = "self.output == Output::Speaker && dual_route"
+plant = "false"
+rule = "a dual-capable choice keeps the headset microphone with the loudspeaker"
+
+[[bug]]
 name = "keep-missing-headset"
 file = "routing.rs"
 find = "!present"

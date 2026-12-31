@@ -60,15 +60,24 @@ impl Resampler {
     }
 }
 
-/// Averages interleaved samples of `channels` channels into one.
-#[cfg(not(target_family = "wasm"))]
-pub fn downmix(samples: &[f32], channels: usize, out: &mut Vec<f32>) {
+/// Copies only one channel of an interleaved multi-channel route, otherwise
+/// averages every channel.
+pub fn downmix_selected(
+    samples: &[f32],
+    channels: usize,
+    selected: Option<usize>,
+    out: &mut Vec<f32>,
+) {
     let channels = channels.max(1);
-    out.extend(
-        samples
-            .chunks(channels)
-            .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32),
-    );
+    if let Some(index) = selected.filter(|&index| index < channels) {
+        out.extend(samples.chunks_exact(channels).map(|frame| frame[index]));
+    } else {
+        out.extend(
+            samples
+                .chunks(channels)
+                .map(|frame| frame.iter().sum::<f32>() / frame.len() as f32),
+        );
+    }
 }
 
 /// The peak of every [`LEVEL_WINDOW`] samples, 0..1.
@@ -268,8 +277,18 @@ mod tests {
     #[test]
     fn downmix_averages_channels() {
         let mut out = Vec::new();
-        downmix(&[1.0, 0.0, -0.5, 0.5], 2, &mut out);
+        downmix_selected(&[1.0, 0.0, -0.5, 0.5], 2, None, &mut out);
         assert_eq!(out, vec![0.5, 0.0]);
+    }
+
+    #[test]
+    fn selected_downmix_takes_only_the_chosen_channel() {
+        let mut out = Vec::new();
+        downmix_selected(&[1.0, 20.0, 3.0, 40.0], 2, Some(1), &mut out);
+        assert_eq!(out, vec![20.0, 40.0]);
+        out.clear();
+        downmix_selected(&[1.0, 40.0], 2, None, &mut out);
+        assert_eq!(out, vec![20.5]);
     }
 
     #[test]
