@@ -128,7 +128,10 @@ pub fn split_language(path: &str) -> (Option<Language>, String) {
 fn weight<'a>(params: impl Iterator<Item = &'a str>) -> f32 {
     params
         .map(str::trim)
-        .find_map(|param| param.strip_prefix("q="))
+        .find_map(|param| {
+            let (name, value) = param.split_once('=')?;
+            name.eq_ignore_ascii_case("q").then_some(value)
+        })
         .map_or(1.0, |value| {
             value
                 .trim()
@@ -305,6 +308,12 @@ mod tests {
         );
         assert_eq!(pick_encoding(Some("*"), BOTH), Encoding::Brotli);
         assert_eq!(pick_encoding(Some("*, br;q=0"), BOTH), Encoding::Gzip);
+        assert_eq!(pick_encoding(Some("br;Q=0, gzip"), BOTH), Encoding::Gzip);
+        assert_eq!(
+            pick_encoding(Some("Br ; Q=0.4, GZip;q=0.6"), BOTH),
+            Encoding::Gzip
+        );
+        assert_eq!(pick_encoding(Some("br;Q=oops"), BOTH), Encoding::Identity);
         assert_eq!(pick_encoding(Some("BR ; Q=1"), BOTH), Encoding::Brotli);
         assert_eq!(pick_encoding(Some("br;q=abc, gzip"), BOTH), Encoding::Gzip);
     }
@@ -335,6 +344,9 @@ mod tests {
             // The one it has comes before English, which it never asked for.
             (Some("fr, de;q=0.3"), Language::German),
             (Some("de;q=0, en;q=0.1"), Language::English),
+            (Some("de;Q=0, en"), Language::English),
+            (Some("De-AT ; Q=0.4, EN;q=0.6"), Language::English),
+            (Some("de;Q=oops"), Language::English),
             (Some("de;q=0"), Language::English),
             (Some("de;q=oops, en;q=0.1"), Language::English),
             // Lower Sorbian and Dutch-like tags are not German.
