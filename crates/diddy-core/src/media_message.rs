@@ -222,7 +222,7 @@ pub struct MediaContent {
     pub source: MediaSourceRef,
     /// Present for images, stickers and anything with a thumbnail.
     pub preview: Option<MediaPreview>,
-    /// Whether the picture may be animated (GIF, animated WebP).
+    /// Whether the picture may be animated (GIF, animated WebP or APNG).
     pub animated: bool,
     /// Set while this is a local echo that is still uploading.
     pub upload: Option<UploadProgress>,
@@ -655,6 +655,9 @@ fn number_after(text: &str, prefix: &str) -> Option<u64> {
 /// pasted or renamed file is unreliable), the extension for everything else.
 pub fn guess_mime(filename: &str, bytes: &[u8]) -> String {
     if let Some(format) = picture_format(bytes) {
+        if format == image::ImageFormat::Png && is_animated_png(bytes) {
+            return "image/apng".to_owned();
+        }
         return format.to_mime_type().to_owned();
     }
     mime_guess::from_path(filename)
@@ -712,6 +715,7 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
     let (format, picture) = crate::image_limits::decode(bytes)?;
     let (width, height) = (picture.width(), picture.height());
     let animated = match format {
+        PictureFormat::Image(image::ImageFormat::Png) => is_animated_png(bytes),
         PictureFormat::Image(image::ImageFormat::Gif) => is_animated_gif(bytes),
         PictureFormat::Image(image::ImageFormat::WebP) => is_animated_webp(bytes),
         _ => false,
@@ -730,6 +734,10 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
         animated,
         thumbnail,
     })
+}
+
+fn is_animated_png(bytes: &[u8]) -> bool {
+    crate::image_limits::frame_count(image::ImageFormat::Png, bytes) > 1
 }
 
 fn is_animated_gif(bytes: &[u8]) -> bool {
@@ -1841,6 +1849,41 @@ mod tests {
         assert_eq!(u64::from(thumb.size), thumb.data.len() as u64);
         assert_eq!(thumb.content_type, mime::IMAGE_PNG);
         assert_eq!(image::load_from_memory(&thumb.data).unwrap(), picture);
+    }
+
+    #[test]
+    fn png_upload_preserves_motion_for_the_timeline() {
+        for (bytes, mime, animated) in [
+            (
+                include_bytes!("fixtures/two-frame.png").to_vec(),
+                "image/apng",
+                true,
+            ),
+            (png(1000, 500), "image/png", false),
+        ] {
+            let source = AttachmentSource::Bytes {
+                filename: "pasted.png".into(),
+                bytes: Arc::new(bytes),
+            };
+            let prepared = prepare(source, None).expect("prepared");
+            assert_eq!(prepared.mime.as_ref(), mime);
+            let AttachmentInfo::Image(info) = prepared.info else {
+                panic!("expected image info");
+            };
+            assert_eq!(info.is_animated, Some(animated));
+            assert_eq!(prepared.thumbnail.is_some(), !animated);
+
+            // Above the small-image cutoff only animations need the original.
+            let mut content =
+                ImageMessageEventContent::plain("pasted.png".into(), owned_mxc_uri!("mxc://a/b"));
+            let mut info = ImageInfo::new();
+            info.mimetype = Some(prepared.mime.to_string());
+            info.size = UInt::new(SMALL_IMAGE + 1);
+            content.info = Some(Box::new(info));
+            let media = mapped(&MessageType::Image(content));
+            assert_eq!(media.animated, animated);
+            assert_eq!(media.preview.unwrap().format == FetchFormat::File, animated);
+        }
     }
 
     #[test]
