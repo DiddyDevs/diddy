@@ -31,13 +31,13 @@ rule = "leaving an encrypted search waits for Enter"
 [[bug]]
 name = "sort-submits-draft"
 file = "search_model.rs"
-find = "term.trim() != self.term() || self.leaving_private_room"
-plant = "self.leaving_private_room"
+find = "term.trim() != self.term()"
+plant = "false"
 rule = "filter changes never submit a draft"
 
 [[bug]]
 name = "scope-keeps-picked-rooms"
 file = "search_model.rs"
-find = "filter.global = global;\n        filter.rooms.clear();"
-plant = "filter.global = global;"
+find = "filter.global = global;\n        filter.rooms.clear()"
+plant = "filter.global = global"
 rule = "choosing Global replaces picked rooms"
