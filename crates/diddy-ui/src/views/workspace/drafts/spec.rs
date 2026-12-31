@@ -397,3 +397,90 @@ impl Model for Composer {
 fn nothing_typed_is_lost() {
     check(&Composer);
 }
+
+// Start with a schedule in flight so mention choices do not multiply all
+// the states of the send, retry and attachment model.
+struct ScheduledMention;
+
+#[derive(Clone, Debug)]
+enum MentionAction {
+    Retarget,
+    Switch,
+    Complete,
+}
+
+impl Model for ScheduledMention {
+    type State = State;
+    type Action = MentionAction;
+
+    fn start(&self) -> State {
+        let mut s = Composer.start();
+        let written = Unsent {
+            text: "hello @Al".into(),
+            mentions: vec![diddy_core::Mention {
+                label: "@Al".into(),
+                target: "@al:x".into(),
+            }],
+            ..Unsent::default()
+        };
+        s.composer = written.clone().into();
+        s.sync();
+        s.requests.push(Request {
+            room: 0,
+            written,
+            schedule: true,
+        });
+        s
+    }
+
+    fn actions(&self, s: &State) -> Vec<MentionAction> {
+        if s.requests.is_empty() {
+            return vec![];
+        }
+        let mut actions = vec![MentionAction::Complete];
+        if s.open == 0 && s.composer.mentions[0].1 == "@al:x" {
+            actions.push(MentionAction::Retarget);
+        }
+        if s.changes < 2 {
+            actions.push(MentionAction::Switch);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &MentionAction) -> bool {
+        matches!(action, MentionAction::Complete)
+    }
+
+    fn apply(&self, s: &mut State, action: &MentionAction) {
+        match action {
+            MentionAction::Retarget => s.composer.mentions[0].1 = "@al:y".into(),
+            MentionAction::Switch => Composer.apply(s, &Action::Open(1 - s.open)),
+            MentionAction::Complete => Composer.apply(s, &Action::Answer(0, true)),
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![Rule::step(
+            "scheduling preserves a changed mention",
+            "□ (complete ⇒ draft′(r) = (if target(r) = scheduled.target then ∅ else draft(r)))",
+            |_, s: &State, action, after: &State| {
+                if !matches!(action, MentionAction::Complete) {
+                    return true;
+                }
+                let current = if s.open == 0 {
+                    Some(&s.composer)
+                } else {
+                    s.drafts.get(ROOMS[0])
+                };
+                let expected = current.filter(|draft| draft.mentions[0].1 == "@al:y");
+                after.drafts.get(ROOMS[0]) == expected
+                    && (s.open != 0 || after.composer == expected.cloned().unwrap_or_default())
+            },
+        )]
+    }
+}
+
+#[test]
+fn scheduled_mention_in_open_and_saved_drafts() {
+    check(&ScheduledMention);
+}

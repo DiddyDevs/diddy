@@ -71,9 +71,9 @@ impl Draft {
     }
 
     /// What is left once `sent` went out: a reply begun since. `None` if the
-    /// draft says something else by now.
+    /// text or any mention target has changed since.
     fn without(&self, sent: &Draft) -> Option<Draft> {
-        (self.text == sent.text).then(|| Draft {
+        (self.text == sent.text && self.mentions == sent.mentions).then(|| Draft {
             reply: self
                 .reply
                 .clone()
@@ -784,6 +784,26 @@ mod tests {
         let read = Drafts::from_file(serde_json::from_str(old).unwrap());
         let mode = read.get("!a:x").unwrap().mode();
         assert_eq!(mode.reply_id().as_deref(), Some("$e"));
+    }
+
+    #[test]
+    fn scheduling_only_clears_the_same_mention_target() {
+        let sent = Draft {
+            mentions: vec![("@Al".into(), "@al:x".into())],
+            ..draft("hello @Al")
+        };
+        let changed = Draft {
+            mentions: vec![("@Al".into(), "@al:y".into())],
+            ..sent.clone()
+        };
+        let mut drafts = Drafts::default();
+        drafts.set("!a:x", changed.clone());
+        assert!(!drafts.sent("!a:x", &sent));
+        assert_eq!(drafts.get("!a:x"), Some(&changed));
+
+        drafts.set("!a:x", sent.clone());
+        assert!(drafts.sent("!a:x", &sent));
+        assert_eq!(drafts.get("!a:x"), None);
     }
 
     #[test]
