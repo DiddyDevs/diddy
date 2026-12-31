@@ -34,8 +34,8 @@ rule = "nothing typed is lost"
 [[bug]]
 name = "drafts-scheduled-clears-a-changed-mention"
 file = "views/workspace/drafts.rs"
-find = " && self.mentions == sent.mentions"
-plant = ""
+find = "self.mentions == sent.mentions"
+plant = "true"
 rule = "scheduling preserves a changed mention"
 
 [[bug]]
