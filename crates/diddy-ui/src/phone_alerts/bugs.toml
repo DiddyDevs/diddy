@@ -1,0 +1,13 @@
+[[bug]]
+name = "permission-refresh-outlives-prompt"
+file = "phone_alerts.rs"
+find = "self.generation += 1;\n                self.asking = false;"
+plant = "self.asking = false;"
+rule = "only the latest read since the prompt answer can change access"
+
+[[bug]]
+name = "permission-refresh-accepts-older-read"
+file = "phone_alerts.rs"
+find = "generation != self.generation"
+plant = "generation > self.generation"
+rule = "only the latest read since the prompt answer can change access"
