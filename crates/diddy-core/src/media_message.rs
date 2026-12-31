@@ -6,7 +6,7 @@
 
 use diddy_i18n::t;
 use std::collections::VecDeque;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -825,10 +825,12 @@ impl AttachmentSource {
         }
     }
 
-    /// The contents, `None` if they cannot be read.
+    /// Image preview contents. Skip disk reads above the photo budget.
     pub fn read(self) -> Option<Arc<Vec<u8>>> {
         match self {
-            Self::Path(path) => std::fs::read(path).ok().map(Arc::new),
+            Self::Path(path) => read_attachment(&path, Some(crate::heif::MAX_PHOTO_BYTES))
+                .ok()
+                .map(Arc::new),
             Self::Bytes { bytes, .. } => Some(bytes),
         }
     }
@@ -953,6 +955,48 @@ async fn prepare_request(
     Ok((outgoing, prepared))
 }
 
+fn read_attachment(path: &Path, max_size: Option<u64>) -> Result<Vec<u8>> {
+    let unreadable = || format!("could not read {}", path.display());
+    let mut options = std::fs::File::options();
+    options.read(true);
+    // A replacement FIFO would otherwise wait for a writer before we can inspect it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).with_context(unreadable)?;
+    let metadata = file.metadata().with_context(unreadable)?;
+    if !metadata.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    check_upload_size(metadata.len(), max_size)?;
+    read_attachment_bytes(file, metadata.len(), max_size)
+}
+
+fn read_attachment_bytes(
+    reader: impl Read,
+    advertised: u64,
+    max_size: Option<u64>,
+) -> Result<Vec<u8>> {
+    // Without a server limit, a stable file of any size is still allowed.
+    let limit = max_size.unwrap_or(advertised);
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        if max_size.is_some() {
+            bail!(
+                "The file grew beyond the upload limit of {} while being read.",
+                format_size(limit)
+            );
+        }
+        bail!("The file grew while it was being read. Please try again.");
+    }
+    Ok(bytes)
+}
+
 fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> {
     let (filename, bytes) = match source {
         AttachmentSource::Bytes { filename, bytes } => (filename, bytes),
@@ -962,11 +1006,7 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
                 .and_then(|n| n.to_str())
                 .context("the file has no usable name")?
                 .to_owned();
-            let unreadable = || format!("could not read {}", path.display());
-            // Checked before reading, so a huge file is never loaded into memory.
-            let size = std::fs::metadata(&path).with_context(unreadable)?.len();
-            check_upload_size(size, max_size)?;
-            let bytes = std::fs::read(&path).with_context(unreadable)?;
+            let bytes = read_attachment(&path, max_size)?;
             (filename, Arc::new(bytes))
         }
     };
@@ -1938,6 +1978,48 @@ mod tests {
             bytes: Arc::new(Vec::new()),
         };
         assert!(prepare(empty, None).is_err());
+    }
+
+    #[test]
+    fn attachment_reads_stop_one_byte_past_the_limit() {
+        assert_eq!(
+            read_attachment_bytes(&b"abcd"[..], 4, Some(4)).unwrap(),
+            b"abcd"
+        );
+        assert!(read_attachment_bytes(&b"abcde"[..], 4, Some(4)).is_err());
+
+        for (max, consumed) in [(Some(4), 5), (None, 3)] {
+            let mut growing = Cursor::new([0; 1024]);
+            let error = read_attachment_bytes(&mut growing, 2, max).unwrap_err();
+            assert!(error.to_string().contains("file grew"));
+            assert_eq!(growing.position(), consumed);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attachments_reject_devices_even_when_they_report_zero_bytes() {
+        let path = Path::new("/dev/null");
+        assert!(
+            read_attachment(path, None)
+                .unwrap_err()
+                .to_string()
+                .contains("not a regular file")
+        );
+        assert!(AttachmentSource::Path(path.to_owned()).read().is_none());
+    }
+
+    #[test]
+    fn oversized_disk_images_skip_the_preview() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file()
+            .set_len(crate::heif::MAX_PHOTO_BYTES + 1)
+            .unwrap();
+        assert!(
+            AttachmentSource::Path(file.path().to_owned())
+                .read()
+                .is_none()
+        );
     }
 
     #[test]

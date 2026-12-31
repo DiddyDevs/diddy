@@ -2409,6 +2409,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "image",
+ "libc",
  "matrix-sdk",
  "matrix-sdk-base",
  "matrix-sdk-common",
