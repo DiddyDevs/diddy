@@ -109,6 +109,9 @@ globalThis.diddyAccount = data => {
   byId("compose").hidden = !next.room;
   const list = byId("rooms");
   const old = new Map([...list.children].map(el => [el.value, el]));
+  const scrollTop = list.scrollTop;
+  const focused = document.activeElement;
+  let previous = null;
   for (const [id, name, unread] of next.rooms) {
     const button = old.get(id) || document.createElement("button");
     old.delete(id);
@@ -117,12 +120,14 @@ globalThis.diddyAccount = data => {
     if (button.textContent !== label) button.textContent = label;
     button.setAttribute("aria-current", String(id === next.room));
     if (id === next.room) byId("room-heading").textContent = name;
-    if (!button.parentNode) {
-      button.onclick = () => act("room", id);
-      list.append(button);
-    }
+    if (!button.parentNode) button.onclick = () => act("room", id);
+    // Moving the focused button would blur it. Move its siblings around it instead.
+    const before = previous ? previous.nextSibling : list.firstChild;
+    if (button !== focused && button !== before) list.insertBefore(button, before);
+    previous = button;
   }
   for (const el of old.values()) el.remove();
+  list.scrollTop = scrollTop;
   byId("room-heading").hidden = !next.room;
 };
 
