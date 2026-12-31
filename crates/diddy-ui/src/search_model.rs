@@ -877,11 +877,11 @@ impl SearchList {
         rooms: &[RoomSummary],
         spaces: &[SpaceSummary],
     ) -> Option<SearchRequest> {
-        if term.trim() != self.term() || self.leaving_private_room(&filter.rooms, rooms) {
-            return self.search("", None, filter.order);
-        }
         if self.status == SearchStatus::Idle {
             return None;
+        }
+        if term.trim() != self.term() || self.leaving_private_room(&filter.rooms, rooms) {
+            return self.search("", None, filter.order);
         }
         self.search(term, rooms_to_search(filter, rooms, spaces), filter.order)
     }
@@ -1117,7 +1117,9 @@ mod tests {
                 assert!(request.is_none());
                 assert_eq!(list.status(), &SearchStatus::Idle);
                 assert!(list.term().is_empty());
+                let generation = list.generation;
                 assert!(list.refresh(&filter, "cat", &rooms, &[]).is_none());
+                assert_eq!(list.generation, generation);
                 list.search("cat", rooms_to_search(&filter, &rooms, &[]), filter.order)
             } else {
                 request
