@@ -28,6 +28,12 @@ enum Stage {
     Done,
 }
 
+impl Stage {
+    fn shows_server(&self) -> bool {
+        matches!(self, Self::Form)
+    }
+}
+
 pub(super) struct ResetPasswordView {
     homeserver: Entity<TextInput>,
     email: Entity<TextInput>,
@@ -263,7 +269,10 @@ impl ResetPasswordView {
 
     /// Says what is wrong at its field and puts the cursor there.
     fn show_problem(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
-        let input = match problem.field {
+        let field =
+            self.server_menu
+                .place_problem(problem, self.stage.shows_server(), &mut self.problem);
+        let input = match field {
             Field::Server => Some(&self.homeserver),
             Field::Email => Some(&self.email),
             Field::Password => Some(&self.password),
@@ -272,12 +281,6 @@ impl ResetPasswordView {
         };
         if let Some(input) = input {
             window.focus(&input.focus_handle(cx), cx);
-        }
-        if problem.field == Field::Server {
-            self.server_menu.problem = Some(problem.message);
-            self.problem = None;
-        } else {
-            self.problem = Some(problem);
         }
         cx.notify();
     }
@@ -443,7 +446,7 @@ impl ResetPasswordView {
 
 impl Render for ResetPasswordView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let editing = matches!(self.stage, Stage::Form);
+        let editing = self.stage.shows_server();
         let mut content = v_flex().gap(px(16.));
         if editing {
             content = content.child(self.server_section(diddy_i18n::t!("Account on"), cx));
@@ -473,5 +476,25 @@ impl Render for ResetPasswordView {
         auth::page(cx, diddy_i18n::t!("Reset Password"), content)
             .id("reset-password")
             .children(self.render_server_menu(cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_verification_email_resend_shows_a_form_error() {
+        let visible = Stage::EmailSent {
+            email: "me@example.org".into(),
+        }
+        .shows_server();
+        let mut menu = ServerMenu::default();
+        let mut form = None;
+        let problem = auth::request_problem("Could not connect to the homeserver.", "example.org");
+        let message = problem.message.clone();
+        assert_eq!(menu.place_problem(problem, visible, &mut form), Field::Form);
+        assert_eq!(problem_at(&form, Field::Form), Some(message));
+        assert!(menu.problem.is_none());
     }
 }
