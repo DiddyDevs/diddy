@@ -1,0 +1,51 @@
+[package]
+name = "diddy-cli"
+description = "Diddy on the command line, for agents (MCP) and over HTTP"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# `diddy` (crates/diddy) runs the same commands. This one is for computers without a desktop:
+# it is built without GPUI and without the media stack of calls.
+[[bin]]
+name = "diddy-cli"
+path = "src/main.rs"
+
+[dependencies]
+diddy-core = { path = "../diddy-core", default-features = false }
+diddy-keychain.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+base64 = "0.23"
+bytes = "1"
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string", "wrap_help"] }
+futures-util.workspace = true
+hex = "0.4"
+hmac = "0.13"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-concatenated"] }
+rand.workspace = true
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+# The official MCP SDK: the protocol has five versions by now that a server has to speak.
+rmcp = { version = "3.17", default-features = false, features = ["base64", "server", "transport-io", "transport-streamable-http-server"] }
+rpassword = "7"
+schemars = "1"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tokio = { workspace = true, features = ["io-std", "io-util", "net", "signal"] }
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+
+[dev-dependencies]
+diddy-spec.workspace = true
+tempfile = "3"

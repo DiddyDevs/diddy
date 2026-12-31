@@ -2,12 +2,13 @@
 
 Matrix client in Rust with a GPUI front end, for Linux, macOS, Windows, iPhone and iPad, and the browser.
 All of them run the same `diddy-ui` and `diddy-core`. The entry points only start it: `crates/diddy` (desktop), `crates/diddy-ios` (packaged by packaging/ios) and `crates/diddy-browser` (WebAssembly, served by `crates/diddy-browser-server`). `crates/diddy-web` is not the browser client but the website, https://diddy.zip.
+`crates/diddy-cli` has the commands for the terminal, agents (MCP) and HTTP (docs/command-line.md): `diddy` runs them too, and the `diddy-cli` program is built without GPUI and the media stack. A new feature that makes sense there gets a command in `src/command.rs`; all three front ends follow from it. What takes the app itself is done in `crates/diddy-ui/src/automation.rs`.
 The previous client, https://github.com/Lndr2501/diddy (Tauri/Electron + Cinny), is the reference for features and behaviour, not for code.
 
 No code signing or notarisation for macOS and Windows for the foreseeable future; do not add it back. The `.ipa` is unsigned as well: whoever installs it signs it with their own Apple ID.
 
 Run the commands of .github/workflows/checks.yml before pushing, always with `--profile ci` (unoptimised dependencies: minutes instead of half an hour); the dev profile is for running the app.
-The workspace commands compile neither the iOS nor the browser code. After a change to what they share, also run the clippy command of .github/workflows/browser.yml; the one for iOS in checks.yml needs a Mac, so leave it to CI if you have none.
+The workspace commands compile neither the iOS nor the browser code. After a change to what they share, also run the clippy commands of .github/workflows/browser.yml (the second one is for `diddy-cli` without calls); the one for iOS in checks.yml needs a Mac, so leave it to CI if you have none.
 `cargo xtask plant-bugs` before pushing is only needed after a change to a `spec.rs`, a `bugs.toml` or a file one of them names. CI runs it for such pull requests and on main.
 CI checks a pull request on macOS and Windows only when a file has code for them (`cargo xtask ci-scope` says which), the rest on them after the merge: if main turns red there, fix it first, as no nightly ships until then.
 Select crates with `--workspace`, also to try one thing (`cargo test --workspace --locked --profile ci -- <filter>`). `-p diddy-ui` or `-p diddy-core` gives the dependencies other features, and Cargo builds and keeps about 150 of them once more for each such selection: minutes, and about 2 GB. Crates without the Matrix SDK and GPUI, such as `-p xtask` or `-p diddy-games`, are cheap on their own.

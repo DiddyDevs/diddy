@@ -172,6 +172,10 @@ impl WeakCore {
 #[cfg(not(target_family = "wasm"))]
 const RUNTIME_THREAD_STACK: usize = 16 << 20;
 
+/// Threads of [`Core::headless`], which has no pictures to decode.
+#[cfg(not(target_family = "wasm"))]
+const HEADLESS_WORKERS: usize = 2;
+
 /// Shared across all accounts of one process so background accounts do not
 /// spin up duplicate multi-threaded Tokio runtimes and thread pools.
 #[cfg(not(target_family = "wasm"))]
@@ -585,6 +589,17 @@ impl Core {
                 crate::accounts::foreground_workers(cpus.get())
             });
         Self::with_workers(paths, Some(workers))
+    }
+
+    /// A core without a screen, for the command line and servers: the account shows as offline to
+    /// others and nothing looks for updates.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn headless(paths: AppPaths) -> Result<(Self, async_channel::Receiver<CoreEvent>)> {
+        crate::call::install_tls_provider();
+        let runtime = SharedRuntime::new(Some(HEADLESS_WORKERS))?;
+        let (core, events) = Self::with_shared_runtime(paths, runtime, false);
+        core.inner.on_screen.store(false, Ordering::Relaxed);
+        Ok((core, events))
     }
 
     /// Like [`Core::new`], with at most `workers` runtime threads (`None`:
@@ -1067,6 +1082,17 @@ impl Core {
         self.inner.runtime.spawn(future)
     }
 
+    /// Runs `future` until the session ends. Without a session it does not run at all.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) async fn spawn_for_session(
+        &self,
+        future: impl Future<Output = ()> + Send + 'static,
+    ) {
+        if let Some(active) = self.inner.active.lock().await.as_mut() {
+            active.tasks.push(self.spawn(future));
+        }
+    }
+
     /// For things that must bind a socket before they can run a task (the player server).
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
@@ -1098,22 +1124,53 @@ impl Core {
         let _ = self.inner.events.try_send(event);
     }
 
-    /// The rooms the UI shows.
-    fn known_rooms(&self) -> Vec<crate::events::RoomSummary> {
+    /// The joined rooms as [`CoreEvent::Rooms`] had them last, without spaces.
+    pub fn rooms(&self) -> Vec<crate::events::RoomSummary> {
+        self.known_rooms()
+    }
+
+    /// The joined spaces as [`CoreEvent::Spaces`] had them last.
+    pub fn spaces(&self) -> Vec<crate::events::SpaceSummary> {
+        self.room_state_echo().spaces().to_vec()
+    }
+
+    /// The invites as [`CoreEvent::Invites`] had them last.
+    pub fn invites(&self) -> Vec<crate::InviteSummary> {
+        self.room_state_echo().invites().to_vec()
+    }
+
+    fn room_state_echo(&self) -> std::sync::MutexGuard<'_, room_state::RoomStateEcho> {
         self.inner
             .room_state_echo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .rooms()
-            .to_vec()
+    }
+
+    /// Resolves once the server has told of the rooms since the sign-in, and [`Core::rooms`] has
+    /// them. [`crate::SyncState::Running`] comes before that: it says that the sync has begun.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn synced(&self) -> CoreFuture<()> {
+        use matrix_sdk_ui::room_list_service::State;
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let sync = core.sync_service().await.context("not logged in")?;
+            let mut state = sync.room_list_service().state();
+            while state.get() != State::Running {
+                state.next().await.context("the sync has ended")?;
+            }
+            core.emit_room_state(&client).await;
+            Ok(())
+        })
+    }
+
+    /// The rooms the UI shows.
+    fn known_rooms(&self) -> Vec<crate::events::RoomSummary> {
+        self.room_state_echo().rooms().to_vec()
     }
 
     fn forget_room_state(&self) {
-        self.inner
-            .room_state_echo
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .forget();
+        self.room_state_echo().forget();
     }
 
     pub(crate) fn account_lists(&self) -> &crate::account_lists::AccountLists {
