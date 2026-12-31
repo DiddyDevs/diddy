@@ -184,9 +184,11 @@ fn navigation(view: View, page: Page) -> Html {
         header.wrap.site-header {
             (brand(view, page))
             nav aria-label=(texts.nav_label) {
-                a.section href={ (home) "#calls" } { (texts.nav_calls) }
-                a.section href={ (home) "#features" } { (texts.nav_features) }
-                a.section href={ (home) "#faq" } { (texts.nav_faq) }
+                a href={ (home) "#calls" } { (texts.nav_calls) }
+                a href={ (home) "#features" } { (texts.nav_features) }
+                a href={ (home) "#faq" } { (texts.nav_faq) }
+            }
+            div.controls {
                 a href=(page.path_in(other)) lang=(other.tag()) hreflang=(other.tag()) { (name) }
                 a href=(GITHUB) aria-label=(texts.github_label) { (icons::github(24)) }
             }
@@ -604,6 +606,31 @@ mod tests {
             assert!(page.starts_with("<!DOCTYPE html>"));
             assert!(!page.contains("<script"));
             assert!(!page.contains(" checked"));
+        }
+    }
+
+    #[test]
+    fn section_navigation_reaches_home_from_both_pages() {
+        for view in View::ALL {
+            let page = home(&Assets::default(), view);
+            for (source, prefix) in [
+                (Page::Home, String::new()),
+                (Page::Download, view.link(Page::Home)),
+            ] {
+                let header = navigation(view, source).into_string();
+                let nav = header
+                    .split_once("<nav ")
+                    .unwrap()
+                    .1
+                    .split_once("</nav>")
+                    .unwrap()
+                    .0;
+                assert_eq!(nav.matches("<a ").count(), 3);
+                for id in ["calls", "features", "faq"] {
+                    assert!(page.contains(&format!(r#"id="{id}""#)));
+                    assert!(nav.contains(&format!(r#"href="{prefix}#{id}""#)));
+                }
+            }
         }
     }
 

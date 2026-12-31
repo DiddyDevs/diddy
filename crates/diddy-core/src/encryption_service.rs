@@ -31,8 +31,9 @@ use tracing::{debug, info, warn};
 
 use crate::encryption::{
     CrossSigningStatus, DeviceVerification, EncryptionStatus, LogoutCheck, QrImage, RecoveryStatus,
-    VerificationFlow, VerificationStage, can_receive_request, cancelled_stage, describe_device,
-    emoji_entries, format_recovery_key, is_request_fresh, recovery_input, withdrawn_if_unanswered,
+    VerificationFlow, VerificationStage, can_receive_request, cancelled_stage,
+    compact_recovery_key, describe_device, emoji_entries, format_recovery_key, is_request_fresh,
+    recovery_input, withdrawn_if_unanswered,
 };
 use crate::events::CoreEvent;
 use crate::service::{Core, CoreFuture, challenge_password};
@@ -705,12 +706,16 @@ impl Core {
                 bail!(diddy_i18n::t!("Enter your recovery key or passphrase."));
             }
             let client = core.client().await?;
-            client
-                .encryption()
-                .recovery()
-                .recover(&input)
-                .await
-                .map_err(recover_error)?;
+            let recovery = client.encryption().recovery();
+            if let Err(err) = recovery.recover(&input).await {
+                if !is_wrong_recovery_key(&err) {
+                    return Err(recover_error(err));
+                }
+                let Some(key) = compact_recovery_key(&input) else {
+                    return Err(recover_error(err));
+                };
+                recovery.recover(&key).await.map_err(recover_error)?;
+            }
             core.refresh_encryption();
             Ok(())
         })
