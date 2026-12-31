@@ -10,7 +10,7 @@ use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
 use super::connections::{ConnectionsEvent, ConnectionsView, OpenConnections, OpenConnectionsMenu};
 use super::intro::{Intro, IntroOpen, OpenIntro};
-use super::login::{CreateAccount, ResetPassword};
+use super::login::{CreateAccount, ResetPassword, password_reset};
 use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
 use super::phone::{self, Insets};
 use super::quick_search::ToggleQuickSearch;
@@ -120,6 +120,11 @@ impl DiddyRoot {
         cx.observe_in(&state, window, move |this, state, window, cx| {
             let logged_in = matches!(state.read(cx).session, SessionState::LoggedIn { .. });
             let signed_out = state.read(cx).session == SessionState::LoggedOut;
+            if let Some(reset) = password_reset(this.was_logged_in, logged_in) {
+                this.login.update(cx, |login, cx| {
+                    login.reset_password_field(reset, window, cx);
+                });
+            }
             if this.core_generation != state.read(cx).core_generation() {
                 this.core_generation = state.read(cx).core_generation();
                 this.reset_for_account(window, cx);
