@@ -33,6 +33,7 @@ const FIRST_CHECK_DELAY: Duration = Duration::from_secs(30);
 const RELEASE_LIST_SIZE: u8 = 30;
 /// How many pages of the release list a channel looks through.
 const MAX_RELEASE_PAGES: u8 = 3;
+const MAX_INSTALLER_BYTES: u64 = 512 * 1024 * 1024;
 const CHECKSUMS: &str = "SHA256SUMS";
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -42,6 +43,7 @@ pub struct UpdateAsset {
     strategy: InstallStrategy,
     tag: String,
     name: String,
+    size: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,6 +144,8 @@ struct Release {
 #[derive(Clone, Deserialize)]
 struct ReleaseAsset {
     name: String,
+    #[serde(default)]
+    size: u64,
 }
 
 impl Release {
@@ -182,14 +186,17 @@ impl Release {
 
     fn asset_for(&self, version: &Version, strategy: &InstallStrategy) -> Option<UpdateAsset> {
         let name = strategy.asset_name(version)?;
-        let has_asset = |name| self.assets.iter().any(|asset| asset.name == name);
-        if !has_asset(name.as_str()) || !has_asset(CHECKSUMS) {
+        let size = self.assets.iter().find(|asset| asset.name == name)?.size;
+        if !(1..=MAX_INSTALLER_BYTES).contains(&size)
+            || !self.assets.iter().any(|asset| asset.name == CHECKSUMS)
+        {
             return None;
         }
         Some(UpdateAsset {
             strategy: strategy.clone(),
             tag: self.tag_name.clone(),
             name,
+            size,
         })
     }
 }
@@ -1069,6 +1076,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_offers_installers_with_a_bounded_size() {
+        let version = Version::new(1, 10, 0);
+        let strategy = InstallStrategy::MacDiskImage;
+        let mut release = release(&["Diddy-1.10.0-macos-arm64.dmg", CHECKSUMS]);
+        for size in [0, MAX_INSTALLER_BYTES + 1] {
+            release.assets[0].size = size;
+            assert!(release.asset_for(&version, &strategy).is_none());
+        }
+        release.assets[0].size = MAX_INSTALLER_BYTES;
+        assert_eq!(
+            release.asset_for(&version, &strategy).unwrap().size,
+            MAX_INSTALLER_BYTES
+        );
+    }
+
     fn release(assets: &[&str]) -> Release {
         Release {
             tag_name: "v1.10.0".into(),
@@ -1078,6 +1101,7 @@ mod tests {
                 .iter()
                 .map(|name| ReleaseAsset {
                     name: (*name).into(),
+                    size: 3,
                 })
                 .collect(),
         }
