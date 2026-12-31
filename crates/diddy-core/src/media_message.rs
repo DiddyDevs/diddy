@@ -262,15 +262,17 @@ fn sanitized_html(formatted: &FormattedBody) -> String {
     formatted.body
 }
 
-/// The kind of attachment for a MIME type, as sent in `msgtype`.
-pub fn kind_for_mime(mime: &str) -> MediaKind {
-    let essence = mime
-        .split(';')
+fn mime_essence(mime: &str) -> String {
+    mime.split(';')
         .next()
         .unwrap_or(mime)
         .trim()
-        .to_ascii_lowercase();
-    match essence.split('/').next() {
+        .to_ascii_lowercase()
+}
+
+/// The kind of attachment for a MIME type, as sent in `msgtype`.
+pub fn kind_for_mime(mime: &str) -> MediaKind {
+    match mime_essence(mime).split('/').next() {
         Some("image") => MediaKind::Image,
         Some("video") => MediaKind::Video,
         Some("audio") => MediaKind::Audio,
@@ -281,7 +283,7 @@ pub fn kind_for_mime(mime: &str) -> MediaKind {
 /// Whether the MIME type is a format that may hold several frames.
 pub fn may_animate(mime: &str) -> bool {
     matches!(
-        mime.trim().to_ascii_lowercase().as_str(),
+        mime_essence(mime).as_str(),
         "image/gif" | "image/webp" | "image/apng"
     )
 }
@@ -1588,6 +1590,39 @@ mod tests {
         );
         assert_eq!(spoiler_extra_content(MediaKind::File, true), None);
         assert_eq!(spoiler_extra_content(MediaKind::Audio, true), None);
+    }
+
+    #[test]
+    fn received_animation_previews_use_the_mime_essence() {
+        for (mime, animated) in [
+            ("image/gif; charset=binary", true),
+            ("  ImAgE/WeBp  ; quality=80 ", true),
+            ("IMAGE/APNG; x=1; y=2", true),
+            (" image/gif ", true),
+            ("image/gifx; charset=binary", false),
+            ("image/webp+json", false),
+            ("image/png; name=image/apng", false),
+        ] {
+            assert_eq!(kind_for_mime(mime), MediaKind::Image, "{mime}");
+            let mut content =
+                ImageMessageEventContent::plain("picture".into(), owned_mxc_uri!("mxc://a/b"));
+            let mut info = ImageInfo::new();
+            info.size = UInt::new(ANIMATED_PREVIEW_MAX);
+            info.mimetype = Some(mime.into());
+            info.thumbnail_source = Some(MediaSource::Plain(owned_mxc_uri!("mxc://a/t")));
+            content.info = Some(Box::new(info));
+
+            let media = mapped(&MessageType::Image(content));
+            assert_eq!(media.animated, animated, "{mime}");
+            let preview = media.preview.expect("preview");
+            let expected = if animated {
+                media.source
+            } else {
+                plain("mxc://a/t")
+            };
+            assert_eq!(preview.source, expected, "{mime}");
+            assert_eq!(preview.format, FetchFormat::File, "{mime}");
+        }
     }
 
     #[test]
