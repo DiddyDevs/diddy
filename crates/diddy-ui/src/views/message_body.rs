@@ -279,6 +279,7 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
     let EventContent::Message { style, .. } = &event.content else {
         return div().into_any_element();
     };
+    let view = cx.entity_id();
     let on_mention = on_mention(mentions.clone(), cx);
     div()
         .max_w(fs(TEXT_MEASURE))
@@ -286,19 +287,19 @@ pub fn message_body<V: EventEmitter<MessageIntent>>(
         // escape keys reach it.
         .key_context(SELECTION_CONTEXT)
         .track_focus(&rich.selection().focus_handle(cx))
-        .on_action(|_: &CopySelection, _, cx| {
-            if !copy_active(cx) {
+        .on_action(move |_: &CopySelection, _, cx| {
+            if !copy_active(view, cx) {
                 cx.propagate();
             }
         })
         // The same from the menu bar of macOS.
-        .on_action(|_: &InputCopy, _, cx| {
-            if !copy_active(cx) {
+        .on_action(move |_: &InputCopy, _, cx| {
+            if !copy_active(view, cx) {
                 cx.propagate();
             }
         })
-        .on_action(|_: &ClearSelection, _, cx| {
-            if !clear_active(cx) {
+        .on_action(move |_: &ClearSelection, _, cx| {
+            if !clear_active(view, cx) {
                 cx.propagate();
             }
         })

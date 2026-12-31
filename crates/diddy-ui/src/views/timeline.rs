@@ -906,6 +906,7 @@ impl TimelineView {
             _subscription: subscription,
         });
         self.menu = None;
+        self.menu_selection = None;
         self.remeasure_event(previous.as_deref());
         self.remeasure_event(Some(&event_id));
         if let Some(ix) = self.index.event_at(&event_id) {
@@ -1180,7 +1181,7 @@ impl TimelineView {
         crate::native::haptic(crate::native::Haptic::Lift, cx);
         self.menu_recents = actions::recent_emojis(&data_dir, cx);
         self.menu = Some((position, event));
-        self.menu_selection = crate::rich_text::active_text(cx);
+        self.menu_selection = crate::rich_text::active_text(cx.entity_id(), cx);
         // Read what we may do again, so the menu never offers Delete (or
         // Pin) on rights we have lost since the room opened.
         if let Some(room_id) = self.room_id.clone() {
@@ -1270,6 +1271,7 @@ impl TimelineView {
         if selected == self.room_id {
             return;
         }
+        crate::rich_text::forget_selection(cx.entity_id(), cx);
         let state = self.state.read(cx);
         let core = state.core().clone();
         let account = state.own_user_id().map(str::to_owned);
@@ -1309,6 +1311,7 @@ impl TimelineView {
         self.unseen.clear();
         self.jumping_to_unread = false;
         self.menu = None;
+        self.menu_selection = None;
         self.viewer = None;
         self.picker = None;
         self.editing = None;
@@ -2629,9 +2632,15 @@ impl Render for TimelineView {
             }
             let handler = self.action_handler(event.clone(), cx);
             let view = cx.weak_entity();
-            let dismiss = move |_: &mut Window, cx: &mut App| {
+            let dismiss = move |window: &mut Window, cx: &mut App| {
                 view.update(cx, |this, cx| {
                     this.menu = None;
+                    // The phone sheet dismisses before invoking Copy.
+                    cx.defer_in(window, |this, _, _| {
+                        if this.menu.is_none() {
+                            this.menu_selection = None;
+                        }
+                    });
                     cx.notify();
                 })
                 .ok();
