@@ -84,6 +84,7 @@ mod trust_tests;
 mod unsent_tests;
 pub use accounts::{BackgroundAccount, SwitchedAccount};
 mod devices;
+pub(crate) use devices::challenge_password;
 pub use devices::{DeviceAccountAction, device_account_url};
 
 mod homeserver;

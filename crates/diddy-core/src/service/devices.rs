@@ -99,10 +99,22 @@ pub(crate) fn devices_to_sign_out(ids: &[String], current: Option<&str>) -> Resu
 
 /// Whether the server lets the request through with the account password
 /// alone (a flow whose only stage is `m.login.password`).
-pub(crate) fn password_flow_offered(info: &UiaaInfo) -> bool {
+fn password_flow_offered(info: &UiaaInfo) -> bool {
     info.flows
         .iter()
         .any(|flow| flow.stages.as_slice() == [AuthType::Password])
+}
+
+/// Check the offered flows before prompting for or forwarding a password.
+pub(crate) fn challenge_password(info: &UiaaInfo, password: Option<String>) -> Result<String> {
+    if !password_flow_offered(info) {
+        bail!(diddy_i18n::t!(
+            "Your server doesn't offer password-only confirmation. Try another Matrix client that supports your server's sign-in method."
+        ));
+    }
+    password
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| PasswordRequired.into())
 }
 
 /// The message for a challenge Diddy cannot answer with a password.
@@ -191,12 +203,7 @@ impl Core {
             let Some(info) = err.as_uiaa_response() else {
                 return Err(crate::tasks::error(err));
             };
-            if !password_flow_offered(info) {
-                bail!(diddy_i18n::text(UNSUPPORTED_AUTH));
-            }
-            let Some(password) = password.filter(|p| !p.is_empty()) else {
-                return Err(PasswordRequired.into());
-            };
+            let password = challenge_password(info, password)?;
             let auth = password_auth(&client, info.session.clone(), password)?;
             match client.delete_devices(&ids, Some(auth)).await {
                 Ok(_) => Ok(()),
