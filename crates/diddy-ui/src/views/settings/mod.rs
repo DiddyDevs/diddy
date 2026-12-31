@@ -151,8 +151,8 @@ const GROUPS: [Group; 4] = [
     },
 ];
 
-/// The page a test calls `name`, as `notifications`.
-#[cfg(feature = "test-control")]
+/// The page the command line calls `name`, as `notifications`.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn page_named(name: &str) -> Option<Page> {
     let mut pages = GROUPS.iter().flat_map(|group| group.pages.iter().copied());
     pages.find(|page| format!("{page:?}").eq_ignore_ascii_case(name))

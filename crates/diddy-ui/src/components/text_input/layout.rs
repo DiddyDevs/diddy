@@ -2,7 +2,7 @@
 //! visual rows. Turns byte offsets into positions and back, for the cursor,
 //! the selection, mouse clicks and up/down movement.
 //!
-//! All positions are relative to the top left of the text.
+//! Positions are relative to the text unless an origin is supplied.
 
 use std::ops::Range;
 
@@ -32,6 +32,10 @@ pub(super) struct TextLayout {
     /// Index into `rows` of the first row of each logical line.
     first_row: Vec<usize>,
     line_height: Pixels,
+}
+
+pub(super) fn text_origin(origin: Point<Pixels>, scroll_y: Pixels) -> Point<Pixels> {
+    point(origin.x, origin.y - scroll_y)
 }
 
 impl TextLayout {
@@ -187,28 +191,47 @@ impl TextLayout {
     }
 
     /// Rectangles covering `range`, one per row it touches.
-    pub fn selection_rects(&self, range: Range<usize>, text_len: usize) -> Vec<Bounds<Pixels>> {
-        let mut rects = Vec::new();
-        for (row_ix, row) in self.rows.iter().enumerate() {
-            let base = self.starts[row.line];
-            let (start, end) = (base + row.start, base + row.end);
-            let from = range.start.max(start);
-            let to = range.end.min(end);
-            let covers_break = row.last && range.start <= end && range.end > end && end < text_len;
-            if from >= to && !covers_break {
-                continue;
-            }
-            let x0 = self.x_in_row(*row, from - base);
-            let mut x1 = self.x_in_row(*row, to.max(from) - base);
-            if covers_break {
-                x1 += px(NEWLINE_WIDTH);
-            }
-            rects.push(Bounds::new(
-                point(x0, self.line_height * row_ix as f32),
-                size(x1 - x0, self.line_height),
-            ));
-        }
-        rects
+    pub fn selection_rects(
+        &self,
+        range: Range<usize>,
+        text_len: usize,
+        origin: Point<Pixels>,
+    ) -> impl Iterator<Item = Bounds<Pixels>> {
+        self.row_rects(range, text_len, origin, |row, local| {
+            self.x_in_row(row, local)
+        })
+    }
+
+    fn row_rects(
+        &self,
+        range: Range<usize>,
+        text_len: usize,
+        origin: Point<Pixels>,
+        x_in_row: impl Fn(Row, usize) -> Pixels,
+    ) -> impl Iterator<Item = Bounds<Pixels>> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(move |(row_ix, row)| {
+                let base = self.starts[row.line];
+                let (start, end) = (base + row.start, base + row.end);
+                let from = range.start.max(start);
+                let to = range.end.min(end);
+                let covers_break =
+                    row.last && range.start <= end && range.end > end && end < text_len;
+                if from >= to && !covers_break {
+                    return None;
+                }
+                let x0 = x_in_row(*row, from - base);
+                let mut x1 = x_in_row(*row, to.max(from) - base);
+                if covers_break {
+                    x1 += px(NEWLINE_WIDTH);
+                }
+                Some(Bounds::new(
+                    origin + point(x0, self.line_height * row_ix as f32),
+                    size(x1 - x0, self.line_height),
+                ))
+            })
     }
 
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
@@ -238,6 +261,58 @@ fn line_starts(text: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrolled_selection_crosses_a_wrap_and_a_newline() {
+        // "abcdefgh\nij" wraps after d. Use fixed advances without a window or fonts.
+        let layout = TextLayout {
+            lines: vec![],
+            starts: vec![0, 9],
+            rows: vec![
+                Row {
+                    line: 0,
+                    start: 0,
+                    end: 4,
+                    last: false,
+                },
+                Row {
+                    line: 0,
+                    start: 4,
+                    end: 8,
+                    last: true,
+                },
+                Row {
+                    line: 1,
+                    start: 0,
+                    end: 2,
+                    last: true,
+                },
+            ],
+            first_row: vec![0, 2],
+            line_height: px(20.),
+        };
+        let rects = |range| {
+            layout
+                .row_rects(
+                    range,
+                    11,
+                    text_origin(point(px(12.), px(30.)), px(16.)),
+                    |row, local| px(10. * (local - row.start) as f32),
+                )
+                .collect::<Vec<_>>()
+        };
+        let rect = |x, y, width| Bounds::new(point(px(x), px(y)), size(px(width), px(20.)));
+        assert_eq!(
+            rects(3..10),
+            vec![
+                rect(42., 14., 10.),
+                rect(12., 34., 46.),
+                rect(12., 54., 10.)
+            ]
+        );
+        assert_eq!(rects(3..4), vec![rect(42., 14., 10.)]);
+        assert_eq!(rects(8..9), vec![rect(52., 34., 6.)]);
+    }
 
     #[test]
     fn line_starts_follow_newlines() {

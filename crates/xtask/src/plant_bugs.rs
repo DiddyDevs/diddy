@@ -12,7 +12,7 @@
 //! rule = "letting go keeps it open for the whole delay"
 //! ```
 //!
-//! All of them go into one copy of the sources (target/planted), each as an `if` that asks an
+//! All of them go into one copy of the sources (target/planted-sources), each as an `if` that asks an
 //! environment variable whether it is its turn, so one build is enough for all. Then the specs
 //! run once without a bug, which has to pass, and once with each, which has to break `rule`.
 //!
@@ -21,7 +21,7 @@
 //! that share that directory take turns, and what they build there takes its space only once.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{BufRead as _, BufReader, Read as _, Seek as _, Write as _},
     path::{Path, PathBuf},
@@ -96,7 +96,8 @@ pub fn concerns(beds: &[Bed], file: &str) -> bool {
 pub fn run(root: &Path, only: Option<&str>) -> Result<()> {
     let all = beds(root)?;
     let beds = chosen(&all, only)?;
-    let copy = root.join("target").join("planted");
+    // Older copies in target/planted have no record of which files we own.
+    let copy = root.join("target/planted-sources");
     copy_with_bugs(root, &copy, &all)?;
     // Both build in the same directory, for the dependencies. With the same version Cargo would
     // take our crates in the copy for the ones in the workspace and mix up what it built of them.
@@ -394,7 +395,7 @@ pub fn plant(source: &str, bugs: &[&Bug]) -> Result<String> {
 }
 
 /// The files Git knows of or would add, relative to `root`.
-fn sources(root: &Path) -> Result<Vec<PathBuf>> {
+fn sources(root: &Path) -> Result<BTreeSet<PathBuf>> {
     let output = Command::new("git")
         .args([
             "ls-files",
@@ -432,14 +433,20 @@ fn copy_with_bugs(root: &Path, copy: &Path, beds: &[Bed]) -> Result<()> {
 /// Copies the workspace without the files that are `planted`. What is the same already stays
 /// untouched, so that Cargo builds again only what changed.
 fn copy_sources(root: &Path, copy: &Path, planted: impl Fn(&Path) -> bool) -> Result<()> {
-    if copy.exists() {
-        // A file that is gone from the sources must not stay in the copy.
-        for file in ["crates", "vendor"] {
-            remove_stale(&root.join(file), &copy.join(file))?;
-        }
-    }
     let version = files::workspace_version(&fs::read_to_string(root.join("Cargo.toml"))?)?;
-    for file in sources(root)? {
+    let selected = sources(root)?;
+    let inventory = copy.with_extension("json");
+    match fs::read(&inventory) {
+        Ok(bytes) => {
+            let previous = serde_json::from_slice::<BTreeSet<PathBuf>>(&bytes)?;
+            remove_stale(copy, previous.difference(&selected))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    // Record even a partial copy if a later read or write fails.
+    write_if_changed(&inventory, &serde_json::to_vec(&selected)?)?;
+    for file in selected {
         // Those get their bugs, and are written once with them.
         if !planted(&file) {
             let mut content = fs::read(root.join(&file))?;
@@ -484,23 +491,29 @@ fn is_shared(file: &Path) -> bool {
             .any(|name| file.starts_with(Path::new("crates").join(name)))
 }
 
-fn remove_stale(original: &Path, copy: &Path) -> Result<()> {
-    if !copy.is_dir() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(copy)? {
-        let entry = entry?;
-        let (from, to) = (original.join(entry.file_name()), entry.path());
-        if !to.is_dir() {
-            if !from.exists() {
-                fs::remove_file(to)?;
+/// Remove only files we copied. Empty directories can still match workspace globs
+/// (vendor/*), or stand in the way of a file that takes their place.
+fn remove_stale<'a>(copy: &Path, stale: impl Iterator<Item = &'a PathBuf>) -> Result<()> {
+    for file in stale {
+        ensure!(
+            file.components()
+                .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "invalid source path: {}",
+            file.display()
+        );
+        let path = copy.join(file);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        for directory in path.ancestors().skip(1).take_while(|dir| *dir != copy) {
+            match fs::remove_dir(directory) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => break,
+                Err(error) => return Err(error.into()),
             }
-        } else if from.is_dir() {
-            remove_stale(&from, &to)?;
-        } else {
-            // An empty directory would still be a member of the workspace (`vendor/*`), one
-            // without a manifest.
-            fs::remove_dir_all(to)?;
         }
     }
     Ok(())
@@ -654,7 +667,7 @@ mod tests {
         assert_eq!(chosen(&all, None).unwrap().len(), 2);
         assert!(chosen(&all, Some("c")).is_err());
 
-        let copy = root.join("target/planted");
+        let copy = root.join("target/planted-sources");
         copy_with_bugs(&root, &copy, &all).unwrap();
         let read = |file: &str| fs::read_to_string(copy.join("crates/a/src").join(file)).unwrap();
         assert!(read("life.rs").contains(r#""a""#));
@@ -664,17 +677,69 @@ mod tests {
     }
 
     #[test]
-    fn a_crate_that_is_gone_leaves_no_directory_in_the_copy() {
-        let directory = std::env::temp_dir().join(format!("diddy-stale-{}", std::process::id()));
-        let (original, copy) = (directory.join("vendor"), directory.join("copy"));
-        for file in ["kept/Cargo.toml", "gone/Cargo.toml", "gone/src/lib.rs"] {
-            write_if_changed(&copy.join(file), b"").unwrap();
+    fn reused_copy_follows_git_selection_and_file_replacements() {
+        let root = std::env::temp_dir().join(format!("diddy-stale-{}", std::process::id()));
+        let copy = root.join("target/planted-sources");
+        let write = |file: &str, content: &str| {
+            write_if_changed(&root.join(file), content.as_bytes()).unwrap();
+        };
+        write("Cargo.toml", "[workspace.package]\nversion = \"1.0.0\"\n");
+        write(".gitignore", "/target\n");
+        write("assets/icon", "icon");
+        write("crates/local.rs", "local");
+        write("vendor/gone/Cargo.toml", "");
+        write("vendor/gone/src/lib.rs", "");
+        write("assets/item", "file");
+        assert!(
+            Command::new("git")
+                .arg("init")
+                .current_dir(&root)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let sync = || copy_with_bugs(&root, &copy, &[]).unwrap();
+        sync();
+        for file in [
+            "assets/icon",
+            "crates/local.rs",
+            "assets/item",
+            "vendor/gone/src/lib.rs",
+        ] {
+            assert!(copy.join(file).is_file());
         }
-        write_if_changed(&original.join("kept/Cargo.toml"), b"").unwrap();
-        remove_stale(&original, &copy).unwrap();
-        assert!(copy.join("kept/Cargo.toml").is_file());
-        assert!(!copy.join("gone").exists());
-        fs::remove_dir_all(&directory).unwrap();
+        let manifest = copy.join("Cargo.toml");
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(946_684_800);
+        File::options()
+            .write(true)
+            .open(&manifest)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let cache = copy.join("assets/cache");
+        write_if_changed(&cache, b"keep").unwrap();
+
+        fs::remove_file(root.join("assets/icon")).unwrap();
+        fs::remove_dir_all(root.join("vendor/gone")).unwrap();
+        write(".gitignore", "/target\n/crates/local.rs\n");
+        sync();
+        assert!(!copy.join("assets/icon").exists());
+        assert!(!copy.join("vendor/gone").exists());
+        assert!(root.join("crates/local.rs").is_file());
+        assert!(!copy.join("crates/local.rs").exists());
+
+        fs::remove_file(root.join("assets/item")).unwrap();
+        write("assets/item/child", "child");
+        sync();
+        assert_eq!(fs::read(copy.join("assets/item/child")).unwrap(), b"child");
+        fs::remove_dir_all(root.join("assets/item")).unwrap();
+        write("assets/item", "again");
+        sync();
+        assert_eq!(fs::read(copy.join("assets/item")).unwrap(), b"again");
+        assert_eq!(fs::read(cache).unwrap(), b"keep");
+        assert_eq!(fs::metadata(manifest).unwrap().modified().unwrap(), old);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

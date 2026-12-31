@@ -261,6 +261,37 @@ struct Snapshot {
     selection_reversed: bool,
 }
 
+/// Validate the first keyboard request before recording undo. Later requests
+/// edit the preedit text, which may still overlap the old pill coordinates.
+fn prepare_mark(
+    before: Snapshot,
+    pills: &[Range<usize>],
+    asked: Option<Range<usize>>,
+    text: &str,
+    marked: &mut Option<Range<usize>>,
+    undo: &mut UndoStack<Snapshot>,
+) -> Option<Range<usize>> {
+    let range = if let Some(active) = marked.as_ref() {
+        asked.unwrap_or_else(|| active.clone())
+    } else {
+        let range = match asked {
+            Some(range) => pills::keyboard_edit(pills, range, text.is_empty())?,
+            None if before.selected_range.is_empty() => {
+                pills::keyboard_edit(pills, before.selected_range.clone(), text.is_empty())?
+            }
+            // As in edit(), typing over a user selection replaces whole pills.
+            None => {
+                let selection = &before.selected_range;
+                pills::snap(pills, selection.start, false)..pills::snap(pills, selection.end, true)
+            }
+        };
+        undo.record(before, EditKind::Atomic);
+        range
+    };
+    *marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
+    Some(range)
+}
+
 const UNDO_STEPS: usize = 100;
 
 struct MultiLayoutCache {
@@ -1785,18 +1816,18 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let range = range_utf16
-            .map(|range| self.range_from_utf16(&range))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        if self.marked_range.is_none() {
-            // A whole composition is one undo step.
-            self.undo.record(self.snapshot(), EditKind::Atomic);
-        }
+        let Some(range) = prepare_mark(
+            self.snapshot(),
+            &self.pills,
+            range_utf16.map(|range| self.range_from_utf16(&range)),
+            new_text,
+            &mut self.marked_range,
+            &mut self.undo,
+        ) else {
+            return;
+        };
         self.typed = true;
         self.splice(range.clone(), new_text);
-        self.marked_range =
-            (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
 
         let start_utf16 = utf8_to_utf16(&self.content, range.start);
         let len_utf16 = new_text.encode_utf16().count();
@@ -1826,16 +1857,17 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
         if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
-            let from = layout.point_for_offset(range.start);
-            let to = layout.point_for_offset(range.end);
-            let top = bounds.top() - self.scroll_y;
-            return Some(Bounds::from_corners(
-                point(bounds.left() + from.x, top + from.y),
-                point(
-                    bounds.left() + to.x.max(from.x + px(1.)),
-                    top + to.y + layout.line_height(),
-                ),
-            ));
+            let origin = layout::text_origin(bounds.origin, self.scroll_y);
+            if range.is_empty() {
+                return Some(Bounds::new(
+                    origin + layout.point_for_offset(range.start),
+                    size(px(1.), layout.line_height()),
+                ));
+            }
+            // IME candidate windows anchor to the first selected row.
+            return layout
+                .selection_rects(range, self.content.len(), origin)
+                .next();
         }
         let line = self.last_layout.as_ref()?;
         let x =
@@ -1853,6 +1885,15 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
+        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
+            let range = self.range_from_utf16(&range_utf16);
+            if !range.is_empty() {
+                let origin = layout::text_origin(bounds.origin, self.scroll_y);
+                return layout
+                    .selection_rects(range, self.content.len(), origin)
+                    .collect();
+            }
+        }
         self.bounds_for_range(range_utf16, bounds, window, cx)
             .into_iter()
             .collect()
@@ -2412,30 +2453,24 @@ impl Element for TextElement {
             scroll_y = scroll_y.clamp(px(0.), max_scroll);
             let selection = input.selected_range.clone();
             let text_len = input.content.len();
-            let origin = point(bounds.left(), bounds.top() - scroll_y);
+            let origin = layout::text_origin(bounds.origin, scroll_y);
             let selections: Vec<PaintQuad> = if empty || selection.is_empty() {
                 Vec::new()
             } else {
                 layout
-                    .selection_rects(selection.clone(), text_len)
-                    .into_iter()
-                    .map(|rect| {
-                        fill(
-                            Bounds::new(origin + rect.origin, rect.size),
-                            theme.selection,
-                        )
-                    })
+                    .selection_rects(selection.clone(), text_len, origin)
+                    .map(|rect| fill(rect, theme.selection))
                     .collect()
             };
             let pill_quads: Vec<PaintQuad> = input
                 .pills
                 .iter()
                 .filter(|pill| pill.end <= text_len && !empty)
-                .flat_map(|pill| layout.selection_rects(pill.clone(), text_len))
+                .flat_map(|pill| layout.selection_rects(pill.clone(), text_len, origin))
                 .map(|rect| {
                     // A little wider than the text and a little lower than the line.
                     let bounds = Bounds::new(
-                        origin + point(rect.origin.x - px(2.), rect.origin.y + px(2.)),
+                        rect.origin + point(-px(2.), px(2.)),
                         size(rect.size.width + px(4.), rect.size.height - px(4.)),
                     );
                     gpui::quad(
@@ -2794,6 +2829,92 @@ fn unmasked_offset(text: &str, masked: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composition_rejects_a_name_correction_and_undoes_a_crossing_edit_once() {
+        let before = Snapshot {
+            content: "hi Alice!".into(),
+            selected_range: 8..8,
+            selection_reversed: false,
+        };
+        let pill = 3..8;
+        let pills = std::slice::from_ref(&pill);
+        let mut marked = None;
+        let mut undo = UndoStack::new(UNDO_STEPS);
+        assert_eq!(
+            prepare_mark(
+                before.clone(),
+                pills,
+                Some(4..7),
+                "x",
+                &mut marked,
+                &mut undo
+            ),
+            None
+        );
+        assert!(marked.is_none());
+        assert!(!undo.can_undo());
+
+        assert_eq!(
+            prepare_mark(
+                before.clone(),
+                pills,
+                Some(6..9),
+                "ab",
+                &mut marked,
+                &mut undo
+            ),
+            Some(3..9)
+        );
+        assert_eq!(marked, Some(3..5));
+        let mut current = before.clone();
+        current.content = "hi ab".into();
+        assert_eq!(
+            prepare_mark(
+                current.clone(),
+                pills,
+                Some(4..5),
+                "字",
+                &mut marked,
+                &mut undo
+            ),
+            Some(4..5)
+        );
+        assert_eq!(marked, Some(4..7));
+        current.content = "hi a字".into();
+        assert_eq!(undo.undo(current).unwrap().content, before.content);
+        assert!(!undo.can_undo());
+    }
+
+    #[test]
+    fn cancelling_composition_beside_a_mention_removes_only_the_mark() {
+        let mut current = Snapshot {
+            content: "hi Alice".into(),
+            selected_range: 8..8,
+            selection_reversed: false,
+        };
+        let pill = 3..8;
+        let pills = std::slice::from_ref(&pill);
+        let mut marked = None;
+        let mut undo = UndoStack::new(UNDO_STEPS);
+        assert_eq!(
+            prepare_mark(
+                current.clone(),
+                pills,
+                Some(8..8),
+                "字",
+                &mut marked,
+                &mut undo
+            ),
+            Some(8..8)
+        );
+        current.content = "hi Alice字".into();
+        assert_eq!(
+            prepare_mark(current, pills, None, "", &mut marked, &mut undo),
+            Some(8..11)
+        );
+        assert!(marked.is_none());
+    }
 
     #[test]
     fn spelling_is_checked_in_unmasked_fields_with_text_only() {
