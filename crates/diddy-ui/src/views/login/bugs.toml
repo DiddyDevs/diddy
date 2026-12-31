@@ -1,0 +1,6 @@
+[[bug]]
+name = "login-autofill-ignores-password"
+file = "views/login.rs"
+find = "before == now"
+plant = "before[..2] == now[..2]"
+rule = "only a pristine login accepts the last account"
