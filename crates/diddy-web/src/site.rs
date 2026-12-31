@@ -243,6 +243,9 @@ impl Site {
         let accept_language = value(header::ACCEPT_LANGUAGE);
         let path = request.uri().path();
         let mut response = match path {
+            "/healthz" | "/api/release" if rules::pick_encoding(accept, &[]).is_none() => {
+                not_acceptable()
+            }
             "/healthz" => plain(StatusCode::OK, "ok\n"),
             "/api/release" => {
                 let release = self.releases.get().await;
@@ -322,8 +325,19 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Full<Bytes>> {
     response
 }
 
+fn not_acceptable() -> Response<Full<Bytes>> {
+    let mut response = Response::new(Full::default());
+    *response.status_mut() = StatusCode::NOT_ACCEPTABLE;
+    set(&mut response, header::CACHE_CONTROL, "no-store");
+    set(&mut response, header::VARY, "Accept-Encoding");
+    set(&mut response, header::CONTENT_LENGTH, "0");
+    response
+}
+
 fn serve(entry: &Entry, accept: Option<&str>, status: StatusCode) -> Response<Full<Bytes>> {
-    let encoding = rules::pick_encoding(accept, &entry.available());
+    let Some(encoding) = rules::pick_encoding(accept, &entry.available()) else {
+        return not_acceptable();
+    };
     let body = entry.body(encoding).clone();
     let length = body.len();
     let mut response = Response::new(Full::new(body));
@@ -394,6 +408,36 @@ mod tests {
                 assert!(
                     site.files.contains_key(&format!("/assets/{link}")),
                     "{link}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn get_and_head_reject_unacceptable_bodies() {
+        use http_body_util::BodyExt as _;
+
+        for path in ["/", "/healthz", "/api/release"] {
+            for method in [Method::GET, Method::HEAD] {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header(header::ACCEPT_ENCODING, "identity;q=0, br;q=0, gzip;q=0")
+                    .body(())
+                    .expect("request");
+                let response = SITE.respond(request).await;
+                assert_eq!(response.status(), StatusCode::NOT_ACCEPTABLE);
+                assert_eq!(response.headers()[header::CONTENT_LENGTH], "0");
+                assert_eq!(response.headers()[header::VARY], "Accept-Encoding");
+                assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+                assert!(
+                    response
+                        .into_body()
+                        .collect()
+                        .await
+                        .expect("body")
+                        .to_bytes()
+                        .is_empty()
                 );
             }
         }
