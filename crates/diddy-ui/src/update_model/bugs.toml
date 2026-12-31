@@ -48,3 +48,10 @@ file = "update_model.rs"
 find = "!requested && is_skipped_update(&version, skipped)"
 plant = "false"
 rule = "the hourly check leaves a skipped version alone"
+
+[[bug]]
+name = "update-manual-check-outlives-source"
+file = "update_model.rs"
+find = "generation == self.generation"
+plant = "generation <= self.generation"
+rule = "only checks started since the last switch take effect"

@@ -30,6 +30,7 @@ pub struct GlobalSettings(pub Entity<SettingsStore>);
 impl Global for GlobalSettings {}
 
 pub struct SettingsStore {
+    pub(crate) update_source: crate::update_model::UpdateSource,
     pub(crate) preview_consent: std::sync::Arc<()>,
     settings: Settings,
     file: SettingsFile,
@@ -47,7 +48,10 @@ impl SettingsStore {
     fn new(path: PathBuf) -> Self {
         // With the defaults where the file cannot be used; `problem` says so.
         let (file, settings) = SettingsFile::open(path);
+        let mut update_source = crate::update_model::UpdateSource::default();
+        update_source.select(&settings.update_repository, settings.update_channel);
         Self {
+            update_source,
             preview_consent: Default::default(),
             settings,
             file,
@@ -221,7 +225,12 @@ impl SettingsStore {
         }
     }
 
-    fn apply_redraw(&self, scope: RedrawScope, cx: &mut Context<Self>) {
+    fn apply_redraw(&mut self, scope: RedrawScope, cx: &mut Context<Self>) {
+        // Record every edit and reload before observers can coalesce notifications.
+        self.update_source.select(
+            &self.settings.update_repository,
+            self.settings.update_channel,
+        );
         // Refreshes the windows itself when it changed.
         let less = less_motion(&self.settings, cx);
         cx.set_reduce_motion(less);

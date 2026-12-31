@@ -8,6 +8,29 @@ use diddy_core::{UpdateAsset, UpdateChannel, is_skipped_update};
 #[cfg(test)]
 mod spec;
 
+/// A manual check belongs to one uninterrupted selection, even if the user
+/// switches back before the network responds.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct UpdateSource {
+    pub(crate) repository: String,
+    pub(crate) channel: UpdateChannel,
+    pub(crate) generation: u64,
+}
+
+impl UpdateSource {
+    pub(crate) fn select(&mut self, repository: &str, channel: UpdateChannel) {
+        if self.channel != channel || self.repository != repository {
+            self.generation += 1;
+            repository.clone_into(&mut self.repository);
+            self.channel = channel;
+        }
+    }
+
+    pub(crate) fn accept<T>(&self, generation: u64, result: T) -> Option<T> {
+        (generation == self.generation).then_some(result)
+    }
+}
+
 /// Generic over the installer so that the tests need none.
 #[derive(Clone, Debug)]
 pub(crate) struct Updates<A = UpdateAsset>(Option<Notice<A>>);
@@ -184,6 +207,30 @@ mod tests {
         assert_eq!(version(&updates), None);
         found(&mut updates, "1.5.2", "1.5.1", false);
         assert_eq!(version(&updates), Some("1.5.2"));
+    }
+
+    #[test]
+    fn delayed_manual_results_do_not_cross_update_sources() {
+        use UpdateChannel::{Nightly, Stable};
+        for (repository, channel) in [("other/fork", Stable), ("owner/app", Nightly)] {
+            let mut source = UpdateSource::default();
+            source.select("owner/app", Stable);
+            let first = source.generation;
+            source.select("owner/app", Stable);
+            assert_eq!(source.generation, first);
+            source.select(repository, channel);
+            let second = source.generation;
+            for result in [Ok(Some("old release")), Ok(None), Err("offline")] {
+                assert_eq!(source.accept(first, result), None);
+                assert_eq!(source.accept(second, result), Some(result));
+            }
+            source.select("owner/app", Stable);
+            for result in [Ok(Some("old release")), Ok(None), Err("offline")] {
+                assert_eq!(source.accept(first, result), None);
+                assert_eq!(source.accept(second, result), None);
+                assert_eq!(source.accept(source.generation, result), Some(result));
+            }
+        }
     }
 
     #[test]
