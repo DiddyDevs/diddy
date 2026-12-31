@@ -255,11 +255,7 @@ fn is_device_name(name: &str) -> bool {
         })
 }
 
-/// The extensions a file handed to the system's video player may have: all
-/// that [`video_container`] answers.
-pub const VIDEO_EXTENSIONS: [&str; 9] = [
-    "mp4", "m4v", "mov", "3gp", "webm", "mkv", "ogv", "avi", "mpg",
-];
+pub use diddy_core::media_stream::VIDEO_EXTENSIONS;
 
 /// How much of the start of a file [`video_container`] looks at.
 pub const VIDEO_HEAD_BYTES: u64 = 4096;
