@@ -198,6 +198,9 @@ pub fn fallback_name(address: &str) -> String {
 pub struct Joins {
     /// The keys of the requests under way.
     running: BTreeSet<String>,
+    /// Only the latest request sent during this visit may prompt. A key
+    /// identifies one request until its answer removes it from running.
+    prompt: Option<(String, u64)>,
     /// The join to show the room of: its key, and the room's ID once the
     /// server has named it.
     open: Option<(String, Option<String>)>,
@@ -210,15 +213,22 @@ impl Joins {
 
     /// The user asks to join; with `open` the room is shown once it is there.
     /// Returns whether a request is to be sent: one is not sent twice.
-    pub fn ask(&mut self, key: &str, open: bool) -> bool {
+    pub fn ask(&mut self, key: &str, open: bool, visit: u64) -> bool {
         if open {
             self.open = Some((key.to_owned(), None));
         }
-        self.running.insert(key.to_owned())
+        if !self.running.insert(key.to_owned()) {
+            return false;
+        }
+        self.prompt = Some((key.to_owned(), visit));
+        true
     }
 
     /// The server's answer: the room's ID, or `None` if it did not work.
-    pub fn answered(&mut self, key: &str, room_id: Option<String>) {
+    /// Returns whether a refusal may open a request-to-join dialog.
+    pub fn answered(&mut self, key: &str, room_id: Option<String>, visit: u64) -> bool {
+        let origin = self.prompt.take_if(|(room, _)| room == key);
+        let prompt = origin.is_some_and(|(_, start)| start == visit) && room_id.is_none();
         self.running.remove(key);
         if let Some((wanted, room)) = &mut self.open
             && wanted == key
@@ -228,10 +238,12 @@ impl Joins {
                 None => self.open = None,
             }
         }
+        prompt
     }
 
     /// The user went somewhere else: nothing pulls them away from there.
     pub fn left(&mut self) {
+        self.prompt = None;
         self.open.take();
     }
 
@@ -391,6 +403,39 @@ mod spec;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_latest_join_can_prompt_in_either_answer_order() {
+        for first in ["a", "b"] {
+            let mut joins = Joins::default();
+            assert!(joins.ask("a", true, 0));
+            assert!(joins.ask("b", false, 0));
+            let second = if first == "a" { "b" } else { "a" };
+            assert_eq!(joins.answered(first, None, 0), first == "b");
+            assert_eq!(joins.answered(second, None, 0), second == "b");
+            assert!(!joins.running("a") && !joins.running("b"));
+        }
+    }
+
+    #[test]
+    fn returning_to_the_same_directory_does_not_revive_a_refusal() {
+        let mut joins = Joins::default();
+        assert!(joins.ask("a", false, 0));
+        // The reply beats the observer that calls left().
+        assert!(!joins.answered("a", None, 2));
+        assert!(joins.ask("a", false, 2));
+        assert!(joins.answered("a", None, 2));
+    }
+
+    #[test]
+    fn a_current_refusal_can_prompt_for_a_card_or_typed_address() {
+        for open in [false, true] {
+            let mut joins = Joins::default();
+            assert!(joins.ask("a", open, 0));
+            assert!(joins.answered("a", None, 0));
+            assert!(!joins.running("a"));
+        }
+    }
 
     fn room(id: &str) -> PublicRoom {
         PublicRoom {

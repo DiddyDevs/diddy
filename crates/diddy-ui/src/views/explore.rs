@@ -128,10 +128,8 @@ pub struct ExploreView {
 impl ExploreView {
     pub fn new(dialogs: Entity<RoomDialogs>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe_in(&state, window, |this, state, window, cx| {
-            if state.read(cx).page != Some(Page::Explore) {
-                this.joins.left();
-            }
+        cx.observe_in(&state, window, |this, _, window, cx| {
+            this.check_visit(cx);
             this.follow_target(window, cx);
             this.open_joined(cx);
             cx.notify();
@@ -313,27 +311,33 @@ impl ExploreView {
 
     /// Joins the room of `address`; with `open` it is shown once joined.
     fn join(&mut self, key: String, address: RoomAddress, open: bool, cx: &mut Context<Self>) {
+        self.check_visit(cx);
         self.join_errors.remove(&key);
         cx.notify();
         if open {
             // Replaces the wait for a room asked for elsewhere, and the other way round.
             self.shown_ticket = Some(self.state.update(cx, |state, _| state.ask_for_room()));
         }
-        if !self.joins.ask(&key, open) {
+        if !self.joins.ask(&key, open, self.state.read(cx).moves()) {
             return;
         }
         let request = self.state.read(cx).core().join_room_at(address.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
+                this.check_visit(cx);
+                let visit = this.state.read(cx).moves();
                 match result {
-                    Ok(room_id) => this.joins.answered(&key, Some(room_id)),
+                    Ok(room_id) => {
+                        this.joins.answered(&key, Some(room_id), visit);
+                    }
                     Err(err) => {
-                        this.joins.answered(&key, None);
+                        let prompt = this.joins.answered(&key, None, visit);
                         match err.downcast_ref::<AskFirst>() {
-                            Some(ask) => this.dialogs.update(cx, |dialogs, cx| {
+                            Some(ask) if prompt => this.dialogs.update(cx, |dialogs, cx| {
                                 dialogs.open_ask(address, None, ask.asked, window, cx)
                             }),
+                            Some(_) => {}
                             None => {
                                 this.join_errors.insert(key, format!("{err:#}"));
                             }
@@ -348,15 +352,23 @@ impl ExploreView {
         .detach();
     }
 
+    // A reply can arrive before the state observer handles navigation.
+    fn check_visit(&mut self, cx: &Context<Self>) {
+        let state = self.state.read(cx);
+        if state.page != Some(Page::Explore)
+            || state.explore != self.target
+            || self
+                .shown_ticket
+                .is_some_and(|ticket| !state.is_still_asked(ticket))
+        {
+            self.shown_ticket = None;
+            self.joins.left();
+        }
+    }
+
     /// Shows the room that was waited for, once the room list has it.
     fn open_joined(&mut self, cx: &mut Context<Self>) {
         let state = self.state.read(cx);
-        if self
-            .shown_ticket
-            .is_some_and(|ticket| !state.is_still_asked(ticket))
-        {
-            self.joins.left();
-        }
         if let Some(room_id) = self.joins.take_ready(|id| state.is_joined(id)) {
             self.state
                 .update(cx, |state, cx| state.reveal_room(room_id, cx));
