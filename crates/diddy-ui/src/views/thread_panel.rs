@@ -540,12 +540,18 @@ impl ThreadPanel {
         }
     }
 
+    pub(super) fn dismiss_selection(&mut self, cx: &mut Context<Self>) {
+        crate::rich_text::forget_selection(cx.entity_id(), cx);
+        self.menu = None;
+        self.menu_selection = None;
+    }
+
     fn open_menu(&mut self, position: Point<Pixels>, event: Rc<EventItem>, cx: &mut Context<Self>) {
         let data_dir = self.core.data_dir();
         crate::native::haptic(crate::native::Haptic::Lift, cx);
         self.menu_recents = actions::recent_emojis(&data_dir, cx);
         self.menu = Some((position, event));
-        self.menu_selection = crate::rich_text::active_text(cx);
+        self.menu_selection = crate::rich_text::active_text(cx.entity_id(), cx);
         self.load_permissions(cx);
         crate::saved_store::prepare(cx);
         cx.notify();
@@ -698,7 +704,13 @@ impl ThreadPanel {
             self.list.remeasure_items(ix..ix + 1);
         }
         let cutoff = self.filter.expired_before_ms;
-        self.menu.take_if(|(_, event)| event.expired(cutoff));
+        if self
+            .menu
+            .take_if(|(_, event)| event.expired(cutoff))
+            .is_some()
+        {
+            self.menu_selection = None;
+        }
         cx.notify();
     }
 
@@ -2027,9 +2039,15 @@ impl ThreadPanel {
             );
             let handler = self.action_handler(event.clone(), cx);
             let view = cx.weak_entity();
-            let dismiss = move |_: &mut Window, cx: &mut App| {
+            let dismiss = move |window: &mut Window, cx: &mut App| {
                 view.update(cx, |this, cx| {
                     this.menu = None;
+                    // The phone sheet dismisses before invoking Copy.
+                    cx.defer_in(window, |this, _, _| {
+                        if this.menu.is_none() {
+                            this.menu_selection = None;
+                        }
+                    });
                     cx.notify();
                 })
                 .ok();

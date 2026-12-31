@@ -122,10 +122,29 @@ struct Active(Option<(SelectionHandle, EntityId)>);
 
 impl Global for Active {}
 
-/// The selected text of the message that has a selection, for the menu and
-/// the keyboard.
-pub fn active_text(cx: &App) -> Option<String> {
-    cx.try_global::<Active>()?.0.as_ref()?.0.text()
+impl Active {
+    fn owned_by(&self, view: EntityId) -> Option<&SelectionHandle> {
+        self.0
+            .as_ref()
+            .filter(|(_, owner)| *owner == view)
+            .map(|(handle, _)| handle)
+    }
+
+    fn remove(&mut self, view: EntityId) -> bool {
+        self.0
+            .take_if(|(_, owner)| *owner == view)
+            .is_some_and(|(handle, _)| handle.clear())
+    }
+}
+
+/// A timeline and its thread can be visible side by side.
+pub fn active_text(view: EntityId, cx: &App) -> Option<String> {
+    cx.try_global::<Active>()?.owned_by(view)?.text()
+}
+
+/// The view is leaving its conversation, even if no mouse press preceded it.
+pub fn forget_selection(view: EntityId, cx: &mut App) {
+    cx.default_global::<Active>().remove(view);
 }
 
 /// Makes `handle`, shown in `view`, the one selection, and clears the one
@@ -540,8 +559,8 @@ pub fn paint_selection_listeners(window: &mut Window) {
 }
 
 /// Copies the selected text. Returns whether there was any.
-pub fn copy_active(cx: &mut App) -> bool {
-    match active_text(cx) {
+pub fn copy_active(view: EntityId, cx: &mut App) -> bool {
+    match active_text(view, cx) {
         Some(text) => {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             true
@@ -552,16 +571,60 @@ pub fn copy_active(cx: &mut App) -> bool {
 
 /// Deselects the active message and redraws it. Returns whether anything was
 /// selected.
-pub fn clear_active(cx: &mut App) -> bool {
-    let active = cx
-        .try_global::<Active>()
-        .and_then(|active| active.0.clone());
-    let Some((handle, view)) = active else {
-        return false;
-    };
-    let cleared = handle.clear();
+pub fn clear_active(view: EntityId, cx: &mut App) -> bool {
+    let cleared = cx.default_global::<Active>().remove(view);
     if cleared {
         cx.notify(view);
     }
     cleared
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selected(view: EntityId) -> (Active, SelectionHandle) {
+        let handle = SelectionHandle::default();
+        handle.0.borrow_mut().selection = Some(Selection {
+            anchor: Pos { unit: 0, offset: 0 },
+            focus: Pos { unit: 0, offset: 1 },
+        });
+        (Active(Some((handle.clone(), view))), handle)
+    }
+
+    #[test]
+    fn keyboard_room_change_clears_the_reused_view_and_cached_row() {
+        let timeline = EntityId::from(1);
+        let (mut active, row) = selected(timeline);
+        active.remove(timeline);
+        assert!(active.owned_by(timeline).is_none());
+        assert!(!row.has_selection());
+    }
+
+    #[test]
+    fn opening_and_closing_a_thread_leaves_the_timeline_selection_private() {
+        let timeline = EntityId::from(1);
+        let thread = EntityId::from(2);
+        let (mut active, _) = selected(timeline);
+        assert!(active.owned_by(thread).is_none());
+        assert!(!active.remove(thread));
+        assert!(
+            active
+                .owned_by(timeline)
+                .is_some_and(SelectionHandle::has_selection)
+        );
+    }
+
+    #[test]
+    fn scrolling_in_the_same_room_keeps_the_selection() {
+        let timeline = EntityId::from(1);
+        let (active, row) = selected(timeline);
+        row.scrolled_away();
+        drop(row);
+        assert!(
+            active
+                .owned_by(timeline)
+                .is_some_and(SelectionHandle::has_selection)
+        );
+    }
 }

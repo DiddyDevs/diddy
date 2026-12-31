@@ -392,7 +392,7 @@ impl Workspace {
                 .state
                 .update(cx, |state, cx| state.set_show_members(false, cx)),
             // A thread opened from the list of them goes back to it.
-            Some(Screen::Thread) => self.message_ui.thread = None,
+            Some(Screen::Thread) => self.dismiss_thread(cx),
             Some(Screen::Threads) => self.message_ui.thread_list = None,
             Some(Screen::Call) => self
                 .state

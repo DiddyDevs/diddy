@@ -27,7 +27,13 @@ impl TimelineView {
         self.refresh_runs();
         // Neither the menu nor the editor outlives its message.
         let cutoff = self.filter.expired_before_ms;
-        self.menu.take_if(|(_, event)| event.expired(cutoff));
+        if self
+            .menu
+            .take_if(|(_, event)| event.expired(cutoff))
+            .is_some()
+        {
+            self.menu_selection = None;
+        }
         let edit_gone = self
             .editing
             .as_ref()
