@@ -27,6 +27,24 @@ type Hear = dyn Fn(&Core, &CoreEvent);
 pub struct Observer(pub Box<Hear>);
 impl Global for Observer {}
 
+/// Whether a terminal finds the command `diddy`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Terminal {
+    Ready,
+    Missing,
+    /// What to type instead, where that cannot be changed.
+    Otherwise(String),
+}
+
+/// How to find that out, which is quick, and how to have terminals find it, which may take seconds
+/// or say why it did not work. Set by the program; without it the settings do not speak of it.
+#[derive(Clone, Copy)]
+pub struct TerminalCommand {
+    pub look: fn() -> Terminal,
+    pub set_up: fn() -> Result<(), String>,
+}
+impl Global for TerminalCommand {}
+
 /// Why something was not done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {

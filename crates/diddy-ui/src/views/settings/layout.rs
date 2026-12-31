@@ -73,6 +73,7 @@ pub enum Setting {
     DeveloperTools,
     StartupStats,
     AccessToken,
+    TerminalCommand,
 }
 
 impl Setting {
@@ -151,6 +152,7 @@ impl Setting {
             Self::DeveloperTools => t_mark!("Enable Developer Tools"),
             Self::StartupStats => t_mark!("Startup Time & Memory"),
             Self::AccessToken => t_mark!("Access Token"),
+            Self::TerminalCommand => t_mark!("Diddy in a terminal"),
         }
     }
 
@@ -176,7 +178,10 @@ impl Setting {
     /// Whether it makes sense only on a computer: a phone has no window title, checks the
     /// spelling with its keyboard and has one clock format for all apps.
     fn only_on_computers(self) -> bool {
-        matches!(self, Self::DynamicTitle | Self::SpellCheck | Self::Hour24)
+        matches!(
+            self,
+            Self::DynamicTitle | Self::SpellCheck | Self::Hour24 | Self::TerminalCommand
+        )
     }
 }
 
@@ -1099,7 +1104,10 @@ mod tests {
 
     /// Titles of the search index ([`super::search_index`]) that a phone leaves out: keys, the
     /// window behind the chat, and updates, which an app on a phone gets from its store.
-    const COMPUTER_TITLES: [&str; 34] = [
+    const COMPUTER_TITLES: [&str; 36] = [
+        // Nobody types commands on a phone.
+        "Command Line",
+        "Diddy in a terminal",
         "Spell Checking",
         "Update checks",
         "Dynamic Page Title",

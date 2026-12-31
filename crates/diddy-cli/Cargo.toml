@@ -8,9 +8,9 @@ license.workspace = true
 authors.workspace = true
 publish.workspace = true
 
-# The workspace forbids `unsafe`. Windows has no safe way to keep a handle from being inherited, so
-# this crate denies it instead and the one call that needs it (src/link.rs) opts in. Everything
-# else is as in the workspace.
+# The workspace forbids `unsafe`. Windows has no safe way to keep a handle from being inherited
+# (src/link.rs) or to tell others of a new PATH (src/terminal.rs), so this crate denies it instead
+# and those two calls opt in. Everything else is as in the workspace.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -49,7 +49,8 @@ rmcp = { version = "3.17", default-features = false, features = ["base64", "serv
 rpassword = "7"
 schemars = "1"
 serde.workspace = true
-serde_json.workspace = true
+# In the order it was: people read what comes out, and the settings of agents are written back.
+serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = "0.11"
 tokio = { workspace = true, features = ["io-std", "io-util", "net", "signal"] }
 tracing.workspace = true
@@ -57,7 +58,8 @@ tracing-subscriber.workspace = true
 
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+windows-registry = "0.6"
 
 [dev-dependencies]
 diddy-spec.workspace = true

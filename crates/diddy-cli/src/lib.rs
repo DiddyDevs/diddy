@@ -5,6 +5,7 @@
 //! they are given into its input and send it over [`link`] to the process that has the profile
 //! ([`host`]): the desktop app if it runs, else a process without a window that is started for it.
 
+mod agents;
 mod arguments;
 pub mod cli;
 pub mod command;
@@ -19,6 +20,7 @@ pub mod link;
 mod login;
 mod mcp;
 mod output;
+pub mod terminal;
 mod webhook;
 pub mod wire;
 

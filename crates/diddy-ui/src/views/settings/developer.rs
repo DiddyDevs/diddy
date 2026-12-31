@@ -10,6 +10,8 @@ use super::SettingsView;
 use super::kit::{self, Tone, button, card, error_line, fs, row, row_with, section};
 use super::layout::Setting;
 use super::rows::Row;
+#[cfg(not(target_family = "wasm"))]
+use crate::automation::{Terminal, TerminalCommand};
 use crate::components::{InputEvent, TextInput, h_flex, v_flex};
 use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
@@ -28,6 +30,42 @@ pub struct DeveloperState {
     types: Option<Result<Vec<String>, SharedString>>,
     /// Why "Copy" could not read the access token.
     token_error: Option<SharedString>,
+    #[cfg(not(target_family = "wasm"))]
+    terminal: TerminalState,
+}
+
+/// The command `diddy` in a terminal.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct TerminalState {
+    /// `None` where the app has nothing to do with terminals.
+    now: Option<Terminal>,
+    busy: bool,
+    /// It was set up just now, so terminals that are open do not know it yet.
+    fresh: bool,
+    error: Option<SharedString>,
+}
+
+/// What the settings say about it.
+#[cfg(not(target_family = "wasm"))]
+fn terminal_note(now: &Terminal, fresh: bool) -> SharedString {
+    match now {
+        Terminal::Ready if fresh => diddy_i18n::t!(
+            "Open a new terminal window and type diddy. If it is not found, sign out of your computer once."
+        )
+        .into(),
+        Terminal::Ready => diddy_i18n::t!(
+            "Type diddy in a terminal. With diddy mcp install, Claude Code, Codex and Cursor can use it too."
+        )
+        .into(),
+        Terminal::Missing => diddy_i18n::t!(
+            "Send and read messages from a terminal, in scripts and with AI agents. This adds the command diddy for your user account."
+        )
+        .into(),
+        Terminal::Otherwise(command) => {
+            diddy_i18n::t!("Type this in a terminal: {{command}}", command = command).into()
+        }
+    }
 }
 
 /// An account data event open in the editor.
@@ -76,6 +114,8 @@ impl DeveloperState {
             saved: None,
             types: None,
             token_error: None,
+            #[cfg(not(target_family = "wasm"))]
+            terminal: TerminalState::default(),
         }
     }
 }
@@ -90,6 +130,66 @@ fn editor_hint(exists: bool) -> &'static str {
 }
 
 impl SettingsView {
+    /// Looks again whether terminals find the command, when the settings open.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn refresh_terminal(&mut self, cx: &mut Context<Self>) {
+        let command = cx.try_global::<TerminalCommand>().copied();
+        self.developer.terminal = TerminalState {
+            now: command.map(|command| (command.look)()),
+            ..TerminalState::default()
+        };
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn set_up_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(command) = cx.try_global::<TerminalCommand>().copied() else {
+            return;
+        };
+        self.developer.terminal.busy = true;
+        self.developer.terminal.error = None;
+        cx.notify();
+        let work = cx.background_spawn(async move { ((command.set_up)(), (command.look)()) });
+        cx.spawn(async move |this, cx| {
+            let (done, now) = work.await;
+            this.update(cx, |this, cx| {
+                this.developer.terminal = TerminalState {
+                    fresh: done.is_ok(),
+                    now: Some(now),
+                    busy: false,
+                    error: done.err().map(Into::into),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn terminal_row(&self, row: Row, cx: &mut Context<Self>) -> Option<Row> {
+        let terminal = &self.developer.terminal;
+        let now = terminal.now.as_ref()?;
+        let row = row
+            .note(terminal_note(now, terminal.fresh))
+            .error(terminal.error.clone());
+        Some(if *now == Terminal::Missing {
+            row.button(
+                "set-up-terminal",
+                diddy_i18n::t!("Set Up"),
+                Tone::Secondary,
+                cx.listener(|this, _, _, cx| this.set_up_terminal(cx)),
+            )
+            .busy(terminal.busy)
+        } else {
+            row
+        })
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn terminal_row(&self, _: Row, _: &mut Context<Self>) -> Option<Row> {
+        None
+    }
+
     fn copy_access_token(&mut self, cx: &mut Context<Self>) {
         self.developer.token_error = None;
         let token = self.state.read(cx).core().access_token();
@@ -244,6 +344,7 @@ impl SettingsView {
                 )
                 .action(diddy_i18n::t!("Copy Access Token"))
                 .error(self.developer.token_error.clone()),
+            Setting::TerminalCommand => return self.terminal_row(row, cx),
             _ => return None,
         })
     }
@@ -263,6 +364,11 @@ impl SettingsView {
             cx,
         );
         let mut sections = vec![section(diddy_i18n::t!("Options"), vec![card(cx, options)])];
+        let terminal = self.desktop_rows(&[Setting::TerminalCommand], window, cx);
+        if !terminal.is_empty() {
+            let title = diddy_i18n::t!("Command Line");
+            sections.push(section(title, vec![card(cx, terminal)]));
+        }
         sections.extend(self.account_data_sections(cx));
         sections
     }
@@ -399,6 +505,15 @@ impl SettingsView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn terminals_that_are_open_do_not_know_a_new_command() {
+        assert!(terminal_note(&Terminal::Ready, true).contains("new terminal window"));
+        assert!(!terminal_note(&Terminal::Ready, false).contains("new terminal window"));
+        let flatpak = Terminal::Otherwise("flatpak run x".into());
+        assert!(terminal_note(&flatpak, false).ends_with("flatpak run x"));
+    }
 
     #[test]
     fn the_hint_says_whether_saving_creates_the_event() {

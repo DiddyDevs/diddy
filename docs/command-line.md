@@ -11,14 +11,9 @@ The program is always called `diddy`, and there are two of them:
 
 iPhone, iPad and the browser have no command line.
 
-Where `diddy` is, if the terminal does not find it:
+**The terminal does not find `diddy`?** The packages for Debian, Fedora, Arch and Nix put it where every terminal looks. On macOS, on Windows and with the AppImage press **Set Up** in Settings → Developer Tools → Diddy in a terminal, and open a new terminal window. That links the program in `~/.local/bin` and, if your shell does not look there, adds a line to its login file; on Windows it adds the folder to the `PATH` of your account. With Flatpak the command is `flatpak run app.diddy.Diddy`.
 
-| | |
-| --- | --- |
-| macOS | `/Applications/Diddy.app/Contents/MacOS/diddy` |
-| Flatpak | `flatpak run app.diddy.Diddy` |
-| AppImage | the `.AppImage` file itself |
-| Windows | `%LocalAppData%\Programs\Diddy\bin\diddy.exe`; the one next to `bin` is the app, which cannot write to a terminal |
+On Windows the program for the terminal is `bin\diddy.exe` in the folder of Diddy. The one next to `bin` is the app, which cannot write to a terminal.
 
 ## First steps
 
@@ -68,14 +63,18 @@ A message can have a `--key`: sent again with the same key, it arrives only once
 ## For agents
 
 ```sh
-claude mcp add diddy -- diddy mcp
+diddy mcp install                      # Claude Code, Codex and Cursor, as far as they are here
+diddy mcp install claude --allow media # only one of them, and with more allowed
+diddy mcp uninstall
 ```
 
-or, for any other MCP client:
+This tells the agents the whole path of the program, for you only and for all projects. Start them anew afterwards. For any other MCP client:
 
 ```json
-{ "mcpServers": { "diddy": { "command": "diddy", "args": ["mcp"] } } }
+{ "mcpServers": { "diddy": { "command": "/usr/bin/diddy", "args": ["mcp"] } } }
 ```
+
+Use the whole path (`which diddy`): some agents look for a bare name in the project first, where somebody else may have put a program of that name.
 
 An agent may read and write messages, react, create rooms and invite people. The rest has to be allowed when it is started, as anybody can write a message that talks an agent into something:
 
@@ -86,7 +85,7 @@ An agent may read and write messages, react, create rooms and invite people. The
 | `files` | Sending files of the computer and saving files on it |
 | `read-only` | Nothing: it takes writing away |
 
-For example `diddy mcp --allow media,files`. Signing in and out and the secrets of the account are never offered. This only limits what goes through MCP: an agent that can run programs can run `diddy` itself.
+For example `diddy mcp install --allow media,files`. Signing in and out and the secrets of the account are never offered. This only limits what goes through MCP: an agent that can run programs can run `diddy` itself.
 
 ## Over HTTP
 
