@@ -47,8 +47,8 @@ extern "C" {
     pub fn configure(this: &Page, config: JsValue);
     #[wasm_bindgen(method, js_name = setLevels)]
     pub fn set_levels(this: &Page, levels: JsValue);
-    #[wasm_bindgen(method, catch)]
-    pub async fn input(this: &Page, id: Option<String>) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method)]
+    pub fn input(this: &Page, id: Option<String>) -> js_sys::Promise;
     #[wasm_bindgen(method, catch)]
     pub async fn output(this: &Page, id: Option<String>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(method, js_name = prepareCamera)]

@@ -3,6 +3,7 @@ use crate::browser_storage as fs;
 #[cfg(not(target_family = "wasm"))]
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result};
 use matrix_sdk::SessionMeta;
@@ -226,22 +227,28 @@ fn load_with(keychain: &dyn Keychain, path: &Path) -> Result<Option<StoredSessio
     }))
 }
 
+fn names_session(path: &Path, file: SessionFile, loaded: &StoredSession) -> bool {
+    let meta = loaded.session.meta();
+    file.session.user_id == meta.user_id
+        && file.session.device_id == meta.device_id
+        && file.homeserver == loaded.homeserver
+        && moved_store(path, file.store_dir) == loaded.store_dir
+}
+
 /// Whether the file at `path` still names the session that [`load`] gave. The keychain is not
 /// asked again: only a client of that session changes its secrets.
 #[cfg(not(target_family = "wasm"))]
 pub fn is_current(path: &Path, loaded: Option<&StoredSession>) -> bool {
     match (read_file(path), loaded) {
         (Ok(None), None) => true,
-        (Ok(Some(file)), Some(loaded)) => {
-            let meta = loaded.session.meta();
-            file.session.user_id == meta.user_id
-                && file.session.device_id == meta.device_id
-                && file.homeserver == loaded.homeserver
-                && moved_store(path, file.store_dir) == loaded.store_dir
-        }
+        (Ok(Some(file)), Some(loaded)) => names_session(path, file, loaded),
         _ => false,
     }
 }
+
+// A refresh must hold this from the identity check through both writes.
+// Accounts can share a keychain entry even when their file paths differ.
+static PERSISTENCE: Mutex<()> = Mutex::new(());
 
 /// Writes the session: the secrets go to the OS keychain when it is
 /// available and into the 0600 file otherwise, so a session is never lost.
@@ -251,6 +258,11 @@ pub fn save(path: &Path, session: &StoredSession) -> Result<()> {
 }
 
 fn save_with(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> Result<()> {
+    let _guard = PERSISTENCE.lock().unwrap_or_else(|err| err.into_inner());
+    save_locked(keychain, path, session)
+}
+
+fn save_locked(keychain: &dyn Keychain, path: &Path, session: &StoredSession) -> Result<()> {
     let meta = session.session.meta();
     let tokens = session.session.tokens();
     let account = keychain_account(meta.user_id.as_str(), meta.device_id.as_str());
@@ -284,18 +296,15 @@ fn save_refreshed_with(
     session: &StoredSession,
     tokens: SessionTokens,
 ) -> Result<()> {
-    let meta = session.session.meta();
-    let still_current = read_file(path)?.is_some_and(|file| {
-        file.session.user_id == meta.user_id && file.session.device_id == meta.device_id
-    });
-    if !still_current {
+    let _guard = PERSISTENCE.lock().unwrap_or_else(|err| err.into_inner());
+    if !read_file(path)?.is_some_and(|file| names_session(path, file, session)) {
         return Ok(());
     }
     let refreshed = StoredSession {
         session: session.session.with_tokens(tokens),
         ..session.clone()
     };
-    save_with(keychain, path, &refreshed)
+    save_locked(keychain, path, &refreshed)
 }
 
 /// Deletes the session file and the keychain entry that belongs to it.
@@ -304,6 +313,7 @@ pub fn remove(path: &Path) -> Result<()> {
 }
 
 fn remove_with(keychain: &dyn Keychain, path: &Path) -> Result<()> {
+    let _guard = PERSISTENCE.lock().unwrap_or_else(|err| err.into_inner());
     // The account is only known from the file, so read it before deleting.
     match read_file(path) {
         Ok(Some(file)) => {
@@ -377,13 +387,13 @@ pub fn random_string(len: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use anyhow::bail;
     use matrix_sdk::authentication::{AuthSession, SessionTokens};
     use matrix_sdk::{SessionMeta, ruma::owned_device_id, ruma::owned_user_id};
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::mpsc;
 
     fn sample(dir: &Path) -> StoredSession {
         StoredSession {
@@ -436,14 +446,27 @@ mod tests {
 
     const ACCOUNT: &str = "@alice:example.org/DEVICE";
 
+    struct StorePause {
+        entered: mpsc::Sender<()>,
+        resume: mpsc::Receiver<()>,
+    }
+
     /// In-memory fake of the OS keychain.
     #[derive(Default)]
     struct MemoryKeychain {
         entries: Mutex<HashMap<String, KeychainSecrets>>,
+        pause_next_store: Mutex<Option<StorePause>>,
     }
 
     impl Keychain for MemoryKeychain {
         fn store(&self, account: &str, secrets: &KeychainSecrets) -> Result<()> {
+            let pause = self.pause_next_store.lock().unwrap().take();
+            if let Some(StorePause { entered, resume }) = pause {
+                entered.send(()).unwrap();
+                resume
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+            }
             self.entries
                 .lock()
                 .expect("test mutex")
@@ -464,6 +487,17 @@ mod tests {
             self.entries.lock().expect("test mutex").remove(account);
             Ok(())
         }
+    }
+
+    /// Model the file left when logout deleted the keychain entry but
+    /// couldn't unlink the session file.
+    pub(crate) fn leave_keychain_metadata(path: &Path, stored: &StoredSession) {
+        let keychain = MemoryKeychain::default();
+        save_with(&keychain, path, stored).unwrap();
+        let meta = stored.session.meta();
+        let account = keychain_account(meta.user_id.as_str(), meta.device_id.as_str());
+        keychain.delete(&account).unwrap();
+        assert!(load_with(&keychain, path).is_err());
     }
 
     /// A keychain that cannot be reached, like a headless machine without a
@@ -507,6 +541,22 @@ mod tests {
         // A store somewhere else, or one that is gone, stays what the file says.
         fs::remove_dir_all(after.join("stores")).unwrap();
         assert_eq!(store_of(&after), before.join("stores/abc"));
+    }
+
+    #[test]
+    fn refresh_accepts_the_resolved_store_after_a_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let after = dir.path();
+        let keychain = MemoryKeychain::default();
+        let stored = sample(Path::new("old"));
+        fs::create_dir_all(after.join("stores/abc")).unwrap();
+        save_with(&keychain, &after.join("session.json"), &stored).unwrap();
+        let path = after.join("session.json");
+        let moved = load_with(&keychain, &path).unwrap().unwrap();
+        let tokens = sample_oauth(after).session.tokens().clone();
+        save_refreshed_with(&keychain, &path, &moved, tokens.clone()).unwrap();
+        let loaded = load_with(&keychain, &path).unwrap().unwrap();
+        assert_eq!(loaded.session, moved.session.with_tokens(tokens));
     }
 
     #[test]
@@ -759,6 +809,62 @@ mod tests {
         save_refreshed_with(&keychain, &path, &stored, tokens).unwrap();
         let loaded = load_with(&keychain, &path).unwrap().expect("saved");
         assert_eq!(loaded.session, other.session);
+    }
+
+    #[test]
+    fn logout_during_refresh_removes_both_file_and_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let keychain = MemoryKeychain::default();
+        let stored = sample_oauth(dir.path());
+        save_with(&keychain, &path, &stored).unwrap();
+        let (entered, paused) = mpsc::channel();
+        let (resume, wait) = mpsc::channel();
+        *keychain.pause_next_store.lock().unwrap() = Some(StorePause {
+            entered,
+            resume: wait,
+        });
+
+        let (done, removed) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let tokens = sample(dir.path()).session.tokens().clone();
+                save_refreshed_with(&keychain, &path, &stored, tokens).unwrap();
+            });
+            // The refresh has read the file but has not written either secret yet.
+            paused
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            scope.spawn(|| {
+                remove_with(&keychain, &path).unwrap();
+                done.send(()).unwrap();
+            });
+            // Without serialization logout finishes here, before the stale writes.
+            let _ = removed.recv_timeout(std::time::Duration::from_millis(100));
+            resume.send(()).unwrap();
+        });
+        assert!(!path.exists());
+        assert!(keychain.load(ACCOUNT).unwrap().is_none());
+    }
+
+    #[test]
+    fn refresh_cannot_overwrite_a_replacement_that_reuses_device_and_user_ids() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.json");
+        let keychain = MemoryKeychain::default();
+        let stored = sample_oauth(dir.path());
+        let mut new_store = sample_oauth(dir.path());
+        new_store.store_dir = dir.path().join("stores/other");
+        let mut new_server = sample_oauth(dir.path());
+        new_server.homeserver = "https://other.example.org/".into();
+        for replacement in [new_store, new_server] {
+            save_with(&keychain, &path, &replacement).unwrap();
+            let tokens = sample(dir.path()).session.tokens().clone();
+            save_refreshed_with(&keychain, &path, &stored, tokens).unwrap();
+            let loaded = load_with(&keychain, &path).unwrap().unwrap();
+            assert_eq!(loaded.session, replacement.session);
+            assert_eq!(loaded.store_passphrase, replacement.store_passphrase);
+        }
     }
 
     #[test]

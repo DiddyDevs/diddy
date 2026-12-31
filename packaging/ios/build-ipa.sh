@@ -91,6 +91,10 @@ done
 
 # 4. Pack.
 mkdir -p "$dist"
+# Keep relative output paths anchored to the caller when zip runs from $work.
+if [[ "$dist" != /* ]]; then
+	dist="$PWD/$dist"
+fi
 if [[ "$platform" == iPhoneSimulator ]]; then
 	codesign --force --sign - "$extension"
 	codesign --force --sign - "$app"

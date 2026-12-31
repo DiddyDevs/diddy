@@ -38,6 +38,12 @@ fn main() -> Result<()> {
             tracing::info!("Forwarded launch to the running Diddy instance");
             return Ok(());
         }
+        Ok(single_instance::Start::TooLarge) => {
+            anyhow::bail!(
+                "launch request exceeds the {}-byte limit for forwarding to the running Diddy",
+                single_instance::MAX_REQUEST_BYTES
+            );
+        }
         Ok(single_instance::Start::Busy) => {
             anyhow::bail!("another Diddy has this profile and does not answer");
         }

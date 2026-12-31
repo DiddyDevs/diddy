@@ -34,16 +34,14 @@ export class Player {
     element.autoplay = true;
     element.playsInline = true;
     element.muted = true;
-    const stream = {identity, kind, element};
-    if (track.kind === "audio" && this.sink) {
-      stream.blocked = true;
-      stream.initial = this.route(element, this.sink).then(() => {
-        stream.blocked = false;
-        this.mix();
-      }, () => {}); // Stay muted until a later speaker choice succeeds.
-    }
     track.attach(element);
+    const stream = {identity, kind, element, routed:true};
     this.streams.set(track, stream);
+    if (track.kind === "audio" && this.sink) {
+      void this.routeStream(track, stream, this.sink).catch(error => {
+        console.warn("Routing call audio:", short(error));
+      });
+    }
     this.mix();
   }
 
@@ -57,17 +55,40 @@ export class Player {
   }
 
   mix() {
-    for (const {identity, kind, element, blocked} of this.streams.values()) {
+    for (const {identity, kind, element, routed} of this.streams.values()) {
       if (element.tagName !== "AUDIO") continue;
       const level = this.levels[identity]?.[kind === "screen_share_audio" ? 1 : 0] ?? 0;
       element.volume = Math.min(1, Math.max(0, level * this.volume));
-      element.muted = !element.volume || this.deafened || Boolean(blocked);
+      element.muted = !routed || !element.volume || this.deafened;
     }
   }
 
   route(element, id) {
     if (!element.setSinkId) return Promise.reject(new Error("no choice of speakers"));
     return element.setSinkId(id);
+  }
+
+  routeStream(track, stream, id) {
+    stream.routed = false;
+    stream.element.muted = true;
+    // A late setSinkId can change the physical output even if we ignore its result.
+    // Finish the previous switch before starting another on this element.
+    const request = stream.request = {};
+    const current = () => this.streams.get(track) === stream && stream.request === request;
+    const previous = stream.pending;
+    return stream.pending = (async () => {
+      if (previous) await previous.catch(() => {});
+      if (!current()) return;
+      try {
+        await this.route(stream.element, id);
+      } catch (error) {
+        if (current()) throw error;
+        return;
+      }
+      if (!current()) return;
+      stream.routed = true;
+      this.mix();
+    })();
   }
 
   choose(id) {
@@ -78,35 +99,30 @@ export class Player {
   }
 
   async switchTo(id) {
-    // Asks one that plays nothing, so that a device that is gone changes nothing.
+    // Probe the device before changing any playing element.
     await this.route(document.createElement("audio"), id);
     const changed = [];
     try {
-      // The live iterator includes arrivals. Finish their initial route before changing it.
-      for (const stream of this.streams.values()) {
+      // The live iterator includes arrivals while earlier routes are pending.
+      for (const [track, stream] of this.streams) {
         if (stream.element.tagName !== "AUDIO") continue;
-        if (stream.initial) await stream.initial;
-        await this.route(stream.element, id);
-        changed.push(stream);
+        const routed = stream.routed;
+        try {
+          await this.routeStream(track, stream, id);
+        } catch (error) {
+          // A rejected setSinkId leaves a previously confirmed output unchanged.
+          stream.routed = routed;
+          throw error;
+        }
+        changed.push([track, stream]);
       }
       this.sink = id;
-      for (const stream of changed) stream.blocked = false;
     } catch (error) {
-      for (const stream of changed) {
-        stream.blocked = true;
-        stream.element.muted = true;
-      }
-      await Promise.all(changed.map(async stream => {
-        try {
-          await this.route(stream.element, this.sink);
-          stream.blocked = false;
-        } catch {
-          // Never play through the rejected speaker, even after a volume change.
-        }
-      }));
-      throw error;
-    } finally {
+      // Wait for every restoration. Failed routes stay muted across mixes.
+      await Promise.allSettled(changed.map(([track, stream]) =>
+        this.routeStream(track, stream, this.sink)));
       this.mix();
+      throw error;
     }
   }
 
@@ -131,7 +147,8 @@ export class Microphone {
   trouble = null; // Why it does not work, by the name of the browser's error.
   closed = false;
 
-  constructor(changed) {
+  constructor(changed, id) {
+    this.id = id;
     this.changed = changed;
     this.context = new AudioContext();
     this.destination = this.context.createMediaStreamDestination();
@@ -143,16 +160,18 @@ export class Microphone {
     navigator.mediaDevices.addEventListener?.("devicechange", this.onDevices);
   }
 
-  // `wanted`: constraints, or null while muted.
-  configure(wanted) {
-    const key = JSON.stringify(wanted);
-    if (this.closed || key === this.key) return;
-    void this.open(wanted, true).catch(() => {});
+  // Only choose() changes the device after startup.
+  configure(voice) {
+    if (this.closed) return;
+    this.voice = voice;
+    if (!voice) this.cancelChoice();
+    const id = this.pending ? this.pending.id : this.id;
+    const wanted = voice && (id ? {...voice, deviceId:{exact:id}} : voice);
+    if (JSON.stringify(wanted) !== this.key) void this.open(wanted);
   }
 
   reopen() {
-    clearTimeout(this.timer);
-    if (!this.closed && this.wanted) void this.open(this.wanted, true).catch(() => {});
+    if (!this.closed && this.wanted && !this.pending) void this.open(this.wanted);
   }
 
   release() {
@@ -161,7 +180,7 @@ export class Microphone {
     this.stream = this.node = null;
   }
 
-  async open(wanted, fallback) {
+  async open(wanted) {
     clearTimeout(this.timer);
     const request = this.request = {};
     // Release the old one first: some systems allow only one.
@@ -170,7 +189,7 @@ export class Microphone {
     this.key = JSON.stringify(wanted);
     if (!wanted) return this.report(null);
     try {
-      const stream = await this.ask(wanted, fallback);
+      const stream = await this.ask(wanted, request);
       if (this.closed || request !== this.request) return stopAll(stream);
       this.stream = stream;
       stream.getAudioTracks()[0].onended = () => {
@@ -181,36 +200,59 @@ export class Microphone {
       this.node = this.context.createMediaStreamSource(stream);
       this.node.connect(this.destination);
       void this.context.resume();
+      if (this.pending) {
+        this.id = this.pending.id;
+        this.pending.resolve();
+        this.pending = null;
+      }
       this.report(null);
     } catch (error) {
       if (this.closed || request !== this.request) return;
-      this.report(error?.name ?? "Error");
-      throw error;
+      this.release();
+      if (this.pending) {
+        this.pending.reject(error);
+        this.pending = null;
+        this.key = undefined;
+        this.configure(this.voice);
+      } else {
+        this.report(error?.name ?? "Error");
+      }
     }
   }
 
-  async ask(wanted, fallback) {
+  async ask(wanted, request) {
     try {
       return await navigator.mediaDevices.getUserMedia({audio:wanted});
     } catch (error) {
       const gone = ["OverconstrainedError", "NotFoundError"].includes(error?.name);
-      if (!fallback || !gone || !wanted.deviceId) throw error;
+      if (this.closed || request !== this.request || this.pending || !gone || !wanted.deviceId) {
+        throw error;
+      }
       const {deviceId, ...rest} = wanted;
       return navigator.mediaDevices.getUserMedia({audio:rest});
     }
   }
 
+  cancelChoice() {
+    this.pending?.reject(new DOMException("Microphone selection superseded", "AbortError"));
+    this.pending = null;
+  }
+
   // Nothing is opened while muted: then the choice holds from the next time on.
   async choose(id) {
-    if (!this.wanted) return;
-    const old = this.wanted;
-    const {deviceId, ...rest} = old;
-    try {
-      await this.open(id ? {...rest, deviceId:{exact:id}} : rest, false);
-    } catch (error) {
-      await this.open(old, true).catch(() => {});
-      throw error;
+    if (this.closed) throw new DOMException("Call ended", "AbortError");
+    if (this.pending && this.pending.id === id) return this.pending.promise;
+    this.cancelChoice();
+    if (!this.voice) {
+      this.id = id;
+      return;
     }
+    const choice = {id};
+    choice.promise = new Promise((resolve, reject) => Object.assign(choice, {resolve, reject}));
+    this.pending = choice;
+    this.key = undefined;
+    this.configure(this.voice);
+    return choice.promise;
   }
 
   report(trouble) {
@@ -246,6 +288,7 @@ export class Microphone {
 
   close() {
     this.closed = true;
+    this.cancelChoice();
     clearTimeout(this.timer);
     navigator.mediaDevices.removeEventListener?.("devicechange", this.onDevices);
     this.clip?.stop();
@@ -272,7 +315,7 @@ export class BrowserCall {
       if (!this.closed) report(event);
     };
     this.keys = new Keys(sdk);
-    this.microphone = new Microphone(() => this.changed());
+    this.microphone = new Microphone(() => this.changed(), config.input);
     this.cameraId = config.camera;
     this.configure(config);
     running.add(this);
@@ -332,9 +375,7 @@ export class BrowserCall {
     this.player.volume = config.volume;
     this.player.deafened = config.deafened;
     this.player.mix();
-    const wanted = {...config.voice};
-    if (config.input) wanted.deviceId = {exact:config.input};
-    this.microphone.configure(config.muted ? null : wanted);
+    this.microphone.configure(config.muted ? null : config.voice);
     this.gate();
   }
 
@@ -455,6 +496,12 @@ export class BrowserCall {
     picture.addEventListener("ended", () => {
       if (this.own.screen_share?.track === picture) void this.share(null);
     });
+    // Sound can end independently while the picture is being published.
+    let soundEnded = false;
+    sound?.addEventListener("ended", () => {
+      soundEnded = true;
+      if (this.sound === sound) void this.dropSound();
+    }, {once:true});
     if (sound && !this.config.system) sound.stop();
     try {
       await this.show("screen_share", new MediaStream([picture]), {
@@ -465,11 +512,10 @@ export class BrowserCall {
       sound?.stop();
       throw error;
     }
-    if (!sound || !current() || !this.config.system) return sound?.stop();
+    if (!current() || !this.config.system || soundEnded || sound?.readyState !== "live") {
+      return sound?.stop();
+    }
     this.sound = sound;
-    sound.addEventListener("ended", () => {
-      if (this.sound === sound) void this.dropSound();
-    });
     await this.sending.put("screen_share_audio", sound, {
       source:"screen_share_audio", dtx:false, forceStereo:true,
       audioPreset:this.sdk.AudioPresets.musicStereo,

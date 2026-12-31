@@ -34,6 +34,30 @@ pub fn asks_now(access: Access, show_notifications: bool, moment: Moment) -> boo
         && moment.in_front
 }
 
+/// A single task owns both the delay and the system question.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Prompt {
+    pub access: Access,
+    pub pending: bool,
+}
+
+impl Prompt {
+    pub fn consider(&mut self, access: Access, enabled: bool, now: Moment) -> bool {
+        self.access = access;
+        let start = !self.pending && asks_now(access, enabled, now);
+        self.pending |= start;
+        start
+    }
+
+    pub fn after_delay(&mut self, enabled: bool, now: Moment) -> bool {
+        self.pending = asks_now(self.access, enabled, now);
+        self.pending
+    }
+}
+
+#[cfg(test)]
+mod spec;
+
 /// Whether the app plays its own sounds for what arrives. In the background of a phone the
 /// notification has the sound, and without notifications it stays quiet there.
 pub fn app_sounds(phone: bool, in_front: bool) -> bool {
@@ -100,6 +124,32 @@ mod tests {
         chats_listed: true,
         in_front: true,
     };
+
+    #[test]
+    fn foreground_retries_a_cancelled_delay_with_unchanged_access() {
+        let mut prompt = Prompt::default();
+        assert!(prompt.consider(Access::NotAsked, true, READY));
+        assert!(!prompt.after_delay(
+            true,
+            Moment {
+                in_front: false,
+                ..READY
+            }
+        ));
+        assert!(prompt.consider(Access::NotAsked, true, READY));
+    }
+
+    #[test]
+    fn repeated_activation_keeps_the_original_prompt_pending() {
+        let mut prompt = Prompt::default();
+        assert!(prompt.consider(Access::NotAsked, true, READY));
+        for _ in 0..2 {
+            assert!(!prompt.consider(Access::NotAsked, true, READY));
+            assert!(prompt.pending);
+        }
+        assert!(prompt.after_delay(true, READY));
+        assert!(!prompt.consider(Access::NotAsked, true, READY));
+    }
 
     #[test]
     fn the_system_asks_once_the_chats_are_there_and_nothing_is_in_the_way() {
