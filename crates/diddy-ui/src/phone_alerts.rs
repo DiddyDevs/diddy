@@ -15,16 +15,14 @@ use crate::audio::{self, Audio};
 use crate::components;
 use crate::native::{self, Notice};
 pub use crate::phone_alerts_model::Access;
-use crate::phone_alerts_model::{self as model, Moment};
+use crate::phone_alerts_model::{self as model, Moment, Prompt};
 use crate::settings as prefs;
 use crate::state::{AppState, on_unread};
 use crate::views::onboarding::GuideAhead;
 
 #[derive(Default)]
 struct Alerts {
-    access: Access,
-    /// The system's question is on the screen.
-    asking: bool,
+    prompt: Prompt,
     badge: Option<u64>,
     sounds: RefCell<Sounds>,
 }
@@ -55,28 +53,35 @@ fn changed(cx: &mut App) {
         (native.badge)(badge);
     }
     write_sounds(cx);
-    if asks_now(cx) {
+    consider(cx.global::<Alerts>().prompt.access, cx);
+}
+
+fn moment(cx: &App) -> Moment {
+    let state = AppState::global(cx).read(cx);
+    Moment {
+        signed_in: matches!(state.session, SessionState::LoggedIn { .. }) && !state.session_expired,
+        chats_listed: !state.rooms.is_empty(),
+        in_front: state.window_focused(),
+    }
+}
+
+// Activation can change eligibility even when the phone reports the same permission.
+fn consider(access: Access, cx: &mut App) {
+    let now = moment(cx);
+    let enabled = prefs::get(cx).show_notifications;
+    let prompt = &mut cx.global_mut::<Alerts>().prompt;
+    let previous = prompt.access;
+    let start = prompt.consider(access, enabled, now);
+    if previous != access {
+        cx.refresh_windows();
+    }
+    if start {
         ask(cx);
     }
 }
 
-fn asks_now(cx: &mut App) -> bool {
-    let alerts = cx.global::<Alerts>();
-    if alerts.access != Access::NotAsked || alerts.asking {
-        return false;
-    }
-    let state = AppState::global(cx).read(cx);
-    let moment = Moment {
-        signed_in: matches!(state.session, SessionState::LoggedIn { .. }) && !state.session_expired,
-        chats_listed: !state.rooms.is_empty(),
-        in_front: state.window_focused(),
-    };
-    model::asks_now(Access::NotAsked, prefs::get(cx).show_notifications, moment)
-}
-
 /// Lets the system ask, once no dialog is open.
 fn ask(cx: &mut App) {
-    cx.global_mut::<Alerts>().asking = true;
     cx.spawn(async move |cx| {
         loop {
             // The chats are drawn first, and what greets a new account opens.
@@ -87,9 +92,9 @@ fn ask(cx: &mut App) {
                         .update(cx, |_, window, _| components::focus::in_dialog(window))
                         .ok()
                 });
-                cx.global_mut::<Alerts>().asking = false;
-                let asks = asks_now(cx);
-                cx.global_mut::<Alerts>().asking = asks;
+                let now = moment(cx);
+                let enabled = prefs::get(cx).show_notifications;
+                let asks = cx.global_mut::<Alerts>().prompt.after_delay(enabled, now);
                 let guide = cx.try_global::<GuideAhead>().is_none_or(|guide| guide.0);
                 asks.then_some(dialog == Some(false) && !guide)
             });
@@ -104,7 +109,14 @@ fn ask(cx: &mut App) {
             cx.update(|cx| native::native(cx).map(|native| (native.notification_access)(true)));
         if let Some(access) = access {
             let access = access.await;
-            cx.update(|cx| set_access(access, cx));
+            cx.update(|cx| {
+                let prompt = &mut cx.global_mut::<Alerts>().prompt;
+                prompt.pending = false;
+                if prompt.access != access {
+                    prompt.access = access;
+                    cx.refresh_windows();
+                }
+            });
         }
     })
     .detach();
@@ -118,24 +130,14 @@ pub(crate) fn refresh_access(cx: &mut App) {
     let access = (native.notification_access)(false);
     cx.spawn(async move |cx| {
         let access = access.await;
-        cx.update(|cx| set_access(access, cx));
+        cx.update(|cx| consider(access, cx));
     })
     .detach();
 }
 
-fn set_access(access: Access, cx: &mut App) {
-    let alerts = cx.global_mut::<Alerts>();
-    alerts.asking = false;
-    if alerts.access != access {
-        alerts.access = access;
-        cx.refresh_windows();
-        changed(cx);
-    }
-}
-
 /// What the user allows, `None` where nobody asks.
 pub(crate) fn access(cx: &App) -> Option<Access> {
-    cx.try_global::<Alerts>().map(|alerts| alerts.access)
+    cx.try_global::<Alerts>().map(|alerts| alerts.prompt.access)
 }
 
 /// Whether the app itself plays the sounds of what arrives.
