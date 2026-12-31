@@ -361,7 +361,7 @@ fn openapi(gateway: &Gateway) -> Value {
     })
 }
 
-/// Asks the server at `address` whether it is well: the health check of the container, which has no
+/// Asks the server at `address` whether it is well: a health check for containers that have no
 /// other program that could.
 pub async fn check(address: &str) -> Outcome<()> {
     let sick = |why: String| Failure::new(Code::Failed, format!("{address}: {why}"));

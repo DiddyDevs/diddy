@@ -21,7 +21,8 @@ todo = "warn"
 unwrap_used = "warn"
 
 # `diddy` (crates/diddy) runs the same commands. This one is for computers without a desktop:
-# it is built without GPUI and without the media stack of calls.
+# it is built without GPUI and without the media stack of calls. Installed it is called `diddy` as
+# well (the release workflows rename it); here that name is taken by the app.
 [[bin]]
 name = "diddy-cli"
 path = "src/main.rs"

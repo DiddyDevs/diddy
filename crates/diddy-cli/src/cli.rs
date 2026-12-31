@@ -33,10 +33,6 @@ Exit status: 0 done, 1 failed, 2 wrong input, 3 not found or ambiguous, 4 not si
 Agents: `diddy mcp` speaks the Model Context Protocol. Automations: `diddy serve`.";
 
 fn root(flavor: Flavor) -> Clap {
-    let name = match flavor {
-        Flavor::App => "diddy",
-        Flavor::Slim => "diddy-cli",
-    };
     let account = Arg::new("account")
         .long("account")
         .global(true)
@@ -61,7 +57,7 @@ fn root(flavor: Flavor) -> Clap {
     let option = |name: &'static str, value: &'static str, help: &'static str| {
         Arg::new(name).long(name).value_name(value).help(help)
     };
-    let root = Clap::new(name)
+    let root = Clap::new("diddy")
         .version(env!("CARGO_PKG_VERSION"))
         .about(match flavor {
             Flavor::App => "Matrix chat and calls. Without a command it opens the app",

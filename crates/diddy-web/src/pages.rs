@@ -15,6 +15,9 @@ const SITE: &str = "https://diddy.zip";
 const GITHUB: &str = "https://github.com/DiddyDevs/diddy";
 const MAIL: &str = "mail@diddy.zip";
 const NIX: &str = "nix run github:DiddyDevs/diddy/channel/nightly --accept-flake-config";
+/// A first look at the command line on the download page.
+const CLI: &str =
+    "diddy message send Lounge \"The build is done\"\nclaude mcp add diddy -- diddy mcp";
 
 /// The hashed URLs of the files under `/assets/`, by their plain name.
 #[derive(Default)]
@@ -558,6 +561,12 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
                     }
                 } @else {
                     p.missing role="status" { (texts.no_release) }
+                }
+                div.panel {
+                    h2 { (texts.cli_title) }
+                    p { (texts.cli_text) }
+                    pre tabindex="0" { code { (CLI) } }
+                    a href={ (GITHUB) "/blob/main/docs/command-line.md" } { (texts.cli_link) }
                 }
                 div.panel {
                     h2 { (texts.nix_title) }
