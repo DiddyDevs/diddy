@@ -69,6 +69,14 @@ impl RoomStateEcho {
         self.rooms.as_deref().unwrap_or_default()
     }
 
+    pub(crate) fn spaces(&self) -> &[SpaceSummary] {
+        self.spaces.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn invites(&self) -> &[InviteSummary] {
+        self.invites.as_deref().unwrap_or_default()
+    }
+
     /// The UI was sent something else (empty lists on sign-out or after
     /// clearing the cache): the next room state goes out whole.
     pub(crate) fn forget(&mut self) {

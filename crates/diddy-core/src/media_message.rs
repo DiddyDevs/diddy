@@ -6,7 +6,7 @@
 
 use diddy_i18n::t;
 use std::collections::VecDeque;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -17,16 +17,25 @@ use matrix_sdk::attachment::{
     AttachmentInfo, BaseAudioInfo, BaseFileInfo, BaseImageInfo, BaseVideoInfo, Thumbnail,
 };
 use matrix_sdk::media::{MediaFormat, MediaThumbnailSettings};
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::room::reply::EnforceThread;
+use matrix_sdk::room::reply::Reply;
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
+#[cfg(not(target_family = "wasm"))]
+use matrix_sdk::ruma::events::room::message::{AddMentions, ReplyWithinThread};
 use matrix_sdk::ruma::events::room::message::{FormattedBody, MessageFormat, MessageType};
 use matrix_sdk::ruma::events::room::{ImageInfo, MediaSource};
 use matrix_sdk::ruma::html::{HtmlSanitizerMode, RemoveReplyFallback};
-use matrix_sdk::ruma::{EventId, TransactionId, UInt};
+use matrix_sdk::ruma::{EventId, OwnedTransactionId, TransactionId, UInt};
 use matrix_sdk_ui::Timeline;
 
 use crate::image_limits::PictureFormat;
 use crate::outgoing::caption_content;
+#[cfg(not(target_family = "wasm"))]
+use crate::reply_relation::file_answer;
 use crate::service::message_actions::file_reply;
+#[cfg(not(target_family = "wasm"))]
+use crate::service::message_actions::look_up;
 use crate::service::{Core, CoreFuture};
 use crate::timeline::EventContent;
 use crate::visible_text;
@@ -91,7 +100,7 @@ impl MediaSourceRef {
         crate::media_stream::cache_name(&self.to_sdk()?)
     }
 
-    fn from_sdk(source: &MediaSource) -> Self {
+    pub(crate) fn from_sdk(source: &MediaSource) -> Self {
         match source {
             MediaSource::Plain(uri) => Self::Plain(uri.to_string()),
             MediaSource::Encrypted(file) => Self::Encrypted {
@@ -222,7 +231,7 @@ pub struct MediaContent {
     pub source: MediaSourceRef,
     /// Present for images, stickers and anything with a thumbnail.
     pub preview: Option<MediaPreview>,
-    /// Whether the picture may be animated (GIF, animated WebP).
+    /// Whether the picture may be animated (GIF, animated WebP or APNG).
     pub animated: bool,
     /// Set while this is a local echo that is still uploading.
     pub upload: Option<UploadProgress>,
@@ -262,15 +271,17 @@ fn sanitized_html(formatted: &FormattedBody) -> String {
     formatted.body
 }
 
-/// The kind of attachment for a MIME type, as sent in `msgtype`.
-pub fn kind_for_mime(mime: &str) -> MediaKind {
-    let essence = mime
-        .split(';')
+fn mime_essence(mime: &str) -> String {
+    mime.split(';')
         .next()
         .unwrap_or(mime)
         .trim()
-        .to_ascii_lowercase();
-    match essence.split('/').next() {
+        .to_ascii_lowercase()
+}
+
+/// The kind of attachment for a MIME type, as sent in `msgtype`.
+pub fn kind_for_mime(mime: &str) -> MediaKind {
+    match mime_essence(mime).split('/').next() {
         Some("image") => MediaKind::Image,
         Some("video") => MediaKind::Video,
         Some("audio") => MediaKind::Audio,
@@ -281,7 +292,7 @@ pub fn kind_for_mime(mime: &str) -> MediaKind {
 /// Whether the MIME type is a format that may hold several frames.
 pub fn may_animate(mime: &str) -> bool {
     matches!(
-        mime.trim().to_ascii_lowercase().as_str(),
+        mime_essence(mime).as_str(),
         "image/gif" | "image/webp" | "image/apng"
     )
 }
@@ -655,6 +666,9 @@ fn number_after(text: &str, prefix: &str) -> Option<u64> {
 /// pasted or renamed file is unreliable), the extension for everything else.
 pub fn guess_mime(filename: &str, bytes: &[u8]) -> String {
     if let Some(format) = picture_format(bytes) {
+        if format == image::ImageFormat::Png && is_animated_png(bytes) {
+            return "image/apng".to_owned();
+        }
         return format.to_mime_type().to_owned();
     }
     mime_guess::from_path(filename)
@@ -712,6 +726,7 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
     let (format, picture) = crate::image_limits::decode(bytes)?;
     let (width, height) = (picture.width(), picture.height());
     let animated = match format {
+        PictureFormat::Image(image::ImageFormat::Png) => is_animated_png(bytes),
         PictureFormat::Image(image::ImageFormat::Gif) => is_animated_gif(bytes),
         PictureFormat::Image(image::ImageFormat::WebP) => is_animated_webp(bytes),
         _ => false,
@@ -730,6 +745,10 @@ pub fn plan_image(bytes: &[u8]) -> Option<ImagePlan> {
         animated,
         thumbnail,
     })
+}
+
+fn is_animated_png(bytes: &[u8]) -> bool {
+    crate::image_limits::frame_count(image::ImageFormat::Png, bytes) > 1
 }
 
 fn is_animated_gif(bytes: &[u8]) -> bool {
@@ -825,10 +844,12 @@ impl AttachmentSource {
         }
     }
 
-    /// The contents, `None` if they cannot be read.
+    /// Image preview contents. Skip disk reads above the photo budget.
     pub fn read(self) -> Option<Arc<Vec<u8>>> {
         match self {
-            Self::Path(path) => std::fs::read(path).ok().map(Arc::new),
+            Self::Path(path) => read_attachment(&path, Some(crate::heif::MAX_PHOTO_BYTES))
+                .ok()
+                .map(Arc::new),
             Self::Bytes { bytes, .. } => Some(bytes),
         }
     }
@@ -953,6 +974,48 @@ async fn prepare_request(
     Ok((outgoing, prepared))
 }
 
+fn read_attachment(path: &Path, max_size: Option<u64>) -> Result<Vec<u8>> {
+    let unreadable = || format!("could not read {}", path.display());
+    let mut options = std::fs::File::options();
+    options.read(true);
+    // A replacement FIFO would otherwise wait for a writer before we can inspect it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).with_context(unreadable)?;
+    let metadata = file.metadata().with_context(unreadable)?;
+    if !metadata.is_file() {
+        bail!("{} is not a regular file", path.display());
+    }
+    check_upload_size(metadata.len(), max_size)?;
+    read_attachment_bytes(file, metadata.len(), max_size)
+}
+
+fn read_attachment_bytes(
+    reader: impl Read,
+    advertised: u64,
+    max_size: Option<u64>,
+) -> Result<Vec<u8>> {
+    // Without a server limit, a stable file of any size is still allowed.
+    let limit = max_size.unwrap_or(advertised);
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        if max_size.is_some() {
+            bail!(
+                "The file grew beyond the upload limit of {} while being read.",
+                format_size(limit)
+            );
+        }
+        bail!("The file grew while it was being read. Please try again.");
+    }
+    Ok(bytes)
+}
+
 fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> {
     let (filename, bytes) = match source {
         AttachmentSource::Bytes { filename, bytes } => (filename, bytes),
@@ -962,11 +1025,7 @@ fn prepare(source: AttachmentSource, max_size: Option<u64>) -> Result<Prepared> 
                 .and_then(|n| n.to_str())
                 .context("the file has no usable name")?
                 .to_owned();
-            let unreadable = || format!("could not read {}", path.display());
-            // Checked before reading, so a huge file is never loaded into memory.
-            let size = std::fs::metadata(&path).with_context(unreadable)?.len();
-            check_upload_size(size, max_size)?;
-            let bytes = std::fs::read(&path).with_context(unreadable)?;
+            let bytes = read_attachment(&path, max_size)?;
             (filename, Arc::new(bytes))
         }
     };
@@ -1057,6 +1116,66 @@ fn media_format(format: FetchFormat, encrypted: bool) -> (String, MediaFormat) {
         ),
         _ => ("file".to_owned(), MediaFormat::File),
     }
+}
+
+/// What the SDK takes to send a file.
+type Attachment = (String, mime::Mime, Vec<u8>, AttachmentConfig);
+
+async fn attachment(
+    request: Outgoing,
+    prepared: Prepared,
+    reply: Option<Reply>,
+    txn_id: OwnedTransactionId,
+) -> Result<Attachment> {
+    let (caption, mentions) = match request
+        .caption
+        .map(|c| c.trim().to_owned())
+        .filter(|c| !c.is_empty())
+        .map(|c| caption_content(c, &request.mentions, request.plain))
+    {
+        Some((caption, mentions)) => (Some(caption), mentions),
+        None => (None, None),
+    };
+    let extra_content =
+        spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
+    let bytes = upload_bytes(prepared.bytes).await?;
+    let config = AttachmentConfig {
+        txn_id: Some(txn_id),
+        info: Some(prepared.info),
+        thumbnail: prepared.thumbnail,
+        caption,
+        mentions,
+        reply,
+        extra_content,
+    };
+    Ok((prepared.filename, prepared.mime, bytes, config))
+}
+
+/// A file to send without a timeline, see `Core::send_file_post`.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) async fn prepare_post(
+    core: &Core,
+    room: &matrix_sdk::Room,
+    request: AttachmentRequest,
+    thread_root: Option<&str>,
+    txn_id: OwnedTransactionId,
+    max_size: Option<u64>,
+) -> Result<Attachment> {
+    let (mut request, prepared) = prepare_request(request, max_size).await?;
+    core.link_rooms(&mut request.mentions).await;
+    let reply = match (&request.in_reply_to, thread_root) {
+        (Some(answered), thread) => {
+            let answered = look_up(room, &EventId::parse(answered)?).await?;
+            Some(file_answer(answered.raw(), thread.is_some())?)
+        }
+        (None, Some(root)) => Some(Reply {
+            event_id: crate::automation::last_in_thread(room, &EventId::parse(root)?).await,
+            enforce_thread: EnforceThread::Threaded(ReplyWithinThread::No),
+            add_mentions: AddMentions::No,
+        }),
+        (None, None) => None,
+    };
+    attachment(request, prepared, reply, txn_id).await
 }
 
 impl Core {
@@ -1187,37 +1306,20 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             core.link_rooms(&mut request.mentions).await;
-            let in_reply_to = request.in_reply_to.map(EventId::parse).transpose()?;
+            let in_reply_to = request.in_reply_to.take().map(EventId::parse).transpose()?;
             let reply =
                 file_reply(&timeline, thread_root.as_deref(), in_reply_to.as_deref()).await?;
-            let room = timeline.room();
-            let (caption, mentions) = match request
-                .caption
-                .map(|c| c.trim().to_owned())
-                .filter(|c| !c.is_empty())
-                .map(|c| caption_content(c, &request.mentions, request.plain))
-            {
-                Some((caption, mentions)) => (Some(caption), mentions),
-                None => (None, None),
-            };
-            let extra_content =
-                spoiler_extra_content(kind_for_mime(prepared.mime.as_ref()), request.spoiler);
-            let bytes = upload_bytes(prepared.bytes).await?;
             let txn_id = TransactionId::new();
-            if request.spoiler && extra_content.is_some() {
+            let spoiler = request.spoiler;
+            let (filename, mime, bytes, config) =
+                attachment(request, prepared, reply, txn_id.clone()).await?;
+            if spoiler && config.extra_content.is_some() {
                 record_spoiler_echo(txn_id.to_string());
             }
-            let config = AttachmentConfig {
-                txn_id: Some(txn_id),
-                info: Some(prepared.info),
-                thumbnail: prepared.thumbnail,
-                caption,
-                mentions,
-                reply,
-                extra_content,
-            };
-            room.send_queue()
-                .send_attachment(prepared.filename, prepared.mime, bytes, config)
+            timeline
+                .room()
+                .send_queue()
+                .send_attachment(filename, mime, bytes, config)
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
@@ -1583,6 +1685,39 @@ mod tests {
     }
 
     #[test]
+    fn received_animation_previews_use_the_mime_essence() {
+        for (mime, animated) in [
+            ("image/gif; charset=binary", true),
+            ("  ImAgE/WeBp  ; quality=80 ", true),
+            ("IMAGE/APNG; x=1; y=2", true),
+            (" image/gif ", true),
+            ("image/gifx; charset=binary", false),
+            ("image/webp+json", false),
+            ("image/png; name=image/apng", false),
+        ] {
+            assert_eq!(kind_for_mime(mime), MediaKind::Image, "{mime}");
+            let mut content =
+                ImageMessageEventContent::plain("picture".into(), owned_mxc_uri!("mxc://a/b"));
+            let mut info = ImageInfo::new();
+            info.size = UInt::new(ANIMATED_PREVIEW_MAX);
+            info.mimetype = Some(mime.into());
+            info.thumbnail_source = Some(MediaSource::Plain(owned_mxc_uri!("mxc://a/t")));
+            content.info = Some(Box::new(info));
+
+            let media = mapped(&MessageType::Image(content));
+            assert_eq!(media.animated, animated, "{mime}");
+            let preview = media.preview.expect("preview");
+            let expected = if animated {
+                media.source
+            } else {
+                plain("mxc://a/t")
+            };
+            assert_eq!(preview.source, expected, "{mime}");
+            assert_eq!(preview.format, FetchFormat::File, "{mime}");
+        }
+    }
+
+    #[test]
     fn preview_uses_the_original_when_small_or_animated() {
         let src = plain("mxc://a/b");
         let thumb = plain("mxc://a/t");
@@ -1844,6 +1979,41 @@ mod tests {
     }
 
     #[test]
+    fn png_upload_preserves_motion_for_the_timeline() {
+        for (bytes, mime, animated) in [
+            (
+                include_bytes!("fixtures/two-frame.png").to_vec(),
+                "image/apng",
+                true,
+            ),
+            (png(1000, 500), "image/png", false),
+        ] {
+            let source = AttachmentSource::Bytes {
+                filename: "pasted.png".into(),
+                bytes: Arc::new(bytes),
+            };
+            let prepared = prepare(source, None).expect("prepared");
+            assert_eq!(prepared.mime.as_ref(), mime);
+            let AttachmentInfo::Image(info) = prepared.info else {
+                panic!("expected image info");
+            };
+            assert_eq!(info.is_animated, Some(animated));
+            assert_eq!(prepared.thumbnail.is_some(), !animated);
+
+            // Above the small-image cutoff only animations need the original.
+            let mut content =
+                ImageMessageEventContent::plain("pasted.png".into(), owned_mxc_uri!("mxc://a/b"));
+            let mut info = ImageInfo::new();
+            info.mimetype = Some(prepared.mime.to_string());
+            info.size = UInt::new(SMALL_IMAGE + 1);
+            content.info = Some(Box::new(info));
+            let media = mapped(&MessageType::Image(content));
+            assert_eq!(media.animated, animated);
+            assert_eq!(media.preview.unwrap().format == FetchFormat::File, animated);
+        }
+    }
+
+    #[test]
     fn planning_a_big_picture_makes_a_thumbnail_and_blurhash() {
         let bytes = png(1000, 500);
         let plan = plan_image(&bytes).expect("decodable");
@@ -1938,6 +2108,48 @@ mod tests {
             bytes: Arc::new(Vec::new()),
         };
         assert!(prepare(empty, None).is_err());
+    }
+
+    #[test]
+    fn attachment_reads_stop_one_byte_past_the_limit() {
+        assert_eq!(
+            read_attachment_bytes(&b"abcd"[..], 4, Some(4)).unwrap(),
+            b"abcd"
+        );
+        assert!(read_attachment_bytes(&b"abcde"[..], 4, Some(4)).is_err());
+
+        for (max, consumed) in [(Some(4), 5), (None, 3)] {
+            let mut growing = Cursor::new([0; 1024]);
+            let error = read_attachment_bytes(&mut growing, 2, max).unwrap_err();
+            assert!(error.to_string().contains("file grew"));
+            assert_eq!(growing.position(), consumed);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attachments_reject_devices_even_when_they_report_zero_bytes() {
+        let path = Path::new("/dev/null");
+        assert!(
+            read_attachment(path, None)
+                .unwrap_err()
+                .to_string()
+                .contains("not a regular file")
+        );
+        assert!(AttachmentSource::Path(path.to_owned()).read().is_none());
+    }
+
+    #[test]
+    fn oversized_disk_images_skip_the_preview() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        file.as_file()
+            .set_len(crate::heif::MAX_PHOTO_BYTES + 1)
+            .unwrap();
+        assert!(
+            AttachmentSource::Path(file.path().to_owned())
+                .read()
+                .is_none()
+        );
     }
 
     #[test]

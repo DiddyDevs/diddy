@@ -417,6 +417,20 @@ pub fn on_unread(state: &Entity<AppState>, cx: &mut App, changed: impl Fn(&mut A
     .detach();
 }
 
+fn withdraw_on_session_end(notified: &mut Notified, core: &Core, event: &CoreEvent, cx: &App) {
+    // Switching accounts also resets the view with Restoring.
+    if matches!(
+        event,
+        CoreEvent::Session(SessionState::LoggedOut) | CoreEvent::SessionExpired
+    ) {
+        let id = core.account_id();
+        for tag in notified.drain_account(&id) {
+            desktop::withdraw_notification(&tag, cx);
+        }
+        desktop::dismiss_invite_notification(&id, cx);
+    }
+}
+
 impl AppState {
     pub fn new(
         core: Core,
@@ -515,9 +529,24 @@ impl AppState {
         .detach();
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn core_of(&self, serial: u64) -> Option<&Core> {
+        if serial == self.core_serial {
+            return Some(&self.core);
+        }
+        let account = self.background.iter().find(|a| a.serial == serial)?;
+        Some(&account.core)
+    }
+
     /// Hands an event to the screen or to the background account whose core
     /// sent it. `false` once that core is neither.
     fn route(&mut self, serial: u64, event: CoreEvent, cx: &mut Context<Self>) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(observer) = cx.try_global::<crate::automation::Observer>()
+            && let Some(core) = self.core_of(serial)
+        {
+            (observer.0)(core, &event);
+        }
         let started = if serial == self.core_serial {
             self.apply(event, cx);
             has_started(
@@ -914,6 +943,7 @@ impl AppState {
     /// invitations and calls with the account named.
     fn apply_background(&mut self, index: usize, event: CoreEvent, cx: &mut Context<Self>) {
         let account = &mut self.background[index];
+        withdraw_on_session_end(&mut self.notified, &account.core, &event, cx);
         match event {
             CoreEvent::Session(session) => {
                 if matches!(session, SessionState::LoggedIn { .. }) {
@@ -2000,6 +2030,7 @@ impl AppState {
     }
 
     fn apply(&mut self, event: CoreEvent, cx: &mut Context<Self>) {
+        withdraw_on_session_end(&mut self.notified, &self.core, &event, cx);
         match event {
             CoreEvent::Session(session) => {
                 if !matches!(session, SessionState::LoggedIn { .. }) {

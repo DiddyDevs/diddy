@@ -635,8 +635,8 @@ impl VideoDecoder {
             && let Some(key) = self.file.table.catch_up(self.next, playing)
         {
             tracing::debug!(?playing, ?key, "video behind, skipping ahead");
-            self.seek(key)?;
-            self.schedule.playing = playing;
+            // A round trip through Duration can land one tick before the key frame.
+            self.seek_from(key, self.file.table.pts[key], playing)?;
         }
         Ok(())
     }
@@ -647,6 +647,14 @@ impl VideoDecoder {
     /// only for a video without B-frames: after the flush of one that holds
     /// pictures back for their order, it decodes nothing any more.
     pub fn seek(&mut self, to: Duration) -> Result<()> {
+        self.seek_from(
+            self.file.table.start_for(to),
+            self.file.table.shown_at(to),
+            to,
+        )
+    }
+
+    fn seek_from(&mut self, key: usize, skip_before: i64, playing: Duration) -> Result<()> {
         match &mut self.engine {
             Engine::H264(engine) => {
                 let rest = engine.flushed.take();
@@ -662,10 +670,10 @@ impl VideoDecoder {
             // All it holds are pictures that have to go.
             Engine::H265(_) => self.engine = Engine::new(&self.file.samples)?,
         }
-        self.next = self.file.table.start_for(to);
+        self.next = key;
         self.schedule = Schedule {
-            skip_before: self.file.table.shown_at(to),
-            playing: to,
+            skip_before,
+            playing,
             min_interval: self.schedule.min_interval,
             ..Schedule::default()
         };
@@ -998,6 +1006,19 @@ pub(crate) mod tests {
             .expect("the last frame");
         assert_eq!(last.pts, Duration::from_millis(29 * 40));
         assert_eq!(decoder.next_frame().expect("ends"), None);
+    }
+
+    #[test]
+    fn catch_up_keeps_the_selected_key_frame_at_a_fractional_nanosecond() {
+        let bytes = test_video(2, (64, 48), 1);
+        let mut file = VideoFile::open(Arc::new(bytes)).expect("opens");
+        file.table = SampleTable::new(90_000, 2, &[(2, 3003)], &[], None);
+        let mut decoder = VideoDecoder::new(file, Duration::ZERO, (64, 48)).expect("decoder");
+        decoder.set_playing(Duration::from_millis(600));
+        decoder.catch_up().expect("catches up");
+        assert_eq!(decoder.next, 1);
+        assert_eq!(decoder.schedule.skip_before, 3003);
+        assert_eq!(decoder.schedule.playing, Duration::from_millis(600));
     }
 
     #[test]
