@@ -1826,16 +1826,17 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
         if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
-            let from = layout.point_for_offset(range.start);
-            let to = layout.point_for_offset(range.end);
-            let top = bounds.top() - self.scroll_y;
-            return Some(Bounds::from_corners(
-                point(bounds.left() + from.x, top + from.y),
-                point(
-                    bounds.left() + to.x.max(from.x + px(1.)),
-                    top + to.y + layout.line_height(),
-                ),
-            ));
+            let origin = layout::text_origin(bounds.origin, self.scroll_y);
+            if range.is_empty() {
+                return Some(Bounds::new(
+                    origin + layout.point_for_offset(range.start),
+                    size(px(1.), layout.line_height()),
+                ));
+            }
+            // IME candidate windows anchor to the first selected row.
+            return layout
+                .selection_rects(range, self.content.len(), origin)
+                .next();
         }
         let line = self.last_layout.as_ref()?;
         let x =
@@ -1853,6 +1854,15 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
+        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
+            let range = self.range_from_utf16(&range_utf16);
+            if !range.is_empty() {
+                let origin = layout::text_origin(bounds.origin, self.scroll_y);
+                return layout
+                    .selection_rects(range, self.content.len(), origin)
+                    .collect();
+            }
+        }
         self.bounds_for_range(range_utf16, bounds, window, cx)
             .into_iter()
             .collect()
@@ -2412,30 +2422,24 @@ impl Element for TextElement {
             scroll_y = scroll_y.clamp(px(0.), max_scroll);
             let selection = input.selected_range.clone();
             let text_len = input.content.len();
-            let origin = point(bounds.left(), bounds.top() - scroll_y);
+            let origin = layout::text_origin(bounds.origin, scroll_y);
             let selections: Vec<PaintQuad> = if empty || selection.is_empty() {
                 Vec::new()
             } else {
                 layout
-                    .selection_rects(selection.clone(), text_len)
-                    .into_iter()
-                    .map(|rect| {
-                        fill(
-                            Bounds::new(origin + rect.origin, rect.size),
-                            theme.selection,
-                        )
-                    })
+                    .selection_rects(selection.clone(), text_len, origin)
+                    .map(|rect| fill(rect, theme.selection))
                     .collect()
             };
             let pill_quads: Vec<PaintQuad> = input
                 .pills
                 .iter()
                 .filter(|pill| pill.end <= text_len && !empty)
-                .flat_map(|pill| layout.selection_rects(pill.clone(), text_len))
+                .flat_map(|pill| layout.selection_rects(pill.clone(), text_len, origin))
                 .map(|rect| {
                     // A little wider than the text and a little lower than the line.
                     let bounds = Bounds::new(
-                        origin + point(rect.origin.x - px(2.), rect.origin.y + px(2.)),
+                        rect.origin + point(-px(2.), px(2.)),
                         size(rect.size.width + px(4.), rect.size.height - px(4.)),
                     );
                     gpui::quad(
