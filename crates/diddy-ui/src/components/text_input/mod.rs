@@ -261,6 +261,37 @@ struct Snapshot {
     selection_reversed: bool,
 }
 
+/// Validate the first keyboard request before recording undo. Later requests
+/// edit the preedit text, which may still overlap the old pill coordinates.
+fn prepare_mark(
+    before: Snapshot,
+    pills: &[Range<usize>],
+    asked: Option<Range<usize>>,
+    text: &str,
+    marked: &mut Option<Range<usize>>,
+    undo: &mut UndoStack<Snapshot>,
+) -> Option<Range<usize>> {
+    let range = if let Some(active) = marked.as_ref() {
+        asked.unwrap_or_else(|| active.clone())
+    } else {
+        let range = match asked {
+            Some(range) => pills::keyboard_edit(pills, range, text.is_empty())?,
+            None if before.selected_range.is_empty() => {
+                pills::keyboard_edit(pills, before.selected_range.clone(), text.is_empty())?
+            }
+            // As in edit(), typing over a user selection replaces whole pills.
+            None => {
+                let selection = &before.selected_range;
+                pills::snap(pills, selection.start, false)..pills::snap(pills, selection.end, true)
+            }
+        };
+        undo.record(before, EditKind::Atomic);
+        range
+    };
+    *marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
+    Some(range)
+}
+
 const UNDO_STEPS: usize = 100;
 
 struct MultiLayoutCache {
@@ -1785,18 +1816,18 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let range = range_utf16
-            .map(|range| self.range_from_utf16(&range))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        if self.marked_range.is_none() {
-            // A whole composition is one undo step.
-            self.undo.record(self.snapshot(), EditKind::Atomic);
-        }
+        let Some(range) = prepare_mark(
+            self.snapshot(),
+            &self.pills,
+            range_utf16.map(|range| self.range_from_utf16(&range)),
+            new_text,
+            &mut self.marked_range,
+            &mut self.undo,
+        ) else {
+            return;
+        };
         self.typed = true;
         self.splice(range.clone(), new_text);
-        self.marked_range =
-            (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
 
         let start_utf16 = utf8_to_utf16(&self.content, range.start);
         let len_utf16 = new_text.encode_utf16().count();
@@ -2794,6 +2825,92 @@ fn unmasked_offset(text: &str, masked: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composition_rejects_a_name_correction_and_undoes_a_crossing_edit_once() {
+        let before = Snapshot {
+            content: "hi Alice!".into(),
+            selected_range: 8..8,
+            selection_reversed: false,
+        };
+        let pill = 3..8;
+        let pills = std::slice::from_ref(&pill);
+        let mut marked = None;
+        let mut undo = UndoStack::new(UNDO_STEPS);
+        assert_eq!(
+            prepare_mark(
+                before.clone(),
+                pills,
+                Some(4..7),
+                "x",
+                &mut marked,
+                &mut undo
+            ),
+            None
+        );
+        assert!(marked.is_none());
+        assert!(!undo.can_undo());
+
+        assert_eq!(
+            prepare_mark(
+                before.clone(),
+                pills,
+                Some(6..9),
+                "ab",
+                &mut marked,
+                &mut undo
+            ),
+            Some(3..9)
+        );
+        assert_eq!(marked, Some(3..5));
+        let mut current = before.clone();
+        current.content = "hi ab".into();
+        assert_eq!(
+            prepare_mark(
+                current.clone(),
+                pills,
+                Some(4..5),
+                "字",
+                &mut marked,
+                &mut undo
+            ),
+            Some(4..5)
+        );
+        assert_eq!(marked, Some(4..7));
+        current.content = "hi a字".into();
+        assert_eq!(undo.undo(current).unwrap().content, before.content);
+        assert!(!undo.can_undo());
+    }
+
+    #[test]
+    fn cancelling_composition_beside_a_mention_removes_only_the_mark() {
+        let mut current = Snapshot {
+            content: "hi Alice".into(),
+            selected_range: 8..8,
+            selection_reversed: false,
+        };
+        let pill = 3..8;
+        let pills = std::slice::from_ref(&pill);
+        let mut marked = None;
+        let mut undo = UndoStack::new(UNDO_STEPS);
+        assert_eq!(
+            prepare_mark(
+                current.clone(),
+                pills,
+                Some(8..8),
+                "字",
+                &mut marked,
+                &mut undo
+            ),
+            Some(8..8)
+        );
+        current.content = "hi Alice字".into();
+        assert_eq!(
+            prepare_mark(current, pills, None, "", &mut marked, &mut undo),
+            Some(8..11)
+        );
+        assert!(marked.is_none());
+    }
 
     #[test]
     fn spelling_is_checked_in_unmasked_fields_with_text_only() {
