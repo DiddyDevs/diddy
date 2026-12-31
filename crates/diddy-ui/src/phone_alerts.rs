@@ -31,6 +31,19 @@ struct Alerts {
 
 impl Global for Alerts {}
 
+impl Alerts {
+    fn update_access(&mut self, access: Access) -> bool {
+        self.asking = false;
+        if self.access == access {
+            return false;
+        }
+        self.access = access;
+        // iOS may have ignored the last badge request before permission was granted.
+        self.badge = None;
+        true
+    }
+}
+
 pub(crate) fn init(cx: &mut App) {
     if native::native(cx).is_none() {
         return;
@@ -124,10 +137,7 @@ pub(crate) fn refresh_access(cx: &mut App) {
 }
 
 fn set_access(access: Access, cx: &mut App) {
-    let alerts = cx.global_mut::<Alerts>();
-    alerts.asking = false;
-    if alerts.access != access {
-        alerts.access = access;
+    if cx.global_mut::<Alerts>().update_access(access) {
         cx.refresh_windows();
         changed(cx);
     }
@@ -384,6 +394,25 @@ pub fn look(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn granting_access_retries_an_unchanged_badge_once() {
+        for access in [Access::NotAsked, Access::Denied] {
+            for count in [0, 7] {
+                let mut alerts = Alerts {
+                    access,
+                    badge: Some(count),
+                    ..Default::default()
+                };
+                assert!(alerts.update_access(Access::Allowed));
+                assert_eq!(alerts.badge, None);
+
+                alerts.badge = Some(count);
+                assert!(!alerts.update_access(Access::Allowed));
+                assert_eq!(alerts.badge, Some(count));
+            }
+        }
+    }
 
     #[test]
     fn foreground_and_background_alerts_share_the_sound_switches_and_volume() {
