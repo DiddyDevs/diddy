@@ -114,22 +114,28 @@ fn address_of(target: String) -> RoomAddress {
     RoomAddress { target, via }
 }
 
-/// How to join a room found in a directory or a space: by its address if it
-/// has one, with `via` and then the server named in the ID to route through.
+/// Join the room shown on the card by ID. An alias can be reassigned, so
+/// use only its server as a routing hint after the listing's servers.
 pub(crate) fn route_to(
     room_id: &RoomId,
-    alias: Option<&str>,
+    alias: Option<&RoomAliasId>,
     via: &[OwnedServerName],
 ) -> RoomAddress {
     let mut servers: Vec<String> = Vec::new();
     let own = room_id.server_name().map(|server| server.as_str());
-    for server in via.iter().map(|server| server.as_str()).chain(own) {
+    let alias_server = alias.map(|alias| alias.server_name().as_str());
+    for server in via
+        .iter()
+        .map(|server| server.as_str())
+        .chain(alias_server)
+        .chain(own)
+    {
         if servers.len() < MAX_VIA && !servers.iter().any(|known| known == server) {
             servers.push(server.to_owned());
         }
     }
     RoomAddress {
-        target: alias.map_or_else(|| room_id.to_string(), str::to_owned),
+        target: room_id.to_string(),
         via: servers,
     }
 }

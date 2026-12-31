@@ -125,13 +125,16 @@ pub(crate) fn one_line(text: Option<&str>) -> String {
 }
 
 fn public_room(chunk: PublicRoomsChunk, server: Option<&ServerName>) -> PublicRoom {
-    let alias = chunk.canonical_alias.map(|alias| alias.to_string());
     let via = server.map(ToOwned::to_owned);
-    let address = route_to(&chunk.room_id, alias.as_deref(), via.as_slice());
+    let address = route_to(
+        &chunk.room_id,
+        chunk.canonical_alias.as_deref(),
+        via.as_slice(),
+    );
     PublicRoom {
         room_id: chunk.room_id.to_string(),
         name: Some(one_line(chunk.name.as_deref())).filter(|name| !name.is_empty()),
-        alias,
+        alias: chunk.canonical_alias.map(|alias| alias.to_string()),
         topic: one_line(chunk.topic.as_deref()),
         avatar_url: chunk.avatar_url.map(|url| url.to_string()),
         member_count: u64::from(chunk.num_joined_members),
@@ -246,20 +249,16 @@ impl Core {
                 .await
                 .map_err(crate::tasks::error)
                 .with_context(failed)?;
-            let alias = preview.canonical_alias.map(|alias| alias.to_string());
-            let route_alias = alias
-                .clone()
-                .or_else(|| target.is_room_alias_id().then(|| target.to_string()));
             let room_id = preview.room_id;
             Ok(PublicRoom {
                 room_id: room_id.to_string(),
                 name: Some(one_line(preview.name.as_deref())).filter(|name| !name.is_empty()),
-                alias,
+                alias: preview.canonical_alias.as_ref().map(ToString::to_string),
                 topic: one_line(preview.topic.as_deref()),
                 avatar_url: preview.avatar_url.map(|url| url.to_string()),
                 member_count: preview.num_joined_members,
                 is_space: preview.room_type == Some(RoomType::Space),
-                address: route_to(&room_id, route_alias.as_deref(), &via),
+                address: route_to(&room_id, preview.canonical_alias.as_deref(), &via),
             })
         })
     }
@@ -330,7 +329,22 @@ mod tests {
         assert_eq!(room.topic, "Crates, cargo and more");
         assert_eq!(room.member_count, 3);
         assert!(room.is_space);
-        assert_eq!(room.address.target, "#rust:origin.org");
+        assert_eq!(room.address.target, "!abc:origin.org");
+        assert_eq!(room.address.via, ["origin.org"]);
+    }
+
+    #[test]
+    fn a_reassigned_alias_cannot_redirect_a_directory_join() {
+        let id = "!31hneApxJ_1o-63DmFrpeqnkFfWppnzWso1JvH3ogLM";
+        let room = public_room(
+            chunk(serde_json::json!({
+                "room_id": id,
+                "canonical_alias": "#moved:alias.org:8448",
+            })),
+            Some(<&ServerName>::try_from("directory.org").unwrap()),
+        );
+        assert_eq!(room.address.target, id);
+        assert_eq!(room.address.via, ["directory.org", "alias.org:8448"]);
     }
 
     #[test]
