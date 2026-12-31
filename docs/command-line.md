@@ -2,12 +2,14 @@
 
 Everything Diddy can do in a chat also works without its window: from a terminal, for AI agents (`diddy mcp`) and over HTTP for automations (`diddy serve`). The commands are the same everywhere.
 
-| You have | Program | Calls and streams |
-| --- | --- | --- |
-| The desktop app | `diddy` | Yes, in the app, which starts when it is needed |
-| A server, a container, no desktop at all | `diddy-cli` | No |
+The program is always called `diddy`, and there are two of them:
 
-`diddy-cli` is a small program of its own without the graphical parts. On Windows use it in the terminal as well (it lies next to `diddy.exe`), as a program with a window cannot write there. iPhone, iPad and the browser have no command line.
+| | Calls and streams |
+| --- | --- |
+| The desktop app has the commands built in | Yes, in the app, which starts when it is needed |
+| A small `diddy` without the graphical parts, for a server, a container or any computer without a desktop | No |
+
+iPhone, iPad and the browser have no command line.
 
 Where `diddy` is, if the terminal does not find it:
 
@@ -16,7 +18,7 @@ Where `diddy` is, if the terminal does not find it:
 | macOS | `/Applications/Diddy.app/Contents/MacOS/diddy` |
 | Flatpak | `flatpak run app.diddy.Diddy` |
 | AppImage | the `.AppImage` file itself |
-| Windows | `diddy-cli.exe` in `%LocalAppData%\Programs\Diddy` |
+| Windows | `%LocalAppData%\Programs\Diddy\bin\diddy.exe`; the one next to `bin` is the app, which cannot write to a terminal |
 
 ## First steps
 
@@ -106,17 +108,24 @@ curl -H "Authorization: Bearer $TOKEN" -d '{"room": "Lounge", "text": "Hello"}' 
 
 It only listens on this computer. To reach it from others, put a proxy with TLS in front, since the token would go over the net as it is.
 
-## In a container
+## On a server or in a container
+
+The small `diddy` is one file. Unpack it from `diddy-cli-*.tar.gz` of the [release](https://github.com/DiddyDevs/diddy/releases) into your server, LXC container or image; it needs nothing but glibc and libstdc++ (on Debian and Ubuntu `apt install libstdc++6 ca-certificates`; x86_64 from Debian 12 or Ubuntu 22.04 on, ARM64 from Debian 13 or Ubuntu 24.04 on, not on Alpine). Then sign in once:
 
 ```sh
-docker run -d --name diddy -v diddy:/data -p 127.0.0.1:7878:7878 \
-  -e DIDDY_HOMESERVER=matrix.example.org -e DIDDY_USER=bot \
-  -e DIDDY_PASSWORD_FILE=/run/secrets/password -v ./password:/run/secrets/password:ro \
-  ghcr.io/diddydevs/diddy-cli
-docker exec diddy diddy-cli room list
+diddy login matrix.example.org --user bot
+diddy room list
+diddy serve
 ```
 
-It runs `diddy-cli serve` with everything it keeps in `/data`. For a homeserver without passwords leave out the user and sign in once: `docker exec -it diddy diddy-cli login`. In an LXC container or on a server, unpack `diddy-cli` from the [release](https://github.com/DiddyDevs/diddy/releases) and run the same.
+Without a terminal `serve` signs in by itself on the first start, with what the environment says:
+
+```sh
+DIDDY_PROFILE_DIR=/data DIDDY_HOMESERVER=matrix.example.org DIDDY_USER=bot \
+  DIDDY_PASSWORD_FILE=/run/secrets/password diddy serve
+```
+
+Keep the profile on a volume, or the container is a new device after every start. `serve` only listens inside of the container; for the outside set `DIDDY_LISTEN=0.0.0.0:7878`. `diddy serve --check` is a health check.
 
 | Variable | |
 | --- | --- |

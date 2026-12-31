@@ -73,8 +73,7 @@ impl Failure {
     pub fn not_signed_in() -> Self {
         Self::new(
             Code::NotSignedIn,
-            "Nobody is signed in. A person has to run `diddy login` once (`diddy-cli login` where \
-             there is no desktop app).",
+            "Nobody is signed in. A person has to run `diddy login` once.",
         )
     }
 }

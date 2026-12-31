@@ -40,7 +40,7 @@ The browser prototype supports calls, media playback and voice messages. Use a t
 
 ## Without a desktop
 
-`diddy-cli` is Diddy for servers, containers, agents and scripts: an archive for Linux in every [release](https://github.com/DiddyDevs/diddy/releases) and the image `ghcr.io/diddydevs/diddy-cli`. See [Diddy on the command line](command-line.md). The desktop app has the same commands.
+There is a `diddy` without the graphical parts for servers, containers, agents and scripts: `diddy-cli-*.tar.gz` for Linux in every [release](https://github.com/DiddyDevs/diddy/releases). See [Diddy on the command line](command-line.md). The desktop app has the same commands.
 
 ## Nix and NixOS
 

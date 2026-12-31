@@ -19,6 +19,10 @@
   #define SourceExe "..\..\target\release\diddy.exe"
 #endif
 
+#ifndef CliExe
+  #define CliExe "..\..\target\release\diddy-cli.exe"
+#endif
+
 #define MyAppName "Diddy"
 #define MyAppExeName "diddy.exe"
 ; Must match app.diddy.Diddy (the Linux desktop ID and macOS bundle ID). Windows
@@ -73,6 +77,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+; The commands in a terminal, where a program with a window cannot write (docs/command-line.md).
+Source: "{#CliExe}"; DestDir: "{app}\bin"; DestName: "diddy.exe"; Flags: ignoreversion
 ; As .txt: Windows has no application for .md or for files without an extension.
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.txt"; Flags: ignoreversion

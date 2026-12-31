@@ -2,7 +2,7 @@
 //! if it goes, for example because the desktop app takes over, the next one is looked for.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command as Program, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -36,7 +36,7 @@ pub const LOG_FILE: &str = "command-line.log";
 pub enum Flavor {
     /// `diddy`: started without a command it is the desktop app.
     App,
-    /// `diddy-cli`, for computers without a desktop.
+    /// The program for computers without a desktop, also called `diddy` where it is installed.
     Slim,
 }
 
@@ -99,18 +99,27 @@ fn no_app() -> Failure {
     )
 }
 
-/// Where the desktop app is if it is installed next to the slim program.
+/// Where the desktop app is. It has the same name as this program, which is not meant.
 fn installed_app() -> Option<PathBuf> {
     let name = format!("diddy{}", std::env::consts::EXE_SUFFIX);
-    let beside = std::env::current_exe().ok()?.with_file_name(&name);
+    let own = std::env::current_exe().ok()?;
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::iter::once(beside)
-        .chain(std::env::split_paths(&path).map(|dir| dir.join(&name)))
-        .chain(
-            (cfg!(target_os = "macos"))
-                .then(|| PathBuf::from("/Applications/Diddy.app/Contents/MacOS/diddy")),
-        )
-        .find(|path| path.is_file())
+    // On Windows this program is in a folder of the app's (packaging/windows/diddy.iss).
+    let around = own.ancestors().skip(1).take(2).map(PathBuf::from);
+    let places: Vec<_> = around
+        .chain(std::env::split_paths(&path))
+        .chain(cfg!(target_os = "macos").then(|| "/Applications/Diddy.app/Contents/MacOS".into()))
+        .map(|dir| dir.join(&name))
+        .collect();
+    other_than(&own, places)
+}
+
+/// The first of `places` with a program that is not `own`, whatever leads to it.
+fn other_than(own: &Path, places: Vec<PathBuf>) -> Option<PathBuf> {
+    let own = own.canonicalize().ok()?;
+    places
+        .into_iter()
+        .find(|place| place.is_file() && place.canonicalize().is_ok_and(|place| place != own))
 }
 
 /// Starts a program that outlives this one and does not hear its Ctrl-C.
@@ -332,6 +341,13 @@ impl Client {
                 ended = true;
                 // One that finds another process there ends well; that one answers in a moment.
                 if !status.success() {
+                    if place == Place::Desktop {
+                        return Err(Failure::new(
+                            Code::NeedsDesktop,
+                            "The Diddy desktop app ended right after its start. If another \
+                             program was started, set DIDDY_APP to the app's.",
+                        ));
+                    }
                     let log = self.starter.dir.join(LOG_FILE);
                     let said = std::fs::read_to_string(&log).unwrap_or_default();
                     let last = said.lines().last().unwrap_or("it did not say why");
@@ -496,6 +512,24 @@ mod tests {
 
     use super::*;
     use crate::events::Events;
+
+    #[test]
+    fn the_app_is_not_this_program_under_the_same_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = |name: &str| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder.join("diddy")
+        };
+        let (own, app, nothing) = (place("own"), place("app"), place("nothing"));
+        std::fs::write(&own, "").unwrap();
+        std::fs::write(&app, "").unwrap();
+        // The same file by another way.
+        let again = dir.path().join("app").join("..").join("own").join("diddy");
+        let places = vec![own.clone(), again.clone(), nothing, app.clone()];
+        assert_eq!(other_than(&own, places), Some(app));
+        assert_eq!(other_than(&own, vec![own.clone(), again]), None);
+    }
 
     #[test]
     fn a_wait_that_was_cut_short_goes_on_with_all_there_is() {

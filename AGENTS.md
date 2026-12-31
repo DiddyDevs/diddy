@@ -2,7 +2,7 @@
 
 Matrix client in Rust with a GPUI front end, for Linux, macOS, Windows, iPhone and iPad, and the browser.
 All of them run the same `diddy-ui` and `diddy-core`. The entry points only start it: `crates/diddy` (desktop), `crates/diddy-ios` (packaged by packaging/ios) and `crates/diddy-browser` (WebAssembly, served by `crates/diddy-browser-server`). `crates/diddy-web` is not the browser client but the website, https://diddy.zip.
-`crates/diddy-cli` has the commands for the terminal, agents (MCP) and HTTP (docs/command-line.md): `diddy` runs them too, and the `diddy-cli` program is built without GPUI and the media stack. A new feature that makes sense there gets a command in `src/command.rs`; all three front ends follow from it. What takes the app itself is done in `crates/diddy-ui/src/automation.rs`.
+`crates/diddy-cli` has the commands for the terminal, agents (MCP) and HTTP (docs/command-line.md): `diddy` runs them too, and the program of this crate is built without GPUI and the media stack, for servers (released as `diddy` too). A new feature that makes sense there gets a command in `src/command.rs`; all three front ends follow from it. What takes the app itself is done in `crates/diddy-ui/src/automation.rs`.
 The previous client, https://github.com/Lndr2501/diddy (Tauri/Electron + Cinny), is the reference for features and behaviour, not for code.
 
 No code signing or notarisation for macOS and Windows for the foreseeable future; do not add it back. The `.ipa` is unsigned as well: whoever installs it signs it with their own Apple ID.
