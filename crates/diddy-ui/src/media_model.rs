@@ -183,6 +183,10 @@ pub fn detail_line(media: &MediaContent) -> String {
 /// but a plain file, never empty. Senders choose these names, so the rules are
 /// the same on every platform.
 pub fn safe_file_name(name: &str) -> String {
+    fit_file_name(clean_file_name(name))
+}
+
+fn clean_file_name(name: &str) -> String {
     let base = name
         .rsplit(['/', '\\'])
         .next()
@@ -205,15 +209,41 @@ pub fn safe_file_name(name: &str) -> String {
     }
 }
 
+// A common filesystem component limit in bytes. UTF-8 also bounds the
+// number of UTF-16 code units used on Windows.
+const MAX_FILE_BYTES: usize = 255;
+
+fn fit_file_name(mut name: String) -> String {
+    if name.len() <= MAX_FILE_BYTES {
+        return name;
+    }
+    // Keep the final suffix if it leaves room for at least one stem character.
+    if let Some(dot) = name.rfind('.') {
+        let room = MAX_FILE_BYTES.saturating_sub(name.len() - dot);
+        let end = name.floor_char_boundary(room);
+        if end > 0 {
+            name.replace_range(end..dot, "");
+            // A very long suffix can shorten "CONcert" to "CON".
+            if is_device_name(&name) {
+                name.replace_range(..1, "_");
+            }
+            return name;
+        }
+    }
+    // Cutting an extensionless name can expose trailing dots or a device name.
+    name.truncate(name.floor_char_boundary(MAX_FILE_BYTES));
+    clean_file_name(&name)
+}
+
 /// The name of a file that is handed to another app, which goes by its extension. Some senders
 /// leave that out.
 pub fn shared_file_name(name: &str, mimetype: Option<&str>, kind: MediaKind) -> String {
-    let name = safe_file_name(name);
+    let name = clean_file_name(name);
     let has_one = name.rsplit_once('.').is_some_and(|(_, extension)| {
         (2..=4).contains(&extension.len()) && extension.chars().all(|c| c.is_ascii_alphanumeric())
     });
     if has_one {
-        return name;
+        return fit_file_name(name);
     }
     let mimetype = mimetype.map(|mimetype| {
         mimetype
@@ -232,9 +262,9 @@ pub fn shared_file_name(name: &str, mimetype: Option<&str>, kind: MediaKind) -> 
         (Some("video/webm"), _) => "webm",
         (_, MediaKind::Video) => "mp4",
         (_, MediaKind::Image | MediaKind::Sticker) => "jpg",
-        _ => return name,
+        _ => return fit_file_name(name),
     };
-    format!("{name}.{extension}")
+    fit_file_name(format!("{name}.{extension}"))
 }
 
 /// Whether Windows takes `name` for a device, with or without an extension.
@@ -548,6 +578,52 @@ mod tests {
         assert!(saved.is_some());
         assert_eq!(take_resume(&mut saved, &"a", true), None);
         assert_eq!(take_resume(&mut saved, &"a", false), None);
+    }
+
+    #[test]
+    fn long_file_names_keep_their_extension_within_the_byte_limit() {
+        for (stem, suffix, kind) in [
+            ("x".repeat(500), ".jpeg", MediaKind::Image),
+            ("🎥".repeat(300), ".webm", MediaKind::Video),
+            (
+                format!("CON.{}", "x".repeat(500)),
+                ".jpeg",
+                MediaKind::Image,
+            ),
+        ] {
+            let input = format!("{stem}{suffix}");
+            let saved = safe_file_name(&input);
+            assert!(saved.len() <= MAX_FILE_BYTES);
+            assert!(saved.ends_with(suffix));
+            assert!(!is_device_name(&saved));
+            assert_eq!(shared_file_name(&input, None, kind), saved);
+            #[cfg(not(target_family = "wasm"))]
+            {
+                let directory = tempfile::tempdir().unwrap();
+                std::fs::File::create_new(directory.path().join(saved)).unwrap();
+            }
+        }
+        let suffix = "a".repeat(251);
+        assert_eq!(
+            safe_file_name(&format!("CONcert.{suffix}")),
+            format!("_ON.{suffix}")
+        );
+        let padded = format!("NUL{}more", " ".repeat(260));
+        assert_eq!(safe_file_name(&padded), "_NUL");
+    }
+
+    #[test]
+    fn inferred_extensions_share_the_budget_with_the_stem() {
+        let stem = "🎥".repeat(100);
+        assert_eq!(
+            shared_file_name(&stem, Some("video/webm"), MediaKind::Video),
+            format!("{}.webm", "🎥".repeat(62))
+        );
+        let sentence = format!("{}.png and more", "x".repeat(251));
+        assert_eq!(
+            shared_file_name(&sentence, None, MediaKind::Image),
+            format!("{}.jpg", "x".repeat(251))
+        );
     }
 
     #[test]
