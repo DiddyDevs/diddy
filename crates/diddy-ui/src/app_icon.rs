@@ -19,7 +19,9 @@ pub struct AppIcon {
     pub group: IconGroup,
     /// 256 px, for windows, the tray and the picker.
     pub png: &'static [u8],
-    /// 512 px with the margin of the macOS icon grid, for the Dock.
+    /// 512 px with the margin of the macOS icon grid, for the Dock. Left out elsewhere: all of
+    /// them are 310 KB, also of what a browser downloads.
+    #[cfg(any(test, target_os = "macos"))]
     pub dock_png: &'static [u8],
 }
 
@@ -30,6 +32,7 @@ macro_rules! icon {
             label: $label,
             group: IconGroup::$group,
             png: include_bytes!(concat!("../../../assets/app-icons/", $id, ".png")),
+            #[cfg(any(test, target_os = "macos"))]
             dock_png: include_bytes!(concat!("../../../assets/app-icons/", $id, "-mac.png")),
         }
     };
