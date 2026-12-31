@@ -1,0 +1,6 @@
+[[bug]]
+name = "recovery-save-accepts-any-dialog"
+file = "views/security/save.rs"
+find = "Rc::ptr_eq(&self.generation, attempt)"
+plant = "self.generation == *attempt"
+rule = "only the latest save of the displayed key can confirm it"
