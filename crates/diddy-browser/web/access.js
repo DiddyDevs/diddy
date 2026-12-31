@@ -119,6 +119,10 @@ globalThis.diddyAccount = data => {
   byId("access-login").hidden = next !== null;
   byId("access-client").hidden = !next;
   byId("access-status").textContent = next ? next.user : next === false ? "Connecting…" : "Sign in";
+  const heading = byId("room-heading");
+  const name = next?.room ? next.rooms.find(([id]) => id === next.room)?.[1] ?? "" : "";
+  if (heading.textContent !== name) heading.textContent = name;
+  heading.hidden = !name;
   if (!panel.open || !next) return;
   byId("call-actions").hidden = !next.audio;
   if (next.audio) {
@@ -139,7 +143,6 @@ globalThis.diddyAccount = data => {
     const label = unread ? name + " (" + unread + " unread)" : name;
     if (button.textContent !== label) button.textContent = label;
     button.setAttribute("aria-current", String(id === next.room));
-    if (id === next.room) byId("room-heading").textContent = name;
     if (!button.parentNode) button.onclick = () => act("room", id);
     // Moving the focused button would blur it. Move its siblings around it instead.
     const before = previous ? previous.nextSibling : list.firstChild;
@@ -148,7 +151,6 @@ globalThis.diddyAccount = data => {
   }
   for (const el of old.values()) el.remove();
   list.scrollTop = scrollTop;
-  byId("room-heading").hidden = !next.room;
 };
 
 globalThis.diddyTranscript = (room, data) => {
