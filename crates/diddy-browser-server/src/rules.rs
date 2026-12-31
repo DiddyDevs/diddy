@@ -2,10 +2,13 @@
 
 /// Whether the client takes Brotli. Honours `q=0`; without an `Accept-Encoding` header the body
 /// goes out unencoded.
-pub fn accepts_brotli(accept_encoding: Option<&str>) -> bool {
+pub fn accepts_brotli<'a>(accept_encoding: impl IntoIterator<Item = &'a str>) -> bool {
     let mut brotli = None;
     let mut any = None;
-    for part in accept_encoding.unwrap_or_default().split(',') {
+    for part in accept_encoding
+        .into_iter()
+        .flat_map(|value| value.split(','))
+    {
         let mut params = part.split(';');
         let name = params.next().unwrap_or_default().trim();
         let weight = params

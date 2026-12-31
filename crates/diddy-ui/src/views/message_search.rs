@@ -234,6 +234,9 @@ impl MessageSearchView {
     }
 
     fn change_scope(&mut self, global: bool, cx: &mut Context<Self>) {
+        if self.filter.global == global && self.filter.rooms.is_empty() {
+            return;
+        }
         let state = self.state.read(cx);
         let request = self.list.change_scope(
             &mut self.filter,
@@ -353,13 +356,6 @@ impl MessageSearchView {
                 Err(err) => tracing::warn!("loading the senders of {room_id} failed: {err:#}"),
             })
             .detach();
-        }
-    }
-
-    fn set_global(&mut self, global: bool, cx: &mut Context<Self>) {
-        if self.filter.global != global {
-            self.filter.global = global;
-            self.refresh(cx);
         }
     }
 
@@ -531,7 +527,7 @@ impl MessageSearchView {
                     Tone::Accent,
                     theme,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.set_global(false, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.change_scope(false, cx))),
             )
             .child(
                 chip(
@@ -541,7 +537,7 @@ impl MessageSearchView {
                     Tone::Accent,
                     theme,
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.set_global(true, cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.change_scope(true, cx))),
             )
             .child(
                 div()

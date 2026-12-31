@@ -167,13 +167,23 @@ fn units(profile: &Path) -> Result<Vec<Unit>> {
     Ok(units)
 }
 
+// A concurrent fork can keep a descriptor open until exec. Release the lock
+// when pruning ends even if that descriptor outlives our copy.
+struct ProfileLock(File);
+
+impl Drop for ProfileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// The locks of a profile directory.
 enum Locks {
     /// Cargo never built there.
     None,
     Busy,
     /// Held until dropped.
-    Held(Vec<File>),
+    Held(Vec<ProfileLock>),
 }
 
 /// Takes Cargo's locks of a profile directory, without waiting for a build that has one.
@@ -189,7 +199,7 @@ fn lock(profile: &Path) -> Result<Locks> {
             }
         };
         match file.try_lock() {
-            Ok(()) => held.push(file),
+            Ok(()) => held.push(ProfileLock(file)),
             Err(TryLockError::WouldBlock) => return Ok(Locks::Busy),
             Err(TryLockError::Error(error)) => {
                 return Err(error).with_context(|| format!("cannot lock {}", path.display()));
@@ -630,6 +640,22 @@ mod tests {
         fs::remove_dir_all(&outside).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_duplicate_descriptor_does_not_keep_the_profile_busy() {
+        let target = temporary("duplicate");
+        profile(&target);
+        let Locks::Held(files) = lock(&target).unwrap() else {
+            panic!("expected to lock the profile");
+        };
+        // Like a child process between fork and exec.
+        let duplicate = files[0].0.try_clone().unwrap();
+        drop(files);
+        assert!(matches!(lock(&target).unwrap(), Locks::Held(_)));
+        drop(duplicate);
+        fs::remove_dir_all(target).unwrap();
+    }
+
     #[test]
     fn skips_a_profile_with_a_build_running() {
         let target = temporary("locked");
@@ -646,6 +672,7 @@ mod tests {
         assert!(locked.exists());
         assert!(!free.exists());
 
+        build.unlock().unwrap();
         drop(build);
         assert_eq!(counts(&sweep(&target)), [("busy", 1, 1), ("ci", 0, 0)]);
         assert!(!locked.exists());

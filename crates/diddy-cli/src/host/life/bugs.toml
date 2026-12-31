@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "cli-host-ends-with-commands-running"
+file = "host/life.rs"
+find = "self.leaving && self.running == 0"
+plant = "self.leaving"
+rule = "what has begun is answered before the end"
+
+[[bug]]
+name = "cli-host-forgets-who-is-connected"
+file = "host/life.rs"
+find = "self.clients == 0 && self.running == 0"
+plant = "self.running == 0"
+rule = "a timer ends it only while nobody needs it"
+
+[[bug]]
+name = "cli-host-an-old-timer-counts"
+file = "host/life.rs"
+find = "timer == self.idle"
+plant = "true"
+rule = "a visit starts the time over"
+
+[[bug]]
+name = "cli-host-takes-commands-while-leaving"
+file = "host/life.rs"
+find = "!self.is_leaving()"
+plant = "true"
+rule = "nothing begins once it is leaving"
+
+[[bug]]
+name = "cli-host-waits-for-no-timer"
+file = "host/life.rs"
+find = "self.is_idle() && !self.leaving"
+plant = "self.idle == 0"
+rule = "it does not stay for nobody"

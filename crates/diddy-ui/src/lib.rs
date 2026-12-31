@@ -10,6 +10,8 @@ pub mod app_icon;
 pub mod assets;
 pub mod audio;
 mod audio_model;
+#[cfg(not(target_family = "wasm"))]
+pub mod automation;
 mod avatar_film_model;
 pub mod avatar_motion_model;
 pub mod background_model;
@@ -41,8 +43,9 @@ mod image_pos_model;
 mod images;
 pub mod inbox_model;
 pub mod jump_to_time_model;
+/// The credential store of the system, which the app installs before the first session is read.
 #[cfg(not(target_family = "wasm"))]
-pub mod keychain;
+pub use diddy_keychain as keychain;
 mod language_model;
 mod licenses;
 mod link_cache;
