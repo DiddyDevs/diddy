@@ -1,8 +1,8 @@
 [[bug]]
 name = "permission-refresh-outlives-prompt"
 file = "phone_alerts.rs"
-find = "self.generation += 1;\n                self.asking = false;"
-plant = "self.asking = false;"
+find = "self.generation += 1;\n                self.prompt.pending = false;"
+plant = "self.prompt.pending = false;"
 rule = "only the latest read since the prompt answer can change access"
 
 [[bug]]

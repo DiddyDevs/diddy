@@ -1,6 +1,6 @@
 use diddy_spec::{Model, Rule, check};
 
-use super::{Access, AccessSource, Alerts};
+use super::{Access, AccessSource, Alerts, Prompt};
 
 struct Permission;
 
@@ -16,7 +16,10 @@ impl State {
     fn alerts(&self) -> Alerts {
         Alerts {
             generation: self.generation,
-            asking: !self.answered,
+            prompt: Prompt {
+                pending: !self.answered,
+                ..Default::default()
+            },
             ..Default::default()
         }
     }
@@ -75,7 +78,7 @@ impl Model for Permission {
                 s.reads.iter().enumerate().all(|(i, &source)| {
                     let mut alerts = s.alerts();
                     alerts.update_access(source, Access::Denied) == (s.current == Some(i))
-                        && alerts.asking != s.answered
+                        && alerts.prompt.pending != s.answered
                 })
             },
         )]

@@ -15,7 +15,7 @@ use crate::audio::{self, Audio};
 use crate::components;
 use crate::native::{self, Notice};
 pub use crate::phone_alerts_model::Access;
-use crate::phone_alerts_model::{self as model, Moment};
+use crate::phone_alerts_model::{self as model, Moment, Prompt};
 use crate::settings as prefs;
 use crate::state::{AppState, on_unread};
 use crate::views::onboarding::GuideAhead;
@@ -31,10 +31,8 @@ enum AccessSource {
 
 #[derive(Default)]
 struct Alerts {
-    access: Access,
+    prompt: Prompt,
     generation: u64,
-    /// Waiting to ask or waiting for the system's answer.
-    asking: bool,
     badge: Option<u64>,
     sounds: RefCell<Sounds>,
 }
@@ -54,13 +52,13 @@ impl Alerts {
             AccessSource::Prompt => {
                 // Even an unchanged answer supersedes reads started while asking.
                 self.generation += 1;
-                self.asking = false;
+                self.prompt.pending = false;
             }
         }
-        if self.access == access {
+        if self.prompt.access == access {
             return false;
         }
-        self.access = access;
+        self.prompt.access = access;
         // iOS may have ignored the last badge request before permission was granted.
         self.badge = None;
         true
@@ -91,28 +89,25 @@ fn changed(cx: &mut App) {
         (native.badge)(badge);
     }
     write_sounds(cx);
-    if asks_now(cx) {
+    let now = moment(cx);
+    let enabled = prefs::get(cx).show_notifications;
+    let prompt = &mut cx.global_mut::<Alerts>().prompt;
+    if prompt.consider(prompt.access, enabled, now) {
         ask(cx);
     }
 }
 
-fn asks_now(cx: &mut App) -> bool {
-    let alerts = cx.global::<Alerts>();
-    if alerts.access != Access::NotAsked || alerts.asking {
-        return false;
-    }
+fn moment(cx: &App) -> Moment {
     let state = AppState::global(cx).read(cx);
-    let moment = Moment {
+    Moment {
         signed_in: matches!(state.session, SessionState::LoggedIn { .. }) && !state.session_expired,
         chats_listed: !state.rooms.is_empty(),
         in_front: state.window_focused(),
-    };
-    model::asks_now(Access::NotAsked, prefs::get(cx).show_notifications, moment)
+    }
 }
 
 /// Lets the system ask, once no dialog is open.
 fn ask(cx: &mut App) {
-    cx.global_mut::<Alerts>().asking = true;
     cx.spawn(async move |cx| {
         loop {
             // The chats are drawn first, and what greets a new account opens.
@@ -123,9 +118,9 @@ fn ask(cx: &mut App) {
                         .update(cx, |_, window, _| components::focus::in_dialog(window))
                         .ok()
                 });
-                cx.global_mut::<Alerts>().asking = false;
-                let asks = asks_now(cx);
-                cx.global_mut::<Alerts>().asking = asks;
+                let now = moment(cx);
+                let enabled = prefs::get(cx).show_notifications;
+                let asks = cx.global_mut::<Alerts>().prompt.after_delay(enabled, now);
                 let guide = cx.try_global::<GuideAhead>().is_none_or(|guide| guide.0);
                 asks.then_some(dialog == Some(false) && !guide)
             });
@@ -161,15 +156,21 @@ pub(crate) fn refresh_access(cx: &mut App) {
 }
 
 fn set_access(source: AccessSource, access: Access, cx: &mut App) {
-    if cx.global_mut::<Alerts>().update_access(source, access) {
+    let alerts = cx.global_mut::<Alerts>();
+    let updated = alerts.update_access(source, access);
+    // Activation can change eligibility even when permission is unchanged.
+    let retry = matches!(source, AccessSource::Refresh(id) if id == alerts.generation);
+    if updated {
         cx.refresh_windows();
+    }
+    if updated || retry {
         changed(cx);
     }
 }
 
 /// What the user allows, `None` where nobody asks.
 pub(crate) fn access(cx: &App) -> Option<Access> {
-    cx.try_global::<Alerts>().map(|alerts| alerts.access)
+    cx.try_global::<Alerts>().map(|alerts| alerts.prompt.access)
 }
 
 /// Whether the app itself plays the sounds of what arrives.
@@ -423,16 +424,18 @@ mod tests {
     fn late_refresh_cannot_undo_the_prompt_answer() {
         for answer in [Access::Allowed, Access::Denied] {
             let mut alerts = Alerts {
-                access: Access::NotAsked,
-                asking: true,
+                prompt: Prompt {
+                    access: Access::NotAsked,
+                    pending: true,
+                },
                 ..Default::default()
             };
             let refresh = alerts.begin_refresh();
             assert!(alerts.update_access(AccessSource::Prompt, answer));
-            assert!(!alerts.asking);
+            assert!(!alerts.prompt.pending);
             alerts.badge = Some(7);
             assert!(!alerts.update_access(refresh, Access::NotAsked));
-            assert_eq!(alerts.access, answer);
+            assert_eq!(alerts.prompt.access, answer);
             assert_eq!(alerts.badge, Some(7));
 
             let settings = alerts.begin_refresh();
@@ -443,19 +446,21 @@ mod tests {
     #[test]
     fn refresh_does_not_release_a_pending_prompt() {
         let mut alerts = Alerts {
-            access: Access::NotAsked,
-            asking: true,
+            prompt: Prompt {
+                access: Access::NotAsked,
+                pending: true,
+            },
             ..Default::default()
         };
         let first = alerts.begin_refresh();
         assert!(!alerts.update_access(first, Access::NotAsked));
-        assert!(alerts.asking);
+        assert!(alerts.prompt.pending);
         let second = alerts.begin_refresh();
         assert!(alerts.update_access(second, Access::Allowed));
         let pending = alerts.begin_refresh();
         assert!(!alerts.update_access(AccessSource::Prompt, Access::Allowed));
         assert!(!alerts.update_access(pending, Access::Denied));
-        assert_eq!(alerts.access, Access::Allowed);
+        assert_eq!(alerts.prompt.access, Access::Allowed);
     }
 
     #[test]
@@ -463,11 +468,16 @@ mod tests {
         for access in [Access::NotAsked, Access::Denied] {
             for count in [0, 7] {
                 let mut alerts = Alerts {
-                    access,
+                    prompt: Prompt {
+                        access,
+                        pending: true,
+                    },
                     badge: Some(count),
                     ..Default::default()
                 };
-                assert!(alerts.update_access(AccessSource::Prompt, Access::Allowed));
+                let refresh = alerts.begin_refresh();
+                assert!(alerts.update_access(refresh, Access::Allowed));
+                assert!(alerts.prompt.pending);
                 assert_eq!(alerts.badge, None);
 
                 alerts.badge = Some(count);

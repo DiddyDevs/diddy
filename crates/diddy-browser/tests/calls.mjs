@@ -419,6 +419,41 @@ test("a microphone that is gone falls back to another one, and says why when the
   await call.stop();
 });
 
+test("sound lost while publishing the screen leaves a video-only share", async t => {
+  browser(t);
+  const {call, of} = start({...config, system:true});
+  call.connect(1, "wss://sfu", jwt, false);
+  await until(() => call.links.get(1).up);
+  await call.publishOn(1);
+  const participant = Room.all[0].localParticipant;
+  const publish = participant.publishTrack;
+  for (const notify of [true, false]) {
+    const video = Promise.withResolvers();
+    const attempted = [];
+    participant.publishTrack = async (track, options) => {
+      attempted.push(options.source);
+      if (options.source === "screen_share") await video.promise;
+      return publish(track, options);
+    };
+    const sound = new MediaTrack("audio");
+    const picture = new MediaTrack("video");
+    navigator.mediaDevices.getDisplayMedia = async () => new Stream([picture, sound]);
+    const pending = call.share({width:1, height:1, fps:15, bitrate:1});
+    await until(() => attempted.length);
+    sound.stop();
+    if (notify) sound.dispatchEvent(new Event("ended"));
+    video.resolve();
+    await pending;
+    assert.deepEqual(attempted, ["screen_share"]);
+    assert.equal(picture.readyState, "live");
+    // With system sound requested this report triggers the missing-audio notice.
+    const own = of("own").at(-1);
+    assert.deepEqual([own.screen, own.sound], [true, false]);
+    await call.share(null);
+  }
+  await call.stop();
+});
+
 test("the sound of a share is only sent while that is switched on", async t => {
   browser(t);
   const options = {width:2560, height:1440, fps:15, bitrate:7000000};
@@ -439,6 +474,60 @@ test("the sound of a share is only sent while that is switched on", async t => {
   assert.deepEqual(sources(), ["microphone", "screen_share"]);
   await call.stop();
   assert.equal(live(), 0);
+});
+
+function routedPlayer(t) {
+  browser(t);
+  const player = new Player();
+  player.sink = "headphones";
+  player.levels = {mia:[1, 1]};
+  const routes = [];
+  const track = {kind:"audio", attach() {}, detach() {}};
+  const element = document.createElement("audio");
+  element.setSinkId = id => new Promise((resolve, reject) => routes.push({id, resolve, reject}));
+  t.mock.method(document, "createElement").mock.mockImplementationOnce(() => element);
+  player.attach(track, "mia", "microphone");
+  return {player, track, routes, element};
+}
+
+test("mixing waits for the selected speakers and uses the latest volume", async t => {
+  const {player, routes, element} = routedPlayer(t);
+  assert.ok(element.muted);
+  player.volume = 0.4;
+  player.mix();
+  player.mix();
+  assert.ok(element.muted);
+  assert.equal(routes[0].id, "headphones");
+  routes[0].resolve();
+  await turn();
+  assert.deepEqual([element.muted, element.volume], [false, 0.4]);
+});
+
+test("a failed speaker route is reported and stays muted across mixes", async t => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const {player, routes, element} = routedPlayer(t);
+  routes[0].reject(new Error("device gone"));
+  await turn();
+  assert.match(warn.mock.calls[0].arguments.join(" "), /device gone/);
+  player.volume = 0.5;
+  player.mix();
+  player.mix();
+  assert.ok(element.muted);
+});
+
+test("an earlier speaker route cannot unmute a switching or detached track", async t => {
+  const {player, track, routes, element} = routedPlayer(t);
+  const switching = player.choose("");
+  await turn();
+  routes[0].resolve();
+  await turn();
+  assert.equal(routes[1].id, "");
+  player.mix();
+  assert.ok(element.muted);
+  player.detach(track);
+  routes[1].resolve();
+  await switching;
+  assert.ok(element.muted);
 });
 
 test("nobody is heard before it is known who they are", t => {
