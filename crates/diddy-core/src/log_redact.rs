@@ -62,7 +62,13 @@ static DETAILS: LazyLock<Regex> = LazyLock::new(|| {
         // `Authorization: Bearer …`, `access_token=…`, `password: "…"`.
         r#"(?P<header>(?i:authorization)["']?[ \t]*[=:][ \t]*["']?(?:(?i:bearer|basic)[ \t]+)?)(?P<headervalue>[^\s"'&,;)}\]]+)"#.to_owned(),
         r#"(?P<bearer>\b(?i:bearer)[ \t]+)(?P<bearervalue>[A-Za-z0-9._~+/\-]{8,}=*)"#.to_owned(),
-        r#"(?P<key>\b[A-Za-z_]*(?i:token|password|passphrase|secret)\b["']?[ \t]*[=:][ \t]*["']?)(?P<keyvalue>[^\s"'&,;)}\]]+)"#.to_owned(),
+        // A quoted secret can contain separators and escaped quotes. Keep
+        // the fallback for unquoted values and truncated log lines.
+        concat!(
+            r#"\b[A-Za-z_]*(?i:token|password|passphrase|secret)\b["']?[ \t]*[=:][ \t]*"#,
+            r#"(?:"(?P<double>(?:[^"\\\r\n]|\\[^\r\n])*)"|'(?P<single>(?:[^'\\\r\n]|\\[^\r\n])*)'"#,
+            r#"|["']?(?P<keyvalue>[^\s"'&,;)}\]]+))"#,
+        ).to_owned(),
         r"(?P<prefixed>\b(?:syt|mat|mct|mar|sk)_[A-Za-z0-9_\-]{10,}|\b(?:curve25519|ed25519):[A-Za-z0-9+/_=\-]{20,})".to_owned(),
         r"(?P<jwt>\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]*)".to_owned(),
         r#"(?P<path>/_matrix/[^\s"'<>`{}|\\^)]*)"#.to_owned(),
@@ -192,11 +198,19 @@ impl Redactor {
         if let (Some(bearer), Some(value)) = (text_of("bearer"), text_of("bearervalue")) {
             return Some((format!("{bearer}{}", self.token(value)), None));
         }
-        if let (Some(key), Some(value)) = (text_of("key"), text_of("keyvalue")) {
-            if is_placeholder(value) {
+        if let Some(value) = c
+            .name("double")
+            .or_else(|| c.name("single"))
+            .or_else(|| c.name("keyvalue"))
+        {
+            if value.is_empty() || is_placeholder(value.as_str()) {
                 return None;
             }
-            return Some((format!("{key}{}", self.token(value)), None));
+            let prefix = &text[whole.start()..value.start()];
+            return Some((
+                format!("{prefix}{}", self.token(value.as_str())),
+                Some(value.end()),
+            ));
         }
         if let Some(token) = text_of("prefixed").or_else(|| text_of("jwt")) {
             return Some((self.token(token), None));
@@ -562,6 +576,30 @@ mod tests {
         assert_eq!(
             redact("token=aaa; token=bbb; token=aaa"),
             "token=token1; token=token2; token=token1"
+        );
+    }
+
+    #[test]
+    fn quoted_secrets_include_spaces_and_punctuation() {
+        assert_eq!(
+            redact(
+                r#"password: "correct horse battery staple" passphrase='a, b;&)]} c' status=ok"#
+            ),
+            r#"password: "token1" passphrase='token2' status=ok"#
+        );
+        assert_eq!(
+            redact(r#"secret='it\'s private' token="abc" password=abc&keep=yes"#),
+            r#"secret='token1' token="token2" password=token2&keep=yes"#
+        );
+    }
+
+    #[test]
+    fn escaped_quotes_in_json_secrets_leave_adjacent_fields_intact() {
+        assert_eq!(
+            redact(
+                r#"{"password":"say \"hello\" again","mode":"read only","passphrase":"ends \\"}"#
+            ),
+            r#"{"password":"token1","mode":"read only","passphrase":"token2"}"#
         );
     }
 
