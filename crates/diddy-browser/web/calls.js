@@ -416,6 +416,12 @@ export class BrowserCall {
     picture.addEventListener("ended", () => {
       if (this.own.screen_share?.track === picture) void this.share(null);
     });
+    // Sound can end independently while the picture is being published.
+    let soundEnded = false;
+    sound?.addEventListener("ended", () => {
+      soundEnded = true;
+      if (this.sound === sound) void this.dropSound();
+    }, {once:true});
     if (sound && !this.config.system) sound.stop();
     try {
       await this.show("screen_share", new MediaStream([picture]), {
@@ -426,11 +432,10 @@ export class BrowserCall {
       sound?.stop();
       throw error;
     }
-    if (!sound || !current() || !this.config.system) return sound?.stop();
+    if (!current() || !this.config.system || soundEnded || sound?.readyState !== "live") {
+      return sound?.stop();
+    }
     this.sound = sound;
-    sound.addEventListener("ended", () => {
-      if (this.sound === sound) void this.dropSound();
-    });
     await this.sending.put("screen_share_audio", sound, {
       source:"screen_share_audio", dtx:false, forceStereo:true,
       audioPreset:this.sdk.AudioPresets.musicStereo,

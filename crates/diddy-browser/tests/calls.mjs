@@ -419,6 +419,41 @@ test("a microphone that is gone falls back to another one, and says why when the
   await call.stop();
 });
 
+test("sound lost while publishing the screen leaves a video-only share", async t => {
+  browser(t);
+  const {call, of} = start({...config, system:true});
+  call.connect(1, "wss://sfu", jwt, false);
+  await until(() => call.links.get(1).up);
+  await call.publishOn(1);
+  const participant = Room.all[0].localParticipant;
+  const publish = participant.publishTrack;
+  for (const notify of [true, false]) {
+    const video = Promise.withResolvers();
+    const attempted = [];
+    participant.publishTrack = async (track, options) => {
+      attempted.push(options.source);
+      if (options.source === "screen_share") await video.promise;
+      return publish(track, options);
+    };
+    const sound = new MediaTrack("audio");
+    const picture = new MediaTrack("video");
+    navigator.mediaDevices.getDisplayMedia = async () => new Stream([picture, sound]);
+    const pending = call.share({width:1, height:1, fps:15, bitrate:1});
+    await until(() => attempted.length);
+    sound.stop();
+    if (notify) sound.dispatchEvent(new Event("ended"));
+    video.resolve();
+    await pending;
+    assert.deepEqual(attempted, ["screen_share"]);
+    assert.equal(picture.readyState, "live");
+    // With system sound requested this report triggers the missing-audio notice.
+    const own = of("own").at(-1);
+    assert.deepEqual([own.screen, own.sound], [true, false]);
+    await call.share(null);
+  }
+  await call.stop();
+});
+
 test("the sound of a share is only sent while that is switched on", async t => {
   browser(t);
   const options = {width:2560, height:1440, fps:15, bitrate:7000000};
