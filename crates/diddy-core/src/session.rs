@@ -387,7 +387,7 @@ pub fn random_string(len: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use anyhow::bail;
     use matrix_sdk::authentication::{AuthSession, SessionTokens};
@@ -487,6 +487,17 @@ mod tests {
             self.entries.lock().expect("test mutex").remove(account);
             Ok(())
         }
+    }
+
+    /// Model the file left when logout deleted the keychain entry but
+    /// couldn't unlink the session file.
+    pub(crate) fn leave_keychain_metadata(path: &Path, stored: &StoredSession) {
+        let keychain = MemoryKeychain::default();
+        save_with(&keychain, path, stored).unwrap();
+        let meta = stored.session.meta();
+        let account = keychain_account(meta.user_id.as_str(), meta.device_id.as_str());
+        keychain.delete(&account).unwrap();
+        assert!(load_with(&keychain, path).is_err());
     }
 
     /// A keychain that cannot be reached, like a headless machine without a
