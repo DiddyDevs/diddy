@@ -27,15 +27,23 @@ export class Player {
   volume = 1;
   deafened = false;
   sink = "";
+  switching = Promise.resolve();
 
   attach(track, identity, kind) {
     const element = document.createElement(track.kind);
     element.autoplay = true;
     element.playsInline = true;
     element.muted = true;
-    if (track.kind === "audio" && this.sink) void this.route(element, this.sink).catch(() => {});
+    const stream = {identity, kind, element};
+    if (track.kind === "audio" && this.sink) {
+      stream.blocked = true;
+      stream.initial = this.route(element, this.sink).then(() => {
+        stream.blocked = false;
+        this.mix();
+      }, () => {}); // Stay muted until a later speaker choice succeeds.
+    }
     track.attach(element);
-    this.streams.set(track, {identity, kind, element});
+    this.streams.set(track, stream);
     this.mix();
   }
 
@@ -49,11 +57,11 @@ export class Player {
   }
 
   mix() {
-    for (const {identity, kind, element} of this.streams.values()) {
+    for (const {identity, kind, element, blocked} of this.streams.values()) {
       if (element.tagName !== "AUDIO") continue;
       const level = this.levels[identity]?.[kind === "screen_share_audio" ? 1 : 0] ?? 0;
       element.volume = Math.min(1, Math.max(0, level * this.volume));
-      element.muted = !element.volume || this.deafened;
+      element.muted = !element.volume || this.deafened || Boolean(blocked);
     }
   }
 
@@ -62,12 +70,43 @@ export class Player {
     return element.setSinkId(id);
   }
 
-  async choose(id) {
+  choose(id) {
+    // A second choice must wait for any restoration from the first.
+    const choice = this.switching.then(() => this.switchTo(id));
+    this.switching = choice.catch(() => {});
+    return choice;
+  }
+
+  async switchTo(id) {
     // Asks one that plays nothing, so that a device that is gone changes nothing.
     await this.route(document.createElement("audio"), id);
-    this.sink = id;
-    for (const {element} of this.streams.values()) {
-      if (element.tagName === "AUDIO") await this.route(element, id);
+    const changed = [];
+    try {
+      // The live iterator includes arrivals. Finish their initial route before changing it.
+      for (const stream of this.streams.values()) {
+        if (stream.element.tagName !== "AUDIO") continue;
+        if (stream.initial) await stream.initial;
+        await this.route(stream.element, id);
+        changed.push(stream);
+      }
+      this.sink = id;
+      for (const stream of changed) stream.blocked = false;
+    } catch (error) {
+      for (const stream of changed) {
+        stream.blocked = true;
+        stream.element.muted = true;
+      }
+      await Promise.all(changed.map(async stream => {
+        try {
+          await this.route(stream.element, this.sink);
+          stream.blocked = false;
+        } catch {
+          // Never play through the rejected speaker, even after a volume change.
+        }
+      }));
+      throw error;
+    } finally {
+      this.mix();
     }
   }
 
