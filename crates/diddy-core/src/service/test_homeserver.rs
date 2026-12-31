@@ -220,6 +220,10 @@ impl Respond for Homeserver {
         if path.contains("/profile/") {
             let rooms = self.lock();
             return match &rooms.profile {
+                // As with Synapse's `require_auth_for_profile_requests`.
+                _ if !request.headers.contains_key("authorization") => {
+                    refusal(401, "M_MISSING_TOKEN")
+                }
                 _ if rooms.profiles_fail => refusal(500, "M_UNKNOWN"),
                 Some(profile) => ok(profile.clone()),
                 None => refusal(404, "M_NOT_FOUND"),

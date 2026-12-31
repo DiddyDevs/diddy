@@ -24,13 +24,16 @@ fn two_tries() -> RequestConfig {
     RequestConfig::default().retry_limit(2)
 }
 
+/// With the access token, which Ruma leaves out because the specification asks
+/// for none: Synapse with `require_auth_for_profile_requests` answers 401
+/// without it.
 pub(crate) async fn profile(
     client: &Client,
     user: &UserId,
 ) -> HttpResult<get_profile::v3::Response> {
     client
         .send(get_profile::v3::Request::new(user.to_owned()))
-        .with_request_config(two_tries())
+        .with_request_config(two_tries().force_auth())
         .await
 }
 
@@ -101,7 +104,7 @@ mod tests {
 
     use matrix_sdk::ruma::{room_alias_id, room_id, user_id};
     use matrix_sdk::test_utils::mocks::MatrixMockServer;
-    use matrix_sdk::test_utils::wiremock::matchers::{any, path_regex};
+    use matrix_sdk::test_utils::wiremock::matchers::{any, header_exists, path_regex};
     use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate};
     use serde_json::json;
 
@@ -165,6 +168,20 @@ mod tests {
         for path in ["/profile/", "/directory/room/", "/join/", "/preview_url"] {
             assert_eq!(asked(&server, path).await, 2, "{path}");
         }
+    }
+
+    /// #1331: a homeserver may tell profiles only to its users.
+    #[tokio::test]
+    async fn a_profile_is_asked_for_with_the_access_token() {
+        let server = MatrixMockServer::new().await;
+        let client = client(&server).await;
+        Mock::given(path_regex("/profile/"))
+            .and(header_exists("authorization"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"displayname": "A"})))
+            .mount(server.server())
+            .await;
+        let answer = profile(&client, user_id!("@a:example.org")).await.unwrap();
+        assert_eq!(answer.data.get("displayname"), Some(&json!("A")));
     }
 
     #[tokio::test]
