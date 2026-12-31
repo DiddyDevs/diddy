@@ -1,0 +1,13 @@
+[[bug]]
+name = "account-accepts-superseded-refresh"
+file = "views/settings/account/refresh.rs"
+find = "request.generation != self.0"
+plant = "request.generation > self.0"
+rule = "only the latest account refresh may populate an untouched name"
+
+[[bug]]
+name = "account-overwrites-edited-name"
+file = "views/settings/account/refresh.rs"
+find = "request.name_version != name_version"
+plant = "request.name_version > name_version"
+rule = "only the latest account refresh may populate an untouched name"
