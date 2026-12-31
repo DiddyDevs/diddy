@@ -176,7 +176,16 @@ pub(super) struct Drafts {
 
 #[derive(Serialize, Deserialize)]
 struct File {
-    drafts: BTreeMap<String, Draft>,
+    drafts: BTreeMap<String, StoredDraft>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredDraft {
+    // Older files have no age. Ties retain their previous room ID order.
+    #[serde(default)]
+    age: u64,
+    #[serde(flatten)]
+    draft: Draft,
 }
 
 impl Drafts {
@@ -265,12 +274,19 @@ impl Drafts {
             return None;
         }
         self.dirty = false;
-        let mut ordered: Vec<_> = self.map.iter().collect();
-        ordered.sort_by_key(|(_, (age, _))| *age);
         let file = File {
-            drafts: ordered
-                .into_iter()
-                .map(|(room, (_, draft))| (room.clone(), draft.clone()))
+            drafts: self
+                .map
+                .iter()
+                .map(|(room, (age, draft))| {
+                    (
+                        room.clone(),
+                        StoredDraft {
+                            age: *age,
+                            draft: draft.clone(),
+                        },
+                    )
+                })
                 .collect(),
         };
         serde_json::to_string(&file).ok()
@@ -278,7 +294,10 @@ impl Drafts {
 
     fn from_file(file: File) -> Self {
         let mut drafts = Self::default();
-        for (room, draft) in file.drafts {
+        // Replay changes to rebuild a compact clock even for very large stored ages.
+        let mut ordered: Vec<_> = file.drafts.into_iter().collect();
+        ordered.sort_by_key(|(_, stored)| stored.age);
+        for (room, StoredDraft { draft, .. }) in ordered {
             drafts.set(&room, draft);
         }
         drafts.dirty = false;
@@ -917,6 +936,23 @@ mod tests {
         let again = Drafts::load(&path);
         assert_eq!(again.get("!a:x"), drafts.get("!a:x"));
         assert!(!again.is_dirty());
+    }
+
+    #[test]
+    fn a_restart_keeps_the_most_recently_changed_drafts() {
+        let mut drafts = Drafts::default();
+        for n in 0..MAX_DRAFTS {
+            drafts.set(&format!("!{n:03}:x"), draft("text"));
+        }
+        drafts.set("!000:x", draft("updated"));
+        let json = drafts.take_json().unwrap();
+        let mut again = Drafts::from_file(serde_json::from_str(&json).unwrap());
+        again.set("!new:x", draft("new"));
+
+        assert_eq!(again.map.len(), MAX_DRAFTS);
+        assert_eq!(again.get("!001:x"), None);
+        assert_eq!(again.get("!000:x"), Some(&draft("updated")));
+        assert_eq!(again.get("!new:x"), Some(&draft("new")));
     }
 
     #[test]
