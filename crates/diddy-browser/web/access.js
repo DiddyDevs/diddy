@@ -5,6 +5,9 @@ import {changePush, forgetPush, pushEnabled} from "./push.js";
 const byId = id => document.getElementById(id);
 const panel = byId("access");
 let invoke, current;
+// Each login owns its pending rooms, even when the same user signs back in.
+let pendingRooms = new Set();
+let composerVersion = 0;
 globalThis.diddyReading = () => panel.open;
 async function act(action, a = "", b = "", c = "") {
   byId("feedback").textContent = "";
@@ -63,10 +66,24 @@ byId("compose").onsubmit = async event => {
   const text = field.value;
   const room = current?.room;
   if (!room || !text.trim() || field.disabled) return;
+  const rooms = pendingRooms;
+  const version = composerVersion;
+  rooms.add(room);
   field.disabled = true;
-  if (await act("send", room, text) && current?.room === room) field.value = "";
-  field.disabled = false;
-  field.focus();
+  const focused = document.activeElement;
+  byId("feedback").textContent = "";
+  try {
+    await invoke("send", room, text, "");
+    if (version === composerVersion) field.value = "";
+  } catch (error) {
+    if (version === composerVersion) byId("feedback").textContent = String(error);
+  } finally {
+    rooms.delete(room);
+    if (rooms === pendingRooms && current?.room === room) {
+      field.disabled = false;
+      if (panel.open && version === composerVersion && document.activeElement === focused) field.focus();
+    }
+  }
 };
 byId("push").onclick = async event => {
   const button = event.currentTarget;
@@ -91,6 +108,9 @@ globalThis.diddyAccount = data => {
     byId("access-user").value = "";
   }
   if (current?.room !== next?.room || current?.user !== next?.user) {
+    composerVersion++;
+    if (current?.user !== next?.user) pendingRooms = new Set();
+    byId("message").disabled = pendingRooms.has(next?.room);
     byId("messages").replaceChildren();
     byId("message").value = "";
     byId("feedback").textContent = "";
