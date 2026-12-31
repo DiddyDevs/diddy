@@ -92,7 +92,8 @@ export class Microphone {
   trouble = null; // Why it does not work, by the name of the browser's error.
   closed = false;
 
-  constructor(changed) {
+  constructor(changed, id) {
+    this.id = id;
     this.changed = changed;
     this.context = new AudioContext();
     this.destination = this.context.createMediaStreamDestination();
@@ -104,16 +105,18 @@ export class Microphone {
     navigator.mediaDevices.addEventListener?.("devicechange", this.onDevices);
   }
 
-  // `wanted`: constraints, or null while muted.
-  configure(wanted) {
-    const key = JSON.stringify(wanted);
-    if (this.closed || key === this.key) return;
-    void this.open(wanted, true).catch(() => {});
+  // Only choose() changes the device after startup.
+  configure(voice) {
+    if (this.closed) return;
+    this.voice = voice;
+    if (!voice) this.cancelChoice();
+    const id = this.pending ? this.pending.id : this.id;
+    const wanted = voice && (id ? {...voice, deviceId:{exact:id}} : voice);
+    if (JSON.stringify(wanted) !== this.key) void this.open(wanted);
   }
 
   reopen() {
-    clearTimeout(this.timer);
-    if (!this.closed && this.wanted) void this.open(this.wanted, true).catch(() => {});
+    if (!this.closed && this.wanted && !this.pending) void this.open(this.wanted);
   }
 
   release() {
@@ -122,7 +125,7 @@ export class Microphone {
     this.stream = this.node = null;
   }
 
-  async open(wanted, fallback) {
+  async open(wanted) {
     clearTimeout(this.timer);
     const request = this.request = {};
     // Release the old one first: some systems allow only one.
@@ -131,7 +134,7 @@ export class Microphone {
     this.key = JSON.stringify(wanted);
     if (!wanted) return this.report(null);
     try {
-      const stream = await this.ask(wanted, fallback);
+      const stream = await this.ask(wanted, request);
       if (this.closed || request !== this.request) return stopAll(stream);
       this.stream = stream;
       stream.getAudioTracks()[0].onended = () => {
@@ -142,36 +145,59 @@ export class Microphone {
       this.node = this.context.createMediaStreamSource(stream);
       this.node.connect(this.destination);
       void this.context.resume();
+      if (this.pending) {
+        this.id = this.pending.id;
+        this.pending.resolve();
+        this.pending = null;
+      }
       this.report(null);
     } catch (error) {
       if (this.closed || request !== this.request) return;
-      this.report(error?.name ?? "Error");
-      throw error;
+      this.release();
+      if (this.pending) {
+        this.pending.reject(error);
+        this.pending = null;
+        this.key = undefined;
+        this.configure(this.voice);
+      } else {
+        this.report(error?.name ?? "Error");
+      }
     }
   }
 
-  async ask(wanted, fallback) {
+  async ask(wanted, request) {
     try {
       return await navigator.mediaDevices.getUserMedia({audio:wanted});
     } catch (error) {
       const gone = ["OverconstrainedError", "NotFoundError"].includes(error?.name);
-      if (!fallback || !gone || !wanted.deviceId) throw error;
+      if (this.closed || request !== this.request || this.pending || !gone || !wanted.deviceId) {
+        throw error;
+      }
       const {deviceId, ...rest} = wanted;
       return navigator.mediaDevices.getUserMedia({audio:rest});
     }
   }
 
+  cancelChoice() {
+    this.pending?.reject(new DOMException("Microphone selection superseded", "AbortError"));
+    this.pending = null;
+  }
+
   // Nothing is opened while muted: then the choice holds from the next time on.
   async choose(id) {
-    if (!this.wanted) return;
-    const old = this.wanted;
-    const {deviceId, ...rest} = old;
-    try {
-      await this.open(id ? {...rest, deviceId:{exact:id}} : rest, false);
-    } catch (error) {
-      await this.open(old, true).catch(() => {});
-      throw error;
+    if (this.closed) throw new DOMException("Call ended", "AbortError");
+    if (this.pending && this.pending.id === id) return this.pending.promise;
+    this.cancelChoice();
+    if (!this.voice) {
+      this.id = id;
+      return;
     }
+    const choice = {id};
+    choice.promise = new Promise((resolve, reject) => Object.assign(choice, {resolve, reject}));
+    this.pending = choice;
+    this.key = undefined;
+    this.configure(this.voice);
+    return choice.promise;
   }
 
   report(trouble) {
@@ -207,6 +233,7 @@ export class Microphone {
 
   close() {
     this.closed = true;
+    this.cancelChoice();
     clearTimeout(this.timer);
     navigator.mediaDevices.removeEventListener?.("devicechange", this.onDevices);
     this.clip?.stop();
@@ -233,7 +260,7 @@ export class BrowserCall {
       if (!this.closed) report(event);
     };
     this.keys = new Keys(sdk);
-    this.microphone = new Microphone(() => this.changed());
+    this.microphone = new Microphone(() => this.changed(), config.input);
     this.cameraId = config.camera;
     this.configure(config);
     running.add(this);
@@ -293,9 +320,7 @@ export class BrowserCall {
     this.player.volume = config.volume;
     this.player.deafened = config.deafened;
     this.player.mix();
-    const wanted = {...config.voice};
-    if (config.input) wanted.deviceId = {exact:config.input};
-    this.microphone.configure(config.muted ? null : wanted);
+    this.microphone.configure(config.muted ? null : config.voice);
     this.gate();
   }
 

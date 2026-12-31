@@ -86,14 +86,13 @@ pub fn list_share_sources() -> Vec<ShareSource> {
     Vec::new()
 }
 
-/// What the page has to know of our settings. Its cameras are chosen one by one.
+/// What the page has to know of our settings. Device choices are sent separately after startup.
 fn config(options: &JoinOptions, audio: &LocalFlags) -> Value {
     let voice = options.voice.processing();
     json!({
         "muted": audio.muted,
         "deafened": audio.deafened,
         "volume": crate::pcm::clamp_volume(options.volume),
-        "input": options.input_device,
         "camera": options.camera_device,
         "system": options.share_system_sound,
         "voice": {
@@ -139,7 +138,9 @@ pub async fn join(
     };
     let (link_sender, link_events) = async_channel::unbounded();
     let (own_sender, own_events) = async_channel::unbounded();
-    let media = BrowserLiveKit::start(&config(&options, &local), link_sender, own_sender)
+    let mut initial = config(&options, &local);
+    initial["input"] = json!(options.input_device);
+    let media = BrowserLiveKit::start(&initial, link_sender, own_sender)
         .await
         .map_err(|error| {
             warn!("the page cannot start a call: {error}");
@@ -242,7 +243,7 @@ enum Done {
     /// With the camera, and whether one was on before.
     CameraDevice(Option<String>, bool, PageResult, Reply),
     Share(PageResult, Reply),
-    Input(Option<String>, PageResult, Reply),
+    Input(PageResult, Reply),
     Output(Option<String>, PageResult, Reply),
     Clip,
     Ping(Option<u32>),
@@ -453,7 +454,9 @@ impl Actor {
                 });
             }
             Command::InputDevice { id, reply } => {
-                self.spawn(async move { Done::Input(id.clone(), page.input(id).await, reply) })
+                // Start in command order so a following mute can cancel the prompt immediately.
+                let selection = page.input(id);
+                self.spawn(async move { Done::Input(JsFuture::from(selection).await, reply) })
             }
             Command::OutputDevice { id, reply } => {
                 self.spawn(async move { Done::Output(id.clone(), page.output(id).await, reply) })
@@ -558,13 +561,12 @@ impl Actor {
                 let failure = failure.flatten();
                 let _ = reply.send(failure.map_or(Ok(()), |failure| Err(failure.into())));
             }
-            Done::Input(id, result, reply) => {
-                let result = result.map(|_| self.options.input_device = id);
+            Done::Input(result, reply) => {
+                let result = result.map(drop);
                 let _ = reply.send(result.map_err(|error| {
                     log("changing the microphone", &error);
                     CallFailure::AudioDeviceGone.into()
                 }));
-                self.configure();
             }
             Done::Output(id, result, reply) => {
                 let result = result.map(|_| self.options.output_device = id);
