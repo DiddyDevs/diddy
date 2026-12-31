@@ -16,6 +16,8 @@ const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 /// How long a start waits for a Diddy that has the profile and does not
 /// answer: one that is just starting, or just closing.
 const BUSY_WAIT: Duration = Duration::from_secs(10);
+/// Maximum bytes on the wire, including the token and line endings.
+pub const MAX_REQUEST_BYTES: usize = 64 * 1024;
 /// The running Diddy's answer.
 const ACK: &str = "ok";
 
@@ -75,6 +77,8 @@ pub enum Start {
     First(TcpListener, String),
     /// Another Diddy got the arguments and shows its window.
     Handed,
+    /// Another Diddy holds the profile, but the request cannot be forwarded.
+    TooLarge,
     /// Another Diddy has the profile and does not answer: this one must not
     /// open its stores.
     Busy,
@@ -90,17 +94,24 @@ fn claim_within(dir: &Path, args: &[String], wait: Duration) -> std::io::Result<
     let file = dir.join("instance");
     let deadline = Instant::now() + wait;
     loop {
+        let mut too_large = false;
         if let Some(endpoint) = std::fs::read_to_string(&file)
             .ok()
             .and_then(|raw| Endpoint::parse(&raw))
-            && hand_over(&endpoint, args).is_ok()
         {
-            return Ok(Start::Handed);
+            let message = request(&endpoint.token, args);
+            too_large = message.len() > MAX_REQUEST_BYTES;
+            if !too_large && hand_over(&endpoint, &message).is_ok() {
+                return Ok(Start::Handed);
+            }
         }
         // Two starts at once both find nobody to hand over to; the lock on the
         // profile lets one of them through.
         if profile_lock::claim(dir) != Claim::Taken {
             break;
+        }
+        if too_large {
+            return Ok(Start::TooLarge);
         }
         if Instant::now() >= deadline {
             return Ok(Start::Busy);
@@ -130,11 +141,11 @@ pub fn release(dir: &Path, token: &str) {
     }
 }
 
-fn hand_over(endpoint: &Endpoint, args: &[String]) -> std::io::Result<()> {
+fn hand_over(endpoint: &Endpoint, message: &str) -> std::io::Result<()> {
     let address = SocketAddr::from((Ipv4Addr::LOCALHOST, endpoint.port));
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(TIMEOUT))?;
-    stream.write_all(request(&endpoint.token, args).as_bytes())?;
+    stream.write_all(message.as_bytes())?;
     stream.shutdown(std::net::Shutdown::Write)?;
     let mut answer = String::new();
     BufReader::new(stream).read_line(&mut answer)?;
@@ -168,8 +179,14 @@ pub fn serve(
 fn answer(mut stream: TcpStream, token: &str) -> Option<Vec<String>> {
     stream.set_read_timeout(Some(TIMEOUT)).ok()?;
     let mut raw = String::new();
-    // A request is a few lines; cap it so nothing can fill the memory.
-    (&stream).take(64 * 1024).read_to_string(&mut raw).ok()?;
+    // Only EOF distinguishes a full request from a truncated prefix.
+    (&stream)
+        .take(MAX_REQUEST_BYTES as u64 + 1)
+        .read_to_string(&mut raw)
+        .ok()?;
+    if raw.len() > MAX_REQUEST_BYTES {
+        return None;
+    }
     let args = parse_request(token, &raw)?;
     stream.write_all(format!("{ACK}\n").as_bytes()).ok()?;
     Some(args)
@@ -275,9 +292,61 @@ mod tests {
         let (sender, starts) = mpsc::channel();
         serve(listener, token, move |args| sender.send(args).unwrap());
 
-        let args = vec!["--hello".to_owned()];
+        let args = vec![
+            "--hello".to_owned(),
+            "matrix:r/room:example.org?via=example.org".to_owned(),
+        ];
         assert!(matches!(claim(dir.path(), &args).unwrap(), Start::Handed));
         assert_eq!(starts.recv_timeout(TIMEOUT).unwrap(), args);
+    }
+
+    #[test]
+    fn a_full_request_is_forwarded_and_one_more_byte_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = std::fs::File::create(dir.path().join("profile.lock")).unwrap();
+        other.try_lock().unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let endpoint = Endpoint {
+            port: listener.local_addr().unwrap().port(),
+            token: random_token(),
+        };
+        std::fs::write(dir.path().join("instance"), endpoint.format()).unwrap();
+        let token = endpoint.token;
+        let mut args = vec!["x".repeat(MAX_REQUEST_BYTES - token.len() - 4) + "é"];
+        assert_eq!(request(&token, &args).len(), MAX_REQUEST_BYTES);
+        let (sender, starts) = mpsc::channel();
+        serve(listener, token, move |args| sender.send(args).unwrap());
+        assert!(matches!(claim(dir.path(), &args), Ok(Start::Handed)));
+        assert_eq!(starts.recv_timeout(TIMEOUT).unwrap(), args);
+
+        args[0].push('x');
+        assert!(matches!(
+            claim_within(dir.path(), &args, Duration::ZERO),
+            Ok(Start::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn oversized_requests_get_neither_arguments_nor_acknowledgement() {
+        // Bypass the sender check, as an older client could.
+        for suffix in ["x\n", "é"] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let address = listener.local_addr().unwrap();
+            let receiver = std::thread::spawn(move || {
+                let (stream, _) = listener.accept().unwrap();
+                answer(stream, "t")
+            });
+            let mut stream = TcpStream::connect(address).unwrap();
+            let prefix = "x".repeat(MAX_REQUEST_BYTES - 3);
+            let message = format!("t\n{prefix}{suffix}");
+            stream.write_all(message.as_bytes()).unwrap();
+            // The receiver can close as soon as the extra byte arrives.
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).unwrap();
+            assert!(reply.is_empty());
+            assert!(receiver.join().unwrap().is_none());
+        }
     }
 
     #[test]
@@ -311,7 +380,7 @@ mod tests {
         // Windows would try to reach it for two seconds. Only the attempt is timed: the rest
         // of a claim writes files, which a busy machine may take long for.
         let began = Instant::now();
-        assert!(hand_over(&stale, &[]).is_err());
+        assert!(hand_over(&stale, &request(&stale.token, &[])).is_err());
         assert!(began.elapsed() < Duration::from_secs(1), "a slow start");
         std::fs::write(dir.path().join("instance"), stale.format()).unwrap();
         let Start::First(_, token) = claim(dir.path(), &[]).unwrap() else {
