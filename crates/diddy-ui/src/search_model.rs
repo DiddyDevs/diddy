@@ -855,7 +855,7 @@ impl SearchList {
         matches!(self.query.rooms.as_slice(), [id] if picked != self.query.rooms && rooms.iter().any(|room| room.id == *id && room.is_encrypted))
     }
 
-    /// Both the empty state and the scope menu replace the picked rooms.
+    /// The chips, empty state and scope menu replace the picked rooms.
     pub fn change_scope(
         &mut self,
         filter: &mut SearchFilter,
@@ -877,7 +877,7 @@ impl SearchList {
         rooms: &[RoomSummary],
         spaces: &[SpaceSummary],
     ) -> Option<SearchRequest> {
-        if self.leaving_private_room(&filter.rooms, rooms) {
+        if term.trim() != self.term() || self.leaving_private_room(&filter.rooms, rooms) {
             return self.search("", None, filter.order);
         }
         if self.status == SearchStatus::Idle {
@@ -1032,6 +1032,52 @@ mod tests {
     use diddy_core::NotificationLevel;
 
     use super::*;
+
+    #[test]
+    fn sorting_with_a_draft_waits_for_enter_and_drops_the_old_answer() {
+        let mut list = SearchList::default();
+        let first = list
+            .search("alpha", Some(vec![]), SearchOrder::Recent)
+            .unwrap();
+        let filter = SearchFilter {
+            base: SearchBase::Home,
+            global: true,
+            rooms: vec![],
+            order: SearchOrder::Relevance,
+        };
+        assert!(list.refresh(&filter, "beta", &[], &[]).is_none());
+        assert_eq!(list.status(), &SearchStatus::Idle);
+        assert!(!list.apply(first.generation, page(&[], None)));
+        assert!(list.refresh(&filter, "beta", &[], &[]).is_none());
+        let next = list.search("beta", Some(vec![]), filter.order).unwrap();
+        assert_eq!(next.query.term, "beta");
+        assert_eq!(next.query.order, SearchOrder::Relevance);
+    }
+
+    #[test]
+    fn scope_chips_replace_picks_even_when_the_underlying_scope_matches() {
+        let rooms = [room("!a", "Alpha"), room("!b", "Beta")];
+        for global in [false, true] {
+            let mut filter = SearchFilter {
+                base: SearchBase::Home,
+                global,
+                rooms: vec!["!a".into()],
+                order: SearchOrder::Recent,
+            };
+            let mut list = SearchList::default();
+            list.search("alpha", Some(filter.rooms.clone()), filter.order)
+                .unwrap();
+            let request = list
+                .change_scope(&mut filter, global, " alpha ", &rooms, &[])
+                .unwrap();
+            assert!(filter.rooms.is_empty());
+            assert_eq!(request.query.term, "alpha");
+            assert_eq!(request.query.rooms.is_empty(), global);
+            if !global {
+                assert!(request.query.rooms.iter().any(|id| id == "!b"));
+            }
+        }
+    }
 
     #[test]
     fn loaded_search_requires_submit_before_broadening_scope() {

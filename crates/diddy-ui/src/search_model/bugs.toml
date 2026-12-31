@@ -27,3 +27,17 @@ file = "search_model.rs"
 find = "self.refresh(filter, term, rooms, spaces)"
 plant = "self.search(term, rooms_to_search(filter, rooms, spaces), filter.order)"
 rule = "leaving an encrypted search waits for Enter"
+
+[[bug]]
+name = "sort-submits-draft"
+file = "search_model.rs"
+find = "term.trim() != self.term() || self.leaving_private_room"
+plant = "self.leaving_private_room"
+rule = "filter changes never submit a draft"
+
+[[bug]]
+name = "scope-keeps-picked-rooms"
+file = "search_model.rs"
+find = "filter.global = global;\n        filter.rooms.clear();"
+plant = "filter.global = global;"
+rule = "choosing Global replaces picked rooms"
