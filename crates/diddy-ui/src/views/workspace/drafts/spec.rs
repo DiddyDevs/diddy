@@ -475,3 +475,80 @@ fn editing_elsewhere_does_not_block_recovery_in_the_original_room() {
     assert_eq!(s.drafts.get(ROOMS[0]).unwrap().text, WORDS[0]);
     assert_eq!(s.waiting.at(&place(0)).count(), 0);
 }
+
+struct Persistence;
+
+#[derive(Clone, Copy, Debug)]
+enum FileAction {
+    Edit(usize),
+    Restart,
+}
+
+impl Model for Persistence {
+    type State = Drafts;
+    type Action = FileAction;
+
+    fn start(&self) -> Drafts {
+        Drafts::default()
+    }
+
+    fn actions(&self, drafts: &Drafts) -> Vec<FileAction> {
+        let mut actions = Vec::new();
+        for (i, room) in ROOMS.iter().enumerate() {
+            if drafts.get(room).is_none_or(|draft| draft.text == WORDS[0]) {
+                actions.push(FileAction::Edit(i));
+            }
+        }
+        if drafts.is_dirty() {
+            actions.push(FileAction::Restart);
+        }
+        actions
+    }
+
+    fn must_happen(&self, _: &FileAction) -> bool {
+        false
+    }
+
+    fn apply(&self, drafts: &mut Drafts, action: &FileAction) {
+        match *action {
+            FileAction::Edit(i) => {
+                let text = WORDS[usize::from(drafts.get(ROOMS[i]).is_some())];
+                drafts.set(
+                    ROOMS[i],
+                    Draft {
+                        text: text.into(),
+                        ..Draft::default()
+                    },
+                );
+            }
+            FileAction::Restart => {
+                let json = drafts.take_json().unwrap();
+                *drafts = Drafts::from_file(serde_json::from_str(&json).unwrap());
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![Rule::step(
+            "a restart preserves draft eviction order",
+            "□ (restart ⇒ oldestFirst′ = oldestFirst)",
+            |_, before: &Drafts, action, after: &Drafts| {
+                let oldest_first = |drafts: &Drafts| {
+                    let mut rooms: Vec<_> = ROOMS
+                        .into_iter()
+                        .filter(|room| drafts.get(room).is_some())
+                        .collect();
+                    rooms.sort_by_key(|room| drafts.map[*room].0);
+                    rooms
+                };
+                !matches!(action, FileAction::Restart)
+                    || oldest_first(before) == oldest_first(after)
+            },
+        )]
+    }
+}
+
+#[test]
+fn draft_eviction_order_survives_restarts() {
+    check(&Persistence);
+}
