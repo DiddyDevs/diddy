@@ -84,6 +84,7 @@ Name: "{group}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 
 ; `matrix:` links open in Diddy. The settings of Windows ("Default apps") offer it for them next to
 ; other clients through the capabilities.
+#define MatrixKey "Software\Classes\matrix"
 [Registry]
 Root: HKA; Subkey: "Software\Classes\{#MyLinkId}"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\{#MyLinkId}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
@@ -95,36 +96,11 @@ Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities"; ValueType: string; Valu
 Root: HKA; Subkey: "Software\{#MyAppName}\Capabilities\URLAssociations"; ValueType: string; ValueName: "matrix"; ValueData: "{#MyLinkId}"
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\{#MyAppName}\Capabilities"; Flags: uninsdeletevalue
 ; Who opens them as long as nobody has chosen. Another client that is there already keeps them.
-Root: HKA; Subkey: "Software\Classes\matrix"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Check: MatrixLinksAreFree
-Root: HKA; Subkey: "Software\Classes\matrix\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Check: MatrixLinksAreFree
+Root: HKA; Subkey: "{#MatrixKey}"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""; Flags: createvalueifdoesntexist; Check: MatrixLinksAreFree
+Root: HKA; Subkey: "{#MatrixKey}\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Check: MatrixLinksAreFree
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
-// The program that opens `matrix:` links as long as nobody has chosen one. Empty without any.
-function MatrixLinksCommand: String;
-var
-  Command: String;
-begin
-  Result := '';
-  if RegQueryStringValue(HKEY_AUTO, 'Software\Classes\matrix\shell\open\command', '', Command) then
-    Result := Command;
-end;
-
-function IsOurCommand(Command: String): Boolean;
-begin
-  Result := Pos(Lowercase(ExpandConstant('{app}\{#MyAppExeName}')), Lowercase(Command)) > 0;
-end;
-
-function MatrixLinksAreFree: Boolean;
-begin
-  Result := (MatrixLinksCommand = '') or IsOurCommand(MatrixLinksCommand);
-end;
-
-procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-begin
-  // Another client may have taken the links since.
-  if (CurUninstallStep = usUninstall) and IsOurCommand(MatrixLinksCommand) then
-    RegDeleteKeyIncludingSubkeys(HKEY_AUTO, 'Software\Classes\matrix');
-end;
+#include "matrix-links.iss"
