@@ -34,6 +34,28 @@ impl Stage {
     }
 }
 
+fn confirmed_password<'a>(password: &'a str, confirmation: &str) -> Result<&'a str, Problem> {
+    check_new_password(password, confirmation).map_err(|error| {
+        let field = if password.is_empty() {
+            Field::Password
+        } else {
+            Field::Confirmation
+        };
+        Problem::new(field, error)
+    })?;
+    Ok(password)
+}
+
+fn stage_after_request(start: PasswordResetStart, submitted: [u64; 4], current: [u64; 4]) -> Stage {
+    if submitted != current {
+        return Stage::Form;
+    }
+    match start {
+        PasswordResetStart::EmailSent { email } => Stage::EmailSent { email },
+        PasswordResetStart::AccountPage { url } => Stage::AccountPage { url },
+    }
+}
+
 pub(super) struct ResetPasswordView {
     homeserver: Entity<TextInput>,
     email: Entity<TextInput>,
@@ -142,6 +164,16 @@ impl ResetPasswordView {
         }
     }
 
+    fn form_versions(&self, cx: &Context<Self>) -> [u64; 4] {
+        [
+            &self.homeserver,
+            &self.email,
+            &self.password,
+            &self.confirmation,
+        ]
+        .map(|input| input.read(cx).content_version())
+    }
+
     /// Checks the form and has the homeserver send the mail (again).
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.busy || !matches!(self.stage, Stage::Form | Stage::EmailSent { .. }) {
@@ -158,16 +190,14 @@ impl ResetPasswordView {
                 return self.show_problem(Problem::new(Field::Email, error), window, cx);
             }
         };
-        let password = self.password.read(cx).value();
-        if let Err(error) = check_new_password(password, self.confirmation.read(cx).value()) {
-            let field = if password.is_empty() {
-                Field::Password
-            } else {
-                Field::Confirmation
-            };
-            return self.show_problem(Problem::new(field, error), window, cx);
+        if let Err(problem) = confirmed_password(
+            self.password.read(cx).value(),
+            self.confirmation.read(cx).value(),
+        ) {
+            return self.show_problem(problem, window, cx);
         }
 
+        let submitted = self.form_versions(cx);
         self.busy = true;
         self.problem = None;
         self.server_menu.problem = None;
@@ -182,11 +212,13 @@ impl ResetPasswordView {
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(PasswordResetStart::EmailSent { email }) => {
-                        this.stage = Stage::EmailSent { email };
-                    }
-                    Ok(PasswordResetStart::AccountPage { url }) => {
-                        this.stage = Stage::AccountPage { url };
+                    Ok(start) => {
+                        let sent = matches!(start, PasswordResetStart::EmailSent { .. });
+                        this.stage = stage_after_request(start, submitted, this.form_versions(cx));
+                        if sent && matches!(this.stage, Stage::Form) {
+                            // The user edited the form while core was sending the link.
+                            Self::cancel_reset(cx);
+                        }
                     }
                     Err(error) => {
                         let problem = auth::request_problem(&format!("{error:#}"), &server);
@@ -204,10 +236,19 @@ impl ResetPasswordView {
         if self.busy || !matches!(self.stage, Stage::EmailSent { .. }) {
             return;
         }
+        let password = match confirmed_password(
+            self.password.read(cx).value(),
+            self.confirmation.read(cx).value(),
+        ) {
+            Ok(password) => password.to_owned(),
+            Err(problem) => {
+                self.leave(false, cx);
+                return self.show_problem(problem, window, cx);
+            }
+        };
         self.busy = true;
         self.problem = None;
         cx.notify();
-        let password = self.password.read(cx).value().to_owned();
         let finish = AppState::global(cx)
             .read(cx)
             .core()
@@ -250,13 +291,7 @@ impl ResetPasswordView {
             return;
         }
         if matches!(self.stage, Stage::EmailSent { .. }) {
-            let cancel = AppState::global(cx).read(cx).core().cancel_password_reset();
-            crate::spawn_request(cx, async move {
-                if let Err(err) = cancel.await {
-                    tracing::warn!("cancelling the password reset failed: {err:#}");
-                }
-            })
-            .detach();
+            Self::cancel_reset(cx);
         }
         self.problem = None;
         if back_to_login {
@@ -265,6 +300,16 @@ impl ResetPasswordView {
             self.stage = Stage::Form;
         }
         cx.notify();
+    }
+
+    fn cancel_reset(cx: &mut Context<Self>) {
+        let cancel = AppState::global(cx).read(cx).core().cancel_password_reset();
+        crate::spawn_request(cx, async move {
+            if let Err(err) = cancel.await {
+                tracing::warn!("cancelling the password reset failed: {err:#}");
+            }
+        })
+        .detach();
     }
 
     /// Says what is wrong at its field and puts the cursor there.
@@ -496,5 +541,47 @@ mod tests {
         assert_eq!(menu.place_problem(problem, visible, &mut form), Field::Form);
         assert_eq!(problem_at(&form, Field::Form), Some(message));
         assert!(menu.problem.is_none());
+    }
+
+    #[test]
+    fn delayed_email_does_not_hide_password_edits() {
+        let sent = || PasswordResetStart::EmailSent {
+            email: "me@example.org".into(),
+        };
+        let submitted = [1, 1, 1, 1];
+        assert!(matches!(
+            stage_after_request(sent(), submitted, submitted),
+            Stage::EmailSent { .. }
+        ));
+        for field in 0..4 {
+            let mut edited = submitted;
+            edited[field] += 1;
+            assert!(matches!(
+                stage_after_request(sent(), submitted, edited),
+                Stage::Form
+            ));
+        }
+    }
+
+    #[test]
+    fn continue_only_forwards_a_confirmed_password() {
+        for (password, confirmation, field) in [
+            ("edited", "original", Field::Confirmation),
+            ("original", "edited", Field::Confirmation),
+            ("", "original", Field::Password),
+            ("original", "", Field::Confirmation),
+            ("", "", Field::Password),
+        ] {
+            assert_eq!(
+                confirmed_password(password, confirmation)
+                    .unwrap_err()
+                    .field,
+                field
+            );
+        }
+        assert_eq!(
+            confirmed_password(" original ", " original "),
+            Ok(" original ")
+        );
     }
 }

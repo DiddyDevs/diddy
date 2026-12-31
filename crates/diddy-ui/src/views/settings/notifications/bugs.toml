@@ -1,0 +1,6 @@
+[[bug]]
+name = "keyword-save-clears-the-next-draft"
+file = "views/settings/notifications.rs"
+find = "saved && current == submitted"
+plant = "saved"
+rule = "a keyword reply preserves the next draft"

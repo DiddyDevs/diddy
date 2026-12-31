@@ -27,6 +27,10 @@ fn can_add_keyword(value: &str, busy: bool) -> bool {
     !busy && !value.trim().is_empty()
 }
 
+fn should_clear_keyword(submitted: &str, current: &str, saved: bool) -> bool {
+    saved && current == submitted
+}
+
 /// The labels of [`NotifyMode::ALL`].
 const MODES: [&str; 3] = [
     diddy_i18n::t_mark!("Sound"),
@@ -197,20 +201,21 @@ impl SettingsView {
         }
         self.notifications.busy = true;
         self.notifications.error = None;
-        let request = self.state.read(cx).core().add_notification_keyword(typed);
+        let request = self
+            .state
+            .read(cx)
+            .core()
+            .add_notification_keyword(typed.clone());
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update_in(cx, |this, window, cx| {
                 this.notifications.busy = false;
-                match result {
-                    // Kept on failure, so it can be corrected.
-                    Ok(()) => this
-                        .notifications
-                        .keyword
-                        .update(cx, |input, cx| input.set_value("", window, cx)),
-                    Err(err) => {
-                        this.notifications.error = Some((Area::Keywords, format!("{err:#}").into()))
-                    }
+                let keyword = &this.notifications.keyword;
+                if should_clear_keyword(&typed, keyword.read(cx).value(), result.is_ok()) {
+                    keyword.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                if let Err(err) = result {
+                    this.notifications.error = Some((Area::Keywords, format!("{err:#}").into()));
                 }
                 cx.notify();
             })
@@ -841,6 +846,9 @@ fn badge_legend(cx: &gpui::App, highlight: bool) -> AnyElement {
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -849,5 +857,19 @@ mod tests {
         assert!(!can_add_keyword("  ", false));
         assert!(!can_add_keyword(" Projekt ", true));
         assert!(can_add_keyword(" Projekt ", false));
+    }
+
+    #[test]
+    fn only_a_successful_save_clears_the_unchanged_keyword() {
+        assert!(should_clear_keyword(" News ", " News ", true));
+        assert!(!should_clear_keyword(" News ", "News", true));
+        assert!(!should_clear_keyword("News", "News", false));
+        assert!(!should_clear_keyword("News", "Sports", false));
+    }
+
+    #[test]
+    fn delayed_success_preserves_the_next_keyword() {
+        let submitted = "News";
+        assert!(!should_clear_keyword(submitted, "Sports", true));
     }
 }

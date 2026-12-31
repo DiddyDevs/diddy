@@ -33,13 +33,19 @@ pub(super) fn entry(name: &str, at: u64, kind: MediaKind, spoiler: bool) -> View
             sender: name.into(),
             timestamp_ms: at,
         },
+        event_id: Some(name.into()),
+        item_id: name.into(),
         key: name.into(),
         reply_to: None,
     }
 }
 
 fn picture(at: u64) -> ViewerEntry {
-    entry(&at.to_string(), at, MediaKind::Image, false)
+    let mut entry = entry(&at.to_string(), at, MediaKind::Image, false);
+    if at == 3 {
+        entry.event_id = None;
+    }
+    entry
 }
 
 #[derive(Clone, Debug)]
@@ -65,7 +71,21 @@ enum Action {
 
 impl State {
     fn entries(&self) -> Vec<ViewerEntry> {
-        self.timeline.iter().copied().map(picture).collect()
+        self.timeline
+            .iter()
+            .copied()
+            .map(|at| {
+                let mut entry = picture(at);
+                if self.older {
+                    entry.credit.sender = "Renamed".into();
+                }
+                if self.arrived && at == 3 {
+                    entry.event_id = Some("confirmed".into());
+                    entry.key = "confirmed".into();
+                }
+                entry
+            })
+            .collect()
     }
 
     /// The nearest picture of the timeline on that side of the shown one.
@@ -168,6 +188,24 @@ impl Model for Looking {
                     [true, false]
                         .iter()
                         .all(|&side| s.gallery.can_step(side) == s.neighbour(side).is_some())
+                },
+            ),
+            Rule::always(
+                "refresh keeps exactly one copy of the shown message",
+                "□ (current.item = shown ∧ (gone ⇔ shown ∉ timeline) ∧ count = |timeline ∪ {shown}|)",
+                |_, s: &State| {
+                    let gone = !s.timeline.contains(&s.shown);
+                    let shown = s.shown.to_string();
+                    let key = if s.arrived && s.shown == 3 {
+                        "confirmed"
+                    } else {
+                        shown.as_str()
+                    };
+                    s.gallery.gone == gone
+                        && s.gallery.pictures.len() == s.timeline.len() + usize::from(gone)
+                        && s.gallery.beside(0).is_some_and(|entry| {
+                            entry.item_id == shown && (gone || entry.key == key)
+                        })
                 },
             ),
             Rule::possible(

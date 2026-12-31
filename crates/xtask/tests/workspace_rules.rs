@@ -3,6 +3,7 @@
 //! - `diddy-ui` gets everything as `diddy-core` types: no Matrix SDK, no Tokio, no call stack.
 //! - `diddy-core` stays platform-neutral so mobile clients can reuse it: no desktop crates and
 //!   no `target_os` branches. The self-updater predates the rule and is the one exception.
+//! - `diddy-cli` runs where there is no desktop: no GPUI and no media stack.
 //! - `diddy-audio` and `diddy-call` know nothing of GPUI.
 //! - One copy each of `matrix-sdk` (the `Client`/`Room` types of two copies differ) and `gpui`.
 //! - One license policy: what CI checks (`deny.toml`) is what the release can attribute
@@ -108,6 +109,20 @@ fn core_has_no_desktop_dependencies() {
         DESKTOP_CRATES,
         "desktop integration belongs in diddy-ui or the diddy binary",
     );
+}
+
+#[test]
+fn the_command_line_needs_no_desktop() {
+    // It runs on servers and in containers; the desktop app hands itself in (crates/diddy).
+    let mut forbidden = DESKTOP_CRATES.to_vec();
+    forbidden.extend([
+        "diddy-ui",
+        "diddy-call",
+        "diddy-audio",
+        "livekit",
+        "matrix-*",
+    ]);
+    assert_no_dependency("diddy-cli", &forbidden, "it is built without them");
 }
 
 #[test]

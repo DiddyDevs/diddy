@@ -19,7 +19,7 @@ const PAGE_SIZE: u32 = 100;
 /// A page without any media asks for older events this often before it gives
 /// the user the say again.
 const MAX_REQUESTS: usize = 5;
-/// Longer file names are cut.
+/// Maximum characters shown in a gallery row.
 const MAX_NAME: usize = 300;
 
 /// The kinds the overview tells apart.
@@ -66,7 +66,11 @@ impl RoomMediaItem {
         if self.unnamed {
             diddy_i18n::t!("Attachment")
         } else {
-            &self.media.filename
+            let name = &self.media.filename;
+            match name.char_indices().nth(MAX_NAME) {
+                Some((end, _)) => &name[..end],
+                None => name,
+            }
         }
     }
 }
@@ -108,7 +112,7 @@ fn media_item(event: &Value) -> Option<RoomMediaItem> {
     media.filename = if unnamed {
         "Attachment".to_owned()
     } else {
-        name.chars().take(MAX_NAME).collect()
+        name.to_owned()
     };
     media.spoiler = spoiler_of(content);
     Some(RoomMediaItem {
@@ -336,15 +340,18 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            media_item(&event("$1", 0, content)).unwrap().media.filename
+            media_item(&event("$1", 0, content)).unwrap()
         };
         assert_eq!(
-            named(json!({"body": "Look", "filename": "plan.pdf"})),
+            named(json!({"body": "Look", "filename": "plan.pdf"})).name(),
             "plan.pdf"
         );
-        assert_eq!(named(json!({"body": " notes.txt "})), "notes.txt");
-        assert_eq!(named(json!({"body": "  "})), "Attachment");
-        assert_eq!(named(json!({"body": "x".repeat(500)})).len(), MAX_NAME);
+        assert_eq!(named(json!({"body": " notes.txt "})).name(), "notes.txt");
+        assert_eq!(named(json!({"body": "  "})).name(), "Attachment");
+        let filename = format!("{}.webm", "🎥".repeat(500));
+        let item = named(json!({"body": filename}));
+        assert_eq!(item.name(), "🎥".repeat(MAX_NAME));
+        assert_eq!(item.media.filename, filename);
     }
 
     #[test]

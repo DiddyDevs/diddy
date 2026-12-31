@@ -42,3 +42,6 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - run: cargo clippy -p diddy-browser --target wasm32-unknown-unknown --locked --profile ci -- -D warnings
+      # The command line for computers without a desktop, which the workspace checks only compile
+      # with the media stack of the app. Here, as a job of its own would need another runner.
+      - run: cargo clippy -p diddy-cli --locked --profile ci -- -D warnings
