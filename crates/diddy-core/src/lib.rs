@@ -27,7 +27,6 @@ pub mod contact_info;
 pub mod create_options;
 pub mod create_space;
 pub mod dates;
-pub mod diddy_rooms;
 pub mod direct;
 pub mod directory;
 pub mod encryption;
@@ -70,7 +69,6 @@ mod notifications;
 pub mod notify_modes;
 pub mod oauth;
 pub mod onboarding;
-pub mod options_rooms;
 mod other_servers;
 pub mod outgoing;
 pub mod password_reset;
@@ -122,7 +120,6 @@ pub mod space_access;
 pub mod space_hierarchy;
 pub mod space_join;
 pub mod space_order;
-mod space_survey;
 mod spaces;
 pub mod state_text;
 pub mod stickers;
@@ -154,7 +151,6 @@ pub use diddy_call::{
     VoiceSettings,
 };
 pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
-pub use diddy_rooms::DiddyRoom;
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 pub use encryption::{
     BackupStatus, CancelKind, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
@@ -203,7 +199,7 @@ pub use presence::{Presence, PresenceSettings};
 pub use private_reply::{PrivateQuote, shown_quote, take_quote, with_quote};
 pub use profile::{
     AvatarUpdate, Badge, DiddyProfile, ImageUpload, Link, OwnProfile, ProfileStatus, ProfileUpdate,
-    SaveOutcome, UserProfile,
+    UserProfile,
 };
 pub use retention::Retention;
 pub use room_access::{ComposerAccess, ComposerSlot, Tombstone, composer_slot};

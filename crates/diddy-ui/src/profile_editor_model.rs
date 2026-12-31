@@ -114,7 +114,7 @@ impl EditorTab {
             ],
             EditorTab::Privacy => &[
                 t_mark!("Privacy"),
-                t_mark!("Data room"),
+                t_mark!("Who can see your Diddy profile"),
                 t_mark!("What others see"),
                 t_mark!("Show my Diddy version"),
                 t_mark!("Diagnostics"),
@@ -203,16 +203,6 @@ pub fn edited_status(
         presence: choice,
         status_message: (!message.is_empty()).then(|| message.to_owned()),
     })
-}
-
-pub fn room_details(members: u64, encrypted: Option<bool>) -> String {
-    let count = diddy_i18n::tn!("{{count}} member", "{{count}} members", members);
-    let mode = match encrypted {
-        Some(true) => diddy_i18n::t!("Encrypted messages"),
-        Some(false) => diddy_i18n::t!("Unencrypted state or messages"),
-        None => diddy_i18n::t!("Encryption unknown"),
-    };
-    diddy_i18n::t!("{{count}} · {{mode}}", count = count, mode = mode).to_owned()
 }
 
 /// The save bar's line: which tabs hold unsaved changes.
@@ -726,14 +716,5 @@ mod tests {
         let cleared = edited_status(&initial, Presence::DoNotDisturb, " ").unwrap();
         assert_eq!(cleared.presence, Presence::DoNotDisturb);
         assert_eq!(cleared.status_message, None);
-    }
-
-    #[test]
-    fn data_room_details_do_not_guess_encryption() {
-        assert_eq!(room_details(1, None), "1 member · Encryption unknown");
-        assert_eq!(
-            room_details(2, Some(true)),
-            "2 members · Encrypted messages"
-        );
     }
 }

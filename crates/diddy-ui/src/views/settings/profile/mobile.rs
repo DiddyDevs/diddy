@@ -17,7 +17,7 @@ impl SettingsView {
         &mut self,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.profile.saving || self.profile.importing.is_some() || self.profile.creating {
+        if self.profile.saving || self.profile.importing.is_some() {
             return true;
         }
         if !self.profile.is_dirty(cx) {
@@ -41,7 +41,7 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if self.profile.saving || self.profile.importing.is_some() || self.profile.creating {
+        if self.profile.saving || self.profile.importing.is_some() {
             return Some(Spinner::new().size(px(22.)).into_any_element());
         }
         if !matches!(self.profile.stored, Some(Ok(_))) {
@@ -212,11 +212,7 @@ impl SettingsView {
             }
             Screen::ProfileEdit(tab) => {
                 if *tab == EditorTab::Privacy {
-                    match self.profile.data_room.clone() {
-                        Some(Some(room)) => parts.push(self.share_line(room, cx)),
-                        Some(None) => parts.push(self.share_setup(true, cx)),
-                        None => {}
-                    }
+                    parts.extend(self.share_line(cx));
                 }
                 parts.extend(self.tab_cards(*tab, stored, true, window, cx));
             }

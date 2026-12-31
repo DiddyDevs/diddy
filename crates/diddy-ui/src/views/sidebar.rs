@@ -35,7 +35,6 @@ use crate::components::bounce::{Scrolls, bounce};
 use crate::components::{Button, EmptyState, StatusMenu, Tooltip, h_flex, icon, skeleton, v_flex};
 use crate::home_model::HomeState;
 use crate::icons::Icon;
-use crate::options_rooms_upkeep::OptionsRoomsUpkeep;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
 use crate::room_list_rows::{self, Add, Entry, Header, Parts, Row, Section};
 use crate::room_preview::RowClock;
@@ -63,8 +62,6 @@ pub struct Sidebar {
     over_menu_button: bool,
     /// Invites, left rooms and the room menus.
     membership: SidebarMembership,
-    /// Joins and creates options rooms in the background.
-    _options_rooms: Entity<OptionsRoomsUpkeep>,
     /// Provides the entries of a room's menu.
     room_menu: Entity<RoomMenu>,
     /// The room row under the pointer: it shows its "⋮" button in place of
@@ -165,7 +162,6 @@ impl Sidebar {
             over_menu_button: false,
             home: cx.new(|cx| HomePage::new(dialogs.clone(), sidebar, cx)),
             membership: SidebarMembership::new(dialogs, cx.new(SpaceAutoJoin::new)),
-            _options_rooms: cx.new(OptionsRoomsUpkeep::new),
             room_menu,
             hovered_room: None,
             focus_handle: cx.focus_handle(),

@@ -1,10 +1,7 @@
-//! The profile I/O against a mock homeserver on the loopback interface: what
-//! the history scan asks for and picks, how a profile is written into the
-//! different kinds of options rooms, and what a save sends.
-//!
-//! Decrypting is the SDK's job and not covered: here an event that cannot be
-//! decrypted only has to be skipped.
+//! The profile I/O against a mock homeserver on the loopback interface: what a
+//! save sends, what becomes public, and whose badges count.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,204 +14,236 @@ use matrix_sdk::test_utils::wiremock::{
 };
 use matrix_sdk::{SessionMeta, SessionTokens};
 
+use matrix_sdk::ruma::serde::Raw;
+use serde_json::json;
+
 use super::*;
 use crate::AppPaths;
+use crate::profile::badges::{BADGE_GIVEN_EVENT, BadgeEdit, prepare};
+use crate::profile::sharing::Audience;
 
-const ROOM: &str = "!options:mock";
+const ROOM: &str = "!room:mock";
 const ME: &str = "@me:mock";
 const ALICE: &str = "@alice:mock";
+/// Shares no room with me.
+const EVE: &str = "@eve:mock";
 
-#[test]
-fn the_scan_asks_for_one_sender_and_takes_the_newest_profile() {
-    let server = Profiles::new(RoomKind::default());
-    server.set_history(vec![
-        // Cannot be decrypted: skipped, not an error.
-        event(
-            "m.room.encrypted",
-            ALICE,
-            None,
-            3_000,
-            json!({"algorithm": "m.megolm.v1.aes-sha2"}),
-        ),
-        // Message mode, newer than the state event below.
-        event(
-            PROFILE_EVENT,
-            ALICE,
-            None,
-            2_000,
-            json!({"v": 1, "bio": "from a message", KEY_FIELD: ALICE}),
-        ),
-        event(
-            PROFILE_EVENT,
-            ALICE,
-            Some(ALICE),
-            1_000,
-            json!({"v": 1, "bio": "from state"}),
-        ),
-    ]);
+/// The Diddy profile with `bio`, as it is stored.
+fn bio(bio: &str) -> DiddyProfile {
+    DiddyProfile {
+        bio: Some(bio.to_owned()),
+        ..DiddyProfile::default()
+    }
+}
 
-    let found = run(&server, async |client| {
-        let room = options_rooms(&client, &[]).remove(0);
-        scan_profile(&room, user_id!("@alice:mock")).await.unwrap()
-    });
+fn saving(diddy: DiddyProfile) -> ProfileUpdate {
+    ProfileUpdate {
+        diddy: Some(diddy),
+        ..ProfileUpdate::default()
+    }
+}
 
-    let profile = profile::pick_newest_profile(&[found]).unwrap();
-    assert_eq!(profile.bio.as_deref(), Some("from a message"));
-    let filter = server.filters().pop().expect("history was asked for");
-    assert_eq!(filter["types"], json!([PROFILE_EVENT, "m.room.encrypted"]));
-    assert_eq!(filter["senders"], json!([ALICE]));
+/// `edit` as `user` makes it, on top of the account data `sharing`.
+fn with_badge(sharing: &Value, edit: BadgeEdit, user: &str, now: u64) -> Value {
+    let write = prepare(edit, user, now, 1).unwrap();
+    write.put_into(sharing).unwrap().unwrap()
+}
+
+fn give(id: &str, recipient: &str) -> BadgeEdit {
+    BadgeEdit::Give {
+        id: id.into(),
+        recipient: recipient.into(),
+    }
 }
 
 #[test]
-fn rooms_in_message_mode_count_as_options_rooms() {
-    let server = Profiles::new(RoomKind {
-        unnamed: true,
-        ..RoomKind::default()
+fn a_saved_profile_is_kept_in_the_account_and_public() {
+    let server = Profiles::default();
+    let shared = with_core(&server, async |core, client| {
+        let shared = core.save_own_profile(client, saving(bio("hi"))).await;
+        // Nothing new, nothing to write.
+        let again = core.save_own_profile(client, saving(bio("hi"))).await;
+        assert_eq!(again.unwrap(), Some(Shared::Everyone));
+        shared.unwrap()
     });
-    let (plain, light) = run(&server, async |client| {
-        (
-            options_rooms(&client, &[]).len(),
-            options_rooms(&client, &[ROOM.to_owned()]).len(),
-        )
-    });
-    assert_eq!((plain, light), (0, 1));
-}
-
-#[test]
-fn a_profile_written_for_somebody_else_is_ignored() {
-    let server = Profiles::new(RoomKind::default());
-    server.set_history(vec![event(
-        PROFILE_EVENT,
-        ALICE,
-        None,
-        1_000,
-        json!({"v": 1, "bio": "forged", KEY_FIELD: ME}),
-    )]);
-    let found = run(&server, async |client| {
-        let room = options_rooms(&client, &[]).remove(0);
-        scan_profile(&room, user_id!("@me:mock")).await.unwrap()
-    });
-    assert!(found.is_none());
-}
-
-#[test]
-fn badge_definitions_and_awards_fall_back_to_messages_together() {
-    use crate::profile::badges::{BadgeEdit, prepare};
-    let server = Profiles::new(RoomKind {
-        forbid_state: true,
-        ..RoomKind::default()
-    });
-    let plan = prepare(
-        BadgeEdit::Create {
-            name: "Wave".into(),
-            emoji: "🌊".into(),
-            color: String::new(),
-        },
-        ME,
-        1000,
-        1,
-    )
-    .unwrap();
-    let key = plan.key.clone();
-    let id = plan.id.clone();
-    run(&server, async move |client| {
-        let room = options_rooms(&client, &[]).remove(0);
-        badges::write_badge(&client, &room, &plan).await.unwrap();
-    });
+    assert_eq!(shared, Some(Shared::Everyone));
     assert_eq!(
         server.writes(),
         [
-            format!("PUT state/{BADGE_DEF_EVENT}/{id}"),
-            format!("PUT send/{BADGE_DEF_EVENT}"),
-            format!("PUT state/{BADGE_AWARD_EVENT}/{key}"),
-            format!("PUT send/{BADGE_AWARD_EVENT}"),
+            format!("PUT account_data/{OWN_PROFILE_EVENT}"),
+            format!("PUT profile/{ME}/{PROFILE_FIELD}"),
         ]
     );
-    assert_eq!(server.sent()[KEY_FIELD], key);
-    assert_eq!(server.sent()["by"], ME);
+    let public = json!({ "v": 1, "bio": "hi" });
+    assert_eq!(server.account(OWN_PROFILE_EVENT)["profile"], public);
+    assert_eq!(server.field(ME, PROFILE_FIELD), Some(public));
 }
 
 #[test]
-fn an_unencrypted_marked_room_gets_a_state_event() {
-    let server = Profiles::new(RoomKind::default());
-    write(&server);
-    assert_eq!(server.writes(), [format!("PUT state/{PROFILE_EVENT}/{ME}")],);
-}
+fn nobody_takes_the_profile_back_and_everyone_shows_it_again() {
+    let server = Profiles::default();
+    server.set_account(OWN_PROFILE_EVENT, json!({ "profile": bio("hi").to_json() }));
+    let choose = async |core: &Core, client: &Client, audience: Audience| {
+        core.change_account_list(client, SHARING_EVENT, move |sharing| {
+            Ok(audience.put_into(sharing))
+        })
+        .await
+        .unwrap();
+        core.publish_own_profile(client).await.unwrap()
+    };
+    with_core(&server, async |core, client| {
+        // As on signing in with a profile from before there were fields.
+        assert_eq!(
+            core.publish_own_profile(client).await.unwrap(),
+            Shared::Everyone
+        );
+        assert!(server.field(ME, PROFILE_FIELD).is_some());
 
-#[test]
-fn refused_state_writes_fall_back_to_a_message() {
-    let server = Profiles::new(RoomKind {
-        forbid_state: true,
-        ..RoomKind::default()
+        let shared = choose(core, client, Audience::Nobody).await;
+        assert_eq!(shared, Shared::Nobody);
+        assert_eq!(server.field(ME, PROFILE_FIELD), None);
+        // Saving and the status do not make it public again.
+        let saved = core.save_own_profile(client, saving(bio("new"))).await;
+        assert_eq!(saved.unwrap(), Some(Shared::Nobody));
+        assert_eq!(server.field(ME, PROFILE_FIELD), None);
+
+        choose(core, client, Audience::Everyone).await;
+        let public = server.field(ME, PROFILE_FIELD).unwrap();
+        assert_eq!(public["bio"], "new");
     });
-    write(&server);
+}
+
+#[test]
+fn nothing_becomes_public_while_the_choice_is_unknown() {
+    let server = Profiles::default();
+    server.state.lock().unwrap().refused = Some(SHARING_EVENT);
+    with_core(&server, async |core, client| {
+        let saved = core.save_own_profile(client, saving(bio("hi"))).await;
+        assert!(saved.is_err());
+    });
+    assert_eq!(server.field(ME, PROFILE_FIELD), None);
+    // It is not lost.
+    assert_eq!(server.account(OWN_PROFILE_EVENT)["profile"]["bio"], "hi");
+}
+
+#[test]
+fn a_server_without_profile_fields_gets_only_the_account_data() {
+    for server in [
+        Profiles {
+            version: MatrixVersion::V1_11,
+            ..Profiles::default()
+        },
+        Profiles {
+            forbids_fields: true,
+            ..Profiles::default()
+        },
+    ] {
+        let shared = with_core(&server, async |core, client| {
+            let saved = core.save_own_profile(client, saving(bio("hi"))).await;
+            saved.unwrap()
+        });
+        assert_eq!(shared, Some(Shared::Unsupported));
+        assert_eq!(
+            server.writes(),
+            [format!("PUT account_data/{OWN_PROFILE_EVENT}")]
+        );
+    }
+}
+
+#[test]
+fn somebody_elses_card_needs_one_request_and_the_givers_of_badges() {
+    let server = Profiles::default();
+    let eves = with_badge(&Value::Null, give("g.star", ALICE), EVE, 5);
+    server.set_field(EVE, BADGES_FIELD, own_badges(&eves).to_json());
+    server.set_field(ALICE, "displayname", json!("Alice"));
+    server.set_field(ALICE, PROFILE_FIELD, bio("hello").to_json());
+    server.set_field(
+        ALICE,
+        BADGES_FIELD,
+        json!({ "held": [
+            { "id": "g.fire" }, { "id": "g.star", "by": EVE }, { "id": "g.crown", "by": ME },
+        ] }),
+    );
+    with_core(&server, async |core, client| {
+        let (mut profile, field) = name_and_picture(client, user_id!("@alice:mock"), |_| {}).await;
+        assert_eq!(profile.name(), "Alice");
+        let diddy = profile.diddy.as_ref().unwrap();
+        assert_eq!(diddy.bio.as_deref(), Some("hello"));
+        for _ in 0..2 {
+            profile.badges = core.confirmed_badges(client, &profile, &field).await;
+            // I never gave her the crown.
+            let badges = profile.badges.iter();
+            let badges: Vec<_> = badges
+                .map(|badge| (badge.id.as_str(), badge.given_by.as_deref()))
+                .collect();
+            assert_eq!(badges, [("g.fire", None), ("g.star", Some(EVE))]);
+        }
+    });
+    let mut asked = server.state.lock().unwrap().profiles_asked.clone();
+    asked.sort();
+    assert_eq!(asked, [ALICE, EVE, ME]);
+}
+
+#[test]
+fn a_badge_is_taken_from_people_one_shares_a_room_with() {
+    let server = Profiles::default();
+    with_core(&server, async |core, client| {
+        for giver in [user_id!("@eve:mock"), user_id!("@alice:mock")] {
+            let theirs = with_badge(&Value::Null, give("g.star", ME), giver.as_str(), 5);
+            let theirs = Arc::new(own_badges(&theirs));
+            let taken = core.take_badges(client, user_id!("@me:mock").into(), giver.into(), theirs);
+            // Reading the own profile again needs a signed-in core.
+            taken.await.ok();
+        }
+    });
+    let held = json!({ "v": 1, "held": [{ "id": "g.star", "by": ALICE }] });
+    assert_eq!(server.account(SHARING_EVENT)["badges"], held);
+    assert_eq!(server.field(ME, BADGES_FIELD), Some(held));
+}
+
+#[test]
+fn whoever_gets_a_badge_is_told_on_all_devices() {
+    let server = Profiles::default();
+    with_core(&server, async |_, client| {
+        badges::tell(client, user_id!("@alice:mock")).await.unwrap();
+    });
     assert_eq!(
         server.writes(),
-        [
-            format!("PUT state/{PROFILE_EVENT}/{ME}"),
-            format!("PUT send/{PROFILE_EVENT}"),
-        ],
+        [format!("PUT sendToDevice/{BADGE_GIVEN_EVENT}")]
     );
-    assert_eq!(server.sent()[KEY_FIELD], ME);
-}
-
-#[test]
-fn a_room_without_the_marker_gets_a_message() {
-    let server = Profiles::new(RoomKind {
-        unmarked: true,
-        ..RoomKind::default()
-    });
-    write(&server);
-    assert_eq!(server.writes(), [format!("PUT send/{PROFILE_EVENT}")]);
-}
-
-#[test]
-fn an_encrypted_room_gets_an_encrypted_message_and_no_state() {
-    let server = Profiles::new(RoomKind {
-        encrypted: true,
-        ..RoomKind::default()
-    });
-    write(&server);
-    assert_eq!(server.writes(), ["PUT send/m.room.encrypted"]);
-    assert!(server.sent().get(KEY_FIELD).is_none(), "{}", server.sent());
+    let sent = server.state.lock().unwrap().sent.clone();
+    assert_eq!(sent["messages"], json!({ ALICE: { "*": {} } }));
 }
 
 #[test]
 fn saving_a_name_and_removing_the_picture_touch_only_the_matrix_profile() {
-    let server = Profiles::new(RoomKind::default());
-    let outcome = run(&server, async |client| {
-        let dir = tempfile::tempdir().unwrap();
-        let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+    let server = Profiles::default();
+    let shared = with_core(&server, async |core, client| {
         let update = ProfileUpdate {
             display_name: Some("  New name ".into()),
             avatar: Some(AvatarUpdate::Remove),
             ..ProfileUpdate::default()
         };
-        let outcome = core.save_own_profile(&client, ME, update).await.unwrap();
-        // The core owns a runtime of its own, which must not be dropped here.
-        crate::tasks::task::spawn_blocking(move || drop(core))
-            .await
-            .unwrap();
-        outcome
+        core.save_own_profile(client, update).await.unwrap()
     });
-    assert_eq!(outcome.shared_rooms, 0);
+    assert_eq!(shared, None);
     assert_eq!(
         server.writes(),
         [
             format!("PUT profile/{ME}/displayname"),
-            format!("PUT profile/{ME}/avatar_url"),
+            format!("DELETE profile/{ME}/avatar_url"),
         ],
     );
 }
 
 #[test]
 fn the_user_keeps_their_name_until_the_server_answers() {
-    let server = Profiles::new(RoomKind::default());
+    let server = Profiles::default();
     let named = |name: &str| Some(json!({"displayname": name, "avatar_url": "mxc://mock/a"}));
     run(&server, async |client| {
         let shown = Mutex::new(Vec::new());
         let load = async |user: &UserId| {
-            let profile = name_and_picture(&client, user, |preview| {
+            let (profile, _) = name_and_picture(&client, user, |preview| {
                 shown.lock().unwrap().push(preview.name().to_owned());
             })
             .await;
@@ -302,48 +331,16 @@ fn a_profile_on_its_way_arrives_although_nobody_looks() {
     assert!(profiles.end(ME, ticket));
 }
 
-#[test]
-fn a_new_options_room_is_private_marked_and_tagged() {
-    let request = options_room_request("  ").unwrap();
-    assert_eq!(request.name.as_deref(), Some(OPTIONS_ROOM_NAME));
-    assert!(profile::is_options_room(None, request.topic.as_deref()));
-    assert_eq!(request.visibility, Visibility::Private);
-    let marker: Value = request.initial_state[0].deserialize_as_unchecked().unwrap();
-    assert_eq!(marker["type"], OPTIONS_MARKER_EVENT);
-    let levels: Value = request
-        .power_level_content_override
-        .unwrap()
-        .deserialize_as_unchecked()
-        .unwrap();
-    assert_eq!(levels["events"][PROFILE_EVENT], 0);
-    assert_eq!(levels["events"][BADGE_AWARD_EVENT], 100);
-    assert!(levels.get("users").is_none(), "room version 12 refuses it");
-    assert_eq!(
-        options_room_request("Profiles").unwrap().name.as_deref(),
-        Some("Profiles")
-    );
-}
-
 // ---- helpers -----------------------------------------------------------------
-
-/// Writes a small profile of `@me:mock` into the options room.
-fn write(server: &Profiles) {
-    run(server, async |client| {
-        let room = options_rooms(&client, &[]).remove(0);
-        write_to_room(&client, &room, ME, &json!({"v": 1, "bio": "hi"}))
-            .await
-            .unwrap();
-    });
-}
 
 #[test]
 fn local_display_names_match_the_sdk_even_after_a_name_is_cleared() {
     use matrix_sdk::ruma::{events::room::member::SyncRoomMemberEvent, room_id};
     use matrix_sdk_base::store::StateChanges;
 
-    let server = Profiles::new(RoomKind::default());
+    let server = Profiles::default();
     run(&server, async |client| {
-        let room = client.get_room(room_id!("!options:mock")).unwrap();
+        let room = client.get_room(room_id!("!room:mock")).unwrap();
         let user = user_id!("@bob:mock");
         let store = client.state_store();
         let mut changes = StateChanges::default();
@@ -379,7 +376,21 @@ fn local_display_names_match_the_sdk_even_after_a_name_is_cleared() {
     });
 }
 
-/// Signs a client in at the mock, syncs the options room and runs `test`.
+/// [`run`] with a core that is not signed in itself.
+fn with_core<T>(server: &Profiles, test: impl AsyncFnOnce(&Core, &Client) -> T) -> T {
+    run(server, async |client| {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        let result = test(&core, &client).await;
+        // The core owns a runtime of its own, which must not be dropped here.
+        crate::tasks::task::spawn_blocking(move || drop(core))
+            .await
+            .unwrap();
+        result
+    })
+}
+
+/// Signs a client in at the mock, syncs the room and runs `test`.
 #[allow(clippy::disallowed_methods)]
 fn run<T>(server: &Profiles, test: impl AsyncFnOnce(Client) -> T) -> T {
     tokio::runtime::Builder::new_current_thread()
@@ -392,7 +403,7 @@ fn run<T>(server: &Profiles, test: impl AsyncFnOnce(Client) -> T) -> T {
                 let mock = server.start().await;
                 let client = Client::builder()
                     .homeserver_url(mock.uri())
-                    .server_versions([MatrixVersion::V1_11])
+                    .server_versions([server.version])
                     .build()
                     .await
                     .unwrap();
@@ -434,50 +445,60 @@ fn event(kind: &str, sender: &str, state_key: Option<&str>, ts: u64, content: Va
 
 // ---- the mock server ---------------------------------------------------------
 
-/// What kind of options room the mock has. The default is unencrypted and
-/// marked, and lets members write their state.
-#[derive(Clone, Copy, Default)]
-struct RoomKind {
-    encrypted: bool,
-    unmarked: bool,
-    forbid_state: bool,
-    /// Neither named nor tagged like an options room.
-    unnamed: bool,
-}
-
 #[derive(Default)]
 struct ServerState {
-    /// Newest first, as `/messages?dir=b` answers.
-    history: Vec<Value>,
-    filters: Vec<Value>,
+    /// The global profiles, by person and field.
+    fields: BTreeMap<String, BTreeMap<String, Value>>,
+    account: BTreeMap<String, Value>,
+    /// The account data that cannot be read.
+    refused: Option<&'static str>,
+    /// Changing requests, without the transaction ids.
     writes: Vec<String>,
+    /// The body of the last to-device message.
     sent: Value,
-    /// Everybody's Matrix profile; it is refused without one.
-    profile: Option<Value>,
+    /// Whose profiles somebody wanted.
+    profiles_asked: Vec<String>,
+    /// Answers no request for a profile.
+    profiles_fail: bool,
 }
 
 struct Profiles {
-    kind: RoomKind,
+    version: MatrixVersion,
+    /// The server has profile fields, but does not let us write ours.
+    forbids_fields: bool,
     state: Arc<Mutex<ServerState>>,
 }
 
-impl Profiles {
-    fn new(kind: RoomKind) -> Self {
+impl Default for Profiles {
+    fn default() -> Self {
         Self {
-            kind,
+            version: MatrixVersion::V1_16,
+            forbids_fields: false,
             state: Default::default(),
         }
     }
+}
 
+impl Profiles {
     async fn start(&self) -> MockServer {
         let server = MockServer::start().await;
         let state = self.state.clone();
-        let kind = self.kind;
+        // A server from before there were fields does not mention them.
+        let capabilities = match self.version {
+            MatrixVersion::V1_16 => {
+                json!({ "m.profile_fields": { "enabled": !self.forbids_fields } })
+            }
+            _ => json!({}),
+        };
         Mock::given(any())
             .respond_with(move |request: &Request| {
                 let body = serde_json::from_slice(&request.body).unwrap_or(Value::Null);
-                let (status, response) =
-                    answer(request.method.as_str(), &request.url, body, kind, &state);
+                let path = percent_decode(request.url.path());
+                let (status, response) = if path.ends_with("/capabilities") {
+                    (200, json!({ "capabilities": capabilities }))
+                } else {
+                    answer(request.method.as_str(), &path, body, &state)
+                };
                 ResponseTemplate::new(status).set_body_json(response)
             })
             .mount(&server)
@@ -485,51 +506,49 @@ impl Profiles {
         server
     }
 
-    fn set_history(&self, history: Vec<Value>) {
-        self.state.lock().unwrap().history = history;
-    }
-
-    fn filters(&self) -> Vec<Value> {
-        self.state.lock().unwrap().filters.clone()
-    }
-
+    /// My Matrix profile; it is refused without one.
     fn set_profile(&self, profile: Option<Value>) {
-        self.state.lock().unwrap().profile = profile;
+        let mut state = self.state.lock().unwrap();
+        state.profiles_fail = profile.is_none();
+        let fields = profile.map(|profile| serde_json::from_value(profile).unwrap());
+        state.fields.insert(ME.into(), fields.unwrap_or_default());
     }
 
-    /// Changing requests about the profile, without the transaction ids.
+    fn set_field(&self, user: &str, field: &str, value: Value) {
+        let mut state = self.state.lock().unwrap();
+        let fields = state.fields.entry(user.into()).or_default();
+        fields.insert(field.into(), value);
+    }
+
+    fn field(&self, user: &str, field: &str) -> Option<Value> {
+        let state = self.state.lock().unwrap();
+        state.fields.get(user)?.get(field).cloned()
+    }
+
+    fn set_account(&self, kind: &str, content: Value) {
+        self.state
+            .lock()
+            .unwrap()
+            .account
+            .insert(kind.into(), content);
+    }
+
+    fn account(&self, kind: &str) -> Value {
+        self.state.lock().unwrap().account[kind].clone()
+    }
+
     fn writes(&self) -> Vec<String> {
         self.state.lock().unwrap().writes.clone()
     }
-
-    /// The content of the last message sent.
-    fn sent(&self) -> Value {
-        self.state.lock().unwrap().sent.clone()
-    }
 }
 
-fn answer(
-    method: &str,
-    target: &matrix_sdk::reqwest::Url,
-    body: Value,
-    kind: RoomKind,
-    state: &Mutex<ServerState>,
-) -> (u16, Value) {
+fn answer(method: &str, path: &str, body: Value, state: &Mutex<ServerState>) -> (u16, Value) {
     let ok = |value| (200, value);
     let not_found = || (404, json!({"errcode": "M_NOT_FOUND", "error": "not found"}));
-    let path = percent_decode(target.path());
+    let refused = || (403, json!({"errcode": "M_FORBIDDEN", "error": "no"}));
     let mut state = state.lock().unwrap();
     if path.ends_with("/sync") {
-        return ok(sync_response(kind));
-    }
-    if path.ends_with("/messages") {
-        let filter = target
-            .query_pairs()
-            .find(|(name, _)| name == "filter")
-            .map(|(_, value)| serde_json::from_str(&value).unwrap_or(Value::Null))
-            .unwrap_or_default();
-        state.filters.push(filter);
-        return ok(json!({"start": "start", "chunk": state.history}));
+        return ok(sync_response());
     }
     if path.ends_with("/members") {
         return ok(json!({"chunk": [member(ME), member(ALICE)]}));
@@ -542,47 +561,45 @@ fn answer(
     if path.ends_with("/keys/query") {
         return ok(json!({"device_keys": {(ME): {}, (ALICE): {}}}));
     }
-    if path.ends_with("/keys/claim") {
-        return ok(json!({}));
-    }
-    if let Some((_, rest)) = path.split_once(&format!("/rooms/{ROOM}/")) {
-        if let Some(event) = rest.strip_prefix("state/") {
-            let (event_type, key) = event.split_once('/').unwrap_or((event, ""));
-            if method == "PUT" {
-                state.writes.push(format!("PUT state/{event_type}/{key}"));
-                return if kind.forbid_state {
-                    (403, json!({"errcode": "M_FORBIDDEN", "error": "no"}))
-                } else {
-                    ok(json!({"event_id": "$state"}))
-                };
-            }
-            return match event_type {
-                "m.room.encryption" if kind.encrypted => {
-                    ok(json!({"algorithm": "m.megolm.v1.aes-sha2"}))
-                }
-                OPTIONS_MARKER_EVENT if !kind.unmarked => ok(json!({"v": 1})),
-                _ => not_found(),
-            };
-        }
-        if let Some(send) = rest.strip_prefix("send/") {
-            let event_type = send.split('/').next().unwrap_or_default();
-            state.writes.push(format!("PUT send/{event_type}"));
-            state.sent = body;
-            return ok(json!({"event_id": "$sent"}));
-        }
-    }
-    if let Some((_, field)) = path.split_once("/profile/") {
-        if method != "GET" {
-            state.writes.push(format!("{method} profile/{field}"));
+    if let Some((_, kind)) = path.split_once("/account_data/") {
+        if method == "PUT" {
+            state.writes.push(format!("PUT account_data/{kind}"));
+            state.account.insert(kind.to_owned(), body);
             return ok(json!({}));
         }
-        return match &state.profile {
-            Some(profile) => ok(profile.clone()),
-            None => (403, json!({"errcode": "M_FORBIDDEN", "error": "no"})),
-        };
+        if state.refused == Some(kind) {
+            return refused();
+        }
+        return state.account.get(kind).cloned().map_or_else(not_found, ok);
     }
-    if path.contains("/account_data/") && method == "GET" {
-        return not_found();
+    if let Some((_, rest)) = path.split_once("/sendToDevice/") {
+        let kind = rest.split('/').next().unwrap_or_default();
+        state.writes.push(format!("PUT sendToDevice/{kind}"));
+        state.sent = body;
+        return ok(json!({}));
+    }
+    if let Some((_, rest)) = path.split_once("/profile/") {
+        let (user, field) = rest.split_once('/').unwrap_or((rest, ""));
+        if method == "GET" {
+            state.profiles_asked.push(user.to_owned());
+            if state.profiles_fail {
+                return refused();
+            }
+            return state
+                .fields
+                .get(user)
+                .map_or_else(not_found, |fields| ok(json!(fields)));
+        }
+        state
+            .writes
+            .push(format!("{method} profile/{user}/{field}"));
+        let fields = state.fields.entry(user.to_owned()).or_default();
+        if method == "DELETE" {
+            fields.remove(field);
+        } else {
+            fields.insert(field.to_owned(), body[field].clone());
+        }
+        return ok(json!({}));
     }
     ok(json!({}))
 }
@@ -614,8 +631,8 @@ fn member(user: &str) -> Value {
     )
 }
 
-fn sync_response(kind: RoomKind) -> Value {
-    let mut state = vec![
+fn sync_response() -> Value {
+    let state = vec![
         event(
             "m.room.create",
             ME,
@@ -626,24 +643,6 @@ fn sync_response(kind: RoomKind) -> Value {
         member(ME),
         member(ALICE),
     ];
-    if !kind.unnamed {
-        state.push(event(
-            "m.room.name",
-            ME,
-            Some(""),
-            2,
-            json!({"name": OPTIONS_ROOM_NAME}),
-        ));
-    }
-    if kind.encrypted {
-        state.push(event(
-            "m.room.encryption",
-            ME,
-            Some(""),
-            3,
-            json!({"algorithm": "m.megolm.v1.aes-sha2"}),
-        ));
-    }
     json!({
         "next_batch": "next",
         "rooms": {"join": {ROOM: {

@@ -195,6 +195,8 @@ pub enum Screen {
     Privacy,
     /// Who gets the keys to messages and calls.
     Trust,
+    /// Who can see the Diddy profile.
+    ProfileAudience,
     /// Verification, backup and recovery.
     Encryption,
     KeyFiles,
@@ -265,6 +267,7 @@ impl Screen {
             Self::Device(_) => t_mark!("Device"),
             Self::Privacy => t_mark!("Privacy & Security"),
             Self::Trust => t_mark!("Only verified devices"),
+            Self::ProfileAudience => t_mark!("Who can see your Diddy profile"),
             Self::Encryption => t_mark!("Encryption & Recovery"),
             Self::KeyFiles => t_mark!("Local Backup"),
             Self::Blocked => t_mark!("Blocked Users"),
@@ -411,6 +414,7 @@ impl Screen {
                             Go(Screen::KeyFiles),
                         ],
                     )),
+                    Part::Group(group(&[Go(Screen::ProfileAudience)])),
                     Part::Group(noted(&[Set(S::HideActivity)], &[S::HideActivity])),
                     Part::Group(group(&[Go(Screen::Blocked), Go(Screen::Overview)])),
                 ];
@@ -437,7 +441,7 @@ impl Screen {
             Self::KeyFiles => &[Part::Own(Own::KeyFiles)],
             Self::Blocked => &[Part::Own(Own::Blocked)],
             Self::Overview => &[Part::Own(Own::Overview)],
-            Self::Fact(_) => &[Part::Own(Own::Fact)],
+            Self::Fact(_) | Self::ProfileAudience => &[Part::Own(Own::Fact)],
             Self::Notifications => {
                 const PARTS: &[Part] = &[
                     Part::Own(Own::NotificationsTop),
@@ -922,7 +926,6 @@ impl Own {
                 t_mark!("Typing & read receipts"),
                 t_mark!("Notification content"),
                 t_mark!("Local data"),
-                t_mark!("Profile visibility"),
             ],
             Self::Email => &[t_mark!("Email Notification")],
             Self::RoomOverrides => &[t_mark!("Per-room overrides")],

@@ -187,6 +187,7 @@ pub struct SettingsView {
     pub(super) emojis: emojis::EmojisState,
     pub(super) plugins: plugins::PluginsState,
     pub(super) profile: profile::ProfileState,
+    pub(super) audience: privacy::AudienceState,
     pub(super) soundboard: soundboard::SoundboardState,
     /// Why the last own file for an app sound could not be used, or the one it
     /// has does not play any more.
@@ -296,6 +297,7 @@ impl SettingsView {
             emojis: emojis::EmojisState::default(),
             plugins: plugins::PluginsState::default(),
             profile: profile::ProfileState::new(window, cx),
+            audience: Default::default(),
             soundboard: soundboard::SoundboardState::default(),
             sound_errors: Default::default(),
         }

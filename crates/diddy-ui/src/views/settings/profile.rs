@@ -6,9 +6,7 @@ use std::sync::Arc;
 
 use crate::native::FieldKind;
 use crate::theme::img;
-use diddy_core::profile::{
-    Activity, ImagePos, MAX_LINKS, MAX_SHOWN_BADGES, OPTIONS_ROOM_NAME, TOPIC_TAG,
-};
+use diddy_core::profile::{Activity, ImagePos, MAX_LINKS, MAX_SHOWN_BADGES};
 use diddy_core::profile_decor::{Decorations, fit_card_width, profile_effect, profile_frame};
 use diddy_core::profile_layout::{
     BigBanner, CardLayout, CardLayoutSettings, CardModule, CardTheme, move_module, ordered_modules,
@@ -46,6 +44,7 @@ use crate::profile_model::{
     PROFILE_FILE_NAME, PictureEdit, ProfileForm, StyleForm, activity_kind_label, export_profile,
     import_profile, name_color, parse_color, preview_profile, profile_update, toggle_badge,
 };
+use crate::profile_sharing_model::{saved_notice, who_sees_it};
 use crate::theme::{ActiveTheme as _, Theme, radius};
 use crate::views::profile_card::{
     CardData, CardParts, activity_icon, card_body, card_surface, card_theme,
@@ -113,7 +112,6 @@ pub struct ProfileState {
     presence: Presence,
     status: Entity<TextInput>,
     share_version: bool,
-    data_rooms: Vec<diddy_core::profile::ProfileDataRoom>,
     bio: Entity<TextInput>,
     pronouns: Entity<TextInput>,
     location: Entity<TextInput>,
@@ -151,10 +149,6 @@ pub struct ProfileState {
     /// redraw its next change needs.
     preview_opened: web_time::Instant,
     effect_tick: Option<gpui::Task<()>>,
-    room_name: Entity<TextInput>,
-    /// The room that carries the card to others; `None` while unknown.
-    data_room: Option<Option<SharedString>>,
-    creating: bool,
     saving: bool,
     pub(super) error: Option<SharedString>,
     /// Saved, but with something the user should know.
@@ -195,14 +189,10 @@ fn input(
 
 impl ProfileState {
     pub(super) fn is_unfinished(&self, cx: &App) -> bool {
-        self.saving || self.creating || self.importing.is_some() || self.is_dirty(cx)
+        self.saving || self.importing.is_some() || self.is_dirty(cx)
     }
 
     pub fn new(window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
-        let room_name = input(OPTIONS_ROOM_NAME, window, cx);
-        room_name.update(cx, |input, cx| {
-            input.set_value(OPTIONS_ROOM_NAME, window, cx)
-        });
         Self {
             tab: EditorTab::Identity,
             preview: PreviewTarget::Card,
@@ -218,7 +208,6 @@ impl ProfileState {
             presence: Presence::Online,
             status: input(diddy_i18n::t!("Set a status message"), window, cx),
             share_version: false,
-            data_rooms: Vec::new(),
             bio: input(diddy_i18n::t!("A few words about you"), window, cx),
             pronouns: input(diddy_i18n::t!("Pronouns"), window, cx),
             location: input(diddy_i18n::t!("Where you live"), window, cx),
@@ -250,9 +239,6 @@ impl ProfileState {
             crop_drag: None,
             preview_opened: web_time::Instant::now(),
             effect_tick: None,
-            room_name,
-            data_room: None,
-            creating: false,
             saving: false,
             error: None,
             notice: None,
@@ -263,8 +249,6 @@ impl ProfileState {
     /// Forgets everything loaded, when the settings open.
     pub fn reset(&mut self) {
         self.stored = None;
-        self.data_room = None;
-        self.data_rooms.clear();
         self.error = None;
         self.notice = None;
         self.picture_menu = false;
@@ -592,16 +576,9 @@ impl SettingsView {
                 .update(cx, |state, cx| state.request_profile(own, true, cx));
         }
         let profile = core.load_own_profile();
-        let data_room = core.profile_data_rooms();
         cx.spawn_in(window, async move |this, cx| {
             let profile = profile.await;
-            let data_room = data_room.await;
             this.update_in(cx, |this, window, cx| {
-                // `None`: unknown, e.g. signed out meanwhile.
-                if let Ok(rooms) = data_room {
-                    this.profile.data_room = Some(rooms.first().map(|r| r.name.clone().into()));
-                    this.profile.data_rooms = rooms;
-                }
                 match profile {
                     Ok(profile) => {
                         if !discard && this.profile.is_dirty(cx) {
@@ -754,19 +731,17 @@ impl SettingsView {
                 return;
             }
         };
-        // Name and picture are visible to everyone; the rest needs a room.
-        let has_extras = update.as_ref().is_some_and(|update| update.diddy.is_some());
         let core = state.core().clone();
         let request = async move {
-            let outcome = match update {
+            let shared = match update {
                 Some(update) => core.update_own_profile(update).await?,
-                None => diddy_core::SaveOutcome { shared_rooms: 0 },
+                None => None,
             };
             if let Some(status) = status {
                 core.set_presence(status.presence, status.status_message)
                     .await?;
             }
-            Ok::<_, anyhow::Error>(outcome)
+            Ok::<_, anyhow::Error>(shared)
         };
         self.profile.saving = true;
         self.profile.error = None;
@@ -777,15 +752,8 @@ impl SettingsView {
             this.update_in(cx, |this, window, cx| {
                 this.profile.saving = false;
                 match result {
-                    Ok(outcome) => {
-                        if has_extras && outcome.shared_rooms == 0 {
-                            this.profile.notice = Some(
-                                diddy_i18n::t!(
-                                    "Saved to your account. Others see your colour, banner and bio once you share a room for profile cards with them."
-                                )
-                                .into(),
-                            );
-                        }
+                    Ok(shared) => {
+                        this.profile.notice = shared.and_then(saved_notice).map(Into::into);
                         this.load_profile(true, window, cx);
                         // The Account page shows name and picture too.
                         this.account.refresh(&this.state, window, cx);
@@ -993,43 +961,6 @@ impl SettingsView {
         .detach();
     }
 
-    fn create_data_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.profile.creating {
-            return;
-        }
-        let name = self.profile.room_name.read(cx).value().trim().to_owned();
-        let name = if name.is_empty() {
-            OPTIONS_ROOM_NAME.to_owned()
-        } else {
-            name
-        };
-        self.profile.creating = true;
-        self.profile.error = None;
-        let request = self
-            .state
-            .read(cx)
-            .core()
-            .create_profile_data_room(name.clone());
-        cx.spawn_in(window, async move |this, cx| {
-            let result = request.await;
-            this.update(cx, |this, cx| {
-                this.profile.creating = false;
-                match result {
-                    Ok(_) => {
-                        // The sync has not delivered the room yet.
-                        this.profile.data_room = Some(Some(name.into()));
-                        this.profile.notice = None;
-                    }
-                    Err(err) => this.profile.error = Some(format!("{err:#}").into()),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
-    }
-
     /// The buttons of the page header; Save and Discard are on the save bar.
     pub(super) fn profile_header(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut buttons = Vec::new();
@@ -1079,70 +1010,11 @@ impl SettingsView {
         buttons
     }
 
-    /// The card that sets up sharing, while there is no room for profile
-    /// cards yet.
-    fn share_setup(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
-        let create = if self.profile.creating {
-            disabled_button(
-                "profile-create-room",
-                diddy_i18n::t!("Creating…"),
-                Tone::Primary,
-            )
-            .into_any_element()
-        } else {
-            button(
-                "profile-create-room",
-                diddy_i18n::t!("Create Diddy Options room"),
-                Tone::Primary,
-                cx.listener(|this, _, window, cx| this.create_data_room(window, cx)),
-            )
-            .into_any_element()
-        };
-        panel(cx, compact)
-            .child(heading(
-                cx,
-                Icon::Server,
-                diddy_i18n::t!("Share your profile with others"),
-                diddy_i18n::t!("Your profile is saved on your account and shows on all your devices. To show it to other people, Diddy needs a hidden room on your server that they are in."),
-            ))
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap(px(16.))
-                    .when(compact, |el| el.flex_col().items_start().gap(px(8.)))
-                    .child(
-                        div()
-                            .w(px(150.))
-                            .flex_none()
-                            .text_size(fs(13.))
-                            .child(diddy_i18n::t!("Room name")),
-                    )
-                    // Up to 380 px, narrower when the card is.
-                    .child(
-                        div()
-                            .w_full()
-                            .flex_1()
-                            .min_w_0()
-                            .max_w(px(380.))
-                            .child(kit::field(cx, self.profile.room_name.clone())),
-                    ),
-            )
-            .child(div().child(create))
-            .child(kit::hint(
-                cx,
-                diddy_i18n::t!(
-                    "Then invite the others (turn on Developer Tools to see the room). Already have one? Diddy uses every room named {{room}} or with {{topic}} in its topic.",
-                    room = OPTIONS_ROOM_NAME,
-                    topic = TOPIC_TAG
-                ),
-            ))
-            .into_any_element()
-    }
-
-    /// Who sees the card, under the preview once the room exists.
-    fn share_line(&self, room: SharedString, cx: &mut Context<Self>) -> AnyElement {
+    /// Who sees the card; `None` until the server has said.
+    fn share_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sharing = self.state.read(cx).core().profile_sharing()?;
         let theme = cx.theme().clone();
-        h_flex()
+        let line = h_flex()
             .w_full()
             .items_start()
             .gap(px(10.))
@@ -1151,28 +1023,28 @@ impl SettingsView {
                 div()
                     .flex_none()
                     .pt(px(1.))
-                    .child(icon(Icon::Server, px(16.)).color(theme.muted_foreground)),
+                    .child(icon(Icon::ShieldLock, px(16.)).color(theme.muted_foreground)),
             )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap(px(2.))
-                    .child(div().text_size(fs(12.)).line_height(fs(16.)).child(diddy_i18n::t!(
-                        "People in “{{room}}” see your profile card, name colour and badges.",
-                        room = room
-                    )))
+                    .child(
+                        div()
+                            .text_size(fs(12.))
+                            .line_height(fs(16.))
+                            .child(who_sees_it(sharing)),
+                    )
                     .child(
                         div()
                             .text_size(fs(12.))
                             .line_height(fs(16.))
                             .text_color(theme.muted_foreground)
-                            .child(
-                                diddy_i18n::t!("Diddy keeps this room out of the room list; Developer Tools show it, for example to invite people."),
-                            ),
+                            .child(diddy_i18n::t!("You can change this in Settings > Privacy.")),
                     ),
-            )
-            .into_any_element()
+            );
+        Some(line.into_any_element())
     }
 
     /// The cards of the open tab.
@@ -1871,38 +1743,23 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let view = cx.weak_entity();
-        let rooms = &self.profile.data_rooms;
-        let data = panel(cx, compact)
-            .child(heading(
-                cx,
-                Icon::Server,
-                diddy_i18n::t!("Data room"),
-                diddy_i18n::t!(
-                    "Diddy writes your profile to account data and each of these shared rooms."
-                ),
-            ))
-            .when(rooms.is_empty(), |el| {
-                el.child(kit::hint(
-                    cx,
-                    if self.profile.data_room.is_none() {
-                        diddy_i18n::t!("Room information unavailable.")
-                    } else {
-                        diddy_i18n::t!("No shared profile room.")
-                    },
-                ))
-            })
-            .children(rooms.iter().map(|room| {
-                v_flex()
-                    .gap(px(4.))
-                    .child(div().truncate().child(room.name.clone()))
-                    .child(kit::hint(cx, room.id.clone()))
-                    .child(kit::hint(
-                        cx,
-                        crate::profile_editor_model::room_details(room.members, room.encrypted),
-                    ))
-            }));
+        let sharing = self.state.read(cx).core().profile_sharing();
         let visibility = panel(cx, compact)
-            .child(heading(cx, Icon::ShieldLock, diddy_i18n::t!("What others see"), diddy_i18n::t!("Your Matrix display name and avatar are public. Members of a shared data room can read the card, badges and styles shown in the preview.")))
+            .child(heading(cx, Icon::ShieldLock, diddy_i18n::t!("What others see"), diddy_i18n::t!("Your Matrix display name and avatar are public. This is about the card, badges and styles shown in the preview.")))
+            .child(field_row(
+                cx,
+                diddy_i18n::t!("Who can see your Diddy profile"),
+                Some(crate::profile_sharing_model::value(sharing)),
+                h_flex()
+                    .child(button(
+                        "profile-open-privacy",
+                        diddy_i18n::t!("Change"),
+                        Tone::Secondary,
+                        cx.listener(|this, _, window, cx| this.open_audience(window, cx)),
+                    ))
+                    .into_any_element(),
+                compact,
+            ))
             .child(kit::switch_row(cx, "profile-share-version", diddy_i18n::t!("Show my Diddy version"), Some(diddy_i18n::t!("Include your client version on your profile card.")), self.profile.share_version, move |checked, _, cx| {
                 view.update(cx, |this, cx| {
                     this.profile.share_version = checked;
@@ -1914,14 +1771,14 @@ impl SettingsView {
                 cx,
                 Icon::Terminal,
                 diddy_i18n::t!("Diagnostics"),
-                diddy_i18n::t!("Details of your saved profile and its shared rooms."),
+                diddy_i18n::t!("Details of your saved profile."),
             ))
             .child(kit::hint(cx, stored.user_id.clone()))
             .child(kit::hint(
                 cx,
                 format!(
                     "{} · {} bytes",
-                    diddy_core::profile::PROFILE_EVENT,
+                    diddy_core::profile::PROFILE_FIELD,
                     stored
                         .diddy
                         .as_ref()
@@ -1929,13 +1786,12 @@ impl SettingsView {
                 ),
             ))
             .child(h_flex().child(button(
-                "profile-reload-rooms",
+                "profile-reload",
                 diddy_i18n::t!("Refresh"),
                 Tone::Secondary,
                 cx.listener(|this, _, window, cx| this.refresh_profile(window, cx)),
             )));
         vec![
-            data.into_any_element(),
             visibility.into_any_element(),
             diagnostics.into_any_element(),
         ]
@@ -2779,13 +2635,10 @@ impl SettingsView {
             self.profile.edited_status(cx).is_some(),
         );
         // An error also when nothing is left to save: the account may have taken
-        // what the room for profile cards refused.
+        // what the public profile refused.
         let bar = !changed.is_empty() || self.profile.saving || self.profile.error.is_some();
 
         let mut editor = Vec::new();
-        if let Some(None) = self.profile.data_room {
-            editor.push(self.share_setup(compact, cx));
-        }
         editor.push(self.tab_strip(&changed, cx));
         if let Some(notice) = self.profile.notice.clone() {
             editor.push(kit::hint(cx, notice));
@@ -2795,9 +2648,7 @@ impl SettingsView {
         let (preview_card, effect_change) = self.preview_panel(&stored, compact, None, cx);
         self.schedule_preview_effect(effect_change, cx);
         let mut preview = vec![preview_card];
-        if let Some(Some(room)) = self.profile.data_room.clone() {
-            preview.push(self.share_line(room, cx));
-        }
+        preview.extend(self.share_line(cx));
 
         let bottom = px(pad + if bar { SAVE_BAR_ROOM } else { 0. });
         let column = |id: &'static str, children: Vec<AnyElement>| {

@@ -1,4 +1,4 @@
-//! The shared badge library. These actions write immediately. Which
+//! The badge library. These actions write immediately. Which
 //! owned badges appear first remains part of the unsaved profile form.
 
 use diddy_core::Badge;
@@ -76,28 +76,16 @@ fn matches_search(badge: &Badge, query: &str) -> bool {
         .contains(&query.trim().to_lowercase())
 }
 
-fn receipt_message(removed: bool, recipient: &str, own: &str, failed: usize) -> String {
-    match (removed, recipient == own, failed) {
-        (true, _, 0) => diddy_i18n::t!("Badge removed.").to_owned(),
-        (true, _, failed) => diddy_i18n::t!(
-            "Badge removed. Some rooms could not be updated ({{failed}}).",
-            failed = failed
-        ).to_owned(),
-        (false, true, 0) => {
-            diddy_i18n::t!("Badge added. Select it under Badges to show it first.").to_owned()
-        }
-        (false, true, failed) => diddy_i18n::t!(
-            "Badge added. Select it under Badges to show it first. Some rooms could not be updated ({{failed}}).",
-            failed = failed
-        ).to_owned(),
-        (false, false, 0) => {
-            diddy_i18n::t!("Badge given to {{recipient}}.", recipient = recipient).to_owned()
-        }
-        (false, false, failed) => diddy_i18n::t!(
-            "Badge given to {{recipient}}. Some rooms could not be updated ({{failed}}).",
-            recipient = recipient,
-            failed = failed
-        ).to_owned(),
+fn receipt_message(removed: bool, recipient: &str, own: &str) -> String {
+    if removed {
+        diddy_i18n::t!("Badge removed.").to_owned()
+    } else if recipient == own {
+        diddy_i18n::t!("Badge added. Select it under Badges to show it first.").to_owned()
+    } else {
+        diddy_i18n::t!(
+            "Badge given to {{recipient}}. It shows on their profile as soon as they are online with Diddy.",
+            recipient = recipient
+        )
     }
 }
 
@@ -156,10 +144,8 @@ impl SettingsView {
                         }
                         editor.selected = Some(receipt.id);
                         let own = this.state.read(cx).own_user_id().unwrap_or_default();
-                        editor.notice = Some(
-                            receipt_message(removed, &receipt.recipient, own, receipt.failed_rooms)
-                                .into(),
-                        );
+                        editor.notice =
+                            Some(receipt_message(removed, &receipt.recipient, own).into());
                         this.state.update(cx, |state, cx| {
                             state.request_profile(receipt.recipient, true, cx)
                         });
@@ -228,7 +214,7 @@ impl SettingsView {
             })
             .collect();
         let mut card = panel(cx,compact)
-            .child(heading(cx,Icon::Star,diddy_i18n::t!("Badge library"),diddy_i18n::t!("Choose a badge for yourself or another member. Awards are shared immediately in your common Diddy Options rooms.")))
+            .child(heading(cx,Icon::Star,diddy_i18n::t!("Badge library"),diddy_i18n::t!("Choose a badge for yourself or for somebody you share a room with. A badge you give is part of your public profile, so that everyone can check that it is from you.")))
             .child(kit::field(cx,editor.search.clone()))
             .when(chips.is_empty() && !editor.working,|el| el.child(kit::hint(cx,diddy_i18n::t!("No matching badges."))))
             .child(h_flex().flex_wrap().gap(px(6.)).children(chips));
@@ -327,7 +313,9 @@ impl SettingsView {
             cx,
             Icon::Star,
             diddy_i18n::t!("New badge"),
-            diddy_i18n::t!("Create a badge for the shared library. You receive it immediately."),
+            diddy_i18n::t!(
+                "Only you can give the badges you create. You receive a new one immediately."
+            ),
         ))
         .child(kit::field(cx, editor.name.clone()))
         .child(
@@ -373,10 +361,9 @@ mod tests {
     }
 
     #[test]
-    fn the_result_distinguishes_own_and_shared_badges_and_partial_failure() {
-        assert!(receipt_message(false, "@a:x", "@a:x", 0).contains("Badge added"));
-        assert!(receipt_message(false, "@b:x", "@a:x", 1).contains("@b:x"));
-        assert!(receipt_message(false, "@b:x", "@a:x", 1).contains("(1)"));
-        assert_eq!(receipt_message(true, "@a:x", "@a:x", 0), "Badge removed.");
+    fn the_result_distinguishes_own_and_given_badges() {
+        assert!(receipt_message(false, "@a:x", "@a:x").contains("Badge added"));
+        assert!(receipt_message(false, "@b:x", "@a:x").contains("@b:x"));
+        assert_eq!(receipt_message(true, "@a:x", "@a:x"), "Badge removed.");
     }
 }

@@ -1,9 +1,6 @@
-use web_time::{Duration, Instant};
+use web_time::Instant;
 
-use diddy_core::diddy_rooms::{DiddyRoom, SCAN_INTERVAL_SECS};
-use diddy_core::{
-    CoreEvent, Onboarding, Presence, ProfileStatus, ProfileUpdate, SessionState, UserProfile,
-};
+use diddy_core::{Onboarding, Presence, ProfileStatus, ProfileUpdate, SessionState, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, SharedString, Window, div,
@@ -12,14 +9,12 @@ use gpui::{
 
 use super::intro::IntroOpen;
 use super::security::SecurityCenter;
-use super::settings::OpenProfileSettings;
 use super::styled_name::styled_name;
 use crate::components::{Button, STATUS_OPTIONS, Spinner, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::name_style_model::resolve_name_style;
 use crate::onboarding_profile_model::{
     NAME_COLORS, NAME_FONTS, StyleEdit, edited, picked_color, picked_font, save_message,
-    shows_editor,
 };
 use crate::startup_dialogs_model::{GuideBlockers, STATE_GRACE, sheet_width, verification_unknown};
 use crate::state::AppState;
@@ -38,10 +33,6 @@ pub(crate) struct Step {
     pub intro: Option<&'static str>,
     /// A title and a line each, with the sign a phone puts beside them.
     pub bullets: &'static [(Icon, &'static str, &'static str)],
-    /// A framed note instead of a list.
-    pub notice: Option<&'static str>,
-    /// The step opens the profile settings with this label.
-    pub profile_button: Option<&'static str>,
 }
 
 pub(crate) const STEPS: [Step; 4] = [
@@ -52,8 +43,6 @@ pub(crate) const STEPS: [Step; 4] = [
             "Select a look to apply it now. Find more in Settings → Appearance."
         )),
         bullets: &[],
-        notice: None,
-        profile_button: None,
     },
     Step {
         icon: Icon::Space,
@@ -78,20 +67,15 @@ pub(crate) const STEPS: [Step; 4] = [
                 t_mark!("Give your group a room of its own and invite friends."),
             ),
         ],
-        notice: None,
-        profile_button: None,
     },
     Step {
         icon: Icon::Smile,
         title: t_mark!("Your profile"),
         intro: Some(t_mark!(
-            "Choose a display name and avatar for your Matrix account."
+            "Pick a font and color for your name. You can change both later in \
+             Settings > Profile."
         )),
         bullets: &[],
-        notice: Some(t_mark!(
-            "Name styles and badges are optional. Other Diddy users can see them in spaces with a Diddy Options room."
-        )),
-        profile_button: Some(t_mark!("Open Profile settings")),
     },
     Step {
         icon: Icon::Headphone,
@@ -120,8 +104,6 @@ pub(crate) const STEPS: [Step; 4] = [
                 t_mark!("Open the soundboard in a call to play short sounds for everyone."),
             ),
         ],
-        notice: None,
-        profile_button: None,
     },
 ];
 
@@ -135,10 +117,7 @@ pub(crate) const LAST_STEP: usize = STEPS.len() - 1;
 
 const THEME: usize = 0;
 
-/// When available, list the spaces that share Diddy profiles.
-pub(crate) const SPACES: usize = 1;
-
-/// The profile editor or a link to the regular Matrix profile.
+/// The small profile editor.
 pub(crate) const PROFILE: usize = 2;
 
 /// The step after Back.
@@ -192,27 +171,6 @@ pub(crate) fn guide_visible(state: Option<&Onboarding>, closed_for_session: bool
     shows_guide(state) && !closed_for_session
 }
 
-pub(crate) const JOIN_TEXT: &str = t_mark!(
-    "Diddy automatically joins the Diddy Options rooms in these spaces to show shared profiles and badges. If you leave one, Diddy won’t rejoin it."
-);
-
-/// The word at the end of a room's row. Diddy uses a Diddy room as soon as
-/// it is joined, so joined is connected.
-pub(crate) fn room_status(room: &DiddyRoom) -> &'static str {
-    if room.joined {
-        t!("Connected")
-    } else {
-        t!("Not joined")
-    }
-}
-
-/// Options rooms in different spaces often share the same name.
-fn mark_joined(found: &mut [DiddyRoom], room_id: &str) {
-    if let Some(room) = found.iter_mut().find(|room| room.room_id == room_id) {
-        room.joined = true;
-    }
-}
-
 pub struct OnboardingGuide {
     state: Entity<AppState>,
     /// Verification comes first: the guide waits while it has the screen.
@@ -227,13 +185,6 @@ pub struct OnboardingGuide {
     onboarding: Option<Onboarding>,
     step: usize,
     focus: FocusHandle,
-    /// The Diddy rooms of the last look.
-    found: Vec<DiddyRoom>,
-    /// The joined spaces at the last look; a change looks again.
-    space_ids: Vec<String>,
-    scanning: bool,
-    /// A space changed or a join completed during the scan.
-    rescan: bool,
     /// The signed-in user’s profile, once loaded for editing.
     mine: Option<UserProfile>,
     loading_mine: bool,
@@ -257,23 +208,6 @@ impl OnboardingGuide {
             this.sync_account(window, cx)
         })
         .detach();
-        cx.subscribe(&state, |this, _, event: &CoreEvent, cx| {
-            if let CoreEvent::OptionsRoomJoined { room_id, .. } = event {
-                this.joined(room_id, cx);
-            }
-        })
-        .detach();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(SCAN_INTERVAL_SECS))
-                    .await;
-                let Ok(()) = this.update(cx, |this, cx| this.scan(cx)) else {
-                    break;
-                };
-            }
-        })
-        .detach();
         let mut guide = Self {
             state,
             security,
@@ -282,10 +216,6 @@ impl OnboardingGuide {
             onboarding: None,
             step: 0,
             focus: cx.focus_handle(),
-            found: Vec::new(),
-            space_ids: Vec::new(),
-            scanning: false,
-            rescan: false,
             mine: None,
             loading_mine: false,
             saving: false,
@@ -294,52 +224,6 @@ impl OnboardingGuide {
         };
         guide.sync_account(window, cx);
         guide
-    }
-
-    /// Looks for Diddy rooms in the joined spaces, for the guide to show: it
-    /// asks the server, so not for a guide that is done or closed.
-    fn scan(&mut self, cx: &mut Context<Self>) {
-        if self.user_id.is_none()
-            || !guide_visible(self.onboarding.as_ref(), self.closed_for_session)
-        {
-            return;
-        }
-        if self.scanning {
-            self.rescan = true;
-            return;
-        }
-        self.scanning = true;
-        let user_id = self.user_id.clone();
-        let find = self.state.read(cx).core().find_diddy_rooms();
-        cx.spawn(async move |this, cx| {
-            let found = find.await;
-            this.update(cx, |this, cx| {
-                this.scanning = false;
-                if std::mem::take(&mut this.rescan) {
-                    this.scan(cx);
-                    return;
-                }
-                if this.user_id != user_id {
-                    return;
-                }
-                match found {
-                    Ok(found) => {
-                        this.found = found;
-                        cx.notify();
-                    }
-                    Err(err) => tracing::warn!("looking for Diddy rooms failed: {err:#}"),
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn joined(&mut self, room_id: &str, cx: &mut Context<Self>) {
-        // Never let an earlier membership check undo a successful join.
-        self.rescan |= self.scanning;
-        mark_joined(&mut self.found, room_id);
-        cx.notify();
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -357,30 +241,17 @@ impl OnboardingGuide {
     }
 
     fn sync_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (user_id, space_ids) = {
-            let state = self.state.read(cx);
-            let user_id = match &state.session {
-                SessionState::LoggedIn { user_id, .. } => Some(user_id.clone()),
-                _ => None,
-            };
-            let space_ids: Vec<String> =
-                state.spaces.iter().map(|space| space.id.clone()).collect();
-            (user_id, space_ids)
+        let user_id = match &self.state.read(cx).session {
+            SessionState::LoggedIn { user_id, .. } => Some(user_id.clone()),
+            _ => None,
         };
         if user_id == self.user_id {
-            // The first sync brings the spaces; joining or leaving one changes them.
-            if space_ids != self.space_ids {
-                self.space_ids = space_ids;
-                self.scan(cx);
-            }
             return;
         }
         self.user_id = user_id.clone();
         self.onboarding = None;
         self.ready_at = None;
         self.step = 0;
-        self.found.clear();
-        self.space_ids = space_ids;
         self.mine = None;
         self.saved = None;
         self.closed_for_session = false;
@@ -402,7 +273,6 @@ impl OnboardingGuide {
                 let show = shows_guide(Some(&onboarding));
                 cx.set_global(GuideAhead(show));
                 this.onboarding = Some(onboarding);
-                this.scan(cx);
                 if show {
                     this.ready_at = Some(Instant::now());
                     // The wait for the verification state ends by itself.
@@ -431,10 +301,6 @@ impl OnboardingGuide {
 
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
         self.step = step.min(LAST_STEP);
-        // Sync may have brought more rooms since the last look.
-        if self.step == SPACES {
-            self.scan(cx);
-        }
         if self.step == PROFILE {
             self.load_mine(cx);
         }
@@ -547,8 +413,7 @@ impl OnboardingGuide {
         .detach();
     }
 
-    /// With a Diddy room: name font, name colour and status,
-    /// each saved as soon as it is picked.
+    /// Name font, name colour and status, each saved as soon as it is picked.
     fn mini_editor(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let soft = theme.foreground.opacity(0.75);
         let stored = self.mine.as_ref().and_then(|mine| mine.diddy.as_ref());
@@ -642,15 +507,19 @@ impl OnboardingGuide {
             .gap(px(12.))
             .child(header(
                 &STEPS[PROFILE],
-                t!(
-                    "Pick a font and color for your name. You can change both later in \
-                 Settings > Profile."
-                ),
+                diddy_i18n::text(STEPS[PROFILE].intro.unwrap_or_default()),
                 theme,
             ))
             .child(field(t!("Name font"), fonts))
             .child(field(t!("Name color"), colors))
             .child(field(t!("Status"), statuses))
+            .child(small_text(
+                t!(
+                    "Everyone who uses Diddy can see these. You can change that in \
+                     Settings > Privacy."
+                ),
+                soft,
+            ))
             .when(self.mine.is_none() && self.loading_mine, |el| {
                 el.child(h_flex().child(Spinner::new()))
             })
@@ -688,10 +557,7 @@ impl Render for OnboardingGuide {
                 ))
                 .child(super::settings::welcome_themes(window, cx))
                 .into_any_element()
-        } else if step == SPACES && !self.found.is_empty() {
-            let rooms = self.found.clone();
-            self.join_panel(&rooms, &theme)
-        } else if step == PROFILE && shows_editor(&self.found) {
+        } else if step == PROFILE {
             self.mini_editor(&theme, cx)
         } else {
             step_body(&STEPS[step], &theme)
@@ -867,79 +733,6 @@ impl OnboardingGuide {
             })
             .into_any_element()
     }
-
-    fn join_panel(&self, rooms: &[DiddyRoom], theme: &Theme) -> AnyElement {
-        let soft = theme.foreground.opacity(0.75);
-        let all_joined = rooms.iter().all(|room| room.joined);
-        let phone = theme.cell.is_some();
-        let framed = |el: gpui::Div| {
-            if phone {
-                el.rounded(px(16.)).bg(theme.foreground.opacity(0.06))
-            } else {
-                el.rounded(radius::ROW)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.surface_variant.opacity(0.7))
-            }
-        };
-        let list = framed(v_flex().overflow_hidden()).children(rooms.iter().enumerate().map(
-            |(index, room)| {
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .gap(px(12.))
-                    .min_h(px(44.))
-                    .py(px(8.))
-                    .px(px(16.))
-                    .when(index > 0, |el| el.border_t_1().border_color(theme.border))
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(fs(13.))
-                                    .child(SharedString::from(room.name.clone())),
-                            )
-                            .when(!room.space_name.is_empty(), |el| {
-                                el.child(
-                                    div().truncate().text_size(fs(12.)).text_color(soft).child(
-                                        SharedString::from(t!(
-                                            "in {{name}}",
-                                            name = room.space_name
-                                        )),
-                                    ),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(fs(12.))
-                            .text_color(soft)
-                            .child(room_status(room)),
-                    )
-            },
-        ));
-        v_flex()
-            .gap(px(12.))
-            .child(header(&STEPS[SPACES], diddy_i18n::text(JOIN_TEXT), theme))
-            .child(list)
-            .when(all_joined, |el| {
-                el.child(
-                    framed(div())
-                        .py(px(12.))
-                        .px(px(16.))
-                        .text_size(fs(13.))
-                        .child(t!(
-                            "You can now see other Diddy users’ profiles in these spaces."
-                        )),
-                )
-            })
-            .into_any_element()
-    }
 }
 
 /// The bar under the sheet's body.
@@ -1000,22 +793,6 @@ fn phone_step_body(step: &Step, theme: &Theme) -> AnyElement {
         .when(!step.bullets.is_empty(), |el| {
             el.child(v_flex().gap(px(24.)).px(px(8.)).children(points))
         })
-        .children(step.notice.map(|notice| {
-            div()
-                .p(px(16.))
-                .rounded(px(16.))
-                .bg(theme.foreground.opacity(0.06))
-                .child(small_text(diddy_i18n::text(notice), theme.muted_foreground))
-        }))
-        .children(step.profile_button.map(|label| {
-            h_flex().justify_center().child(
-                Button::new("onboarding-profile", diddy_i18n::text(label))
-                    .soft()
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenProfileSettings), cx)
-                    }),
-            )
-        }))
         .into_any_element()
 }
 
@@ -1081,18 +858,6 @@ fn step_body(step: &Step, theme: &Theme) -> AnyElement {
                 )),
             )
         })
-        .children(step.notice.map(|notice| {
-            panel(div().py(px(12.)).px(px(16.))).child(small_text(diddy_i18n::text(notice), soft))
-        }))
-        .children(step.profile_button.map(|label| {
-            h_flex().justify_center().child(
-                Button::new("onboarding-profile", diddy_i18n::text(label))
-                    .soft()
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(OpenProfileSettings), cx)
-                    }),
-            )
-        }))
         .into_any_element()
 }
 
@@ -1181,56 +946,17 @@ mod tests {
         assert!(!guide_visible(Some(&done), false));
     }
 
-    fn diddy_room(room_id: &str, space_id: &str, joined: bool) -> DiddyRoom {
-        DiddyRoom {
-            room_id: room_id.into(),
-            name: "Diddy Options".into(),
-            space_id: space_id.into(),
-            space_name: "Friends".into(),
-            joined,
-            via: Vec::new(),
-        }
-    }
-
     #[test]
-    fn auto_join_marks_only_the_matching_room() {
-        let mut found = [
-            diddy_room("!one:x", "!space1:x", false),
-            diddy_room("!two:x", "!space2:x", false),
-        ];
-        mark_joined(&mut found, "!two:x");
-        assert!(!found[0].joined && found[1].joined);
-        mark_joined(&mut found, "!unknown:x");
-        assert!(!found[0].joined);
-    }
-
-    #[test]
-    fn the_room_list_explains_automatic_membership() {
-        assert!(JOIN_TEXT.contains("Diddy Options"));
-        // The text tells that Diddy joins by itself, and that leaving sticks.
-        assert!(JOIN_TEXT.contains("automatically joins"));
-        assert!(JOIN_TEXT.contains("won’t rejoin"));
-        let rooms = [
-            diddy_room("!a:x.org", "!s:x.org", true),
-            diddy_room("!b:x.org", "!s:x.org", false),
-        ];
-        assert_eq!(room_status(&rooms[0]), "Connected");
-        assert_eq!(room_status(&rooms[1]), "Not joined");
-    }
-
-    #[test]
-    fn a_regular_account_gets_actions_without_a_diddy_room() {
+    fn a_regular_account_gets_actions() {
         assert!(STEPS[THEME].intro.unwrap().contains("Appearance"));
         assert_eq!(
-            STEPS[SPACES]
+            STEPS[1]
                 .bullets
                 .iter()
                 .map(|(_, title, _)| *title)
                 .collect::<Vec<_>>(),
             ["New Message", "Join with Address", "Create Room"]
         );
-        assert!(STEPS[PROFILE].notice.unwrap().contains("optional"));
-        assert!(STEPS[PROFILE].profile_button.is_some());
     }
 
     #[test]

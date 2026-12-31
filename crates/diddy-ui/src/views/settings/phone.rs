@@ -601,6 +601,10 @@ impl SettingsView {
                     (false, false) => diddy_i18n::t!("Off").into(),
                 })
             }
+            Screen::ProfileAudience => {
+                let sharing = self.state.read(cx).core().profile_sharing();
+                Some(crate::profile_sharing_model::value(sharing).into())
+            }
             Screen::Blocked => count(self.blocked_count()),
             Screen::Keywords => count(self.keyword_count(cx)),
             Screen::Sound(sound) => Some(self.sound_value(*sound, cx)),
@@ -645,6 +649,7 @@ impl SettingsView {
             (Own::Blocked, _) => self.blocked_cells(cx),
             (Own::Overview, _) => self.overview_cells(cx),
             (Own::Fact, Screen::Fact(id)) => self.fact_cells(id, cx),
+            (Own::Fact, _) => self.fact_cells("privacy-profile", cx),
             (Own::NotificationsTop, _) => self.notifications_top(cx),
             (Own::Email, _) => vec![self.email_cells(cx)],
             (Own::RoomOverrides, _) => vec![self.override_cells(cx)],

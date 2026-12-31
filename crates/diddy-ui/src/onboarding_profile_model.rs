@@ -1,5 +1,5 @@
+use diddy_core::DiddyProfile;
 use diddy_core::profile::{NameStyle, safe_color};
-use diddy_core::{DiddyProfile, DiddyRoom};
 
 pub const NAME_FONTS: [(&str, &str); 8] = [
     ("default", diddy_i18n::t_mark!("Default")),
@@ -15,10 +15,6 @@ pub const NAME_FONTS: [(&str, &str); 8] = [
 pub const NAME_COLORS: [&str; 8] = [
     "#7aa2ff", "#e5517c", "#f59e0b", "#22c55e", "#14b8a6", "#a855f7", "#ec4899", "#ef4444",
 ];
-
-pub fn shows_editor(found: &[DiddyRoom]) -> bool {
-    found.iter().any(|room| room.joined)
-}
 
 /// The font that is picked: the stored one, `default` without one.
 pub fn picked_font(profile: Option<&DiddyProfile>) -> &str {
@@ -84,17 +80,6 @@ pub fn save_message(result: Result<(), &str>) -> String {
 mod tests {
     use super::*;
 
-    fn room(joined: bool) -> DiddyRoom {
-        DiddyRoom {
-            room_id: "!r:x".into(),
-            name: "Diddy Options".into(),
-            space_id: "!s:x".into(),
-            space_name: "Friends".into(),
-            joined,
-            via: Vec::new(),
-        }
-    }
-
     fn styled(font: Option<&str>, color: Option<&str>) -> DiddyProfile {
         DiddyProfile {
             name_style: Some(NameStyle {
@@ -104,13 +89,6 @@ mod tests {
             }),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn the_editor_needs_a_joined_diddy_room() {
-        assert!(!shows_editor(&[]));
-        assert!(!shows_editor(&[room(false)]));
-        assert!(shows_editor(&[room(false), room(true)]));
     }
 
     #[test]
