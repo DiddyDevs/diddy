@@ -71,6 +71,26 @@ pub(super) struct ServerMenu {
 }
 
 impl ServerMenu {
+    /// Store the message where this step can show it and return the field to focus.
+    pub(super) fn place_problem(
+        &mut self,
+        mut problem: Problem,
+        shows_server: bool,
+        form: &mut Option<Problem>,
+    ) -> Field {
+        if problem.field == Field::Server {
+            if shows_server {
+                self.problem = Some(problem.message);
+                *form = None;
+                return Field::Server;
+            }
+            problem.field = Field::Form;
+        }
+        let field = problem.field;
+        *form = Some(problem);
+        field
+    }
+
     /// Whether the homeserver shows as a field rather than as one line: also
     /// while there is something wrong with it or there is none. From then on
     /// it stays a field: the first letter one types there takes the problem
@@ -468,12 +488,15 @@ impl LoginView {
         }
         self.browser_wait.begin();
         self.problem = None;
+        self.server_menu.problem = None;
         cx.notify();
         let done = |this: &mut Self, result: anyhow::Result<bool>, cx: &mut Context<Self>| {
             // Success switches the app to the signed-in view.
             if let Err(err) = result {
                 let server = oauth::server_label(this.homeserver.read(cx).value());
-                this.problem = Some(auth::request_problem(&format!("{err:#}"), &server));
+                let problem = auth::request_problem(&format!("{err:#}"), &server);
+                this.server_menu
+                    .place_problem(problem, true, &mut this.problem);
             }
         };
         match login {
@@ -562,7 +585,10 @@ impl LoginView {
     }
 
     fn show_problem(&mut self, problem: Problem, window: &mut Window, cx: &mut Context<Self>) {
-        let input = match problem.field {
+        let field = self
+            .server_menu
+            .place_problem(problem, true, &mut self.problem);
+        let input = match field {
             Field::Server => Some(&self.homeserver),
             Field::Username => Some(&self.username),
             Field::Password => Some(&self.password),
@@ -570,12 +596,6 @@ impl LoginView {
         };
         if let Some(input) = input {
             window.focus(&input.focus_handle(cx), cx);
-        }
-        if problem.field == Field::Server {
-            self.server_menu.problem = Some(problem.message);
-            self.problem = None;
-        } else {
-            self.problem = Some(problem);
         }
         cx.notify();
     }
@@ -920,6 +940,18 @@ mod tests {
         );
         assert_eq!(matching_servers(&SAMPLE, "https://conv"), ["conv.example"]);
         assert!(matching_servers(&SAMPLE, "nothing.example").is_empty());
+    }
+
+    #[test]
+    fn browser_login_failure_expands_the_server_field() {
+        let mut menu = ServerMenu::default();
+        let mut form = None;
+        let problem = auth::request_problem("Could not connect to the homeserver.", "example.org");
+        let message = problem.message.clone();
+        assert_eq!(menu.place_problem(problem, true, &mut form), Field::Server);
+        assert!(menu.shows_field("example.org"));
+        assert_eq!(menu.problem, Some(message));
+        assert!(form.is_none());
     }
 
     #[test]
