@@ -16,7 +16,8 @@ use super::RoomSettingsDialog;
 use crate::components::{Avatar, InputEvent, Spinner, TextInput, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::members_page_model::{
-    UnbanRights, count_label, member_detail, show_more_label, visible_count,
+    MemberStatus, UnbanRights, count_label, member_detail, member_status, show_more_label,
+    update_roster, visible_count,
 };
 use crate::membership_model::{
     MemberList, MemberQuery, MemberRow, SettingsMembers, no_members_label,
@@ -35,7 +36,7 @@ pub(super) struct MembersState {
     /// Whether a load was started, so the page loads once when first shown.
     started: bool,
     loading: bool,
-    failed: Option<SharedString>,
+    failed: Option<String>,
     /// Which memberships the list shows.
     filter: Membership,
     list: Rc<MemberList>,
@@ -46,6 +47,14 @@ pub(super) struct MembersState {
 }
 
 impl MembersState {
+    fn status(&self) -> MemberStatus<'_> {
+        member_status(self.members.is_some(), self.loading, self.failed.as_deref())
+    }
+
+    fn can_unban(&self) -> bool {
+        self.status().can_unban(self.unbanning.is_some())
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
         let search = cx.new(|cx| {
             TextInput::new(window, cx)
@@ -102,16 +111,12 @@ impl RoomSettingsDialog {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.members.loading = false;
-                match result {
-                    Ok(list) => {
-                        this.members.members = Some(Rc::new(SettingsMembers::new(list)));
-                        this.rebuild_members(cx);
-                    }
-                    Err(err) => {
-                        tracing::warn!("loading the members failed: {err:#}");
-                        this.members.failed = Some(format!("{err:#}").into());
-                    }
+                let result = result.map_err(|err| format!("{err:#}"));
+                if let Err(error) = update_roster(&mut this.members.members, result) {
+                    tracing::warn!("loading the members failed: {error}");
+                    this.members.failed = Some(error);
                 }
+                this.rebuild_members(cx);
                 cx.notify();
             })
             .ok();
@@ -144,7 +149,7 @@ impl RoomSettingsDialog {
     }
 
     fn unban(&mut self, user_id: String, cx: &mut Context<Self>) {
-        if self.members.unbanning.is_some() {
+        if !self.members.can_unban() {
             return;
         }
         self.members.unbanning = Some(user_id.clone());
@@ -170,7 +175,6 @@ impl RoomSettingsDialog {
                     Err(err) => this.error = Some(format!("{err:#}").into()),
                 }
                 // Also after a failure, which may have taken effect.
-                this.members.loading = false;
                 this.load_members(cx);
                 cx.notify();
             })
@@ -264,6 +268,7 @@ impl RoomSettingsDialog {
         };
 
         let mut rows = vec![controls];
+        rows.extend(self.member_status_view(cx));
         rows.extend(self.member_rows_view(rights, cx));
         let count = self
             .members
@@ -290,7 +295,39 @@ impl RoomSettingsDialog {
         )]
     }
 
-    /// The rows under the controls: the list, or why there is none.
+    fn member_status_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(match self.members.status() {
+            MemberStatus::Retry(error) => {
+                let retry = kit::button(
+                    "room-members-retry",
+                    diddy_i18n::t!("Retry"),
+                    Tone::Secondary,
+                    cx.listener(|this, _, _, cx| this.load_members(cx)),
+                );
+                h_flex()
+                    .w_full()
+                    .px(px(16.))
+                    .py(px(14.))
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(kit::error_line(cx, error.to_owned())),
+                    )
+                    .child(retry)
+                    .into_any_element()
+            }
+            MemberStatus::Loading => h_flex()
+                .w_full()
+                .py(px(20.))
+                .justify_center()
+                .child(Spinner::new())
+                .into_any_element(),
+            MemberStatus::Current => return None,
+        })
+    }
+
     fn member_rows_view(&mut self, rights: UnbanRights, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let note = |text: SharedString| {
@@ -304,30 +341,7 @@ impl RoomSettingsDialog {
                 .into_any_element()
         };
         let Some(members) = self.members.members.clone() else {
-            return vec![match self.members.failed.clone() {
-                Some(error) => {
-                    let retry = kit::button(
-                        "room-members-retry",
-                        diddy_i18n::t!("Retry"),
-                        Tone::Secondary,
-                        cx.listener(|this, _, _, cx| this.load_members(cx)),
-                    );
-                    h_flex()
-                        .w_full()
-                        .px(px(16.))
-                        .py(px(14.))
-                        .gap(px(12.))
-                        .child(div().flex_1().child(kit::error_line(cx, error)))
-                        .child(retry)
-                        .into_any_element()
-                }
-                None => h_flex()
-                    .w_full()
-                    .py(px(20.))
-                    .justify_center()
-                    .child(Spinner::new())
-                    .into_any_element(),
-            }];
+            return Vec::new();
         };
         let list = self.members.list.clone();
         if list.rows.is_empty() {
@@ -402,7 +416,7 @@ impl RoomSettingsDialog {
         .then(|| {
             let user_id = member.user_id.clone();
             let busy = self.members.unbanning.as_deref() == Some(member.user_id.as_str());
-            if busy || self.members.unbanning.is_some() {
+            if !self.members.can_unban() {
                 kit::disabled_button(
                     SharedString::from(format!("room-member-unban-{}", member.user_id)),
                     if busy {
