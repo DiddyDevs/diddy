@@ -85,13 +85,17 @@ use edit_field::{EditField, EditFieldEvent};
 use edit_save::{Completion, Submission};
 use left_rooms::LeftRooms;
 use opening::Opening;
-use reveal::{reveal_row, shows_end, start_at_row};
+use reveal::{hold_at_end, reveal_row, shows_end, start_at_row};
 pub use typing::TypingPill;
 
 /// Back-pagination starts when this many rows or fewer are above the viewport.
 const PAGINATE_WITHIN_ROWS: usize = 6;
 
 const HIGHLIGHT_FOR: Duration = Duration::from_secs(2);
+
+/// How long the rows of the last page of newer messages may take to come after the answer that it
+/// is the last one.
+const LAST_ROWS_WITHIN: Duration = Duration::from_secs(1);
 
 /// Rows rendered beyond the viewport so scrolling does not show blanks.
 const OVERDRAW: Pixels = px(600.);
@@ -151,6 +155,9 @@ pub struct TimelineView {
     /// The event to scroll to once the core has sent the messages with it, or to
     /// stay at while it brings what is new in a room that was opened there.
     jump_target: Option<String>,
+    /// The rows are still those around an event, and the reader has got to their end: the live
+    /// ones that replace them are to show where these do.
+    from_around: bool,
     /// The message that was jumped to, highlighted for [`HIGHLIGHT_FOR`].
     highlight: Option<String>,
     /// Tells the timer of an older highlight apart from the current one.
@@ -352,6 +359,7 @@ impl TimelineView {
             drawn_unread: false,
             opening: Opening::default(),
             jump_target: None,
+            from_around: false,
             highlight: None,
             highlight_seq: 0,
             handled_target,
@@ -633,7 +641,9 @@ impl TimelineView {
     /// The list was laid out with a revealed row: this is no scrolling by
     /// hand, which [`Self::on_scroll`] hears of.
     fn after_reveal(&mut self, window_active: bool, cx: &mut Context<Self>) {
-        let at_bottom = !self.load.is_around() && shows_end(&self.list);
+        // A list that has ended up at its end follows again before it is anchored there.
+        let at_bottom =
+            !self.load.is_around() && (shows_end(&self.list) || self.list.is_following_tail());
         if std::mem::replace(&mut self.at_bottom, at_bottom) != at_bottom {
             self.look_below();
             self.mark_read(window_active, cx);
@@ -683,6 +693,7 @@ impl TimelineView {
         };
         let visit = self.load.open_around();
         self.at_bottom = false;
+        self.from_around = false;
         self.jump_target = Some(event_id.clone());
         cx.notify();
         let request = self
@@ -723,6 +734,32 @@ impl TimelineView {
         };
         self.jump_target = None;
         self.open_live(room_id, false, cx);
+    }
+
+    /// Goes over to the live timeline, which gets new messages, if the reader of the messages
+    /// around an event is at their end and that is the newest one. The rows on screen stay there.
+    fn go_live_at_end(&mut self, cx: &mut Context<Self>) {
+        if !self.load.goes_live(shows_end(&self.list)) {
+            return;
+        }
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        hold_at_end(&self.list, self.under.1);
+        self.jump_target = None;
+        self.from_around = true;
+        self.open_live(room_id, true, cx);
+        cx.notify();
+    }
+
+    /// [`Self::go_live_at_end`] for a last page that brought no rows: nothing would be scrolled
+    /// to then. Not at once, as the rows of the page may still be on their way.
+    fn go_live_soon(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LAST_ROWS_WITHIN).await;
+            this.update(cx, |this, cx| this.go_live_at_end(cx)).ok();
+        })
+        .detach();
     }
 
     /// Opens the live timeline of `room_id`; a failure shows with Retry.
@@ -1226,6 +1263,7 @@ impl TimelineView {
         self.unread_jump.give_up();
         self.load.dismiss_missed();
         self.jump_target = None;
+        self.from_around = false;
         if self.load.is_around() {
             self.back_to_live(cx);
         }
@@ -1331,6 +1369,7 @@ impl TimelineView {
         self.list.set_follow_mode(FollowMode::Tail);
         self.load.close();
         self.jump_target = None;
+        self.from_around = false;
         self.highlight = None;
         self.at_bottom = true;
         self.reads.forget();
@@ -1451,6 +1490,7 @@ impl TimelineView {
                 self.list.reset(self.items.len());
                 self.hover.clear();
                 self.load.snapshot(*around);
+                self.from_around = false;
                 let target = self.jump_target.take();
                 if self.load.is_around() {
                     self.list.set_follow_mode(FollowMode::Normal);
@@ -1485,6 +1525,8 @@ impl TimelineView {
                     && self.jump_target.is_none()
                     && self.unread_jump.lets_follow()
                     && !self.is_far_from_latest();
+                // Newer messages do not take a reader of the ones around an event along.
+                let held = self.load.shows_around() && hold_at_end(&self.list, self.under.1);
                 let mut appended = false;
                 let mut moved = false;
                 let mut batch = IndexBatch::default();
@@ -1508,6 +1550,10 @@ impl TimelineView {
                         self.invalidate_readers();
                         self.update_rows(&change, &mut thread_roots);
                     }
+                }
+                if held && !appended {
+                    // Nothing came below: still at the end.
+                    self.list.scroll_to_end();
                 }
                 self.index.update(&self.items, batch);
                 for root in &thread_roots {
@@ -1579,7 +1625,10 @@ impl TimelineView {
                 self.items.len(),
                 PAGINATE_WITHIN_ROWS,
             );
-        if older || newer {
+        // The very end: the list lets go of its rows there. `visible_range` is from before the
+        // scroll, and does not tell.
+        let live = !event.is_scrolled && self.load.goes_live(true);
+        if older || newer || live {
             // Pagination remeasures `self.list`, so it waits until the list is done with us.
             let view = cx.weak_entity();
             cx.defer(move |cx| {
@@ -1589,6 +1638,9 @@ impl TimelineView {
                     }
                     if newer {
                         this.paginate_forwards(cx);
+                    }
+                    if live {
+                        this.go_live_at_end(cx);
                     }
                 })
                 .ok();
@@ -1637,8 +1689,8 @@ impl TimelineView {
         .detach();
     }
 
-    /// Loads newer messages into a focused timeline; once the newest is
-    /// loaded, goes back to the live timeline, which gets new messages.
+    /// Loads newer messages into a focused timeline. Once the newest is loaded, the live timeline
+    /// takes over when the reader gets to it, see [`Self::go_live_at_end`].
     fn paginate_forwards(&mut self, cx: &mut Context<Self>) {
         let Some(room_id) = self.room_id.clone() else {
             return;
@@ -1659,7 +1711,7 @@ impl TimelineView {
                     return;
                 }
                 match result {
-                    Ok(true) => this.back_to_live(cx),
+                    Ok(true) => this.go_live_soon(cx),
                     Ok(false) => {}
                     Err(err) => tracing::warn!("loading newer messages failed: {err:#}"),
                 }

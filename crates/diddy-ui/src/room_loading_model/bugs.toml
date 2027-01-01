@@ -47,3 +47,12 @@ file = "room_loading_model.rs"
 find = "self.around = around"
 plant = "()"
 rule = "the room counts as showing its newest messages exactly when it does"
+
+# How it was: the last page of newer messages opened the live timeline at its newest message,
+# wherever the user was reading.
+[[bug]]
+name = "room-loading-live-before-the-end-is-read"
+file = "room_loading_model.rs"
+find = "self.reached_end && at_end"
+plant = "self.reached_end"
+rule = "a timeline around an event only becomes the live one at its end or when asked for"

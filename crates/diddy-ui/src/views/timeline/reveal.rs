@@ -1,7 +1,7 @@
 //! Bringing a row on screen in a list that follows its newest one, like the
 //! messages of a room or a thread.
 
-use gpui::{ListOffset, ListState, px};
+use gpui::{ListOffset, ListState, Pixels, px};
 
 use crate::timeline_model::jump_offset;
 
@@ -30,6 +30,29 @@ pub(in crate::views) fn shows_end(list: &ListState) -> bool {
     list.logical_scroll_top().item_ix >= list.item_count()
 }
 
+/// Has `list`, whose end shows, stay at the rows that are on screen: a list that is at its end
+/// keeps to it, and rows that are added there would take the view along, unseen ones and all.
+/// `below` is left free under its last row. Whether it was at its end.
+pub(super) fn hold_at_end(list: &ListState, below: Pixels) -> bool {
+    let viewport = list.viewport_bounds().size.height;
+    // Before the first layout nothing is on screen.
+    if !shows_end(list) || viewport <= px(0.) {
+        return false;
+    }
+    match held_back(list.max_offset_for_scrollbar().y, viewport, below) {
+        Some(distance) => list.scroll_by(distance),
+        // All of it is on screen.
+        None => list.scroll_to(ListOffset::default()),
+    }
+    true
+}
+
+/// How far to scroll from the end of a list to the row at the top of its view, if its rows
+/// `overflow` the view: from there the list is anchored at that row.
+fn held_back(overflow: Pixels, viewport: Pixels, below: Pixels) -> Option<Pixels> {
+    (overflow > px(0.)).then(|| below - viewport)
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{FollowMode, ListAlignment};
@@ -40,6 +63,22 @@ mod tests {
         let list = ListState::new(rows, ListAlignment::Bottom, px(0.));
         list.set_follow_mode(FollowMode::Tail);
         list
+    }
+
+    #[test]
+    fn a_list_is_held_at_the_rows_on_screen() {
+        // A view of 800 px, 90 of them under what floats over the rows.
+        assert_eq!(held_back(px(500.), px(800.), px(90.)), Some(px(-710.)));
+        assert_eq!(held_back(px(500.), px(800.), px(0.)), Some(px(-800.)));
+        // Rows that all fit are on screen from the first one on.
+        assert_eq!(held_back(px(0.), px(800.), px(90.)), None);
+    }
+
+    #[test]
+    fn a_list_without_layout_is_left_alone() {
+        let list = at_the_end(10);
+        assert!(!hold_at_end(&list, px(0.)));
+        assert!(shows_end(&list));
     }
 
     #[test]

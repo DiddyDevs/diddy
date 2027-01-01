@@ -1,5 +1,6 @@
 //! A room is opened, left and opened again, at its newest messages or at an event, while answers
-//! arrive or fail in every order: it never stays empty without a word.
+//! arrive or fail in every order: it never stays empty without a word. Reading on from an event
+//! gets to the newest messages without skipping any.
 
 use std::collections::BTreeSet;
 
@@ -20,6 +21,7 @@ enum Asked {
     Live(u64),
     Around(u64),
     Older(u64),
+    Newer(u64),
 }
 
 #[derive(Clone, Debug)]
@@ -42,6 +44,15 @@ struct State {
     mixed_up: bool,
     /// The last jump failed, and the user has not gone elsewhere since.
     jump_failed: bool,
+    /// The user is at the end of what shows.
+    at_end: bool,
+    /// The page before the newest message has come. There is one more to come.
+    paged: bool,
+    /// Reading on got to the live timeline.
+    went_live: bool,
+    /// The live timeline took over from one around an event that the user had not read to its
+    /// end.
+    skipped: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -57,6 +68,14 @@ enum Action {
     },
     /// The answer to [`Asked::Around`] where the message is among the newest ones: these come.
     HasEvent(u64),
+    /// The answer to [`Asked::Newer`]: a page of newer messages, with the newest one of the room
+    /// (`end`) or not. The last one may bring no `rows`.
+    Newer {
+        id: u64,
+        end: bool,
+        rows: bool,
+    },
+    ScrollToEnd,
     /// "Try again", or the connection is back.
     Again,
 }
@@ -73,6 +92,24 @@ impl State {
         if id == self.newest {
             self.loading.snapshot(around);
             (self.rows, self.pages, self.sends) = (0, 0, Some(around));
+            // The newest messages are shown at their end, those around an event at the event.
+            (self.at_end, self.paged) = (!around, false);
+        }
+    }
+
+    /// What the view does when the user is near the end.
+    fn newer(&mut self) {
+        if let Some(visit) = self.loading.start_newer() {
+            self.asked.insert(Asked::Newer(visit.0));
+        }
+    }
+
+    /// What the view does at the end of the messages.
+    fn go_live_at_end(&mut self) {
+        if self.loading.goes_live(self.at_end) {
+            self.skipped |= !self.at_end;
+            self.went_live = true;
+            self.open_live(true);
         }
     }
 
@@ -88,8 +125,7 @@ impl State {
             Again::Nothing => {}
             Again::Open => self.open_live(false),
             Again::Older => self.fill(),
-            // Newer messages are never asked for here.
-            Again::Newer => {}
+            Again::Newer => self.newer(),
         }
     }
 
@@ -114,19 +150,44 @@ impl Model for Room {
             failures: 0,
             mixed_up: false,
             jump_failed: false,
+            at_end: false,
+            paged: false,
+            went_live: false,
+            skipped: false,
         }
     }
 
     fn actions(&self, state: &State) -> Vec<Action> {
         let mut actions = Vec::new();
         for &to in &state.asked {
-            actions.push(Action::Answer { to, ok: true });
+            if let Asked::Newer(id) = to {
+                if state.paged {
+                    for rows in [false, true] {
+                        actions.push(Action::Newer {
+                            id,
+                            end: true,
+                            rows,
+                        });
+                    }
+                } else {
+                    actions.push(Action::Newer {
+                        id,
+                        end: false,
+                        rows: true,
+                    });
+                }
+            } else {
+                actions.push(Action::Answer { to, ok: true });
+            }
             if state.failures < FAILURES {
                 actions.push(Action::Answer { to, ok: false });
             }
             if let Asked::Around(id) = to {
                 actions.push(Action::HasEvent(id));
             }
+        }
+        if state.loading.is_open() && state.loading.is_around() && !state.at_end {
+            actions.push(Action::ScrollToEnd);
         }
         if state.clicks < CLICKS {
             for at_event in [false, true] {
@@ -146,7 +207,10 @@ impl Model for Room {
     }
 
     fn must_happen(&self, action: &Action) -> bool {
-        matches!(action, Action::Answer { .. } | Action::HasEvent(_))
+        matches!(
+            action,
+            Action::Answer { .. } | Action::HasEvent(_) | Action::Newer { .. }
+        )
     }
 
     fn apply(&self, state: &mut State, action: &Action) {
@@ -183,11 +247,32 @@ impl Model for Room {
                 state.asked.remove(&Asked::Around(*id));
                 state.send(*id, false);
             }
+            Action::ScrollToEnd => {
+                state.at_end = true;
+                state.loading.scrolled();
+                state.newer();
+                state.go_live_at_end();
+            }
+            Action::Newer { id, end, rows } => {
+                state.asked.remove(&Asked::Newer(*id));
+                let before = state.loading.clone();
+                let current = Visit(*id) == before.visit;
+                if state.loading.newer_done(Visit(*id), Ok(*end)) {
+                    // The view holds the rows on screen: new ones are below.
+                    state.at_end &= !*rows;
+                    state.paged = true;
+                    if *end {
+                        state.go_live_at_end();
+                    }
+                }
+                state.mixed_up |= !current && state.loading != before;
+            }
             Action::Answer { to, ok } => {
                 state.asked.remove(to);
                 state.failures += u8::from(!ok);
                 let before = state.loading.clone();
-                let (Asked::Live(id) | Asked::Around(id) | Asked::Older(id)) = *to;
+                let (Asked::Live(id) | Asked::Around(id) | Asked::Older(id) | Asked::Newer(id)) =
+                    *to;
                 let current = Visit(id) == before.visit;
                 match to {
                     Asked::Live(id) if *ok => state.send(*id, false),
@@ -203,6 +288,10 @@ impl Model for Room {
                         let again = state.loading.around_failed(Visit(*id), jump);
                         state.jump_failed |= current;
                         state.follow(again);
+                    }
+                    // Only failures come this way, see [`Action::Newer`].
+                    Asked::Newer(id) => {
+                        state.loading.newer_done(Visit(*id), Err(()));
                     }
                     Asked::Older(id) => {
                         let result = if *ok {
@@ -272,6 +361,16 @@ impl Model for Room {
                 "a jump that failed is told until the user goes on",
                 "□ (jump_failed ⇔ missed ≠ ∅)",
                 |_, s: &State| s.jump_failed == s.loading.missed().is_some(),
+            ),
+            Rule::always(
+                "a timeline around an event only becomes the live one at its end or when asked for",
+                "□ ¬skipped",
+                |_, s: &State| !s.skipped,
+            ),
+            Rule::possible(
+                "reading on from an event gets to the newest messages",
+                "∃◇ went_live",
+                |_, s: &State| s.went_live,
             ),
             Rule::possible(
                 "a room that failed shows its start after trying again",
