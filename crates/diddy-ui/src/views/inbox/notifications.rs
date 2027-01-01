@@ -1,19 +1,22 @@
 //! Inbox → Notifications: the messages that notified the user, newest first,
 //! in runs of the same room, with the "All" / "Highlighted" filter and "Mark
-//! as Read" per room; a click on a message shows it in its room.
+//! as Read" per room; a click on a message shows it in its room. While it is
+//! on screen it follows the unread counts and asks for what is new.
 
 use std::collections::HashSet;
 
 use diddy_core::{InboxNotification, RoomSummary};
 use gpui::prelude::*;
-use gpui::{AnyElement, ElementId, Entity, FontWeight, Point, ScrollHandle, Window, div, px};
+use gpui::{AnyElement, ElementId, Entity, FontWeight, Point, ScrollHandle, Task, Window, div, px};
+use web_time::Instant;
 
 use crate::components::bounce::bounce;
 use crate::components::{Avatar, Button, EmptyState, SegmentedControl, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::inbox_model::{
     FeedRequest, FeedStatus, NO_NOTIFICATIONS, NO_NOTIFICATIONS_TEXT, NotificationGroup,
-    NotificationList, notification_room_indices,
+    NotificationList, new_notifications, notification_room_indices, refresh_wait,
+    unread_fingerprint,
 };
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::profile_model::name_color;
@@ -24,6 +27,7 @@ use crate::views::page_kit::{
     Tone, error_state, list_card, list_row, note, page_body, page_column, page_header, pill,
     room_avatar, section_title, skeleton_rows,
 };
+use crate::views::timeline::floats::float_chip;
 use crate::views::trust_mark;
 
 pub struct NotificationsView {
@@ -32,24 +36,110 @@ pub struct NotificationsView {
     scroll: ScrollHandle,
     /// Rooms whose "Mark as Read" is on its way.
     marking: HashSet<String>,
+    /// The page is on screen, so it is kept current.
+    shown: bool,
+    /// [`unread_fingerprint`] as the page last saw it.
+    unread: u64,
+    refreshed_at: Option<Instant>,
+    /// Waits to send the next refresh.
+    refresh_timer: Option<Task<()>>,
 }
 
 impl NotificationsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this: &mut Self, _, cx| {
+            this.unread_changed(cx);
+            cx.notify();
+        })
+        .detach();
+        // A new message in any room changes its counts without the above.
+        cx.subscribe(&state, |this, _, change: &StateChange, cx| {
+            if *change == StateChange::RoomActivity {
+                this.unread_changed(cx);
+            }
+        })
+        .detach();
         redraw_on(&state, cx, |_, change, _| {
             matches!(change, StateChange::Profile(_))
         });
+        let unread = unread_fingerprint(&state.read(cx).rooms);
         let mut view = Self {
             state,
             list: NotificationList::default(),
             scroll: ScrollHandle::new(),
             marking: HashSet::new(),
+            shown: true,
+            unread,
+            refreshed_at: None,
+            refresh_timer: None,
         };
         let request = view.list.reload(false);
         view.send(request, cx);
         view
+    }
+
+    /// Says whether the page is on screen. Coming back, it asks for what is new.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown == shown {
+            return;
+        }
+        self.shown = shown;
+        self.refresh_timer = None;
+        if !shown {
+            return;
+        }
+        self.unread = unread_fingerprint(&self.state.read(cx).rooms);
+        if !self.list.is_loaded() {
+            self.retry(cx);
+        }
+        self.refresh(cx);
+    }
+
+    fn unread_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.shown {
+            return;
+        }
+        let unread = unread_fingerprint(&self.state.read(cx).rooms);
+        if unread != self.unread {
+            self.unread = unread;
+            self.refresh_soon(cx);
+        }
+    }
+
+    /// Refreshes after a moment. A refresh that already waits covers this one too.
+    fn refresh_soon(&mut self, cx: &mut Context<Self>) {
+        if !self.shown || self.refresh_timer.is_some() {
+            return;
+        }
+        let wait = refresh_wait(self.refreshed_at.map(|at| at.elapsed()));
+        self.refresh_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| {
+                this.refresh_timer = None;
+                this.refresh(cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(request) = self.list.refresh() {
+            self.refreshed_at = Some(Instant::now());
+            self.send(request, cx);
+        }
+    }
+
+    fn at_top(&self) -> bool {
+        f32::from(self.scroll.offset().y) > -1.
+    }
+
+    fn show_waiting(&mut self, cx: &mut Context<Self>) {
+        self.list.show_waiting();
+        if self.list.wants_refresh() {
+            self.refresh_soon(cx);
+        }
+        cx.notify();
     }
 
     fn set_filter(&mut self, only_highlight: bool, cx: &mut Context<Self>) {
@@ -57,6 +147,7 @@ impl NotificationsView {
             return;
         }
         let request = self.list.reload(only_highlight);
+        self.refresh_timer = None;
         self.scroll.set_offset(Point::default());
         self.send(request, cx);
     }
@@ -79,15 +170,24 @@ impl NotificationsView {
             .read(cx)
             .core()
             .notifications_feed(request.from, request.only_highlight);
-        let generation = request.generation;
+        let (generation, refresh) = (request.generation, request.refresh);
         cx.spawn(async move |this, cx| {
             let result = feed.await.map_err(|err| format!("{err:#}"));
             this.update(cx, |this, cx| {
-                if this.list.apply(generation, result) {
+                let wanted = if refresh {
+                    let at_top = this.at_top();
+                    this.list.apply_refresh(generation, result, at_top)
+                } else {
+                    this.list.apply(generation, result)
+                };
+                if wanted {
                     if this.list.wants_more_now() {
                         this.load_more(cx);
                     }
                     cx.notify();
+                }
+                if this.list.wants_refresh() {
+                    this.refresh_soon(cx);
                 }
             })
             .ok();
@@ -340,6 +440,31 @@ impl Render for NotificationsView {
         if should_load_more(remaining, paging) {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
+        let waiting = self.list.waiting();
+        let at_top = self.at_top();
+        if waiting > 0 && at_top {
+            // Scrolled up by hand: the new ones belong there now.
+            cx.defer_in(window, |this, _, cx| this.show_waiting(cx));
+        }
+        let new_ones = (waiting > 0 && !at_top).then(|| {
+            h_flex()
+                .absolute()
+                .top(px(12.))
+                .left_0()
+                .right_0()
+                .justify_center()
+                .child(float_chip(
+                    "new-notifications",
+                    Icon::ArrowTop,
+                    new_notifications(waiting),
+                    true,
+                    cx.listener(|this, _, _, cx| {
+                        this.scroll.set_offset(Point::default());
+                        this.show_waiting(cx);
+                    }),
+                    &theme,
+                ))
+        });
         let phone = crate::state::on_phone(cx);
         // Beside the title there is no room for it on a phone.
         let filter = phone.then(|| {
@@ -364,12 +489,20 @@ impl Render for NotificationsView {
                 )
                 .when(!phone, |header| header.child(self.render_filter(cx))),
             )
-            .child(bounce(
-                "notifications-body-ends",
-                self.scroll.clone(),
-                page_body("notifications-body")
-                    .track_scroll(&self.scroll)
-                    .child(column),
-            ))
+            .child(
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(bounce(
+                        "notifications-body-ends",
+                        self.scroll.clone(),
+                        page_body("notifications-body")
+                            .track_scroll(&self.scroll)
+                            .child(column),
+                    ))
+                    // Over the list, which it must not push down.
+                    .children(new_ones),
+            )
     }
 }

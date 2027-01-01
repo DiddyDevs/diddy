@@ -3149,6 +3149,10 @@
     "This file is too large: it is {{size}}, the limit is {{max}}.": "Diese Datei ist zu groß: Sie hat {{size}}, erlaubt sind {{max}}.",
     "A local address lets people join through your homeserver.": "Über eine lokale Adresse können Leute über deinen Homeserver beitreten.",
     "New notifications will show up here.": "Neue Benachrichtigungen erscheinen hier.",
+    "{{count}} new notifications": {
+      "one": "{{count}} neue Benachrichtigung",
+      "other": "{{count}} neue Benachrichtigungen"
+    },
     "Enter starts a new line, and {{newline_key}} + Enter sends the message.": "Die Eingabetaste beginnt eine neue Zeile, {{newline_key}} + Eingabetaste sendet die Nachricht.",
     "Open a new terminal window and type diddy. If it is not found, sign out of your computer once.": "Öffne ein neues Terminalfenster und tippe diddy. Falls es nicht gefunden wird, melde dich einmal vom Computer ab.",
     "Type diddy in a terminal. With diddy mcp install, Claude Code, Codex and Cursor can use it too.": "Tippe diddy in ein Terminal. Mit diddy mcp install können auch Claude Code, Codex und Cursor es benutzen.",

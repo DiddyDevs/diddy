@@ -1,12 +1,16 @@
 //! The rules of the inbox pages (Notifications, Invites, Saved) as plain data
 //! and functions, so they can be tested without GPUI.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use aho_corasick::AhoCorasick;
-use diddy_core::{InboxNotification, InviteDetails, InviteKind, InviteSummary, NotificationFeed};
+use diddy_core::{
+    InboxNotification, InviteDetails, InviteKind, InviteSummary, NotificationFeed, RoomSummary,
+};
 
 // --- Notifications ----------------------------------------------------------
 
@@ -27,6 +31,8 @@ pub struct FeedRequest {
     pub generation: u64,
     pub from: Option<String>,
     pub only_highlight: bool,
+    /// The first page again, for [`NotificationList::apply_refresh`].
+    pub refresh: bool,
 }
 
 /// Notifications of one room in a row, under one header.
@@ -75,15 +81,24 @@ pub fn notification_room_indices<'a>(
 const MAX_EMPTY_PAGES: u32 = 5;
 
 /// The notifications loaded so far, with the "Highlighted" filter.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct NotificationList {
     items: Vec<InboxNotification>,
-    seen: HashSet<String>,
+    /// The events of `items`. Sorted, as the spec compares states as text.
+    seen: BTreeSet<String>,
     only_highlight: bool,
     next: Option<String>,
     status: FeedStatus,
     empty_pages: u32,
     generation: u64,
+    /// The first page has arrived, so there is something to keep current.
+    loaded: bool,
+    /// The first page has been asked for again. Apart from `status`, as paging goes on meanwhile.
+    refreshing: bool,
+    /// A change came while no refresh could be sent.
+    again: bool,
+    /// The first page as last refreshed, while what is new on it is not shown.
+    held: Option<NotificationFeed>,
 }
 
 impl NotificationList {
@@ -108,6 +123,10 @@ impl NotificationList {
         self.empty_pages = 0;
         self.only_highlight = only_highlight;
         self.generation += 1;
+        self.loaded = false;
+        self.refreshing = false;
+        self.again = false;
+        self.held = None;
         self.request()
     }
 
@@ -119,12 +138,122 @@ impl NotificationList {
         matches!(self.status, FeedStatus::Failed(_)).then(|| self.request())
     }
 
+    /// Whether the first page has arrived; before that there is nothing to refresh.
+    pub fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// Asks for the first page again, without clearing anything. While one is on its way, or
+    /// before the first page has arrived, [`Self::wants_refresh`] remembers it for later.
+    pub fn refresh(&mut self) -> Option<FeedRequest> {
+        if self.refreshing || !self.loaded {
+            self.again = true;
+            return None;
+        }
+        self.again = false;
+        self.refreshing = true;
+        Some(FeedRequest {
+            generation: self.generation,
+            from: None,
+            only_highlight: self.only_highlight,
+            refresh: true,
+        })
+    }
+
+    /// Whether [`Self::refresh`] was turned down and would be answered now.
+    pub fn wants_refresh(&self) -> bool {
+        self.again && self.loaded && !self.refreshing
+    }
+
+    /// Takes the answer to a refresh. What is read now is marked read at once. What is new
+    /// shows at once with the list `at_top`, and waits otherwise, so that nothing moves under
+    /// the reader. Returns whether anything may have changed.
+    pub fn apply_refresh(
+        &mut self,
+        generation: u64,
+        result: Result<NotificationFeed, String>,
+        at_top: bool,
+    ) -> bool {
+        if generation != self.generation || !self.refreshing {
+            return false;
+        }
+        self.refreshing = false;
+        // The list stays as it is; the next change asks again.
+        let Ok(mut page) = result else {
+            return false;
+        };
+        keep_read(&mut self.items, &page.notifications);
+        if let Some(held) = &self.held {
+            keep_read(&mut page.notifications, &held.notifications);
+        }
+        let new = page
+            .notifications
+            .iter()
+            .any(|item| !self.seen.contains(&item.event_id));
+        self.held = new.then_some(page);
+        if at_top {
+            self.show_waiting();
+        }
+        true
+    }
+
+    /// How many new notifications wait to be shown.
+    pub fn waiting(&self) -> usize {
+        self.held.as_ref().map_or(0, |page| {
+            page.notifications
+                .iter()
+                .filter(|item| !self.seen.contains(&item.event_id))
+                .count()
+        })
+    }
+
+    /// Puts what waits into the list. A page with nothing of the list on it is more than a page
+    /// ahead, with an unknown number of notifications in between: it takes the list's place.
+    pub fn show_waiting(&mut self) {
+        let Some(page) = self.held.take() else {
+            return;
+        };
+        let apart = !page.notifications.is_empty()
+            && !page
+                .notifications
+                .iter()
+                .any(|item| self.seen.contains(&item.event_id));
+        if apart {
+            // A page still on its way belongs to the old list.
+            self.generation = self.generation.wrapping_add(1);
+            self.again |= self.refreshing;
+            self.refreshing = false;
+            self.items.clear();
+            self.seen.clear();
+            self.next = None;
+            self.empty_pages = 0;
+            self.status = FeedStatus::Loading;
+            self.apply(self.generation, Ok(page));
+            return;
+        }
+        // Each new one goes where the server has it: after the known one before it.
+        let mut at = 0;
+        for new in page.notifications {
+            if self.seen.insert(new.event_id.clone()) {
+                self.items.insert(at, new);
+                at += 1;
+            } else if let Some(known) = self
+                .items
+                .iter()
+                .position(|item| item.event_id == new.event_id)
+            {
+                at = known + 1;
+            }
+        }
+    }
+
     fn request(&mut self) -> FeedRequest {
         self.status = FeedStatus::Loading;
         FeedRequest {
             generation: self.generation,
             from: self.next.clone(),
             only_highlight: self.only_highlight,
+            refresh: false,
         }
     }
 
@@ -140,6 +269,7 @@ impl NotificationList {
                 return true;
             }
         };
+        self.loaded = true;
         let before = self.items.len();
         for item in feed.notifications {
             if self.seen.insert(item.event_id.clone()) {
@@ -170,7 +300,16 @@ impl NotificationList {
 
     /// After "Mark as Read": the room's notifications count as read.
     pub fn mark_room_read(&mut self, room_id: &str) {
-        for item in self.items.iter_mut().filter(|item| item.room_id == room_id) {
+        let held = self
+            .held
+            .iter_mut()
+            .flat_map(|page| page.notifications.iter_mut());
+        for item in self
+            .items
+            .iter_mut()
+            .chain(held)
+            .filter(|item| item.room_id == room_id)
+        {
             item.is_read = true;
         }
     }
@@ -193,6 +332,53 @@ impl NotificationList {
         }
         groups
     }
+}
+
+/// Marks as read what `newer` has as read. Never back to unread: the server may still be behind
+/// "Mark as Read".
+fn keep_read(items: &mut [InboxNotification], newer: &[InboxNotification]) {
+    let read: HashSet<&str> = newer
+        .iter()
+        .filter(|item| item.is_read)
+        .map(|item| item.event_id.as_str())
+        .collect();
+    for item in items {
+        item.is_read |= read.contains(item.event_id.as_str());
+    }
+}
+
+/// How long after a change the page is asked for again, so that a burst of them is one request.
+const REFRESH_DELAY: Duration = Duration::from_secs(1);
+/// The shortest time between two refreshes.
+const REFRESH_SPACING: Duration = Duration::from_secs(3);
+
+/// How long to wait for the next refresh, `since_last` after the one before.
+pub fn refresh_wait(since_last: Option<Duration>) -> Duration {
+    since_last.map_or(REFRESH_DELAY, |since| {
+        REFRESH_SPACING.saturating_sub(since).max(REFRESH_DELAY)
+    })
+}
+
+/// A number that changes with the unread counts of the rooms: when it does, the notifications may
+/// have changed. The order of the rooms does not matter.
+pub fn unread_fingerprint(rooms: &[RoomSummary]) -> u64 {
+    rooms
+        .iter()
+        .filter(|room| room.unread_notifications > 0 || room.unread_highlights > 0)
+        .map(|room| {
+            let mut hasher = DefaultHasher::new();
+            (&room.id, room.unread_notifications, room.unread_highlights).hash(&mut hasher);
+            hasher.finish()
+        })
+        .fold(0, u64::wrapping_add)
+}
+
+pub fn new_notifications(count: usize) -> String {
+    diddy_i18n::tn!(
+        "{{count}} new notification",
+        "{{count}} new notifications",
+        count
+    )
 }
 
 pub const NO_NOTIFICATIONS: &str = diddy_i18n::t_mark!("You're all caught up");
@@ -679,6 +865,163 @@ mod tests {
         }
         assert_eq!(asked, MAX_EMPTY_PAGES);
         assert_eq!(*list.status(), FeedStatus::End);
+    }
+
+    fn events(list: &NotificationList) -> Vec<&str> {
+        list.items()
+            .iter()
+            .map(|item| item.event_id.as_str())
+            .collect()
+    }
+
+    fn read(list: &NotificationList) -> Vec<&str> {
+        list.items()
+            .iter()
+            .filter(|item| item.is_read)
+            .map(|item| item.event_id.as_str())
+            .collect()
+    }
+
+    /// A list with `$2` and `$1`, both unread, and more to load.
+    fn loaded() -> NotificationList {
+        let mut list = NotificationList::default();
+        let first = list.reload(false);
+        list.apply(
+            first.generation,
+            feed(&[("!a", "$2", false), ("!a", "$1", false)], Some("t1")),
+        );
+        list
+    }
+
+    #[test]
+    fn a_refresh_puts_new_notifications_in_front() {
+        let mut list = loaded();
+        let refresh = list.refresh().unwrap();
+        assert!(refresh.refresh);
+        assert_eq!(refresh.from, None);
+        assert!(list.apply_refresh(
+            refresh.generation,
+            feed(&[("!a", "$3", false), ("!a", "$2", true)], Some("t9")),
+            true
+        ));
+        assert_eq!(events(&list), ["$3", "$2", "$1"]);
+        assert_eq!(read(&list), ["$2"]);
+        assert_eq!(list.waiting(), 0);
+        // Paging goes on where it was, not where the refreshed page ends.
+        assert_eq!(list.load_more().unwrap().from.as_deref(), Some("t1"));
+    }
+
+    #[test]
+    fn new_notifications_wait_while_the_list_is_scrolled_down() {
+        let mut list = loaded();
+        let refresh = list.refresh().unwrap();
+        list.apply_refresh(
+            refresh.generation,
+            feed(&[("!a", "$3", false), ("!a", "$2", true)], Some("t9")),
+            false,
+        );
+        assert_eq!(events(&list), ["$2", "$1"]);
+        assert_eq!(read(&list), ["$2"]);
+        assert_eq!(list.waiting(), 1);
+        list.show_waiting();
+        assert_eq!(events(&list), ["$3", "$2", "$1"]);
+        assert_eq!(list.waiting(), 0);
+    }
+
+    #[test]
+    fn more_than_a_page_of_new_notifications_replaces_the_list() {
+        let mut list = loaded();
+        let older = list.load_more().unwrap();
+        let refresh = list.refresh().unwrap();
+        list.apply_refresh(
+            refresh.generation,
+            feed(&[("!a", "$9", false), ("!a", "$8", false)], Some("t8")),
+            false,
+        );
+        assert_eq!(events(&list), ["$2", "$1"]);
+        assert_eq!(list.waiting(), 2);
+        list.show_waiting();
+        assert_eq!(events(&list), ["$9", "$8"]);
+        assert_eq!(*list.status(), FeedStatus::More);
+        // The page that was loading for the old list would leave a gap behind the new one.
+        assert!(!list.apply(older.generation, feed(&[("!a", "$0", false)], None)));
+        assert_eq!(list.load_more().unwrap().from.as_deref(), Some("t8"));
+    }
+
+    #[test]
+    fn marked_as_read_stays_read() {
+        let mut list = loaded();
+        let refresh = list.refresh().unwrap();
+        list.apply_refresh(
+            refresh.generation,
+            feed(&[("!a", "$3", false), ("!a", "$2", false)], None),
+            false,
+        );
+        list.mark_room_read("!a");
+        // The server has not heard of it yet.
+        let again = list.refresh().unwrap();
+        list.apply_refresh(
+            again.generation,
+            feed(&[("!a", "$3", false), ("!a", "$2", false)], None),
+            true,
+        );
+        assert_eq!(read(&list), ["$3", "$2", "$1"]);
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_list() {
+        let mut list = loaded();
+        let refresh = list.refresh().unwrap();
+        assert!(!list.apply_refresh(refresh.generation, Err("offline".into()), true));
+        assert_eq!(events(&list), ["$2", "$1"]);
+        assert_eq!(*list.status(), FeedStatus::More);
+        assert!(list.refresh().is_some());
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_asked_about_is_remembered() {
+        let mut list = NotificationList::default();
+        let first = list.reload(false);
+        assert_eq!(list.refresh(), None);
+        assert!(!list.wants_refresh());
+        list.apply(first.generation, feed(&[], None));
+        assert!(list.wants_refresh());
+        let refresh = list.refresh().unwrap();
+        assert!(!list.wants_refresh());
+        assert_eq!(list.refresh(), None);
+        list.apply_refresh(refresh.generation, feed(&[("!a", "$1", false)], None), true);
+        assert!(list.wants_refresh());
+        assert_eq!(events(&list), ["$1"]);
+    }
+
+    #[test]
+    fn refreshes_are_delayed_and_spaced() {
+        let seconds = Duration::from_secs;
+        assert_eq!(refresh_wait(None), seconds(1));
+        assert_eq!(refresh_wait(Some(Duration::ZERO)), seconds(3));
+        assert_eq!(refresh_wait(Some(seconds(1))), seconds(2));
+        assert_eq!(refresh_wait(Some(seconds(60))), seconds(1));
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_unread_counts_only() {
+        let room = |id: &str, notifications, highlights| RoomSummary {
+            id: id.into(),
+            unread_notifications: notifications,
+            unread_highlights: highlights,
+            ..Default::default()
+        };
+        let before = unread_fingerprint(&[room("!a", 1, 0), room("!b", 0, 0)]);
+        assert_eq!(
+            before,
+            unread_fingerprint(&[room("!c", 0, 0), room("!a", 1, 0)])
+        );
+        assert_ne!(before, unread_fingerprint(&[room("!a", 2, 0)]));
+        assert_ne!(before, unread_fingerprint(&[room("!a", 1, 1)]));
+        // Read in one room and new in another leaves the sum as it was.
+        assert_ne!(before, unread_fingerprint(&[room("!b", 1, 0)]));
+        assert_eq!(new_notifications(1), "1 new notification");
+        assert_eq!(new_notifications(3), "3 new notifications");
     }
 
     #[test]

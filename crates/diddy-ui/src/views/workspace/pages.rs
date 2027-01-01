@@ -32,6 +32,7 @@ pub(super) struct Pages {
     message_search: Option<Entity<MessageSearchView>>,
     /// Kept while hidden, so a half-typed user ID survives a look elsewhere.
     create_chat: Option<Entity<CreateChatView>>,
+    /// Kept while hidden, so reading a mention does not lose the place in the list.
     notifications: Option<Entity<NotificationsView>>,
     saved: Option<Entity<SavedView>>,
     invites: Option<Entity<InvitesView>>,
@@ -95,6 +96,11 @@ impl Workspace {
         {
             search.update(cx, |_, cx| crate::media_budget::leave_room(cx));
         }
+        if page != Some(Page::Notifications)
+            && let Some(notifications) = &self.pages.notifications
+        {
+            notifications.update(cx, |_, cx| crate::media_budget::leave_room(cx));
+        }
         self.drop_hidden_pages_later(page.is_some(), cx);
     }
 
@@ -103,7 +109,8 @@ impl Workspace {
         let kept = pages.explore.is_some()
             || pages.lobby.is_some()
             || pages.message_search.is_some()
-            || pages.create_chat.is_some();
+            || pages.create_chat.is_some()
+            || pages.notifications.is_some();
         if page_shown || !kept {
             pages.hidden = None;
         } else if pages.hidden.is_none() {
@@ -120,7 +127,8 @@ impl Workspace {
         }
     }
 
-    /// Creates the Inbox page that is shown and drops the others.
+    /// Creates the Inbox page that is shown. Notifications is kept while hidden, and told
+    /// whether it is on screen; the other two are dropped.
     fn sync_inbox(&mut self, page: Option<&Page>, cx: &mut Context<Self>) {
         let pages = &mut self.pages;
         let mut changed = false;
@@ -139,8 +147,9 @@ impl Workspace {
             }
             _ => {}
         }
-        if page != Some(&Page::Notifications) {
-            changed |= pages.notifications.take().is_some();
+        if let Some(notifications) = &pages.notifications {
+            let shown = page == Some(&Page::Notifications);
+            notifications.update(cx, |view, cx| view.set_shown(shown, cx));
         }
         if page != Some(&Page::Saved) {
             changed |= pages.saved.take().is_some();
