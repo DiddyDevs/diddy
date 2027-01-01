@@ -44,7 +44,31 @@ fn fold_accent(c: char) -> char {
     }
 }
 
-/// Whether every word of `query` starts a word of `text`.
+/// Whether `c` belongs to a script that puts no spaces between words. Hangul does.
+fn without_spaces(c: char) -> bool {
+    matches!(
+        c,
+        // Thai and Lao, Burmese, Khmer.
+        '\u{0E00}'..='\u{0EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}'
+        // The Han repeat mark, Hiragana and Katakana with their extensions.
+        | '\u{3005}' | '\u{3040}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' | '\u{FF66}'..='\u{FF9F}'
+        // Han.
+        | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+        | '\u{20000}'..='\u{3FFFF}'
+    )
+}
+
+/// Whether `want` of a query finds `word` of a text. It has to start it, except
+/// in a script without spaces, where a whole phrase is one word.
+fn finds(word: &str, want: &str) -> bool {
+    if want.chars().any(without_spaces) {
+        word.contains(want)
+    } else {
+        word.starts_with(want)
+    }
+}
+
+/// Whether [`finds`] holds for every word of `query` and some word of `text`.
 pub fn text_matches(text: &str, query: &str) -> bool {
     let wanted = words(query);
     if wanted.is_empty() {
@@ -53,11 +77,25 @@ pub fn text_matches(text: &str, query: &str) -> bool {
     let have = words(text);
     wanted
         .iter()
-        .all(|want| have.iter().any(|word| word.starts_with(want.as_str())))
+        .all(|want| have.iter().any(|word| finds(word, want)))
 }
 
-/// The byte ranges of `text` that `query` matches: the start of each word one
-/// of its words begins, to mark them in a result.
+/// The bytes of `word`, given as its letters and where each is, that `want`
+/// marks: where [`finds`] finds it first.
+fn marked(word: &[(usize, usize, char)], want: &str) -> Option<Range<usize>> {
+    let length = want.chars().count();
+    let is_want =
+        |letters: &[(usize, usize, char)]| letters.iter().map(|letter| letter.2).eq(want.chars());
+    let letters = if want.chars().any(without_spaces) {
+        word.windows(length).find(|letters| is_want(letters))
+    } else {
+        word.get(..length).filter(|letters| is_want(letters))
+    }?;
+    Some(letters.first()?.0..letters.last()?.1)
+}
+
+/// The byte ranges of `text` that `query` matches, in order and apart from each
+/// other, to mark them in a result.
 pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
     let wanted = words(query);
     if wanted.is_empty() {
@@ -75,20 +113,20 @@ pub fn match_ranges(text: &str, query: &str) -> Vec<Range<usize>> {
             found.push(Vec::new());
         }
     }
-    found
+    let mut ranges: Vec<_> = found
         .iter()
-        .filter_map(|word| {
-            let longest = wanted
-                .iter()
-                .filter(|want| {
-                    let mut letters = word.iter().map(|letter| letter.2);
-                    want.chars().all(|c| letters.next() == Some(c))
-                })
-                .map(|want| want.chars().count())
-                .max()?;
-            Some(word.first()?.0..word.get(longest.checked_sub(1)?)?.1)
-        })
-        .collect()
+        .flat_map(|word| wanted.iter().filter_map(move |want| marked(word, want)))
+        .collect();
+    ranges.sort_by_key(|range| (range.start, range.end));
+    // Two words of the query may mark the same letters.
+    ranges.dedup_by(|next, last| {
+        let overlaps = next.start < last.end;
+        if overlaps {
+            last.end = last.end.max(next.end);
+        }
+        overlaps
+    });
+    ranges
 }
 
 /// Whether the page shows up for `query`: by its name, keywords or the title
@@ -221,6 +259,19 @@ mod tests {
     }
 
     #[test]
+    fn writing_without_spaces_is_found_inside_a_word() {
+        assert!(text_matches("噪声抑制", "抑制"));
+        assert_eq!(match_ranges("噪声抑制", "抑制"), vec![6..12; 1]);
+        assert_eq!(match_ranges("噪声抑制", "抑制 噪声"), [0..6, 6..12]);
+        // What two words of the query share is marked once.
+        assert_eq!(match_ranges("噪声抑制", "声抑 抑制"), vec![3..12; 1]);
+        assert!(text_matches("GIF动画", "gif 动画"));
+        assert!(!text_matches("GIF动画", "if"));
+        // Korean puts spaces between words.
+        assert!(!text_matches("알림소리", "소리"));
+    }
+
+    #[test]
     fn accents_and_punctuation_are_ignored() {
         assert!(text_matches("Übersicht", "ubersicht"));
         assert!(text_matches("Media & Previews", "media previews"));
@@ -274,9 +325,22 @@ mod tests {
 
     /// A text in the German that ships with Diddy.
     fn german(text: &'static str) -> &'static str {
-        static FILE: LazyLock<LocaleFile> =
-            LazyLock::new(|| diddy_i18n::language_file("de").expect("German ships with Diddy"));
-        let entry = FILE
+        static FILE: LazyLock<LocaleFile> = LazyLock::new(|| language_file("de"));
+        translated(&FILE, text)
+    }
+
+    /// A text in the Chinese that ships with Diddy.
+    fn chinese(text: &'static str) -> &'static str {
+        static FILE: LazyLock<LocaleFile> = LazyLock::new(|| language_file("zh-Hans"));
+        translated(&FILE, text)
+    }
+
+    fn language_file(code: &str) -> LocaleFile {
+        diddy_i18n::language_file(code).expect("the language ships with Diddy")
+    }
+
+    fn translated(file: &'static LocaleFile, text: &'static str) -> &'static str {
+        let entry = file
             .entries
             .iter()
             .find(|(key, _)| key.context.is_none() && key.text == text);
@@ -308,6 +372,22 @@ mod tests {
         // The English words keep finding them.
         assert!(page_matches_in(Page::Account, "password", german));
         assert!(!page_matches_in(Page::About, "passwort", german));
+    }
+
+    #[test]
+    fn spell_checking_is_found() {
+        assert!(page_matches_in(Page::Chat, "spell", |text| text));
+        assert!(page_matches_in(Page::Chat, "rechtschreibung", german));
+        assert!(page_matches_in(Page::Chat, "rechtschreibprüf", german));
+        assert!(page_matches_in(Page::Chat, "拼写", chinese));
+    }
+
+    #[test]
+    fn chinese_is_found_inside_a_title() {
+        for (page, query) in [(Page::Calls, "抑制"), (Page::Appearance, "大小")] {
+            assert!(page_matches_in(page, query, chinese), "{query}");
+        }
+        assert!(TitleSearch::new("大小", chinese).finds("文字大小"));
     }
 
     #[test]
