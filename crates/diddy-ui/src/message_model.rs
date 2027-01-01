@@ -330,15 +330,15 @@ pub fn last_editable(items: &[TimelineItem], expired_before_ms: Option<u64>) -> 
 /// The newest reply of a thread that the server knows, to tell whether there is
 /// something to mark as read. `None` while the thread only has its first
 /// message.
-pub fn newest_reply<'a>(items: &'a [TimelineItem], root_event_id: &str) -> Option<&'a str> {
+pub fn newest_reply<'a>(items: &'a [TimelineItem], root_event_id: &str) -> Option<(&'a str, u64)> {
     items
         .iter()
         .rev()
         .find_map(|item| match &item.kind {
-            ItemKind::Event(event) => event.event_id.as_deref(),
+            ItemKind::Event(event) => Some((event.event_id.as_deref()?, event.timestamp_ms)),
             _ => None,
         })
-        .filter(|id| *id != root_event_id)
+        .filter(|(id, _)| *id != root_event_id)
 }
 
 /// What the "N replies" label under a thread panel's root counts: the
@@ -1069,9 +1069,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_thread_receipt_keeps_the_displayed_position_when_the_tail_advances() {
+        let mut items = vec![event("root", false, false), event("a", false, false)];
+        if let ItemKind::Event(reply) = &mut items[1].kind {
+            reply.timestamp_ms = 10;
+        }
+        let (id, timestamp_ms) = newest_reply(&items, "$root").unwrap();
+        let pending = (id.to_owned(), timestamp_ms);
+        items.push(event("b", false, false));
+        assert_eq!(newest_reply(&items, "$root").unwrap().0, "$b");
+        assert_eq!(pending, ("$a".to_owned(), 10));
+    }
+
+    #[test]
     fn newest_reply_is_never_the_root() {
         let items = [event("root", false, false), event("a", false, false)];
-        assert_eq!(newest_reply(&items, "$root"), Some("$a"));
+        assert_eq!(newest_reply(&items, "$root"), Some(("$a", 0)));
         assert_eq!(newest_reply(&items[..1], "$root"), None);
         assert_eq!(newest_reply(&[], "$root"), None);
     }

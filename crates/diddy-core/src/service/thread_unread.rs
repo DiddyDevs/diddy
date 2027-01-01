@@ -93,7 +93,7 @@ enum Command {
     LoadMore,
     /// We just sent a receipt for this thread; do not wait for sync to echo
     /// it before dropping the marker.
-    MarkedRead(OwnedEventId),
+    MarkedRead(OwnedEventId, u64),
 }
 
 impl ThreadWatch {
@@ -222,14 +222,14 @@ impl Core {
         )
     }
 
-    pub(super) fn thread_marked_read(&self, room_id: &str, root_event_id: &str) {
+    pub(super) fn thread_marked_read(&self, room_id: &str, root_event_id: &str, timestamp_ms: u64) {
         let (Ok(room_id), Ok(root)) = (RoomId::parse(room_id), EventId::parse(root_event_id))
         else {
             return;
         };
         self.inner
             .thread_watch
-            .send(&room_id, Command::MarkedRead(root));
+            .send(&room_id, Command::MarkedRead(root, timestamp_ms));
     }
 
     async fn run_thread_watch(
@@ -358,8 +358,10 @@ impl Core {
                             loading = Some(load_page(list.clone(), false));
                         }
                     }
-                    Some(Command::MarkedRead(root)) => {
-                        watch.mark_read(&root).await;
+                    Some(Command::MarkedRead(root, timestamp_ms)) => {
+                        if let Some(thread) = watch.track(&root).await {
+                            thread.marked_ms = marked_through(thread.marked_ms, timestamp_ms);
+                        }
                         read_thread = true;
                     }
                     None => break,
@@ -505,6 +507,11 @@ fn newer(a: Option<ReplyInfo>, b: ReplyInfo) -> ReplyInfo {
         Some(a) if a.timestamp_ms > b.timestamp_ms => a,
         _ => b,
     }
+}
+
+// Receipts may complete out of order, after more replies have arrived.
+fn marked_through(previous: Option<u64>, displayed_ms: u64) -> Option<u64> {
+    previous.max(Some(displayed_ms))
 }
 
 struct Tracked {
@@ -772,16 +779,6 @@ impl Watch {
         true
     }
 
-    async fn mark_read(&mut self, root: &EventId) {
-        let stored = self.stored_replies(root).await;
-        if let Some(thread) = self.track(root).await {
-            let newest = stored.into_iter().chain(thread.latest);
-            thread.marked_ms = thread
-                .marked_ms
-                .max(newest.map(|reply| reply.timestamp_ms).max());
-        }
-    }
-
     async fn unread_of(
         &self,
         root: &EventId,
@@ -944,6 +941,36 @@ mod tests {
     use matrix_sdk::SharedObservable;
     use matrix_sdk::ruma::serde::Raw;
     use tokio::time::timeout;
+
+    #[test]
+    fn a_reply_arriving_while_a_receipt_is_in_flight_stays_unread() {
+        let displayed_ms = 10;
+        let incoming = ReplyInfo {
+            timestamp_ms: 20,
+            is_own: false,
+            is_mention: true,
+        };
+        let marked = marked_through(None, displayed_ms);
+        let mut state = ThreadReadState {
+            latest: Some(incoming),
+            counted: ReplyCounts {
+                messages: 1,
+                mentions: 1,
+            },
+            read_up_to_ms: marked,
+            ..Default::default()
+        };
+        assert_eq!(
+            thread_unread(state),
+            Some(ThreadUnread {
+                count: 1,
+                highlight: true
+            })
+        );
+        let newer = marked_through(marked, incoming.timestamp_ms);
+        state.read_up_to_ms = marked_through(newer, displayed_ms);
+        assert_eq!(thread_unread(state), None);
+    }
 
     #[tokio::test]
     async fn listening_to_counts_never_holds_up_a_sync() {
