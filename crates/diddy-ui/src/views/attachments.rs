@@ -55,10 +55,15 @@ struct Staged {
 impl Staged {
     /// The bytes that are nowhere but here.
     fn held(&self) -> u64 {
-        match &self.source {
-            AttachmentSource::Path(_) => 0,
-            AttachmentSource::Bytes { bytes, .. } => bytes.len() as u64,
-        }
+        held_bytes(&self.source)
+    }
+}
+
+/// The bytes of a file that are only in memory.
+pub fn held_bytes(source: &AttachmentSource) -> u64 {
+    match source {
+        AttachmentSource::Path(_) => 0,
+        AttachmentSource::Bytes { bytes, .. } => bytes.len() as u64,
     }
 }
 
@@ -151,7 +156,8 @@ impl Attachments {
         Self::waiting_for(room, None, cx)
     }
 
-    /// For one thread. They are gone when it is closed.
+    /// For one thread. When it is closed the workspace takes them with
+    /// [`Attachments::take_files`] and stages them again when it opens.
     pub fn in_thread(room: String, root: String, cx: &mut Context<Self>) -> Self {
         Self::waiting_for(Some(room), Some(root), cx)
     }
@@ -395,6 +401,14 @@ impl Attachments {
     /// workspace says why they are back, and they can be sent once that is
     /// solved.
     pub fn stage_again(&mut self, files: Vec<UnsentFile>, cx: &mut Context<Self>) {
+        self.restore(files, cx);
+        cx.emit(AttachmentsEvent::Changed);
+    }
+
+    /// [`Self::stage_again`] without a word of it, for a composer that just
+    /// opened: [`AttachmentsEvent::Changed`] takes the focus, which would bring
+    /// up a phone's keyboard.
+    pub fn restore(&mut self, files: Vec<UnsentFile>, cx: &mut Context<Self>) {
         for file in files {
             let pasted = matches!(file.source, AttachmentSource::Bytes { .. });
             let preview = (pasted || has_preview(&file.name)).then_some(Preview::Loading);
@@ -408,7 +422,6 @@ impl Attachments {
                 self.toggle_spoiler(id, cx);
             }
         }
-        cx.emit(AttachmentsEvent::Changed);
         cx.notify();
     }
 
@@ -501,6 +514,24 @@ impl Attachments {
         cx.notify();
     }
 
+    /// Takes the staged files off the board, without a word of it.
+    pub fn take_files(&mut self, cx: &mut Context<Self>) -> Vec<UnsentFile> {
+        std::mem::take(&mut self.staged)
+            .into_iter()
+            .map(|staged| {
+                if let Some(Preview::Ready(image)) = staged.preview {
+                    cx.drop_image(image, None);
+                }
+                UnsentFile {
+                    name: staged.name,
+                    size: staged.size,
+                    source: staged.source,
+                    spoiler: staged.spoiler,
+                }
+            })
+            .collect()
+    }
+
     /// Uploads the staged files to `room_id`, in order, `caption` under the
     /// first, with the mentions and the reply of `written`, the message it was
     /// made of. The messages appear as local echoes with progress; what fails
@@ -519,20 +550,7 @@ impl Attachments {
         }
         let core = self.state.read(cx).core().clone();
         let plain = !crate::settings::markdown(cx);
-        let files: Vec<_> = std::mem::take(&mut self.staged)
-            .into_iter()
-            .map(|staged| {
-                if let Some(Preview::Ready(image)) = staged.preview {
-                    cx.drop_image(image, None);
-                }
-                UnsentFile {
-                    name: staged.name,
-                    size: staged.size,
-                    source: staged.source,
-                    spoiler: staged.spoiler,
-                }
-            })
-            .collect();
+        let files = self.take_files(cx);
         let mut with_first = Some((caption, written.mentions.clone(), written.mode.reply_id()));
         let requests = files
             .iter()

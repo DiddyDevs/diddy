@@ -14,6 +14,8 @@ use crate::message_model::{ComposerMode, edit_failed_text, edit_outgoing, outgoi
 use crate::native::FieldKind;
 use crate::rail::RailSelection;
 use crate::theme::ActiveTheme as _;
+use crate::unsent_model::Unsent;
+use crate::views::attachments::held_bytes;
 use crate::views::media_message::OpenViewer;
 use crate::views::message_actions::{self as bars, MessageIntent};
 use crate::views::message_dialogs::{
@@ -489,6 +491,16 @@ impl Workspace {
         }
         // Drop the old panel first: it closes its thread on drop.
         self.dismiss_thread(cx);
+        let mut left = self
+            .drafts
+            .thread(&room_id, &root_event_id)
+            .cloned()
+            .map(Unsent::from)
+            .unwrap_or_default();
+        left.files = self
+            .thread_files
+            .enter(&thread_key(&room_id, &root_event_id))
+            .files;
         // On a phone the thread lies over the list and goes back to it.
         if !self.state.read(cx).phone {
             self.message_ui.thread_list = None;
@@ -502,10 +514,19 @@ impl Workspace {
         cx.subscribe_in(
             &panel,
             window,
-            |this, _, _: &ThreadPanelEvent, window, cx| {
-                this.dismiss_thread(cx);
-                this.sync_member_panel(window, cx);
-                cx.notify();
+            |this, panel, event: &ThreadPanelEvent, window, cx| match event {
+                ThreadPanelEvent::Close => {
+                    this.dismiss_thread(cx);
+                    this.sync_member_panel(window, cx);
+                    cx.notify();
+                }
+                // Not of a panel that was closed and is not gone yet: another
+                // one may have the thread by now.
+                ThreadPanelEvent::DraftChanged => {
+                    if this.message_ui.thread.as_ref() == Some(panel) {
+                        this.keep_thread_draft(panel, cx);
+                    }
+                }
             },
         )
         .detach();
@@ -533,6 +554,7 @@ impl Workspace {
             }
         })
         .detach();
+        panel.update(cx, |panel, cx| panel.restore(left, window, cx));
         self.message_ui.thread = Some(panel);
         self.tell_writable(cx);
         cx.notify();
@@ -595,9 +617,18 @@ impl Workspace {
     }
 
     pub(super) fn dismiss_thread(&mut self, cx: &mut Context<Self>) {
-        if let Some(panel) = self.message_ui.thread.take() {
-            panel.update(cx, ThreadPanel::dismiss_selection);
-        }
+        let Some(panel) = self.message_ui.thread.take() else {
+            return;
+        };
+        panel.update(cx, ThreadPanel::dismiss_selection);
+        // What was written in it stays for when the thread opens again.
+        self.keep_thread_draft(&panel, cx);
+        let files = panel.update(cx, |panel, cx| panel.take_files(cx));
+        let held = files.iter().map(|file| held_bytes(&file.source)).sum();
+        // The panel's room: another one may be selected by now.
+        let thread = panel.read(cx);
+        let key = thread_key(thread.room_id(), thread.root_event_id());
+        self.thread_files.leave(&key, files, held);
     }
 
     /// Closes the thread panel or the thread list.
@@ -643,6 +674,11 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+/// Where the files of a thread wait; neither ID can hold a space.
+fn thread_key(room_id: &str, root_event_id: &str) -> String {
+    format!("{room_id} {root_event_id}")
 }
 
 /// A replacement dialog can refer to the very same message.

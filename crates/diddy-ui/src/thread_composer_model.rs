@@ -7,7 +7,7 @@ use diddy_core::Mention;
 use crate::message_model::ComposerMode;
 use crate::unsent_model::{self, Unsent};
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ThreadComposer {
     mode: ComposerMode,
     /// The mentions and custom emoji of the message being edited.
@@ -33,6 +33,16 @@ impl ThreadComposer {
     /// For the custom emoji picked during an edit.
     pub fn edit_mentions_mut(&mut self) -> &mut Vec<Mention> {
         &mut self.edit_mentions
+    }
+
+    /// What there is to keep of the composer, which holds `typed`: the mode and
+    /// the text. The text of an edit is never a draft: during one, this is what
+    /// was being written before it.
+    pub fn draft<'a>(&'a self, typed: &'a str) -> (&'a ComposerMode, &'a str) {
+        match self.mode {
+            ComposerMode::Edit { .. } => (&self.before_edit.0, self.before_edit.1.as_str()),
+            _ => (&self.mode, typed),
+        }
     }
 
     /// An edit takes the composer, which holds `typed`.
@@ -150,6 +160,18 @@ mod tests {
         // Without a draft the composer is empty, not left with the edit.
         composer.begin_edit(edit("$1"), Vec::new(), "");
         assert_eq!(composer.begin_reply(reply("$2")), Some(String::new()));
+    }
+
+    #[test]
+    fn the_draft_during_an_edit_is_what_was_written_before_it() {
+        let mut composer = ThreadComposer::default();
+        composer.begin_reply(reply("$1"));
+        assert_eq!(composer.draft("half"), (&reply("$1"), "half"));
+        composer.begin_edit(edit("$2"), named(), "half");
+        composer.begin_edit(edit("$3"), Vec::new(), "the new text");
+        assert_eq!(composer.draft("the newer text"), (&reply("$1"), "half"));
+        composer.cancel();
+        assert_eq!(composer.draft("half"), (&reply("$1"), "half"));
     }
 
     #[test]
