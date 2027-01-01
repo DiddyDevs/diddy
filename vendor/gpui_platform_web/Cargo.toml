@@ -165,6 +165,9 @@ features = [
     "KeyboardEvent",
     "Location",
     "MediaQueryList",
+    # Diddy patch: the task queue.
+    "MessageChannel",
+    "MessagePort",
     "MouseEvent",
     "Navigator",
     "OffscreenCanvas",

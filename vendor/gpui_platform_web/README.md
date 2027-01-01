@@ -20,8 +20,14 @@ browser. The others are empty boxes.
   Scripts that join or reorder their letters are left out, as upstream does:
   `crates/diddy-browser/src/scripts.rs` loads fonts for those.
 
-The font fallback tests are in `crates/diddy-browser/tests/fallback.rs`: the crate is excluded
-from the workspace, as `gpui_renderer_wgpu` is.
+`src/task_queue.rs` and `schedule_runnable` in `src/dispatcher.rs` run the tasks of the main thread
+from a queue with priorities, one for each message of a `MessageChannel`. Upstream gives every task
+its own `setTimeout`, which browsers delay by 4 ms in chains and by seconds or minutes in hidden
+tabs, and which has no priorities. This needs the `MessageChannel` and `MessagePort` features of
+`web-sys`.
+
+The tests of the font fallback and of the queue are in `crates/diddy-browser/tests/fallback.rs` and
+`tests/task_queue.rs`: the crate is excluded from the workspace, as `gpui_renderer_wgpu` is.
 
 When GPUI is upgraded, check for each change whether upstream has it; re-apply
 the others to the new version. When none is left, delete this directory and the
