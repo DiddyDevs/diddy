@@ -145,6 +145,20 @@ impl SettingsView {
         }
     }
 
+    /// How many steps back the pages of a phone are, for the browser's history.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn back_depth(&self) -> usize {
+        self.phone.stack.staying()
+    }
+
+    /// For a second press of back while a page still slides out.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn finish_leaving(&mut self, cx: &mut Context<Self>) {
+        if let Some(page) = self.phone.stack.finish() {
+            self.page_left(&page, cx);
+        }
+    }
+
     pub(super) fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
         self.phone.ask = Some(ask);
         cx.notify();

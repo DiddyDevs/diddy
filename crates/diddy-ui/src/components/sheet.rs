@@ -5,6 +5,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
+#[cfg(target_family = "wasm")]
+use gpui::WeakEntity;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, Context, Div, Element, ElementId, Entity, GlobalElementId,
@@ -45,6 +47,31 @@ thread_local! {
 
 #[cfg(test)]
 mod spec;
+
+// The sheets that are up, to close the topmost from outside.
+#[cfg(target_family = "wasm")]
+thread_local! {
+    static LIVE: RefCell<Vec<(usize, WeakEntity<SheetState>)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Closes the topmost sheet as a tap beside it or a pull does. Whether there was one to close.
+#[cfg(target_family = "wasm")]
+pub(crate) fn close_top(cx: &mut App) -> bool {
+    let top = OPEN.with_borrow(|open| open.last().copied());
+    let state = LIVE.with_borrow(|live| {
+        live.iter()
+            .find(|(id, _)| Some(*id) == top)
+            .and_then(|(_, state)| state.upgrade())
+    });
+    let Some(state) = state else {
+        return false;
+    };
+    let Some(close) = state.read(cx).close.clone() else {
+        return false;
+    };
+    SheetHandle(state).close(close, cx);
+    true
+}
 
 fn open_sheet(open: &mut Vec<usize>) -> usize {
     let id = open.last().copied().unwrap_or_default() + 1;
@@ -100,14 +127,24 @@ struct SheetState {
     then: Option<Close>,
     /// The finger began on the bar at the top.
     on_bar: Rc<Cell<bool>>,
+    /// What a tap beside it does, as drawn last.
+    #[cfg(target_family = "wasm")]
+    close: Option<Close>,
 }
 
 impl SheetState {
     fn new(cx: &mut Context<Self>) -> Self {
         let id = OPEN.with_borrow_mut(open_sheet);
         phone::layers_changed();
+        #[cfg(target_family = "wasm")]
+        {
+            let this = cx.weak_entity();
+            LIVE.with_borrow_mut(|live| live.push((id, this)));
+        }
         cx.on_release(|sheet, cx| {
             OPEN.with_borrow_mut(|open| open.retain(|id| *id != sheet.id));
+            #[cfg(target_family = "wasm")]
+            LIVE.with_borrow_mut(|live| live.retain(|(id, _)| *id != sheet.id));
             phone::layers_changed();
             crate::animations::uncovered(cx);
         })
@@ -117,6 +154,8 @@ impl SheetState {
             pull: Pull::default(),
             then: None,
             on_bar: Rc::default(),
+            #[cfg(target_family = "wasm")]
+            close: None,
         }
     }
 }
@@ -213,6 +252,10 @@ pub(crate) fn sheet(
     let state = handle.0.clone();
     let level = OPEN.with_borrow(|open| sheet_level(open, state.read(cx).id));
     let (down, moving, closed) = state.update(cx, |state, _| {
+        #[cfg(target_family = "wasm")]
+        {
+            state.close.clone_from(&close);
+        }
         let (down, moving) = state.pull.frame(Instant::now(), still);
         let closed = state
             .pull

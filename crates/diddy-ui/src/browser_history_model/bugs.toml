@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "history-own-go-taken-for-a-press"
+file = "browser_history_model.rs"
+find = "self.at.checked_add_signed(delta) == Some(index)"
+plant = "self.at.checked_add_signed(delta) == Some(usize::MAX)"
+rule = "the answer to a Go of ours closes nothing"
+
+[[bug]]
+name = "history-pushes-while-diddy-closes"
+file = "browser_history_model.rs"
+find = "depth > target"
+plant = "false"
+rule = "what a press takes away is not put back"
+
+[[bug]]
+name = "history-second-press-counted-from-before"
+file = "browser_history_model.rs"
+find = "self.closing.map_or(depth, |target| target.min(depth))"
+plant = "depth"
+rule = "one press asks for one step"
