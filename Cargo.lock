@@ -2470,6 +2470,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "unicode-segmentation",
  "wasm-bindgen",
  "wasm-bindgen-futures",

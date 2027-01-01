@@ -1,6 +1,10 @@
+use diddy_core::log_filter::HideAuthChallenges;
 use diddy_core::{AppPaths, Core};
 use gpui::AppLifecyclePhase;
 use gpui_platform_ios::StatusBarContentStyle;
+use tracing_subscriber::filter::FilterExt as _;
+use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
+use tracing_subscriber::util::SubscriberInitExt as _;
 
 use crate::{background, form_fields, system};
 
@@ -35,12 +39,17 @@ pub fn run() {
     // Shown by Xcode, Console and `xtool` while the phone is connected.
     diddy_core::set_device_display_name("Diddy iOS");
     diddy_ui::keychain::install();
-    let log = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new("info"))
-        .with_ansi(false);
+    let filter = tracing_subscriber::EnvFilter::new("info").and(HideAuthChallenges);
+    let log = tracing_subscriber::fmt::layer().with_ansi(false);
+    let registry = tracing_subscriber::registry();
     match test_log() {
-        Some(file) => log.with_writer(std::sync::Mutex::new(file)).init(),
-        None => log.init(),
+        Some(file) => registry
+            .with(
+                log.with_writer(std::sync::Mutex::new(file))
+                    .with_filter(filter),
+            )
+            .init(),
+        None => registry.with(log.with_filter(filter)).init(),
     }
     let print = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
