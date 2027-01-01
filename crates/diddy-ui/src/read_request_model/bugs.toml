@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "receipt-old-failure-counts"
+file = "read_request_model.rs"
+find = "ticket.0 == self.asked"
+plant = "true"
+rule = "an older failure does not undo a newer read"
+
+[[bug]]
+name = "receipt-failure-never-retried"
+file = "read_request_model.rs"
+find = "self.target = None"
+plant = "()"
+rule = "the newest read that failed is asked for again"

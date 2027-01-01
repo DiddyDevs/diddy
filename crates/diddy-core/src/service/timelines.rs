@@ -20,6 +20,7 @@ use matrix_sdk_ui::timeline::{
     TimelineFocus, TimelineReadReceiptTracking, default_event_filter,
 };
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::oneshot;
 use tracing::debug;
 
 use super::pins::RoomPins;
@@ -217,21 +218,56 @@ struct Entry<T> {
 /// request may be on the wire at a time, even on a slow connection.
 #[derive(Default)]
 struct ReadQueue {
-    pending: Mutex<Option<OwnedEventId>>,
+    pending: Mutex<Option<ReadBatch>>,
     sending: tokio::sync::Mutex<()>,
 }
 
+/// How a batch went, for each who asked for it.
+type ReadOutcome = std::result::Result<(), String>;
+
+/// The receipt waiting to be sent. A caller's own event may be sent by a request
+/// that another caller started, so each one is told how that went.
+struct ReadBatch {
+    target: OwnedEventId,
+    waiting: Vec<oneshot::Sender<ReadOutcome>>,
+}
+
+impl ReadBatch {
+    fn answer(self, result: &Result<()>) {
+        for caller in self.waiting {
+            let outcome = result
+                .as_ref()
+                .map(|_| ())
+                .map_err(|err| format!("{err:#}"));
+            // A caller that is gone wants no answer.
+            let _ = caller.send(outcome);
+        }
+    }
+}
+
 impl ReadQueue {
-    /// Returns true for the caller that should schedule the batch.
-    fn enqueue(&self, event: OwnedEventId) -> bool {
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .replace(event)
-            .is_none()
+    /// Returns true for the caller that should schedule the batch, and where
+    /// the outcome of sending it arrives.
+    fn enqueue(&self, event: OwnedEventId) -> (bool, oneshot::Receiver<ReadOutcome>) {
+        let (caller, outcome) = oneshot::channel();
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let first = pending.is_none();
+        match pending.as_mut() {
+            Some(batch) => {
+                batch.target = event;
+                batch.waiting.push(caller);
+            }
+            None => {
+                *pending = Some(ReadBatch {
+                    target: event,
+                    waiting: vec![caller],
+                });
+            }
+        }
+        (first, outcome)
     }
 
-    fn take(&self) -> Option<OwnedEventId> {
+    fn take(&self) -> Option<ReadBatch> {
         self.pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -734,21 +770,25 @@ impl Core {
             Ok(event) => event,
             Err(err) => return Box::pin(async move { Err(err.into()) }),
         };
-        if !reads.enqueue(event) {
-            return Box::pin(async { Ok(()) });
-        }
+        let (first, outcome) = reads.enqueue(event);
         let core = self.clone();
         self.run(async move {
-            crate::tasks::time::sleep(READ_RECEIPT_DEBOUNCE).await;
-            let _guard = reads.sending.lock().await;
-            if let Some(target) = reads.take() {
-                let public = core.inner.public_receipts.load(Ordering::Relaxed);
-                timeline
-                    .send_multiple_receipts(read_receipts(target, public))
-                    .await
-                    .map_err(crate::tasks::error)?;
+            if first {
+                crate::tasks::time::sleep(READ_RECEIPT_DEBOUNCE).await;
+                let _guard = reads.sending.lock().await;
+                if let Some(batch) = reads.take() {
+                    let public = core.inner.public_receipts.load(Ordering::Relaxed);
+                    let result = timeline
+                        .send_multiple_receipts(read_receipts(batch.target.clone(), public))
+                        .await
+                        .map_err(crate::tasks::error);
+                    batch.answer(&result);
+                }
             }
-            Ok(())
+            outcome
+                .await
+                .context("the read receipt was not sent")?
+                .map_err(anyhow::Error::msg)
         })
     }
 
@@ -782,9 +822,13 @@ impl Core {
         };
         let _guard = reads.sending.lock().await;
         // An explicit read supersedes any queued automatic read.
-        reads.take();
+        let queued = reads.take();
         let public = self.inner.public_receipts.load(Ordering::Relaxed);
-        send_read_receipts(&timeline, public).await
+        let result = send_read_receipts(&timeline, public).await;
+        if let Some(batch) = queued {
+            batch.answer(&result);
+        }
+        result
     }
 
     /// Tells the room whether the user is typing. The SDK suppresses repeated
@@ -1646,14 +1690,33 @@ mod tests {
     fn a_read_during_a_send_starts_another_batch() {
         let queue = ReadQueue::default();
         let event = |id: &str| EventId::parse(id).unwrap();
-        assert!(queue.enqueue(event("$one")));
-        assert!(!queue.enqueue(event("$two")));
-        assert_eq!(queue.take(), Some(event("$two")));
+        let taken = || queue.take().map(|batch| batch.target);
+        assert!(queue.enqueue(event("$one")).0);
+        assert!(!queue.enqueue(event("$two")).0);
+        assert_eq!(taken(), Some(event("$two")));
         // The previous request is still in flight.
-        assert!(queue.enqueue(event("$three")));
-        assert!(!queue.enqueue(event("$four")));
-        assert_eq!(queue.take(), Some(event("$four")));
-        assert_eq!(queue.take(), None);
+        assert!(queue.enqueue(event("$three")).0);
+        assert!(!queue.enqueue(event("$four")).0);
+        assert_eq!(taken(), Some(event("$four")));
+        assert_eq!(taken(), None);
+    }
+
+    #[test]
+    fn a_read_sent_for_another_caller_reports_how_it_went() {
+        let queue = ReadQueue::default();
+        let event = |id: &str| EventId::parse(id).unwrap();
+        for result in [Ok(()), Err(anyhow::anyhow!("offline"))] {
+            let (_, mut first) = queue.enqueue(event("$one"));
+            let (_, mut second) = queue.enqueue(event("$two"));
+            // Nobody is done before the request is.
+            assert!(second.try_recv().is_err());
+            let batch = queue.take().unwrap();
+            assert!(second.try_recv().is_err());
+            batch.answer(&result);
+            let expected: ReadOutcome = result.map_err(|err| err.to_string());
+            assert_eq!(first.try_recv().unwrap(), expected);
+            assert_eq!(second.try_recv().unwrap(), expected);
+        }
     }
 
     #[test]

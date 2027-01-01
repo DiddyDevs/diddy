@@ -116,6 +116,7 @@ mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
 pub mod rail_tiles;
+mod read_request_model;
 mod recency;
 mod register_form_model;
 mod retention_model;

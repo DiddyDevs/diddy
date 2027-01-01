@@ -78,6 +78,7 @@ mod state_rows;
 mod typing;
 mod warm;
 
+use crate::read_request_model::{ReadRequests, Ticket};
 use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, MissedJump, Visit};
 use crate::warm_rooms_model::WarmRooms;
 use edit_field::{EditField, EditFieldEvent};
@@ -161,7 +162,7 @@ pub struct TimelineView {
     /// the list was laid out.
     revealed: bool,
     /// Event the room was last marked as read up to.
-    last_read_event: Option<String>,
+    reads: ReadRequests,
     /// Who is typing, drawn over the messages by the workspace.
     typing: Entity<TypingPill>,
     /// The first visible row, for the unread chips.
@@ -356,7 +357,7 @@ impl TimelineView {
             handled_target,
             at_bottom: true,
             revealed: false,
-            last_read_event: None,
+            reads: ReadRequests::default(),
             typing: cx.new(|_| TypingPill::default()),
             under: Default::default(),
             first_visible: 0,
@@ -1278,9 +1279,9 @@ impl TimelineView {
         };
         // The marker goes: looking for it would load the room to its start.
         self.unread_jump.give_up();
-        self.last_read_event = model::latest_event_id(&self.items).map(str::to_owned);
-        let request = self.state.read(cx).core().mark_room_read(room_id.clone());
-        self.track_read(room_id, request, cx);
+        let ticket = self.reads.ask(model::latest_event_id(&self.items));
+        let request = self.state.read(cx).core().mark_room_read(room_id);
+        self.track_read(ticket, request, cx);
         cx.notify();
     }
 
@@ -1332,7 +1333,7 @@ impl TimelineView {
         self.jump_target = None;
         self.highlight = None;
         self.at_bottom = true;
-        self.last_read_event = None;
+        self.reads.forget();
         self.typing.update(cx, |typing, cx| typing.clear(cx));
         self.first_visible = 0;
         self.hover.clear();
@@ -1701,7 +1702,7 @@ impl TimelineView {
         let covered = state.page.is_some() || state.calls.screen().is_some();
         let Some(latest) = model::read_target(
             &self.items,
-            self.last_read_event.as_deref(),
+            self.reads.target(),
             self.load.is_open() && self.at_bottom && !self.load.is_around(),
             covered,
             engaged,
@@ -1711,31 +1712,25 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        self.last_read_event = Some(latest.to_owned());
+        let ticket = self.reads.ask(Some(latest));
         let request = self
             .state
             .read(cx)
             .core()
-            .mark_room_read_through(room_id.clone(), latest.to_owned());
-        self.track_read(room_id, request, cx);
+            .mark_room_read_through(room_id, latest.to_owned());
+        self.track_read(ticket, request, cx);
     }
 
     fn track_read(
         &self,
-        room_id: String,
+        ticket: Ticket,
         request: diddy_core::CoreFuture<()>,
         cx: &mut Context<Self>,
     ) {
         cx.spawn(async move |this, cx| {
             if let Err(err) = request.await {
                 tracing::warn!("marking the room as read failed: {err:#}");
-                // Allow the next click, scroll or activation to retry the batch.
-                this.update(cx, |this, _| {
-                    if this.is_current(&room_id) {
-                        this.last_read_event = None;
-                    }
-                })
-                .ok();
+                this.update(cx, |this, _| this.reads.failed(ticket)).ok();
             }
         })
         .detach();
