@@ -15,7 +15,7 @@ use gpui::{
     UniformListScrollHandle, Window, anchored, deferred, div, point, px, uniform_list,
 };
 
-use super::ProfileCard;
+use super::{ProfileCard, ProfileCardEvent};
 use crate::components::{
     Avatar, Button, InputEvent, Modal, SegmentedControl, Spinner, TextInput, focus, h_flex, v_flex,
 };
@@ -72,8 +72,23 @@ pub(super) enum CardDialog {
 impl ProfileCard {
     pub(super) fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
+        if self.only_dialog {
+            cx.emit(ProfileCardEvent::Close);
+            return;
+        }
         self.focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Asks about `action` without showing the card.
+    pub(crate) fn ask_alone(
+        &mut self,
+        action: ModerationAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.only_dialog = true;
+        self.open_moderation(action, window, cx);
     }
 
     pub(super) fn open_moderation(
@@ -147,7 +162,11 @@ impl ProfileCard {
                 match result {
                     Ok(()) => {
                         this.dialog = None;
-                        this.follow_change(AwaitedChange::after(action), cx);
+                        if this.only_dialog {
+                            cx.emit(ProfileCardEvent::Close);
+                        } else {
+                            this.follow_change(AwaitedChange::after(action), cx);
+                        }
                     }
                     Err(err) => {
                         if let Some(CardDialog::Moderate { busy, error, .. }) = &mut this.dialog {

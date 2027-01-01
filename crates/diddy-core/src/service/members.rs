@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
 use anyhow::{Context, Result};
+use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::{RoomId, UserId};
 use matrix_sdk::sync::RoomUpdate;
 use matrix_sdk::{Room, RoomMemberships};
@@ -17,10 +18,12 @@ use tokio::sync::{
 };
 use tracing::warn;
 
+use super::member_moderation::action_levels;
 use super::membership::power_level;
 use super::{Core, CoreEvent};
 use crate::asked_state::Record;
 use crate::bot_announcements::{Announcement, RoomBots};
+use crate::member_moderation::Moderator;
 use crate::membership::{MemberSummary, Membership, RoomMembers, shown_name};
 use crate::room_settings::{has_state_type, local_role_tags, role_tags, watch_role_tags};
 use crate::senders::parse_tags;
@@ -300,6 +303,10 @@ async fn load_members(
     let (members_result, levels) = tokio::join!(members_fut, room.power_levels_or_default());
     let (members, incomplete) = members_result?;
     let can_invite = levels.user_can_invite(room.own_user_id());
+    let moderator = Moderator {
+        own_power: power_level(levels.for_user(room.own_user_id())),
+        levels: action_levels(&levels),
+    };
     let bots = bots.users();
     let power_tags = parse_tags(tags);
     let members = members
@@ -315,6 +322,9 @@ async fn load_members(
                 )?,
                 since: event.origin_server_ts().map(|ts| ts.0.into()),
                 bot: bots.contains(&user_id),
+                reason: (*member.membership() == MembershipState::Knock)
+                    .then(|| event.reason().map(str::to_owned))
+                    .flatten(),
                 display_name: crate::visible_text::clean_name(member.display_name()),
                 avatar_url: member.avatar_url().map(|url| url.to_string()),
                 power_level: power_level(member.power_level()),
@@ -325,6 +335,7 @@ async fn load_members(
     Ok(RoomMembers {
         members,
         can_invite,
+        moderator,
         incomplete,
         power_tags,
     })

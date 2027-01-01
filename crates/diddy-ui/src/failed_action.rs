@@ -2,6 +2,7 @@
 //! place they asked from is gone by then or has no room for a message (a menu,
 //! a button in the timeline).
 
+use diddy_core::moderation::ModerationAction;
 use gpui::App;
 
 use crate::state::AppState;
@@ -18,11 +19,22 @@ pub(crate) enum FailedAction {
     JoinOldRoom,
     /// A button on the card of a bot, which sends a command.
     CardCommand,
+    /// The buttons in the row of somebody who asks to join.
+    LetIn,
+    TurnDown,
 }
 
 impl FailedAction {
     pub fn pinning(pin: bool) -> Self {
         if pin { Self::Pin } else { Self::Unpin }
+    }
+
+    pub fn answering(answer: ModerationAction) -> Self {
+        if answer == ModerationAction::Invite {
+            Self::LetIn
+        } else {
+            Self::TurnDown
+        }
     }
 
     pub fn title(self) -> &'static str {
@@ -33,6 +45,8 @@ impl FailedAction {
             Self::OpenChat => diddy_i18n::t!("Could not open the chat"),
             Self::JoinOldRoom => diddy_i18n::t!("Could not join the old room"),
             Self::CardCommand => diddy_i18n::t!("Could not send the command"),
+            Self::LetIn => diddy_i18n::t!("Could not let them in"),
+            Self::TurnDown => diddy_i18n::t!("Could not turn down the request"),
         }
     }
 

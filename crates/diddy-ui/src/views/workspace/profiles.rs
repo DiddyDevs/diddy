@@ -1,6 +1,7 @@
 //! The profile card as seen from the workspace. At most one is open.
 
 use diddy_core::UserRef;
+use diddy_core::moderation::ModerationAction;
 use diddy_core::settings::ROOM_LIST_WIDTH_DEFAULT;
 use gpui::Action as _;
 use gpui::prelude::*;
@@ -22,13 +23,40 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let click = window.mouse_position();
         let state = self.state.read(cx);
         let room_id = state
             .page
             .is_none()
             .then(|| state.selected_room.clone())
             .flatten();
+        self.open_card_in(user, room_id, window, cx);
+    }
+
+    /// Asks the card's question about kicking or banning `user` from
+    /// `room_id`, for the menu of the member list.
+    pub(super) fn ask_moderation(
+        &mut self,
+        user: UserRef,
+        room_id: String,
+        action: ModerationAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_card_in(user, Some(room_id), window, cx);
+        if let Some(card) = &self.profile_card {
+            card.update(cx, |card, cx| card.ask_alone(action, window, cx));
+        }
+    }
+
+    fn open_card_in(
+        &mut self,
+        user: UserRef,
+        room_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let click = window.mouse_position();
+        let state = self.state.read(cx);
         let width = f32::from(window.viewport_size().width);
         // Where the side panels start, so that the card does not cover the one
         // the person was clicked in.

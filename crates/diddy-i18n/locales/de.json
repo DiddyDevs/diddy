@@ -2355,6 +2355,8 @@
     "This server does not accept this email address.": "Dieser Server akzeptiert diese E-Mail-Adresse nicht.",
     "Too many attempts. Try again later.": "Zu viele Versuche. Versuch es später erneut.",
     "Could not send the command": "Der Befehl konnte nicht gesendet werden",
+    "Could not let them in": "Die Anfrage konnte nicht angenommen werden",
+    "Could not turn down the request": "Die Anfrage konnte nicht abgelehnt werden",
     "This username is free.": "Dieser Benutzername ist frei.",
     "This username is already taken.": "Dieser Benutzername ist schon vergeben.",
     "This username is reserved.": "Dieser Benutzername ist reserviert.",

@@ -540,6 +540,9 @@ pub struct ProfileCard {
     copies: u64,
     menu: Option<(CardMenu, Point<Pixels>)>,
     dialog: Option<CardDialog>,
+    /// The card was made for its dialog alone: only that is drawn, and the
+    /// card goes with it.
+    only_dialog: bool,
     /// How often "Invite to Room" was opened: numbers each opening.
     invite_openings: u64,
     /// What the user may do to the member in `room_id`, once known.
@@ -621,6 +624,7 @@ impl ProfileCard {
             copies: 0,
             menu: None,
             dialog: None,
+            only_dialog: false,
             invite_openings: 0,
             moderation: None,
             moderation_read: None,
@@ -1104,6 +1108,13 @@ fn round(
 impl Render for ProfileCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        if self.only_dialog {
+            let viewport = window.viewport_size();
+            return div()
+                .absolute()
+                .size_0()
+                .children(self.render_dialog(viewport, cx));
+        }
         if self.state.read(cx).phone {
             let viewport = window.viewport_size();
             let sheet = self.render_on_phone(window, cx);

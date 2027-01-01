@@ -220,6 +220,7 @@ mod tests {
             membership,
             since,
             bot: false,
+            reason: None,
         }
     }
 

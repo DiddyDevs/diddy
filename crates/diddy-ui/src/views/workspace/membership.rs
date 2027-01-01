@@ -104,6 +104,11 @@ impl Workspace {
             MemberPanelEvent::MemberClicked(user) => {
                 self.open_profile_card(user.clone(), window, cx)
             }
+            MemberPanelEvent::Moderate(user, action) => {
+                // The panel's room, which on a space's lobby is the space.
+                let room_id = panel.read(cx).room_id().to_owned();
+                self.ask_moderation(user.clone(), room_id, *action, window, cx);
+            }
         }
     }
 

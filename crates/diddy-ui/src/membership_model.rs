@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use diddy_core::membership::CREATOR_POWER;
+use diddy_core::moderation::ModerationAction;
 use diddy_core::senders::{creator_tag, power_tag};
 use diddy_core::{
     MemberSort, MemberSummary, Membership, PowerTag, Presence, RoomMembers, UserPresence,
@@ -202,8 +203,26 @@ impl MemberView {
             search: &self.search,
             own_user_id,
         };
-        let rows = member_rows_indexed(&list.members, index, &list.power_tags, &query, standing);
-        if self.one_list { rows.in_one() } else { rows }
+        // Requests to join are drawn in taller rows, which no title fits.
+        let requests = self.filter == Membership::Knocked;
+        let rows = member_rows_indexed(
+            &list.members,
+            index,
+            &list.power_tags,
+            &query,
+            |user_id: &str| {
+                if requests {
+                    Standing::Unknown
+                } else {
+                    standing(user_id)
+                }
+            },
+        );
+        if self.one_list || requests {
+            rows.in_one()
+        } else {
+            rows
+        }
     }
 }
 
@@ -283,6 +302,72 @@ pub fn searched_id<'a>(address: &'a str, typed: &str) -> &'a str {
 /// shows them already.
 pub fn waiting_requests(knocked: usize, can_invite: bool, filter: Membership) -> Option<usize> {
     (can_invite && filter != Membership::Knocked && knocked > 0).then_some(knocked)
+}
+
+/// The Kick and Ban of a member's right-click menu, as far as the user may.
+pub fn moderation_actions(
+    list: &RoomMembers,
+    user_id: &str,
+    own_user_id: Option<&str>,
+) -> Vec<ModerationAction> {
+    list.members
+        .iter()
+        .find(|member| member.user_id == user_id && own_user_id != Some(user_id))
+        .map_or_else(Vec::new, |member| {
+            list.moderator
+                .menu_actions(member.power_level, member.membership.into())
+        })
+}
+
+/// The requests to join the user has answered and the list still shows: their
+/// buttons wait, so that nobody is answered twice before sync has the answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KnockAnswers {
+    /// By user ID: the answer, and when the request was made.
+    sent: BTreeMap<String, (ModerationAction, Option<u64>)>,
+}
+
+impl KnockAnswers {
+    /// Whether `answer` to the request `user_id` made at `since` is to be
+    /// sent.
+    pub fn start(&mut self, user_id: &str, since: Option<u64>, answer: ModerationAction) -> bool {
+        if self.sent.contains_key(user_id) {
+            return false;
+        }
+        self.sent.insert(user_id.to_owned(), (answer, since));
+        true
+    }
+
+    /// The answer could not be given. One to a later request of the same
+    /// person is left alone.
+    pub fn failed(&mut self, user_id: &str, since: Option<u64>) {
+        if self
+            .sent
+            .get(user_id)
+            .is_some_and(|(_, asked)| *asked == since)
+        {
+            self.sent.remove(user_id);
+        }
+    }
+
+    /// The answer on its way to `user_id`.
+    pub fn running(&self, user_id: &str) -> Option<ModerationAction> {
+        self.sent.get(user_id).map(|(answer, _)| *answer)
+    }
+
+    /// Forgets the answers to requests a new list no longer has.
+    pub fn listed(&mut self, members: &[MemberSummary]) {
+        self.sent.retain(|user_id, (_, since)| {
+            members
+                .iter()
+                .any(|member| member.user_id == *user_id && asks(member, *since))
+        });
+    }
+}
+
+/// Whether `member` still waits with the request made at `since`.
+fn asks(member: &MemberSummary, since: Option<u64>) -> bool {
+    member.membership == Membership::Knocked && member.since == since
 }
 
 /// Room settings keeps one index for the lifetime of each loaded roster.
@@ -487,6 +572,9 @@ pub fn drawer_room<'a>(
 }
 
 #[cfg(test)]
+mod spec;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -535,6 +623,7 @@ mod tests {
             membership,
             since: None,
             bot: false,
+            reason: None,
         }
     }
 
@@ -862,6 +951,35 @@ mod tests {
             };
             assert_eq!(read.rows, Some((view, expected)));
         }
+    }
+
+    #[test]
+    fn requests_to_join_stand_without_titles() {
+        let mut list = Arc::unwrap_or_clone(room(3));
+        list.members.push(member("Kim", 0, Membership::Knocked));
+        let view = MemberView {
+            filter: Membership::Knocked,
+            sort: MemberSort::AToZ,
+            search: String::new(),
+            one_list: false,
+        };
+        let index = MemberSearchIndex::build(&list.members);
+        let rows = view.rows(&list, &index, None, |_| Standing::Offline);
+        assert_eq!(names(&list.members, &rows), ["Kim"]);
+    }
+
+    #[test]
+    fn the_menu_moderates_others_as_far_as_the_level_goes() {
+        let mut list = Arc::unwrap_or_clone(room(3));
+        list.moderator.own_power = 50;
+        list.members.push(member("Kim", 0, Membership::Joined));
+        let kim = "@kim:example.org";
+        assert_eq!(
+            moderation_actions(&list, kim, Some("@me:example.org")),
+            [ModerationAction::Kick, ModerationAction::Ban]
+        );
+        assert_eq!(moderation_actions(&list, kim, Some(kim)), []);
+        assert_eq!(moderation_actions(&list, "@nobody:x", None), []);
     }
 
     #[test]

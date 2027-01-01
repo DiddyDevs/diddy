@@ -10,6 +10,7 @@ use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::room::{JoinRule, JoinRuleSummary};
 use serde::{Deserialize, Serialize};
 
+use crate::member_moderation::Moderator;
 use crate::senders::PowerTag;
 
 /// Power level from which a member counts as an administrator.
@@ -169,6 +170,8 @@ pub struct MemberSummary {
     /// Announced itself as a bot in this room
     /// ([`crate::senders::BOT_EVENT`]).
     pub bot: bool,
+    /// Why somebody who asks to join does, in their words.
+    pub reason: Option<String>,
 }
 
 /// The name a member is shown with: the profile name, or the local part of the ID without one.
@@ -201,6 +204,8 @@ pub struct RoomMembers {
     pub members: Vec<MemberSummary>,
     /// Whether the user may invite others.
     pub can_invite: bool,
+    /// What the user may do to the members.
+    pub moderator: Moderator,
     /// The server could not be asked, so only the locally known members are
     /// listed.
     pub incomplete: bool,
@@ -612,6 +617,7 @@ mod tests {
             membership: Membership::Joined,
             since: None,
             bot: false,
+            reason: None,
         };
         assert_eq!(member.name(), "Alice A.");
         member.display_name = Some("  ".into());

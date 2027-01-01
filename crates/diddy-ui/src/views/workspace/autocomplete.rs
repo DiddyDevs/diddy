@@ -1340,6 +1340,7 @@ mod tests {
             membership: diddy_core::Membership::Joined,
             since: None,
             bot: false,
+            reason: None,
         });
         assert_eq!(entry.rank(""), Some(0));
         assert!(entry.name.get().is_none());
