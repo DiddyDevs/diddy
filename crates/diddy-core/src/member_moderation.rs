@@ -4,6 +4,7 @@
 //! invited members. The requests are in `service/member_moderation.rs` and
 //! `service/slash.rs` ([`ModerationAction`] is shared with the commands).
 
+use crate::membership::CREATOR_POWER;
 use crate::moderation::ModerationAction;
 use crate::senders::{PowerTag, RoomSenders};
 use diddy_i18n::{t, tc};
@@ -188,11 +189,10 @@ pub struct MemberModeration {
     pub user_id: String,
     pub own_user_id: String,
     pub is_space: bool,
-    /// [`crate::membership::CREATOR_POWER`] for room creators.
+    /// [`CREATOR_POWER`] for room creators with unlimited power, which only
+    /// rooms from version 12 on have.
     pub own_power: i64,
     pub target_power: i64,
-    pub own_creator: bool,
-    pub target_creator: bool,
     pub levels: ActionLevels,
     pub standing: MemberStanding,
     /// The member event that put the member where they stand.
@@ -206,10 +206,19 @@ impl MemberModeration {
         self.user_id == self.own_user_id
     }
 
+    fn own_creator(&self) -> bool {
+        self.own_power == CREATOR_POWER
+    }
+
+    /// Whether nobody can change the member's role or remove them.
+    pub fn target_creator(&self) -> bool {
+        self.target_power == CREATOR_POWER
+    }
+
     /// Whether the user has more power than the member. Creators outrank
     /// everybody but other creators.
     pub fn outranks(&self) -> bool {
-        match (self.own_creator, self.target_creator) {
+        match (self.own_creator(), self.target_creator()) {
             (true, true) => false,
             (true, false) => true,
             (false, true) => false,
@@ -218,7 +227,7 @@ impl MemberModeration {
     }
 
     fn may(&self, level: i64) -> bool {
-        self.own_creator || self.own_power >= level
+        self.own_creator() || self.own_power >= level
     }
 
     pub fn may_kick(&self) -> bool {
@@ -271,7 +280,7 @@ impl MemberModeration {
 
     /// Whether the power chip opens the picker.
     pub fn may_change_power(&self) -> bool {
-        !self.target_creator
+        !self.target_creator()
             && self.may(self.levels.change_power)
             && (self.is_self() || self.outranks())
     }
@@ -279,7 +288,7 @@ impl MemberModeration {
     /// Whether the user may hand out `power`: nobody may give more than they
     /// have, except creators.
     pub fn may_assign(&self, power: i64) -> bool {
-        self.may_change_power() && (self.own_creator || power <= self.own_power)
+        self.may_change_power() && (self.own_creator() || power <= self.own_power)
     }
 
     /// What picking `power` in the picker leads to.
@@ -290,7 +299,7 @@ impl MemberModeration {
             PowerChange::NotAllowed
         } else if self.is_self() {
             PowerChange::ConfirmSelfDemotion
-        } else if !self.own_creator && power == self.own_power {
+        } else if !self.own_creator() && power == self.own_power {
             PowerChange::ConfirmSharedPower
         } else {
             PowerChange::Apply
@@ -408,7 +417,6 @@ pub fn reason_of(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::membership::CREATOR_POWER;
 
     fn member(own_power: i64, target_power: i64, standing: MemberStanding) -> MemberModeration {
         MemberModeration {
@@ -418,8 +426,6 @@ mod tests {
             is_space: false,
             own_power,
             target_power,
-            own_creator: false,
-            target_creator: false,
             levels: ActionLevels::default(),
             standing,
             change: None,
@@ -473,10 +479,12 @@ mod tests {
 
     #[test]
     fn equal_power_protects() {
-        let m = member(50, 50, MemberStanding::Joined);
-        assert!(!m.may_kick());
-        assert!(!m.may_ban());
-        assert!(m.menu_actions().is_empty());
+        for level in [50, 100] {
+            let m = member(level, level, MemberStanding::Joined);
+            assert!(!m.may_kick());
+            assert!(!m.may_ban());
+            assert!(m.menu_actions().is_empty());
+        }
     }
 
     #[test]
@@ -488,11 +496,9 @@ mod tests {
 
     #[test]
     fn creators_outrank_everybody_but_creators() {
-        let mut m = member(0, 100, MemberStanding::Joined);
-        m.own_creator = true;
-        m.own_power = CREATOR_POWER;
+        let mut m = member(CREATOR_POWER, 100, MemberStanding::Joined);
         assert!(m.may_kick());
-        m.target_creator = true;
+        m.target_power = CREATOR_POWER;
         assert!(!m.may_kick());
         assert!(!m.may_change_power());
     }
@@ -530,7 +536,6 @@ mod tests {
         assert_eq!(m.power_change(150), PowerChange::NotAllowed);
 
         let mut creator = m.clone();
-        creator.own_creator = true;
         creator.own_power = CREATOR_POWER;
         assert_eq!(creator.power_change(150), PowerChange::Apply);
         assert_eq!(creator.power_change(100), PowerChange::Apply);

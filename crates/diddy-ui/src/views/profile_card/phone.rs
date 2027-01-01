@@ -320,7 +320,7 @@ impl ProfileCard {
         let mut rows = Vec::new();
         if let Some(moderation) = &self.moderation {
             let (role, color) = moderation.role();
-            let fixed = moderation.target_creator;
+            let fixed = moderation.target_creator();
             let value = h_flex()
                 .min_w_0()
                 .gap(px(8.))
