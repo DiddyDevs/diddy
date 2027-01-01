@@ -819,44 +819,40 @@ impl ExploreView {
                     .iter()
                     .map(|room| self.render_card(CardData::from_room(room), theme, cx))
                     .collect();
-                let paging = (self.page.has_prev() || self.page.has_next()).then(|| {
-                    h_flex()
-                        .gap(px(8.))
-                        .justify_between()
-                        .flex_wrap()
-                        .child(
-                            Button::new("explore-prev", diddy_i18n::t!("Previous Page"))
-                                .secondary()
-                                .disabled(!self.page.has_prev())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(request) = this.page.prev_page() {
-                                        this.send(request, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            Button::new("explore-next", diddy_i18n::t!("Next Page"))
-                                .secondary()
-                                .disabled(!self.page.has_next())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(request) = this.page.next_page() {
-                                        this.send(request, cx);
-                                    }
-                                })),
-                        )
-                });
-                v_flex()
-                    .gap(px(16.))
-                    .child(self.render_grid(cards))
-                    .children(paging)
-                    .into_any_element()
+                self.render_grid(cards)
             }
         };
+        let paging = self.page.show_paging().then(|| {
+            h_flex()
+                .gap(px(8.))
+                .justify_between()
+                .flex_wrap()
+                .child(
+                    Button::new("explore-prev", diddy_i18n::t!("Previous Page"))
+                        .secondary()
+                        .disabled(!self.page.has_prev())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(request) = this.page.prev_page() {
+                                this.send(request, cx);
+                            }
+                        })),
+                )
+                .child(
+                    Button::new("explore-next", diddy_i18n::t!("Next Page"))
+                        .secondary()
+                        .disabled(!self.page.has_next())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(request) = this.page.next_page() {
+                                this.send(request, cx);
+                            }
+                        })),
+                )
+        });
         v_flex()
             .gap(px(12.))
             .child(section_title(results_title(&self.page.query().term)))
             .child(self.render_filters(theme, cx))
-            .child(body)
+            .child(v_flex().gap(px(16.)).child(body).children(paging))
             .into_any_element()
     }
 
