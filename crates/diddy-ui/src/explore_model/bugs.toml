@@ -18,7 +18,7 @@ rule = "a joined room is only shown where it was asked for"
 name = "join-any-answer-counts"
 file = "explore_model.rs"
 find = "wanted == key"
-plant = "origin.is_some() && room_id.is_none()"
+plant = "true"
 rule = "a joined room is only shown where it was asked for"
 
 [[bug]]
