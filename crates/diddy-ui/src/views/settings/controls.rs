@@ -2,9 +2,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Background, DispatchPhase, Div, ElementId, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, SharedString, Stateful, Window, canvas, div,
-    linear_color_stop, linear_gradient, px, relative, rgb,
+    AccessibleAction, AnyElement, App, Background, DispatchPhase, Div, ElementId, Hsla,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Role, SharedString,
+    Stateful, Window, canvas, div, linear_color_stop, linear_gradient, px, relative, rgb,
 };
 
 use super::kit::fs;
@@ -17,22 +17,24 @@ use crate::theme::ActiveTheme as _;
 const SLIDER_WIDTH: f32 = 180.;
 
 /// A slider from `min` to `max` in steps of `step` with its value `label`
-/// on the right. `segments` replace the plain track with gradients drawn
-/// side by side (the hue strip); `None` draws the track filled up to the
-/// value.
+/// on the right. `name` says to a screen reader what it sets. `segments`
+/// replace the plain track with gradients drawn side by side (the hue strip);
+/// `None` draws the track filled up to the value.
 #[allow(clippy::too_many_arguments)]
 pub fn slider(
     cx: &mut App,
     window: &mut Window,
     id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
     value: f32,
     (min, max, step): (f32, f32, f32),
     label: impl Into<SharedString>,
     segments: Option<Vec<Background>>,
     on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let range = (min, max, step);
     let surface =
-        surface(cx, window, id, value, (min, max, step), segments, on_change).w(px(SLIDER_WIDTH));
+        surface(cx, window, id, name, value, range, segments, on_change).w(px(SLIDER_WIDTH));
     h_flex()
         .gap(px(12.))
         .child(surface)
@@ -49,10 +51,12 @@ pub fn slider(
 
 /// The track and knob of a [`slider`] without its label, as wide as the caller
 /// makes it: for places that are not a settings row.
+#[allow(clippy::too_many_arguments)]
 pub fn surface(
     cx: &mut App,
     window: &mut Window,
     id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
     value: f32,
     (min, max, step): (f32, f32, f32),
     segments: Option<Vec<Background>>,
@@ -97,6 +101,25 @@ pub fn surface(
         .flex()
         .items_center()
         .cursor_pointer();
+    let steps = [
+        (AccessibleAction::Increment, "right"),
+        (AccessibleAction::Decrement, "left"),
+    ];
+    let surface = steps.into_iter().fold(surface, |surface, (action, key)| {
+        let on_change = on_change.clone();
+        surface.on_a11y_action(action, move |_, window, cx| {
+            if let Some(next) = nudged(key, value, (min, max, step)) {
+                on_change(next, window, cx);
+            }
+        })
+    });
+    let surface = surface
+        .role(Role::Slider)
+        .aria_label(name)
+        .aria_numeric_value(f64::from(value))
+        .aria_min_numeric_value(f64::from(min))
+        .aria_max_numeric_value(f64::from(max))
+        .aria_numeric_value_step(f64::from(step));
     focus::control(surface, theme)
         .on_key_down({
             let on_change = on_change.clone();

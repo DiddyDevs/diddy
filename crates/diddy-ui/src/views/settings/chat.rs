@@ -534,6 +534,7 @@ impl SettingsView {
                 cx,
                 window,
                 choice.id,
+                title.clone(),
                 &choice.options,
                 choice.selected.unwrap_or_default(),
                 move |index, window, cx| change(index, window, cx),

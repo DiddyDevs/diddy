@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, FontWeight, IntoElement, ParentElement, RenderOnce, SharedString, Window, div, prelude::*,
-    px,
+    App, FontWeight, IntoElement, ParentElement, RenderOnce, Role, SharedString, Toggled, Window,
+    div, prelude::*, px,
 };
 
 use super::press::press_mark;
@@ -19,6 +19,8 @@ type SelectHandler = Rc<dyn Fn(usize, &mut Window, &mut App) + 'static>;
 #[derive(IntoElement)]
 pub struct SegmentedControl {
     id: &'static str,
+    /// What is chosen here, for a screen reader.
+    label: Option<SharedString>,
     options: Vec<SharedString>,
     selected: usize,
     disabled: bool,
@@ -29,11 +31,18 @@ impl SegmentedControl {
     pub fn new(id: &'static str, options: Vec<SharedString>, selected: usize) -> Self {
         Self {
             id,
+            label: None,
             options,
             selected,
             disabled: false,
             on_select: None,
         }
+    }
+
+    /// Names the group for a screen reader: nothing of it is drawn.
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// Shows the choice without allowing another one.
@@ -67,7 +76,11 @@ impl RenderOnce for SegmentedControl {
         } else {
             theme.background
         };
+        let count = self.options.len();
         h_flex()
+            .id(self.id)
+            .role(Role::RadioGroup)
+            .when_some(self.label, |el, label| el.aria_label(label))
             .when(!phone, |el| el.flex_none())
             .when(phone, |el| el.w_full())
             .max_w_full()
@@ -96,6 +109,12 @@ impl RenderOnce for SegmentedControl {
                 let selected = index == self.selected;
                 let option = div()
                     .id((self.id, index))
+                    .role(Role::RadioButton)
+                    .aria_label(label.clone())
+                    .aria_toggled(Toggled::from(selected))
+                    // AccessKit counts from zero.
+                    .aria_position_in_set(index)
+                    .aria_size_of_set(count)
                     .h(fs(26.))
                     .when(phone, |el| el.min_h(px(TOUCH_TARGET)))
                     .px(px(if phone { 8. } else { 12. }))
@@ -180,7 +199,11 @@ impl SegmentedControl {
     fn one_per_line(self, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let enabled = !self.disabled;
+        let count = self.options.len();
         v_flex()
+            .id(self.id)
+            .role(Role::RadioGroup)
+            .when_some(self.label, |el, label| el.aria_label(label))
             .w_full()
             .rounded(radius::CONTROL)
             .overflow_hidden()
@@ -191,6 +214,11 @@ impl SegmentedControl {
                 let handler = self.on_select.clone().filter(|_| enabled);
                 h_flex()
                     .id((self.id, index))
+                    .role(Role::RadioButton)
+                    .aria_label(label.clone())
+                    .aria_toggled(Toggled::from(selected))
+                    .aria_position_in_set(index)
+                    .aria_size_of_set(count)
                     .relative()
                     .min_h(px(TOUCH_TARGET))
                     .px(px(12.))

@@ -31,8 +31,8 @@ use diddy_core::{CoreEvent, SessionState};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
-    HighlightStyle, KeyDownEvent, MouseButton, Point, ScrollHandle, StyledText, Window, actions,
-    div, point, px,
+    HighlightStyle, KeyDownEvent, MouseButton, Point, Role, ScrollHandle, StyledText, Window,
+    actions, div, point, px,
 };
 
 use self::kit::fs;
@@ -645,6 +645,7 @@ impl SettingsView {
         };
         kit::nav_row(
             ("settings-nav-row", page as usize),
+            page.name(),
             page.icon(),
             selected,
             cx,
@@ -782,6 +783,8 @@ impl Render for SettingsView {
             .shadow(theme.shadow_3())
             .occlude()
             .id("settings-panel")
+            .role(Role::Dialog)
+            .aria_label(t!("Settings"))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

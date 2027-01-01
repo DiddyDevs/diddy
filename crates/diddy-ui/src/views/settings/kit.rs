@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla,
-    Pixels, ScrollHandle, SharedString, Stateful, Window, canvas, div, point, px,
+    Pixels, Role, ScrollHandle, SharedString, Stateful, Window, canvas, div, point, px,
 };
 
 use super::cells::{self, pt};
@@ -567,20 +567,26 @@ pub fn switch_row(
     on: bool,
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    row(
-        cx,
-        title,
-        description.map(|d| d.to_owned().into()),
-        Some(switch(id, on, on_change)),
-    )
+    let title: SharedString = title.into();
+    let description = description.map(|d| SharedString::from(d.to_owned()));
+    let toggle = Toggle::new(id, title.clone(), on).on_change(on_change);
+    let toggle = match description.clone() {
+        Some(description) => toggle.description(description),
+        None => toggle,
+    };
+    row(cx, title, description, Some(toggle.into_any_element()))
 }
 
+/// A switch for a row that names it in `label`.
 pub fn switch(
     id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
     on: bool,
     on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
-    Toggle::new(id, on).on_change(on_change).into_any_element()
+    Toggle::new(id, label, on)
+        .on_change(on_change)
+        .into_any_element()
 }
 
 /// How a [`button`] looks.
@@ -626,6 +632,7 @@ pub fn disabled_button(
 
 pub fn segmented(
     id: &'static str,
+    label: impl Into<SharedString>,
     options: &[&str],
     selected: usize,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
@@ -635,6 +642,7 @@ pub fn segmented(
         .map(|label| SharedString::from(diddy_i18n::text(label).to_string()))
         .collect();
     SegmentedControl::new(id, options, selected)
+        .label(label)
         .on_select(on_select)
         .into_any_element()
 }
@@ -650,11 +658,13 @@ struct Select {
 /// The height a drop-down's menu scrolls beyond.
 const MENU_HEIGHT: f32 = 320.;
 
-/// A button that shows the current value and opens a menu of the others.
+/// A button that shows the current value and opens a menu of the others. `title` says what the
+/// value is of, for a screen reader.
 pub fn select(
     cx: &mut App,
     window: &mut Window,
     id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
     options: &[SharedString],
     selected: usize,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
@@ -669,6 +679,8 @@ pub fn select(
         .get(selected)
         .cloned()
         .unwrap_or_else(|| diddy_i18n::t!("Select").into());
+    let title: SharedString = title.into();
+    let spoken = SharedString::from(format!("{title}: {label}"));
     let phone = crate::state::on_phone(cx);
     let close = {
         let state = state.clone();
@@ -721,6 +733,8 @@ pub fn select(
         let theme = cx.theme();
         return h_flex()
             .id(SharedString::from(format!("select-{id}")))
+            .role(Role::Button)
+            .aria_label(spoken)
             .relative()
             .max_w_full()
             .min_w_0()
@@ -742,6 +756,7 @@ pub fn select(
         .flex_none()
         .child(
             Button::new("select-button", label)
+                .spoken(spoken)
                 .secondary()
                 .after(icon(Icon::ChevronBottom, px(16.)))
                 .on_click(toggle),
@@ -794,14 +809,23 @@ pub fn field_with(cx: &App, input: Entity<TextInput>, content: impl IntoElement)
 }
 
 /// A row of a sheet's page list: the page's icon and, added by the caller,
-/// its name.
-pub fn nav_row(id: impl Into<ElementId>, glyph: Icon, selected: bool, cx: &App) -> Stateful<Div> {
+/// its name, which `name` repeats for a screen reader.
+pub fn nav_row(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    glyph: Icon,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
     let theme = cx.theme();
     let phone = crate::state::on_phone(cx);
     // Pages open over the list there, so none is the one on screen.
     let selected = selected && !phone;
     let row = h_flex()
         .id(id)
+        .role(Role::Button)
+        .aria_label(name)
+        .aria_selected(selected)
         .flex_none()
         .w_full()
         .min_h(if phone {

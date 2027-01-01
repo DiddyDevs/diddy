@@ -269,7 +269,9 @@ impl RoomSettingsDialog {
                     this.set_notification_level(level, cx);
                 }
             });
-            kit::select(cx, window, "room-notifications", &labels, selected, handler)
+            let title = diddy_i18n::t!("Notifications");
+            let id = "room-notifications";
+            kit::select(cx, window, id, title, &labels, selected, handler)
         };
         kit::row(
             cx,
@@ -294,14 +296,15 @@ impl RoomSettingsDialog {
                 let listed = *listed;
                 note = directory_note(settings.listable, listed);
                 let locked = denial.is_some() || note.is_some() || self.busy.is_some();
+                let name = diddy_i18n::t!("Publish to Directory");
                 Some(if locked {
                     div()
                         .opacity(0.45)
-                        .child(kit::switch("room-directory", listed, |_, _, _| {}))
+                        .child(kit::switch("room-directory", name, listed, |_, _, _| {}))
                         .into_any_element()
                 } else {
                     let view = cx.weak_entity();
-                    kit::switch("room-directory", listed, move |list, _, cx| {
+                    kit::switch("room-directory", name, listed, move |list, _, cx| {
                         view.update(cx, |this, cx| {
                             this.change_then(
                                 RoomChange::Directory(list),
@@ -553,7 +556,9 @@ impl RoomSettingsDialog {
                     this.change(RoomChange::JoinRule { rule, spaces }, cx);
                 }
             });
-            kit::select(cx, window, "room-join-rule", &labels, selected, handler)
+            let title = join_wording(is_space).0;
+            let id = "room-join-rule";
+            kit::select(cx, window, id, title, &labels, selected, handler)
         };
         let (title, description) = join_wording(is_space);
         let members = space_members_notes(current, support, allowed, &names);
@@ -592,7 +597,9 @@ impl RoomSettingsDialog {
                     this.change(RoomChange::History(history), cx);
                 }
             });
-            kit::select(cx, window, "room-history", &labels, selected, handler)
+            let title = diddy_i18n::t!("Message History Visibility");
+            let id = "room-history";
+            kit::select(cx, window, id, title, &labels, selected, handler)
         };
         kit::row(
             cx,
@@ -646,7 +653,15 @@ impl RoomSettingsDialog {
                     this.change(RoomChange::Retention(max), cx);
                 }
             });
-            kit::select(cx, window, "room-retention", &labels, selected, handler)
+            kit::select(
+                cx,
+                window,
+                "room-retention",
+                title,
+                &labels,
+                selected,
+                handler,
+            )
         };
         kit::row(
             cx,
@@ -823,14 +838,15 @@ impl RoomSettingsDialog {
     fn calls_row(&self, settings: &RoomSettings, cx: &mut Context<Self>) -> AnyElement {
         let denial = settings.access.denial(RoomSetting::Calls);
         let on = settings.everybody_may_call;
+        let name = diddy_i18n::t!("Allow everybody to call");
         let control = if denial.is_some() || self.busy.is_some() {
             div()
                 .opacity(0.45)
-                .child(kit::switch("room-calls", on, |_, _, _| {}))
+                .child(kit::switch("room-calls", name, on, |_, _, _| {}))
                 .into_any_element()
         } else {
             let view = cx.weak_entity();
-            kit::switch("room-calls", on, move |allow, _, cx| {
+            kit::switch("room-calls", name, on, move |allow, _, cx| {
                 view.update(cx, |this, cx| {
                     this.change(RoomChange::EverybodyMayCall(allow), cx)
                 })

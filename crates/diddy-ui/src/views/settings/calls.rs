@@ -405,6 +405,7 @@ impl SettingsView {
         let ptt = s.input_mode == InputMode::PushToTalk;
         let mode = segmented(
             "input-mode",
+            diddy_i18n::t!("Input mode"),
             &[
                 diddy_i18n::t!("Voice activity"),
                 diddy_i18n::t!("Push to talk"),
@@ -483,9 +484,13 @@ impl SettingsView {
                 cx,
                 diddy_i18n::t!("Release delay"),
                 Some(diddy_i18n::t!("How long the microphone stays open after you let go, so the end of a word is not cut off.").into()),
-                Some(segmented("release-delay", &labels, nearest, |index, _, cx| {
-                    prefs::edit(cx, |s| s.push_to_talk_release_ms = DELAYS[index])
-                })),
+                Some(segmented(
+                    "release-delay",
+                    diddy_i18n::t!("Release delay"),
+                    &labels,
+                    nearest,
+                    |index, _, cx| prefs::edit(cx, |s| s.push_to_talk_release_ms = DELAYS[index]),
+                )),
             ));
         }
         let push_to_talk = section(diddy_i18n::t!("Push to talk"), vec![card(cx, ptt_rows)]);
@@ -615,6 +620,7 @@ impl SettingsView {
                 None,
                 Some(segmented(
                     "agent-mode",
+                    diddy_i18n::t!("Hotkey works like"),
                     &[
                         diddy_i18n::t!("Hold"),
                         diddy_i18n::t!("Press to start / stop"),
@@ -649,6 +655,7 @@ impl SettingsView {
                 Some(mute_hint.into()),
                 Some(segmented(
                     "agent-mute",
+                    diddy_i18n::t!("Mute in the call meanwhile"),
                     &[
                         diddy_i18n::t!("Off"),
                         diddy_i18n::t!("Mute"),
@@ -1045,9 +1052,14 @@ fn sound_row(
                 .child(replace)
                 .children(reset)
                 .child(div().w(px(4.)))
-                .child(switch(id, enabled, move |value, _, cx| {
-                    prefs::edit(cx, |s| s.set_sound_enabled(app_sound.id(), value))
-                }))
+                .child(switch(
+                    id,
+                    diddy_i18n::text(sound.title),
+                    enabled,
+                    move |value, _, cx| {
+                        prefs::edit(cx, |s| s.set_sound_enabled(app_sound.id(), value))
+                    },
+                ))
                 .into_any_element(),
         ),
     )

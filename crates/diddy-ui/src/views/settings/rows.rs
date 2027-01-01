@@ -194,12 +194,15 @@ impl Row {
                 on,
                 fixed,
                 change,
-            } => Some(
-                Toggle::new(id, on)
+            } => {
+                let toggle = Toggle::new(id, self.title.clone(), on)
                     .disabled(fixed)
-                    .on_change(move |on, window, cx| change(on, window, cx))
-                    .into_any_element(),
-            ),
+                    .on_change(move |on, window, cx| change(on, window, cx));
+                Some(match self.note.clone() {
+                    Some(note) => toggle.description(note).into_any_element(),
+                    None => toggle.into_any_element(),
+                })
+            }
             Control::Choice(choice) => {
                 let change = choice.change;
                 let change = move |index: usize, window: &mut Window, cx: &mut App| {
@@ -209,11 +212,13 @@ impl Row {
                     Look::Segments => {
                         let options: Vec<_> = choice.options.iter().map(AsRef::as_ref).collect();
                         let selected = choice.selected.unwrap_or(usize::MAX);
-                        kit::segmented(choice.id, &options, selected, change)
+                        kit::segmented(choice.id, self.title.clone(), &options, selected, change)
                     }
                     Look::Menu => {
                         let selected = choice.selected.unwrap_or_default();
-                        kit::select(cx, window, choice.id, &choice.options, selected, change)
+                        let title = self.title.clone();
+                        let options = &choice.options;
+                        kit::select(cx, window, choice.id, title, options, selected, change)
                     }
                 })
             }
@@ -248,9 +253,10 @@ pub fn switch_cell(
     change: impl Fn(bool, &mut Window, &mut App) + 'static,
 ) -> Cell {
     let id: ElementId = id.into();
+    let title: SharedString = title.into();
     let change = Rc::new(change);
     let near = change.clone();
-    let switch = Toggle::new(id.clone(), on)
+    let switch = Toggle::new(id.clone(), title.clone(), on)
         .disabled(fixed)
         .on_change(move |on, window, cx| change(on, window, cx));
     let around = div()

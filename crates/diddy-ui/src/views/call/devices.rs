@@ -131,6 +131,7 @@ fn volume_row(window: &mut gpui::Window, cx: &mut gpui::App) -> gpui::Div {
             cx,
             window,
             "call-volume",
+            diddy_i18n::t!("Call volume"),
             f32::from(volume),
             (0., 100., 5.),
             format!("{volume}%"),

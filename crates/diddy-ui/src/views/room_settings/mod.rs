@@ -21,8 +21,8 @@ use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsW
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BackGestureEvent, BackGesturePhase, Context, Entity, EventEmitter,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, Point, ScrollHandle, SharedString, Window,
-    div, px,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, Point, Role, ScrollHandle, SharedString,
+    Window, div, px,
 };
 
 use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible_pages};
@@ -564,6 +564,7 @@ impl RoomSettingsDialog {
     fn nav_row(&self, page: Page, selected: bool, cx: &mut Context<Self>) -> AnyElement {
         kit::nav_row(
             ("room-settings-nav-row", page as usize),
+            page.name(),
             page.icon(),
             selected,
             cx,
@@ -698,6 +699,8 @@ impl Render for RoomSettingsDialog {
             .shadow(theme.shadow_3())
             .occlude()
             .id("room-settings-panel")
+            .role(Role::Dialog)
+            .aria_label(sheet_label(kind))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())

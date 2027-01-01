@@ -322,11 +322,15 @@ impl CompanionDialog {
                 .child(icon(part_icon(part), px(18.)))
                 .child(div().flex_1().child(part.label()))
                 .child(
-                    Toggle::new(("companion-switch", part as usize), part.of(view.sends))
-                        .on_change(move |on, _, cx| match part {
-                            Part::Microphone => crate::companion::switch(Some(on), None, cx),
-                            _ => crate::companion::switch(None, Some(on), cx),
-                        }),
+                    Toggle::new(
+                        ("companion-switch", part as usize),
+                        part.label(),
+                        part.of(view.sends),
+                    )
+                    .on_change(move |on, _, cx| match part {
+                        Part::Microphone => crate::companion::switch(Some(on), None, cx),
+                        _ => crate::companion::switch(None, Some(on), cx),
+                    }),
                 )
         });
         let camera_paused = view.background && view.sends.camera;

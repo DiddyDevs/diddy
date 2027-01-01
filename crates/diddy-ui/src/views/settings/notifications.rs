@@ -297,12 +297,14 @@ impl SettingsView {
         &self,
         cx: &mut Context<Self>,
         id: &'static str,
+        name: impl Into<SharedString>,
         selected: Option<usize>,
         apply: impl Fn(&mut Self, usize, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let view = cx.weak_entity();
         segmented(
             id,
+            name,
             &MODES,
             selected.unwrap_or(usize::MAX),
             move |index, _, cx| {
@@ -577,6 +579,7 @@ impl SettingsView {
                 .child(self.mode_switcher(
                     cx,
                     "keyword-mode",
+                    keyword.clone(),
                     defaults.modes.keyword(keyword).map(mode_index),
                     move |this, index, cx| {
                         let keyword = changed.clone();

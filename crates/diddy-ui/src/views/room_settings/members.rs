@@ -210,6 +210,7 @@ impl RoomSettingsDialog {
             cx,
             window,
             "room-members-filter",
+            diddy_i18n::t!("Filter and sort"),
             &filters,
             selected_filter,
             on_filter,
@@ -227,6 +228,7 @@ impl RoomSettingsDialog {
             cx,
             window,
             "room-members-sort",
+            diddy_i18n::t!("Filter and sort"),
             &sorts,
             selected_sort,
             |index, _, cx| {

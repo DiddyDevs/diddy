@@ -234,6 +234,7 @@ impl SettingsView {
         let fit = self.profile.decor.nameplate_fit();
         let control = kit::segmented(
             "nameplate-fit",
+            diddy_i18n::t!("Style"),
             &[diddy_i18n::t!("Fade in"), diddy_i18n::t!("Whole row")],
             usize::from(fit == NameplateFit::Full),
             move |index, _, cx| {
@@ -255,7 +256,8 @@ impl SettingsView {
         let plate = self.profile.decor.nameplate();
         let view = cx.weak_entity();
         if let Some(plate) = plate.as_ref().filter(|plate| plate.preset.is_some()) {
-            let control = kit::switch("nameplate-flow", plate.flow, move |on, _, cx| {
+            let label = diddy_i18n::t!("Flowing");
+            let control = kit::switch("nameplate-flow", label, plate.flow, move |on, _, cx| {
                 view.update(cx, |this, cx| {
                     this.edit_nameplate(NameplateEdit::Flow(on), cx)
                 })

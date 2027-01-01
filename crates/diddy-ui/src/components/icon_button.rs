@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Hsla, IntoElement, ParentElement as _, RenderOnce,
-    SharedString, Window, div, prelude::*, px,
+    Role, SharedString, Window, div, prelude::*, px,
 };
 
 use super::press::rounded_press_mark;
@@ -160,6 +160,8 @@ impl RenderOnce for IconButton {
         let label = self.label;
         let button = div()
             .id(self.id)
+            .role(Role::Button)
+            .aria_label(label.clone())
             .relative()
             .flex_none()
             .size(px(side))

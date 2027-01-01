@@ -10,8 +10,9 @@ use std::rc::Rc;
 use diddy_core::Presence;
 use gpui::{
     AnchoredPositionMode, AnyElement, App, ClickEvent, Context, ElementId, Entity, Hsla,
-    IntoElement, Keystroke, Length, ParentElement, Pixels, Point, Rems, RenderOnce, ScrollHandle,
-    SharedString, Styled, Subscription, Window, anchored, deferred, div, point, prelude::*, px,
+    IntoElement, Keystroke, Length, ParentElement, Pixels, Point, Rems, RenderOnce, Role,
+    ScrollHandle, SharedString, Styled, Subscription, Toggled, Window, anchored, deferred, div,
+    point, prelude::*, px,
 };
 
 use super::motion::{self, From};
@@ -539,6 +540,15 @@ fn tone_colors(tone: Tone, theme: &Theme) -> (Hsla, Hsla, Hsla) {
     }
 }
 
+/// What a screen reader takes a row for: one that shows a check mark says that it is on.
+fn row_role(checked: bool) -> Role {
+    if checked {
+        Role::MenuItemCheckBox
+    } else {
+        Role::MenuItem
+    }
+}
+
 /// `icons` says whether any row of the menu has an icon: the others then leave
 /// room for one, so that all labels start at the same edge.
 fn render_item(
@@ -555,6 +565,9 @@ fn render_item(
     let keeps_open = item.keeps_open;
     h_flex()
         .id(("context-menu-item", ix))
+        .role(row_role(item.checked))
+        .aria_label(item.label.clone())
+        .when(item.checked, |el| el.aria_toggled(Toggled::True))
         .relative()
         .h(height)
         .flex_none()
@@ -707,6 +720,7 @@ impl RenderOnce for ContextMenu {
                 .child(motion::appear(
                     v_flex()
                         .id("context-menu")
+                        .role(Role::Menu)
                         .occlude()
                         .min_w(self.width.unwrap_or(MENU_WIDTH))
                         .max_w(self.width.unwrap_or(self.max_width))
@@ -850,6 +864,7 @@ impl ContextMenu {
         });
         let list = v_flex()
             .id("menu-sheet-list")
+            .role(Role::Menu)
             .flex_shrink(1.)
             .min_h_0()
             .overflow_y_scroll()
@@ -939,6 +954,9 @@ fn sheet_item(
             .map(|presence| status_icon(presence, px(14.)).into_any_element()));
     h_flex()
         .id(("menu-sheet-item", ix))
+        .role(row_role(item.checked))
+        .aria_label(item.label.clone())
+        .when(item.checked, |el| el.aria_toggled(Toggled::True))
         .relative()
         .min_h(px(SHEET_ROW))
         .py(px(8.))
@@ -977,6 +995,8 @@ fn sheet_tile(
 ) -> AnyElement {
     v_flex()
         .id(("menu-sheet-tile", ix))
+        .role(Role::MenuItem)
+        .aria_label(label.clone())
         .relative()
         .flex_1()
         .min_w_0()

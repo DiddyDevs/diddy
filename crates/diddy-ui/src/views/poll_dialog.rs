@@ -226,6 +226,7 @@ impl PollDialog {
             ],
             if form.disclosed { 0 } else { 1 },
         )
+        .label(diddy_i18n::t!("Results"))
         .on_select(move |index, _, cx| {
             view.update(cx, |this, cx| {
                 if let Some(form) = &mut this.form {

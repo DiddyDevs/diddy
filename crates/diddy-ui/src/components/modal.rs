@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use gpui::{
     AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, RenderOnce, ScrollHandle, SharedString, Stateful, Styled,
-    Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*, px,
-    size,
+    KeyDownEvent, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
+    Styled, Window, canvas, div, fill, hsla, linear_color_stop, linear_gradient, point, prelude::*,
+    px, size,
 };
 
 use super::button::ClickHandler;
@@ -536,7 +536,7 @@ impl RenderOnce for Modal {
                     .text_size(fs(font_size::HEADLINE))
                     .line_height(fs(22.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title),
+                    .child(self.title.clone()),
             )
             .children(self.on_close.map(|on_close| close_button(&theme, on_close)));
         let has_footer = !self.footer.is_empty();
@@ -571,7 +571,11 @@ impl RenderOnce for Modal {
             cx,
         );
         let card = surface(&theme);
-        on_dialog_keys(backdrop(self.id, &theme), &focus, parts, cancel, confirm)
+        // On the element that takes the focus, so that opening the dialog is announced.
+        let backdrop = backdrop(self.id, &theme)
+            .role(Role::Dialog)
+            .aria_label(self.title);
+        on_dialog_keys(backdrop, &focus, parts, cancel, confirm)
             .child(motion::appear(
                 card.w(self.width)
                     .child(header)
@@ -619,7 +623,7 @@ impl Modal {
                     .text_size(fs(16.))
                     .line_height(fs(21.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title),
+                    .child(self.title.clone()),
             )
             .children(close.clone().map(|close| {
                 let handle = handle.clone();
@@ -703,6 +707,7 @@ impl Modal {
             window,
             cx,
         );
+        let sheet = sheet.role(Role::Dialog).aria_label(self.title);
         on_dialog_keys(sheet, &focus, parts, cancel, confirm).into_any_element()
     }
 }
@@ -807,7 +812,7 @@ impl RenderOnce for Alert {
                     .text_size(fs(font_size::CALLOUT))
                     .line_height(fs(20.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.title),
+                    .child(self.title.clone()),
             )
             .children(self.text.map(|text| {
                 div()
@@ -837,6 +842,8 @@ impl RenderOnce for Alert {
         // Clear of what the keyboard and the notch of a phone cover.
         let covered = crate::views::phone::insets();
         let backdrop = backdrop(self.id, &theme)
+            .role(Role::AlertDialog)
+            .aria_label(self.title)
             .pt(px(16.) + covered.top)
             .pb(px(16.) + covered.bottom);
         let at_the_bottom = self.from_below && crate::state::on_phone(cx);
@@ -913,6 +920,8 @@ fn close_button(theme: &Theme, on_close: ClickHandler) -> impl IntoElement + use
     let hover = theme.foreground.opacity(0.14);
     let button = div()
         .id("sheet-close")
+        .role(Role::Button)
+        .aria_label(diddy_i18n::t!("Close"))
         .flex_none()
         .size(px(if theme.cell.is_some() { 44. } else { 32. }))
         .flex()
