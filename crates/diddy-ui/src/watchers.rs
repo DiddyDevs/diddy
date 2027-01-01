@@ -24,6 +24,8 @@ pub enum Watched {
     Video,
     /// The position of music bots' cards.
     CardClock,
+    /// How far the files being saved are.
+    Saves,
 }
 
 /// Which views (`V`) drew each thing since it last changed.

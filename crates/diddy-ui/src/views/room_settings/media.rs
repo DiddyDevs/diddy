@@ -14,6 +14,7 @@ use crate::components::{IconButton, SegmentedControl, Spinner, focus, h_flex, ic
 use crate::icons::Icon;
 use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::media_cache::{self, SaveState};
+use crate::media_model::save_label;
 use crate::theme::{ActiveTheme as _, img, radius};
 use crate::timeline_model::local_date_label;
 use crate::views::image_viewer::{ImageViewer, ViewerEvent};
@@ -320,9 +321,10 @@ impl RoomSettingsDialog {
     fn file_row(&self, index: usize, item: &RoomMediaItem, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let state = media_cache::save_state(&item.media.source, cx);
-        let saving = matches!(state, Some(SaveState::Saving));
+        let saving = state.as_ref().is_some_and(SaveState::is_saving);
         let detail = match &state {
-            Some(SaveState::Saving) => diddy_i18n::t!("Saving…").to_owned(),
+            Some(SaveState::Saving(percent)) => save_label(*percent),
+            Some(SaveState::Choosing | SaveState::Cancelling) => save_label(None),
             Some(SaveState::Saved(path)) => {
                 diddy_i18n::t!("Saved to {{path}}", path = path.display())
             }
@@ -353,6 +355,7 @@ impl RoomSettingsDialog {
             .gap(px(12.))
             .rounded(radius::ROW)
             .bg(kit::card_fill(&theme))
+            .children(media_cache::watch_save(&state))
             .child(icon(Icon::File, px(20.)))
             .child(
                 v_flex()

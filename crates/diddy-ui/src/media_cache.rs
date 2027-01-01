@@ -10,15 +10,19 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(not(target_family = "wasm"))]
+use std::time::Duration;
 
-use diddy_core::media_stream::video_playback_dir;
+use diddy_core::media_stream::{MediaStream, video_playback_dir};
 use diddy_core::{Core, CoreFuture, FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
-use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
+use gpui::{App, AppContext as _, AsyncApp, EntityId, Global, IntoElement, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::animations::Reel;
 use crate::download_mark::mark_from_internet;
 use crate::media_budget::{self, Key, Source};
+#[cfg(not(target_family = "wasm"))]
+use crate::media_model::save_percent;
 use crate::media_model::{
     VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, safe_file_name, video_container,
 };
@@ -27,12 +31,18 @@ use crate::picture_retry_model::Outcome;
 use crate::picture_turn;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
+use crate::watchers::{self, Watched};
+
+pub use crate::media_model::SaveState;
 
 /// The most the frames of one picture of a profile frame or effect may take.
 /// GPUI plays them, each effect from its own start, so it needs them all.
 const LAYER_FRAME_BUDGET: usize = 12 * 1024 * 1024;
 /// The longest side of such a picture: twice what a profile card shows.
 const LAYER_SIDE: u32 = 800;
+/// How often a save looks how far its download is.
+#[cfg(not(target_family = "wasm"))]
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
 
 enum Entry {
     Loading,
@@ -40,14 +50,6 @@ enum Entry {
     /// No picture we can read. One that did not come is asked for again
     /// ([`picture_retry`]).
     Failed,
-}
-
-/// What happened to the last "Save" of a file.
-#[derive(Clone, Debug)]
-pub enum SaveState {
-    Saving,
-    Saved(PathBuf),
-    Failed(String),
 }
 
 /// A video being fetched for the system's player, or why that failed.
@@ -72,6 +74,8 @@ struct MediaUi {
     blurs: HashMap<(String, u32, u32), Option<Arc<RenderImage>>>,
     blur_order: VecDeque<(String, u32, u32)>,
     saves: HashMap<MediaSourceRef, SaveState>,
+    /// The downloads of the saves that "Cancel" can stop.
+    downloads: HashMap<MediaSourceRef, MediaStream>,
     plays: HashMap<MediaSourceRef, PlayState>,
     /// Spoilers clicked open this session, by message and source.
     revealed: HashSet<String>,
@@ -387,60 +391,164 @@ fn set_save_state(source: &MediaSourceRef, state: SaveState, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// Leaves nothing of the save of `source`.
+fn forget_save(source: &MediaSourceRef, cx: &mut App) {
+    cx.default_global::<MediaUi>().saves.remove(source);
+    cx.refresh_windows();
+}
+
+fn end_save(source: &MediaSourceRef, result: Result<PathBuf, String>, cx: &mut App) {
+    let ui = cx.default_global::<MediaUi>();
+    ui.downloads.remove(source);
+    match ui.saves.get(source).and_then(|state| state.ended(result)) {
+        Some(state) => set_save_state(source, state, cx),
+        None => forget_save(source, cx),
+    }
+}
+
+/// Redraws the view that calls this as the save `state` goes on. A spinner does not: it turns on
+/// the GPU.
+pub fn watch_save(state: &Option<SaveState>) -> Option<impl IntoElement + use<>> {
+    state
+        .as_ref()
+        .is_some_and(SaveState::is_saving)
+        .then(|| watchers::watch(Watched::Saves))
+}
+
 /// Asks where to save the file, downloads it (decrypting if needed) and
 /// writes it there. Progress and errors show up on the file's card.
 pub fn save(media: &MediaContent, cx: &mut App) {
     let source = media.source.clone();
-    if matches!(
-        cx.default_global::<MediaUi>().saves.get(&source),
-        Some(SaveState::Saving)
-    ) {
+    if !SaveState::may_start(cx.default_global::<MediaUi>().saves.get(&source)) {
         return;
     }
     let name = safe_file_name(&media.filename);
+    let size = media.size;
     let prompt = crate::choose_place(cx, &name);
     // Downloaded only once the user has picked a place, so cancelling is free.
     let core = AppState::global(cx).read(cx).core().clone();
-    set_save_state(&source, SaveState::Saving, cx);
+    set_save_state(&source, SaveState::Choosing, cx);
     cx.spawn(async move |cx| {
         let path = match prompt.await {
             Ok(Ok(Some(path))) => path,
-            Ok(Ok(None)) => {
-                // Cancelled: forget the attempt.
-                cx.update(|cx| {
-                    cx.default_global::<MediaUi>().saves.remove(&source);
-                    cx.refresh_windows();
-                });
-                return;
-            }
             Ok(Err(err)) => {
-                cx.update(|cx| set_save_state(&source, SaveState::Failed(format!("{err:#}")), cx));
+                cx.update(|cx| end_save(&source, Err(format!("{err:#}")), cx));
                 return;
             }
-            Err(_) => {
-                cx.update(|cx| {
-                    cx.default_global::<MediaUi>().saves.remove(&source);
-                });
+            // The dialog was closed: forget the attempt.
+            Ok(Ok(None)) | Err(_) => {
+                cx.update(|cx| forget_save(&source, cx));
                 return;
             }
         };
-        // Streamed to disk (#640): a big video is never held in memory.
-        let result = core.save_media(&source, path.clone()).await;
-        let state = match result {
+        let result = match download(&core, &source, size, path.clone(), cx).await {
             Ok(()) => {
                 let saved = path.clone();
                 cx.background_spawn(async move { mark_from_internet(&saved) })
                     .await;
-                SaveState::Saved(path)
+                Ok(path)
             }
             Err(err) => {
                 tracing::warn!("saving a file failed: {err:#}");
-                SaveState::Failed(format!("{err:#}"))
+                Err(format!("{err:#}"))
             }
         };
-        cx.update(|cx| set_save_state(&source, state, cx));
+        cx.update(|cx| end_save(&source, result, cx));
     })
     .detach();
+}
+
+/// Writes the file to `path`, streamed to disk (#640): a big video is never held in memory. How far
+/// it is shows meanwhile, and [`cancel_save`] stops it.
+#[cfg(not(target_family = "wasm"))]
+async fn download(
+    core: &Core,
+    source: &MediaSourceRef,
+    stated_size: Option<u64>,
+    path: PathBuf,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    // Without the stated size: nothing is shown before the end, so an encrypted file can stay
+    // held back until its hash was checked.
+    let stream = core.stream_media(source, None)?;
+    cx.update(|cx| {
+        let downloads = &mut cx.default_global::<MediaUi>().downloads;
+        downloads.insert(source.clone(), stream.clone());
+        set_save_state(source, SaveState::Saving(None), cx);
+    });
+    let shown = source.clone();
+    // Stops with this function.
+    let _progress = cx.spawn(async move |cx| {
+        loop {
+            cx.background_executor().timer(PROGRESS_EVERY).await;
+            if !cx.update(|cx| show_progress(&shown, stated_size, cx)) {
+                break;
+            }
+        }
+    });
+    core.save_stream(stream, path).await
+}
+
+/// The file comes whole into memory and the browser saves it: nothing to show or to stop.
+#[cfg(target_family = "wasm")]
+async fn download(
+    core: &Core,
+    source: &MediaSourceRef,
+    _stated_size: Option<u64>,
+    path: PathBuf,
+    _cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    core.save_media(source, path).await
+}
+
+/// Puts how far the download of `source` is on what shows it. Whether there is still one.
+#[cfg(not(target_family = "wasm"))]
+fn show_progress(source: &MediaSourceRef, stated_size: Option<u64>, cx: &mut App) -> bool {
+    let ui = cx.default_global::<MediaUi>();
+    let Some(stream) = ui.downloads.get(source) else {
+        return false;
+    };
+    let progress = stream.progress();
+    let percent = save_percent(
+        progress.received,
+        progress.total,
+        stated_size,
+        progress.done,
+    );
+    let next = ui
+        .saves
+        .get(source)
+        .and_then(|state| state.progressed(percent));
+    if let Some(next) = next {
+        ui.saves.insert(source.clone(), next);
+        // Not `refresh_windows`, which draws everything anew.
+        watchers::redraw(Watched::Saves, cx);
+    }
+    true
+}
+
+/// Stops the download of a file that is being saved.
+pub fn cancel_save(source: &MediaSourceRef, cx: &mut App) {
+    let ui = cx.default_global::<MediaUi>();
+    let Some(next) = ui.saves.get(source).and_then(SaveState::cancelled) else {
+        return;
+    };
+    if let Some(stream) = ui.downloads.remove(source) {
+        stream.cancel();
+    }
+    set_save_state(source, next, cx);
+}
+
+/// Shows a saved file in its folder. One that is no longer there is offered for download again.
+pub fn show_saved(source: &MediaSourceRef, cx: &mut App) {
+    let Some(SaveState::Saved(path)) = save_state(source, cx) else {
+        return;
+    };
+    if path.exists() {
+        cx.reveal_path(&path);
+    } else {
+        forget_save(source, cx);
+    }
 }
 
 pub fn play_state(source: &MediaSourceRef, cx: &mut App) -> Option<PlayState> {

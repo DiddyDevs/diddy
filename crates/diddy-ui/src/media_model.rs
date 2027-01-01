@@ -1,6 +1,10 @@
 //! Pure helpers for showing and sending media: sizes, labels and file names.
 //! Kept apart from the views so they can be unit-tested.
 
+mod save;
+
+pub use save::SaveState;
+
 use diddy_core::visible_text::is_hidden_format;
 use diddy_core::{MediaContent, MediaKind, UploadProgress, format_size};
 
@@ -113,6 +117,27 @@ pub fn upload_label(progress: UploadProgress) -> String {
     }
     let percent = (u128::from(progress.sent) * 100 / u128::from(progress.total)).min(100);
     diddy_i18n::t!("Uploading {{percent}}%", percent = percent)
+}
+
+/// How much of a file that is being saved has arrived, in percent. `stated` is the size the sender
+/// put into the event, for a server that states none. `None` while the size is unknown, and once
+/// `done`: what runs then is the copy to its place.
+pub fn save_percent(
+    received: u64,
+    total: Option<u64>,
+    stated: Option<u64>,
+    done: bool,
+) -> Option<u8> {
+    let total = total.or(stated).filter(|total| !done && *total > 0)?;
+    Some((u128::from(received) * 100 / u128::from(total)).min(100) as u8)
+}
+
+/// "Saving 45%" or just "Saving…" if that is unknown.
+pub fn save_label(percent: Option<u8>) -> String {
+    match percent {
+        Some(percent) => diddy_i18n::t!("Saving {{percent}}%", percent = percent),
+        None => diddy_i18n::t!("Saving…").to_owned(),
+    }
 }
 
 /// "1:05" or "1:02:03" for a duration in milliseconds.
@@ -959,6 +984,24 @@ mod tests {
         assert_eq!(upload_label(progress(u64::MAX, u64::MAX)), "Uploading 100%");
         assert_eq!(upload_label(progress(459, 1000)), "Uploading 45%");
         assert_eq!(upload_label(progress(0, 0)), "Uploading…");
+    }
+
+    #[test]
+    fn save_progress_text() {
+        assert_eq!(save_percent(1, Some(4), None, false), Some(25));
+        // The server's size counts, the sender's stands in.
+        assert_eq!(save_percent(1, Some(4), Some(100), false), Some(25));
+        assert_eq!(save_percent(1, None, Some(100), false), Some(1));
+        assert_eq!(save_percent(9, None, Some(4), false), Some(100));
+        assert_eq!(
+            save_percent(u64::MAX, Some(u64::MAX), None, false),
+            Some(100)
+        );
+        assert_eq!(save_percent(1, None, None, false), None);
+        assert_eq!(save_percent(0, Some(0), None, false), None);
+        assert_eq!(save_percent(4, Some(4), None, true), None);
+        assert_eq!(save_label(Some(45)), "Saving 45%");
+        assert_eq!(save_label(None), "Saving…");
     }
 
     #[test]

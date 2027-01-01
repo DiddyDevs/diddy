@@ -223,17 +223,23 @@ struct Download {
     runtime: Option<tokio::runtime::Handle>,
 }
 
-impl Drop for Download {
-    fn drop(&mut self) {
+impl Download {
+    fn abort(&self) {
         if let Some(task) = self.task.lock().ok().and_then(|mut task| task.take()) {
             task.abort();
         }
+        self.shared.fail("the download was cancelled".to_owned());
+    }
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.abort();
         #[cfg(not(target_family = "wasm"))]
         let path = {
             let state = self.shared.lock();
             (!state.done && !state.path.as_os_str().is_empty()).then(|| state.path.clone())
         };
-        self.shared.fail("the download was cancelled".to_owned());
         #[cfg(not(target_family = "wasm"))]
         if let Some(path) = path {
             if let Some(runtime) = &self.runtime {
@@ -305,6 +311,12 @@ impl MediaStream {
     /// The length of the file if it is known now.
     pub fn length(&self) -> Option<u64> {
         self.download.shared.lock().length().and_then(Result::ok)
+    }
+
+    /// Stops the download, for every clone of this stream: readers fail once they have read what
+    /// arrived, and the partial file goes with the last clone. A finished download stays.
+    pub fn cancel(&self) {
+        self.download.abort();
     }
 }
 
@@ -781,13 +793,14 @@ impl Core {
     pub fn save_media(&self, source: &MediaSourceRef, path: PathBuf) -> crate::CoreFuture<()> {
         // Nothing is shown before the end, so nothing needs to be read early.
         let stream = self.stream_media(source, None);
-        self.run(async move {
-            let stream = stream?;
-            crate::tasks::task::spawn_blocking(move || copy_to(&stream, &path))
-                .await
-                .map_err(crate::tasks::error)
-                .context("saving the file was interrupted")?
-        })
+        self.run(async move { copy_out(stream?, path).await })
+    }
+
+    /// [`Core::save_media`] of a download that runs already ([`Core::stream_media`]), whose
+    /// progress the caller can follow and which it can [cancel](MediaStream::cancel).
+    #[cfg(not(target_family = "wasm"))]
+    pub fn save_stream(&self, stream: MediaStream, path: PathBuf) -> crate::CoreFuture<()> {
+        self.run(copy_out(stream, path))
     }
 
     /// Hands the file of `source` (decrypted) to the browser as a download.
@@ -799,6 +812,15 @@ impl Core {
             Ok(())
         })
     }
+}
+
+/// [`copy_to`] on a thread of its own: it blocks until the file has arrived.
+#[cfg(not(target_family = "wasm"))]
+async fn copy_out(stream: MediaStream, path: PathBuf) -> Result<()> {
+    crate::tasks::task::spawn_blocking(move || copy_to(&stream, &path))
+        .await
+        .map_err(crate::tasks::error)
+        .context("saving the file was interrupted")?
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -1471,6 +1493,91 @@ mod tests {
                 err.to_string().contains("did not answer in time"),
                 "{err:#}"
             );
+
+            server.abort();
+            shutdown.notify_waiters();
+        }
+
+        /// Cancelling ends a save whose download hangs, and nothing of it stays behind.
+        #[tokio::test]
+        async fn cancelling_a_hanging_download_ends_the_save() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let shutdown = Arc::new(Notify::new());
+
+            let shutdown_srv = shutdown.clone();
+            let server = tokio::spawn(async move {
+                if let Ok((mut socket, _)) = listener.accept().await {
+                    let mut buf = [0u8; 512];
+                    let _ = socket.read(&mut buf).await;
+                    let _ = socket
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nchunk1",
+                        )
+                        .await;
+                    let _ = socket.flush().await;
+                    shutdown_srv.notified().await;
+                }
+            });
+
+            let client = test_client(&format!("http://{addr}")).await;
+            let dir = tempfile::tempdir().unwrap();
+            let part = dir.path().join("cached.part");
+            let file = File::create(&part).unwrap();
+            let shared = Shared::new(State {
+                path: part.clone(),
+                ..State::default()
+            });
+            let shared_clone = shared.clone();
+            let task = tokio::spawn(async move {
+                let _ = download_into_with(
+                    &client,
+                    "mxc://example.org/hang",
+                    file,
+                    &shared_clone,
+                    None,
+                    crate::media_fetch::Timeouts::default(),
+                    None,
+                )
+                .await;
+            });
+            let stream = MediaStream {
+                download: Arc::new(Download {
+                    shared,
+                    task: Mutex::new(Some(task.abort_handle())),
+                    runtime: Some(tokio::runtime::Handle::current()),
+                }),
+                cipher: None,
+            };
+            let saved = dir.path().join("saved");
+            let target = saved.join("file.bin");
+            let copy = tokio::spawn(copy_out(stream.clone(), target.clone()));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while stream.progress().received == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+
+            stream.cancel();
+            let err = tokio::time::timeout(Duration::from_secs(2), copy)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap_err();
+            assert!(format!("{err:#}").contains("cancelled"), "{err:#}");
+            assert!(!target.exists());
+            assert_eq!(fs::read_dir(&saved).unwrap().count(), 0);
+            // The partial file in the cache goes with the last clone.
+            drop(stream);
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while part.exists() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
 
             server.abort();
             shutdown.notify_waiters();
