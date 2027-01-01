@@ -5,16 +5,16 @@
 
 use serde_json::Value;
 
-use crate::controller::{Correction, PlayerTracker, WatchController};
+use crate::controller::{Correction, DRIFT_LIMIT, PlayerTracker, WatchController};
 use crate::player::{PlayerCommand, PlayerReport};
 use crate::prefs::WatchPrefs;
 use crate::protocol::{
-    CallDevice, Incoming, SharedPatch, SharedWatch, WatchMessage, expected_position,
+    CallDevice, Incoming, Playback, SharedPatch, SharedWatch, WatchMessage, expected_position,
     is_call_participant, recipients, request_content, state_content,
 };
 use crate::session::WatchSession;
 use crate::sponsorblock::{SkipSegment, SponsorCategory};
-use crate::youtube::{PlayerMessage, VideoRef, player_error_text};
+use crate::youtube::{PlayerMessage, VideoRef};
 
 /// So many messages of people who are not in the call (yet) are kept, the newest.
 const MAX_EARLY: usize = 16;
@@ -22,18 +22,65 @@ const MAX_EARLY: usize = 16;
 /// How long a toast stays (ms).
 const TOAST_MS: u64 = 4000;
 
+/// A state that comes within this of the request of a late joiner, to somebody who had none, is
+/// the answer to it (ms).
+const ANSWER_MS: u64 = 5000;
+
+/// What a toast tells, worded in the user's language when it is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Notice {
+    /// What somebody else in the call did to the video.
+    Did { user_id: String, change: Change },
+    /// SponsorBlock skipped a segment.
+    Skipped(SponsorCategory),
+}
+
+/// What somebody did to the shared video.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Change {
+    Started,
+    Stopped,
+    Paused,
+    Resumed,
+    /// To this many seconds into the video.
+    Jumped(u32),
+    Speed(f64),
+}
+
+/// What happened between two shared states at `now`; `None` when they say the same, as a state
+/// restated later does.
+pub fn change_between(before: &SharedWatch, after: &SharedWatch, now: u64) -> Option<Change> {
+    if before.session != after.session {
+        return after.is_running().then_some(Change::Started);
+    }
+    if !after.is_running() {
+        return before.is_running().then_some(Change::Stopped);
+    }
+    if before.state != after.state {
+        return Some(if after.state == Playback::Paused {
+            Change::Paused
+        } else {
+            Change::Resumed
+        });
+    }
+    if (before.rate - after.rate).abs() >= 0.01 {
+        return Some(Change::Speed(after.rate));
+    }
+    let to = expected_position(after, now);
+    ((expected_position(before, now) - to).abs() > DRIFT_LIMIT).then_some(Change::Jumped(to as u32))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct WatchToast {
     /// Grows with every toast, so the UI can tell two equal texts apart.
     pub id: u64,
-    pub text: String,
+    pub notice: Notice,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerError {
     /// YouTube's error code.
     pub code: i32,
-    pub text: String,
 }
 
 /// What YouTube says about the quality it plays.
@@ -110,8 +157,8 @@ pub struct Engine {
     /// The session the player page shows.
     loaded: Option<String>,
     ready: bool,
-    /// The late-joiner request went out.
-    requested: bool,
+    /// When the late-joiner request went out.
+    requested_at: Option<u64>,
     quality: QualityReport,
     error: Option<PlayerError>,
     toast: Option<(WatchToast, u64)>,
@@ -142,7 +189,7 @@ impl Engine {
             segments_generation: 0,
             loaded: None,
             ready: false,
-            requested: false,
+            requested_at: None,
             quality: QualityReport::default(),
             error: None,
             toast: None,
@@ -169,12 +216,12 @@ impl Engine {
     }
 
     /// Asks the call for the current state, once somebody is there to answer.
-    fn request_state(&mut self, out: &mut Vec<Effect>) {
+    fn request_state(&mut self, now: u64, out: &mut Vec<Effect>) {
         let to = self.recipients();
-        if self.requested || to.is_empty() {
+        if self.requested_at.is_some() || to.is_empty() {
             return;
         }
-        self.requested = true;
+        self.requested_at = Some(now);
         out.push(Effect::Send {
             content: request_content(&self.room),
             to,
@@ -184,7 +231,7 @@ impl Engine {
     /// Call this once the glue listens.
     pub fn begin(&mut self, now: u64) -> Vec<Effect> {
         let mut out = Vec::new();
-        self.request_state(&mut out);
+        self.request_state(now, &mut out);
         self.sync(now, &mut out);
         out
     }
@@ -192,7 +239,7 @@ impl Engine {
     pub fn set_participants(&mut self, participants: Vec<CallDevice>, now: u64) -> Vec<Effect> {
         self.participants = participants;
         let mut out = Vec::new();
-        self.request_state(&mut out);
+        self.request_state(now, &mut out);
         self.sync(now, &mut out);
         for (incoming, came) in std::mem::take(&mut self.early) {
             if is_call_participant(&self.participants, &incoming.sender) {
@@ -274,7 +321,9 @@ impl Engine {
         let mut out = Vec::new();
         match incoming.message {
             WatchMessage::State(message) => {
+                let before = self.session.shared().cloned();
                 if self.session.receive_message(message, &incoming.sender, at) {
+                    self.tell(before.as_ref(), &incoming.sender, at, now);
                     self.sync(now, &mut out);
                     self.follow_player(now, &mut out);
                 }
@@ -296,6 +345,37 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// Says what `sender` did to the video, whose message that came at `came` replaced `before`
+    /// just now. Only somebody's own change is told.
+    fn tell(&mut self, before: Option<&SharedWatch>, sender: &str, came: u64, now: u64) {
+        let Some(shared) = self.session.shared() else {
+            return;
+        };
+        // The author is the sender's claim: without this, one person in the call could put words
+        // into another's mouth. It also keeps quiet about changes that are only passed on.
+        let own_words = shared.author.user_id == sender;
+        if !own_words || sender == self.own.user_id {
+            return;
+        }
+        let change = match before {
+            Some(before) => change_between(before, shared, now),
+            // Nothing was on here: soon after asking, this is the answer for a late joiner.
+            None => (shared.is_running()
+                && self
+                    .requested_at
+                    .is_none_or(|asked| came < asked || came - asked > ANSWER_MS))
+            .then_some(Change::Started),
+        };
+        // Of a video you closed, only a new one is of interest.
+        let closed = self.session.closed_session() == Some(shared.session.as_str());
+        if let Some(change) = change
+            && (!closed || change == Change::Started)
+        {
+            let user_id = sender.to_owned();
+            self.show_toast(Notice::Did { user_id, change }, now);
+        }
     }
 
     /// The segments a [`Effect::FetchSegments`] asked for. An answer to an older question is
@@ -352,9 +432,8 @@ impl Engine {
             }
         }
         if let Some(code) = effect.error {
-            let text = player_error_text(code);
-            out.push(Effect::Player(PlayerCommand::ShowError(text.clone())));
-            self.error = Some(PlayerError { code, text });
+            out.push(Effect::Player(PlayerCommand::ShowError(code)));
+            self.error = Some(PlayerError { code });
         }
         if becomes_ready || changed {
             self.follow_player(now, out);
@@ -404,14 +483,13 @@ impl Engine {
             self.publish(patch, now, out);
         }
         if let Some(segment) = result.skipped {
-            let label = segment.category.label().to_lowercase();
-            self.show_toast(format!("Skipped {label} segment (SponsorBlock)"), now);
+            self.show_toast(Notice::Skipped(segment.category), now);
         }
     }
 
-    fn show_toast(&mut self, text: String, now: u64) {
+    fn show_toast(&mut self, notice: Notice, now: u64) {
         let id = self.toast.as_ref().map_or(1, |(toast, _)| toast.id + 1);
-        self.toast = Some((WatchToast { id, text }, now + TOAST_MS));
+        self.toast = Some((WatchToast { id, notice }, now + TOAST_MS));
     }
 
     /// Brings the player page and the segments in line with the session.
@@ -467,7 +545,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{Playback, StateMessage};
+    use crate::protocol::StateMessage;
     use crate::youtube::{PlayerInfo, player_state};
 
     const T0: u64 = 1_000_000;
@@ -790,10 +868,8 @@ mod tests {
     fn an_error_shows_over_the_video_until_it_plays_again() {
         let (mut e, now) = watching();
         let out = e.on_report(PlayerReport::Message(PlayerMessage::Error(150)), now);
-        assert!(matches!(players(&out)[..], [PlayerCommand::ShowError(_)]));
-        let error = e.snapshot().error.unwrap();
-        assert_eq!(error.code, 150);
-        assert!(error.text.contains("outside YouTube"));
+        assert!(matches!(players(&out)[..], [PlayerCommand::ShowError(150)]));
+        assert_eq!(e.snapshot().error.unwrap().code, 150);
         let out = e.on_report(
             PlayerReport::Message(PlayerMessage::State(player_state::PLAYING)),
             now + 100,
@@ -897,7 +973,7 @@ mod tests {
         let sent = sends(&out);
         assert_eq!(sent[0].0["position"], 60.0);
         let toast = e.snapshot().toast.unwrap();
-        assert_eq!(toast.text, "Skipped sponsor segment (SponsorBlock)");
+        assert_eq!(toast.notice, Notice::Skipped(SponsorCategory::Sponsor));
         // the toast goes away
         e.tick(now + TOAST_MS);
         assert!(e.snapshot().toast.is_none());
@@ -961,6 +1037,156 @@ mod tests {
             },
         };
         assert!(e.on_incoming(stranger, now).is_empty());
+    }
+
+    fn bob_did(change: Change) -> Option<Notice> {
+        Some(Notice::Did {
+            user_id: "@bob:x".into(),
+            change,
+        })
+    }
+
+    fn told(e: &Engine) -> Option<Notice> {
+        e.snapshot().toast.map(|toast| toast.notice)
+    }
+
+    /// What Bob sends, with `author` as the one who is said to have made the change.
+    fn by(mut incoming: Incoming, author: &CallDevice) -> Incoming {
+        if let WatchMessage::State(message) = &mut incoming.message {
+            message.author = Some(author.clone());
+        }
+        incoming
+    }
+
+    #[test]
+    fn what_somebody_else_does_to_the_video_is_told() {
+        let mut e = engine();
+        e.on_incoming(state_message(1, Playback::Playing, 0.0, T0), T0);
+        assert_eq!(told(&e), bob_did(Change::Started));
+        e.on_incoming(state_message(2, Playback::Paused, 10.0, T0), T0 + 10_000);
+        assert_eq!(told(&e), bob_did(Change::Paused));
+        let id = e.snapshot().toast.unwrap().id;
+        e.on_incoming(state_message(3, Playback::Paused, 200.0, T0), T0 + 11_000);
+        assert_eq!(told(&e), bob_did(Change::Jumped(200)));
+        assert_eq!(e.snapshot().toast.unwrap().id, id + 1);
+    }
+
+    #[test]
+    fn nobody_is_told_what_another_is_only_said_to_have_done() {
+        let mut e = engine();
+        let carol = device("@carol:x", "C");
+        e.on_incoming(by(state_message(1, Playback::Playing, 0.0, T0), &carol), T0);
+        assert_eq!(e.snapshot().shared.unwrap().author, carol);
+        assert_eq!(told(&e), None);
+    }
+
+    #[test]
+    fn your_own_other_device_is_not_news() {
+        let mut e = engine();
+        let phone = device("@me:x", "PHONE");
+        let mut incoming = by(state_message(1, Playback::Playing, 0.0, T0), &phone);
+        incoming.sender = "@me:x".into();
+        e.on_incoming(incoming, T0);
+        assert!(e.snapshot().running());
+        assert_eq!(told(&e), None);
+    }
+
+    #[test]
+    fn the_answer_to_a_late_joiner_is_no_news() {
+        let mut e = engine();
+        e.begin(T0);
+        e.on_incoming(
+            state_message(5, Playback::Playing, 100.0, T0),
+            T0 + ANSWER_MS,
+        );
+        assert!(e.snapshot().running());
+        assert_eq!(told(&e), None);
+        // Long after asking, a first state is a video that was just started.
+        let mut e = engine();
+        e.begin(T0);
+        let later = T0 + ANSWER_MS + 1;
+        e.on_incoming(state_message(1, Playback::Playing, 0.0, later), later);
+        assert_eq!(told(&e), bob_did(Change::Started));
+    }
+
+    #[test]
+    fn of_a_closed_video_only_a_new_one_is_told() {
+        let mut e = engine();
+        e.on_incoming(state_message(1, Playback::Playing, 0.0, T0), T0);
+        e.close_for_me(T0);
+        e.tick(T0 + TOAST_MS);
+        e.on_incoming(state_message(2, Playback::Paused, 5.0, T0), T0 + 5000);
+        assert_eq!(told(&e), None);
+        let mut other = state_message(3, Playback::Playing, 0.0, T0 + 6000);
+        if let WatchMessage::State(message) = &mut other.message {
+            message.session = "BobSecond1234567".into();
+        }
+        e.on_incoming(other, T0 + 6000);
+        assert_eq!(told(&e), bob_did(Change::Started));
+    }
+
+    #[test]
+    fn the_change_between_two_states_is_named() {
+        let mut e = engine();
+        e.start(&video(), T0, |_| 1);
+        let playing = e.session.shared().unwrap().clone();
+        let now = T0 + 10_000;
+        let restated = SharedWatch {
+            position: 40.0,
+            ts: now,
+            ..playing.clone()
+        };
+        assert_eq!(change_between(&playing, &restated, now), None);
+        let paused = SharedWatch {
+            state: Playback::Paused,
+            ..restated.clone()
+        };
+        assert_eq!(
+            change_between(&restated, &paused, now),
+            Some(Change::Paused)
+        );
+        assert_eq!(
+            change_between(&paused, &restated, now),
+            Some(Change::Resumed)
+        );
+        let stopped = SharedWatch {
+            state: Playback::Stopped,
+            ..restated.clone()
+        };
+        assert_eq!(
+            change_between(&paused, &stopped, now),
+            Some(Change::Stopped)
+        );
+        assert_eq!(change_between(&stopped, &stopped, now), None);
+        let faster = SharedWatch {
+            rate: 1.5,
+            ..restated.clone()
+        };
+        assert_eq!(
+            change_between(&restated, &faster, now),
+            Some(Change::Speed(1.5))
+        );
+        let further = SharedWatch {
+            position: 200.9,
+            ..restated.clone()
+        };
+        assert_eq!(
+            change_between(&restated, &further, now),
+            Some(Change::Jumped(200))
+        );
+        let another = SharedWatch {
+            session: "Another123456789".into(),
+            ..restated.clone()
+        };
+        assert_eq!(
+            change_between(&restated, &another, now),
+            Some(Change::Started)
+        );
+        let over = SharedWatch {
+            session: "Another123456789".into(),
+            ..stopped
+        };
+        assert_eq!(change_between(&restated, &over, now), None);
     }
 }
 

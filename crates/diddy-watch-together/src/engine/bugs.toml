@@ -97,3 +97,10 @@ file = "engine.rs"
 find = "std::mem::take(&mut self.early)"
 plant = "Vec::<(Incoming, u64)>::new()"
 rule = "everybody watches the same"
+
+[[bug]]
+name = "watch-notice-believes-the-message"
+file = "engine.rs"
+find = "shared.author.user_id == sender"
+plant = "true"
+rule = "nobody is said to have done what they did not do"

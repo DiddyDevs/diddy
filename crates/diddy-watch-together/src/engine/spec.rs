@@ -43,6 +43,8 @@ struct State {
     /// Those who have not noticed yet that the late one joined.
     unaware: Vec<usize>,
     changes: u8,
+    /// Somebody was told that a person did what another one had done.
+    misattributed: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -127,6 +129,7 @@ impl Model for Call {
             letters: Vec::new(),
             unaware: Vec::new(),
             changes: 0,
+            misattributed: false,
         };
         // They ask each other for a video; nobody has one.
         for engine in state.engines.iter_mut().flatten() {
@@ -229,6 +232,20 @@ impl Model for Call {
                 i
             }
         };
+        // The toasts of this step are looked at and then dropped: kept, they would only tell
+        // otherwise equal states apart. So would the time of the request, which makes no
+        // difference within the few seconds a model lasts.
+        for engine in state.engines.iter_mut().flatten() {
+            if let Some(asked) = &mut engine.requested_at {
+                *asked = T0;
+            }
+            if let Some((toast, _)) = engine.toast.take()
+                && let Notice::Did { user_id, .. } = toast.notice
+            {
+                let author = engine.session.shared().map(|shared| &shared.author.user_id);
+                state.misattributed |= author != Some(&user_id);
+            }
+        }
         self.post(state, from, out);
     }
 
@@ -307,6 +324,11 @@ fn everybody_agrees() -> Rule<Call> {
 
 fn other_rules() -> Vec<Rule<Call>> {
     vec![
+        Rule::always(
+            "nobody is said to have done what they did not do",
+            "□ ∀ i: toast_i = did(u, _) ⇒ u = user(author(shared_i))",
+            |_, s: &State| !s.misattributed,
+        ),
         Rule::step(
             "nobody goes back to an older state",
             "□ ∀ i: seq′_i ≥ seq_i",

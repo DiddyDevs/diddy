@@ -116,6 +116,13 @@ function run(command) {
     case "clear_error":
       errorBox.hidden = true;
       break;
+    case "texts":
+      // In the interface language; what stands in the document is the default.
+      document.documentElement.lang = command.lang;
+      document.title = command.title;
+      gate.textContent = command.gate;
+      errorLink.textContent = command.open;
+      break;
   }
 }
 

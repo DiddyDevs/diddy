@@ -26,9 +26,11 @@ pub enum PlayerCommand {
     Unmute,
     /// A quality name of the IFrame API (a hint at most).
     SetQuality(String),
-    /// Show a readable error over the video.
-    ShowError(String),
+    /// Show a readable error over the video: YouTube's error code.
+    ShowError(i32),
     ClearError,
+    /// The page's own texts, in the interface language.
+    Texts,
 }
 
 /// What the player tells us.

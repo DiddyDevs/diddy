@@ -3,22 +3,28 @@
 //! glue (`diddy-watch-together-plugin`) only converts types and calls the host, so everything
 //! that decides something is here and tested.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::engine::{Effect, Engine};
 use crate::player::{PlayerCommand, PlayerReport};
 use crate::prefs::WatchPrefs;
 use crate::protocol::{CallDevice, Incoming, WATCH_EVENT};
 use crate::sponsorblock::{SponsorCategory, request_url, segments_of_response};
+use crate::texts::{Language, texts};
 use crate::view::{CallView, call_view};
 use crate::youtube::parse_youtube_url;
 
 /// How often the player is compared with the shared state (ms).
 pub const TICK_MS: u32 = 500;
 
-/// What the user is told when the pasted text is no YouTube link.
-pub const NOT_A_LINK: &str = "That is not a link to a YouTube video.";
-const NO_CALL: &str = "Watching together needs a call.";
+/// What the host says about the interface and the people, as it is at the event.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inputs {
+    /// The interface's language tag.
+    pub language: String,
+    /// Display names by user ID.
+    pub names: BTreeMap<String, String>,
+}
 
 /// An event of the host, in this crate's types.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,6 +98,8 @@ pub struct WatchPlugin {
     shown: Option<CallView>,
     /// The origin of the page, once one connected.
     origin: String,
+    /// The language of the page's texts, once it was told them.
+    page_language: Option<Language>,
 }
 
 impl WatchPlugin {
@@ -102,6 +110,7 @@ impl WatchPlugin {
         event: Event,
         now: u64,
         pick: impl FnMut(usize) -> usize,
+        inputs: &Inputs,
     ) -> Result<Vec<Output>, String> {
         let effects = match event {
             Event::CallStarted {
@@ -115,25 +124,40 @@ impl WatchPlugin {
                 let effects = engine.begin(now);
                 self.engine = Some(engine);
                 self.requests.clear();
+                self.page_language = None;
                 let mut out = vec![Output::SetPage, Output::SetTicks(Some(TICK_MS))];
-                out.extend(self.outputs(effects));
+                out.extend(self.outputs(effects, inputs));
                 return Ok(out);
             }
             Event::CallEnded => {
                 self.engine = None;
                 self.requests.clear();
+                self.page_language = None;
                 let mut out = vec![
                     Output::SetTicks(None),
                     Output::Player(PlayerCommand::Unload),
                 ];
-                out.extend(self.view_change());
+                out.extend(self.view_change(inputs));
                 return Ok(out);
             }
             Event::Prefs(prefs) => {
                 self.prefs = prefs.clone();
+                let language = Language::of(&inputs.language);
                 match &mut self.engine {
                     // The hint line may change too: `outputs` sends the view if it did.
-                    Some(engine) => engine.set_prefs(prefs, now),
+                    Some(engine) => {
+                        let mut effects = engine.set_prefs(prefs, now);
+                        // The page words itself only once; the language has changed.
+                        if self.page_language.is_some_and(|told| told != language) {
+                            self.page_language = Some(language);
+                            effects.push(Effect::Player(PlayerCommand::Texts));
+                            let error = engine.snapshot().error;
+                            effects.extend(
+                                error.map(|e| Effect::Player(PlayerCommand::ShowError(e.code))),
+                            );
+                        }
+                        effects
+                    }
                     None => Vec::new(),
                 }
             }
@@ -157,7 +181,7 @@ impl WatchPlugin {
             event => {
                 let Some(engine) = self.engine.as_mut() else {
                     return match event {
-                        Event::Start(_) => Err(NO_CALL.into()),
+                        Event::Start(_) => Err(texts(&inputs.language).no_call.into()),
                         _ => Ok(Vec::new()),
                     };
                 };
@@ -179,14 +203,19 @@ impl WatchPlugin {
                     Event::Tick => engine.tick(now),
                     Event::PageConnected(origin) => {
                         self.origin = origin;
-                        engine.on_report(PlayerReport::Connected, now)
+                        self.page_language = Some(Language::of(&inputs.language));
+                        // Its texts first, then what it is to show.
+                        let mut effects = vec![Effect::Player(PlayerCommand::Texts)];
+                        effects.extend(engine.on_report(PlayerReport::Connected, now));
+                        effects
                     }
                     Event::PlayerMessage(data) => match PlayerReport::from_message(&data) {
                         Some(report) => engine.on_report(report, now),
                         None => Vec::new(),
                     },
                     Event::Start(input) => {
-                        let video = parse_youtube_url(&input).ok_or(NOT_A_LINK)?;
+                        let video = parse_youtube_url(&input)
+                            .ok_or_else(|| texts(&inputs.language).not_a_link)?;
                         engine.start(&video, now, pick)
                     }
                     Event::StopForEveryone => engine.stop_for_everyone(now),
@@ -199,7 +228,7 @@ impl WatchPlugin {
                 }
             }
         };
-        Ok(self.outputs(effects))
+        Ok(self.outputs(effects, inputs))
     }
 
     /// The page's origin (empty until a page connected).
@@ -212,7 +241,7 @@ impl WatchPlugin {
         self.requests.insert(id, request);
     }
 
-    fn outputs(&mut self, effects: Vec<Effect>) -> Vec<Output> {
+    fn outputs(&mut self, effects: Vec<Effect>, inputs: &Inputs) -> Vec<Output> {
         let mut out: Vec<Output> = effects
             .into_iter()
             .filter_map(|effect| match effect {
@@ -235,13 +264,13 @@ impl WatchPlugin {
                 }),
             })
             .collect();
-        out.extend(self.view_change());
+        out.extend(self.view_change(inputs));
         out
     }
 
-    fn view_change(&mut self) -> Option<Output> {
+    fn view_change(&mut self, inputs: &Inputs) -> Option<Output> {
         let snapshot = self.engine.as_ref().map(Engine::snapshot);
-        let view = call_view(snapshot.as_ref(), &self.prefs);
+        let view = call_view(snapshot.as_ref(), &self.prefs, inputs);
         if self.shown.as_ref() == Some(&view) {
             return None;
         }
@@ -278,7 +307,16 @@ mod tests {
     }
 
     fn handle(plugin: &mut WatchPlugin, event: Event, now: u64) -> Vec<Output> {
-        plugin.handle(event, now, |_| 0).expect("handled")
+        handle_with(plugin, event, now, &Inputs::default())
+    }
+
+    fn handle_with(
+        plugin: &mut WatchPlugin,
+        event: Event,
+        now: u64,
+        inputs: &Inputs,
+    ) -> Vec<Output> {
+        plugin.handle(event, now, |_| 0, inputs).expect("handled")
     }
 
     fn views(out: &[Output]) -> Vec<&CallView> {
@@ -310,14 +348,24 @@ mod tests {
     #[test]
     fn starting_needs_a_call_and_a_link() {
         let mut plugin = WatchPlugin::default();
+        let english = Inputs::default();
         assert_eq!(
-            plugin.handle(Event::Start(ID.into()), T0, |_| 0),
-            Err(NO_CALL.into())
+            plugin.handle(Event::Start(ID.into()), T0, |_| 0, &english),
+            Err(texts("en").no_call.into())
         );
         handle(&mut plugin, started(), T0);
+        let no_link = Event::Start("https://example.org".into());
         assert_eq!(
-            plugin.handle(Event::Start("https://example.org".into()), T0, |_| 0),
-            Err(NOT_A_LINK.into())
+            plugin.handle(no_link.clone(), T0, |_| 0, &english),
+            Err(texts("en").not_a_link.into())
+        );
+        let german = Inputs {
+            language: "de".into(),
+            ..Inputs::default()
+        };
+        assert_eq!(
+            plugin.handle(no_link, T0, |_| 0, &german),
+            Err(texts("de").not_a_link.into())
         );
         let out = handle(
             &mut plugin,
@@ -349,6 +397,29 @@ mod tests {
             o,
             Output::Player(PlayerCommand::Load { video_id, .. }) if video_id == ID
         )));
+    }
+
+    #[test]
+    fn the_page_gets_its_texts_first_and_again_in_another_language() {
+        let mut plugin = WatchPlugin::default();
+        handle(&mut plugin, started(), T0);
+        handle(&mut plugin, Event::Start(ID.into()), T0);
+        let connected = Event::PageConnected("http://127.0.0.1:5".into());
+        let out = handle(&mut plugin, connected, T0 + 100);
+        assert_eq!(out[0], Output::Player(PlayerCommand::Texts));
+        // The same language again says nothing new.
+        let prefs = Event::Prefs(WatchPrefs::default());
+        assert!(handle(&mut plugin, prefs.clone(), T0 + 200).is_empty());
+        let german = Inputs {
+            language: "de".into(),
+            ..Inputs::default()
+        };
+        let out = handle_with(&mut plugin, prefs, T0 + 300, &german);
+        assert_eq!(out[0], Output::Player(PlayerCommand::Texts));
+        assert_eq!(
+            views(&out)[0].button.as_ref().unwrap().label,
+            "Ein anderes Video zusammen schauen"
+        );
     }
 
     #[test]

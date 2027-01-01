@@ -13,9 +13,10 @@ use diddy_core::{
     CoreEvent, EventContent, ItemKind, MessageStyle, SendState, SessionState, TimelineDiff,
     TimelineItem, TimelineUpdate,
 };
+use diddy_i18n::t_mark;
 use diddy_plugins::manager::{Action, CommandOutcome, PluginManager, PluginSummary, RELEASE_AFTER};
 use diddy_plugins::manifest::validate_command_name;
-use diddy_plugins::{Builtin, Effect, Limits, MessageEvent, Permission};
+use diddy_plugins::{Builtin, Effect, Limits, MessageEvent, Permission, SettingKind};
 use gpui::prelude::*;
 use gpui::{App, Entity, Global, Task};
 
@@ -59,6 +60,51 @@ fn builtins() -> Vec<Builtin> {
                 .ok()
         })
         .collect()
+}
+
+/// The texts of the built-in plugins' manifests (`assets/plugins/*.json`), named here for
+/// `cargo xtask i18n`; a test keeps the list complete. Resolutions such as "720p" are the same
+/// in every language.
+const _: &[&str] = &[
+    t_mark!("Games"),
+    t_mark!("Play games together in a call. Chips are for fun only."),
+    t_mark!("Watch together"),
+    t_mark!("Everybody in a call watches the same YouTube video in sync."),
+    t_mark!("Skip segments with SponsorBlock"),
+    t_mark!(
+        "Community data from SponsorBlock (sponsor.ajay.app, by Ajay Ramachandran and contributors, CC BY-NC-SA 4.0). When you skip, the video jumps for everybody in the call."
+    ),
+    t_mark!("Your video volume"),
+    t_mark!("Mute video"),
+    t_mark!("Your video quality"),
+    t_mark!("Auto"),
+    t_mark!("Highest"),
+];
+
+/// A built-in plugin's texts in the interface language. Those of others stay as their authors
+/// wrote them.
+fn localized(mut summary: PluginSummary) -> PluginSummary {
+    if !summary.built_in {
+        return summary;
+    }
+    let translate = |text: &mut String| *text = diddy_i18n::text(text).to_owned();
+    translate(&mut summary.name);
+    translate(&mut summary.description);
+    for setting in &mut summary.settings {
+        translate(&mut setting.spec.label);
+        translate(&mut setting.spec.description);
+        if let SettingKind::Choice { options, .. } = &mut setting.spec.kind {
+            for option in options {
+                translate(&mut option.label);
+            }
+        }
+    }
+    summary
+}
+
+/// The plugins as the app names them.
+fn summaries_of(manager: &PluginManager) -> Vec<PluginSummary> {
+    manager.summaries().into_iter().map(localized).collect()
 }
 
 struct GlobalPlugins(Entity<Plugins>);
@@ -127,7 +173,7 @@ impl Plugins {
         .detach();
 
         Self {
-            summaries: manager.summaries(),
+            summaries: summaries_of(&manager),
             state_problem: manager.state_problem(),
             manager,
             feed: MessageFeed::new(now_ms()),
@@ -192,7 +238,8 @@ impl Plugins {
                 .ok();
             }));
         }
-        let summaries = self.manager.summaries();
+        // Also after a change of language, which gives the built-in ones other names.
+        let summaries = summaries_of(&self.manager);
         let state_problem = self.manager.state_problem();
         if summaries != self.summaries || state_problem != self.state_problem {
             self.summaries = summaries;
@@ -608,6 +655,74 @@ pub(crate) fn legacy_watch_settings(
         values.push(("quality", SettingValue::Choice(quality.clone())));
     }
     values
+}
+
+#[cfg(test)]
+mod localized_tests {
+    use diddy_plugins::Manifest;
+    use diddy_plugins::manager::PluginStatus;
+
+    use super::*;
+
+    /// Every text of a manifest that the app shows.
+    fn texts_of(manifest: &Manifest) -> Vec<&str> {
+        let mut texts = vec![manifest.name.as_str(), manifest.description.as_str()];
+        for setting in &manifest.settings {
+            texts.extend([setting.label.as_str(), setting.description.as_str()]);
+            if let SettingKind::Choice { options, .. } = &setting.kind {
+                texts.extend(options.iter().map(|option| option.label.as_str()));
+            }
+        }
+        texts
+    }
+
+    /// "240p" and the like.
+    fn is_resolution(text: &str) -> bool {
+        text.strip_suffix('p')
+            .is_some_and(|lines| lines.parse::<u32>().is_ok())
+    }
+
+    #[test]
+    fn every_text_of_a_built_in_manifest_can_be_translated() {
+        let known: HashSet<&str> = diddy_i18n::source()
+            .entries
+            .iter()
+            .map(|(key, _)| key.text.as_str())
+            .collect();
+        let built_in = builtins();
+        assert_eq!(built_in.len(), 2);
+        for builtin in &built_in {
+            for text in texts_of(&builtin.manifest) {
+                assert!(
+                    text.is_empty() || is_resolution(text) || known.contains(text),
+                    "{}: name {text:?} with t_mark! and run `cargo xtask i18n`",
+                    builtin.manifest.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_built_in_plugins_are_translated() {
+        let summary = PluginSummary {
+            id: "other".into(),
+            name: "Watch together".into(),
+            version: "1.0.0".into(),
+            author: "Somebody".into(),
+            description: "Mute video".into(),
+            permissions: Vec::new(),
+            needs_consent: false,
+            enabled: true,
+            built_in: false,
+            status: PluginStatus::Enabled,
+            commands: Vec::new(),
+            call_events: Vec::new(),
+            hosts: Vec::new(),
+            frame_hosts: Vec::new(),
+            settings: Vec::new(),
+        };
+        assert_eq!(localized(summary.clone()), summary);
+    }
 }
 
 #[cfg(test)]
