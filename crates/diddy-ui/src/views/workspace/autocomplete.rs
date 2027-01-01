@@ -22,7 +22,7 @@ use gpui::{
 use web_time::{Duration, Instant};
 
 use super::Workspace;
-use super::custom_emoji::{self, CustomEmoji};
+use super::custom_emoji::{self, CustomEmoji, Hit};
 use crate::components::{Avatar, TextInput, h_flex, kbd, motion, v_flex};
 use crate::emoji;
 use crate::membership_model::searched_id;
@@ -32,6 +32,10 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 
 /// Most entries shown; the list scrolls inside.
 const MAX_ITEMS: usize = 30;
+
+/// How many standard emoji are searched for `:`, before the history and the
+/// custom ones are sorted in.
+const EMOJI_SEARCH: usize = 200;
 
 /// How long the emoji offered for `:` are not read again. A change that is
 /// noticed comes at once; this is for one that was missed.
@@ -312,6 +316,16 @@ fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
     items.into_iter().map(|(_, item)| item).collect()
 }
 
+/// Which entry is selected when the menu for `was` is built anew for `now`: the
+/// same one while what was typed stays (names that arrive late), else the first.
+fn kept_selection(was: &Query, now: &Query, selected: usize, len: usize) -> usize {
+    if was.text == now.text {
+        selected.min(len.saturating_sub(1))
+    } else {
+        0
+    }
+}
+
 /// What `insert` replaces: `range`, and the space after it if it brings its own.
 /// The cursor then stands behind that space, ready for the next word.
 fn with_space(range: Range<usize>, text: &str, insert: &str) -> Range<usize> {
@@ -541,9 +555,10 @@ pub trait Completes: Sized + 'static {
             return;
         }
         let (selected, scroll) = match &self.completion().menu {
-            Some(menu) if menu.query.trigger == query.trigger => {
-                (menu.selected.min(items.len() - 1), menu.scroll.clone())
-            }
+            Some(menu) if menu.query.trigger == query.trigger => (
+                kept_selection(&menu.query, &query, menu.selected, items.len()),
+                menu.scroll.clone(),
+            ),
             _ => (0, ScrollHandle::new()),
         };
         scroll.scroll_to_item(selected);
@@ -661,30 +676,29 @@ pub trait Completes: Sized + 'static {
                 }
             }
             Trigger::Emoji => {
-                for emoji in custom_emoji::search(&self.completion().emoji, &query.text, MAX_ITEMS)
-                {
-                    items.push((
-                        0,
-                        Candidate {
+                let recents = state.core().data_dir().join("emoji-recents.json");
+                let used = emoji::loaded_recents(recents, cx).unwrap_or_default();
+                let standard =
+                    emoji::search_with_skin_tone(&query.text, EMOJI_SEARCH, emoji::tone(cx));
+                let custom = &self.completion().emoji;
+                for hit in custom_emoji::merge(&query.text, custom, standard, &used, MAX_ITEMS) {
+                    let candidate = match hit {
+                        Hit::Custom(emoji) => Candidate {
                             label: emoji.label(),
                             detail: Some(emoji.pack.clone()),
                             insert: format!("{} ", emoji.label()),
                             mention: Some(emoji.mention()),
                             visual: Visual::Image(emoji.mxc_uri.clone()),
                         },
-                    ));
-                }
-                for hit in emoji::search(&query.text, MAX_ITEMS) {
-                    items.push((
-                        0,
-                        Candidate {
+                        Hit::Standard(hit) => Candidate {
                             label: format!(":{}:", hit.shortcode),
                             detail: None,
                             insert: format!("{} ", hit.emoji.as_str()),
                             mention: None,
                             visual: Visual::Glyph(hit.emoji.as_str().to_owned()),
                         },
-                    ));
+                    };
+                    items.push((0, candidate));
                 }
             }
             // An edit does not run commands, so none are offered for it.
@@ -913,6 +927,18 @@ pub trait Completes: Sized + 'static {
             return false;
         }
         if let Some(item) = menu.items.get(menu.selected) {
+            // What is picked here counts for "Recent" as on the board.
+            if menu.query.trigger == Trigger::Emoji {
+                let used = match (&item.mention, &item.visual) {
+                    (Some(mention), _) => Some(mention.target.as_str()),
+                    (None, Visual::Glyph(glyph)) => Some(glyph.as_str()),
+                    _ => None,
+                };
+                if let Some(used) = used {
+                    let data_dir = AppState::global(cx).read(cx).core().data_dir();
+                    emoji::record_recent(data_dir.join("emoji-recents.json"), used, cx);
+                }
+            }
             if let Some(mention) = &item.mention {
                 // One label names one target: the one chosen last.
                 let mentions = self.mentions_mut();
@@ -1113,6 +1139,14 @@ pub trait Completes: Sized + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_selection_stays_only_while_the_same_is_typed() {
+        let was = detect(":smi").unwrap();
+        assert_eq!(kept_selection(&was, &detect(":smi").unwrap(), 2, 5), 2);
+        assert_eq!(kept_selection(&was, &detect(":smi").unwrap(), 4, 2), 1);
+        assert_eq!(kept_selection(&was, &detect(":smil").unwrap(), 2, 5), 0);
+    }
 
     #[test]
     fn a_long_message_goes_as_a_file_and_a_command_stays() {

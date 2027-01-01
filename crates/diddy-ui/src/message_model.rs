@@ -806,7 +806,7 @@ pub(crate) mod tests {
         );
         let edited = ":fire: :party: :cat: now";
         assert_eq!(
-            crate::emoji::replace_shortcodes(edited, &mentions),
+            crate::emoji::replace_shortcodes(edited, &mentions, emojis::SkinTone::Default),
             ":fire: :party: 🐱 now"
         );
     }

@@ -373,13 +373,13 @@ impl RoomSettingsDialog {
     /// Emoji and the custom ones of the room, to be the icon of the role.
     fn choose_role_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let core = self.state.read(cx).core().clone();
-        self.permissions.icon_picker = Some(ReactionPicker::open(
+        let picker = ReactionPicker::open(
             String::new(),
             &core,
             self.room_id.clone(),
             window,
             cx,
-            |this: &mut Self, _, picked, window, cx| {
+            |this: &mut Self, _, picked, _, window, cx| {
                 if let Some(emoji) = picked {
                     this.permissions.icon = Some(emoji.reaction().0);
                     // Instead of a picture that is still on its way.
@@ -390,7 +390,8 @@ impl RoomSettingsDialog {
                 this.focus.focus(window, cx);
                 cx.notify();
             },
-        ));
+        );
+        self.permissions.icon_picker = Some(picker.single(cx));
         cx.notify();
     }
 

@@ -46,7 +46,7 @@ use crate::components::focus;
 use crate::components::{
     Avatar, ContextMenu, IconButton, InputEvent, TextInput, h_flex, icon, v_flex,
 };
-use crate::emoji::{self, EmojiBoardEvent, PickedEmoji};
+use crate::emoji::{self, EmojiBoardEvent};
 use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::message_hover_model::{MessageHover, Part};
@@ -840,7 +840,8 @@ impl ThreadPanel {
         } else {
             self.written(cx)
         };
-        let text = emoji::replace_shortcodes(written.text.trim(), &written.mentions);
+        let text =
+            emoji::replace_shortcodes(written.text.trim(), &written.mentions, emoji::tone(cx));
         let caption = (!text.is_empty()).then_some(text);
         let room = self.room_id.clone();
         self.attachments.update(cx, |files, cx| {
@@ -1015,7 +1016,7 @@ impl ThreadPanel {
         let room = state.read(cx).mentioned_room(&self.room_id);
         let encrypted = room.is_some_and(|room| room.is_encrypted);
         if !needs_a_file(
-            emoji::replace_shortcodes(typed.trim(), &self.mentions),
+            emoji::replace_shortcodes(typed.trim(), &self.mentions, emoji::tone(cx)),
             self.mentions.clone(),
             crate::settings::markdown(cx),
             None,
@@ -1060,7 +1061,7 @@ impl ThreadPanel {
             return;
         };
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let body = emoji::replace_shortcodes(&text, &written.mentions);
+        let body = emoji::replace_shortcodes(&text, &written.mentions, emoji::tone(cx));
         let message = match written.mode {
             ComposerMode::Edit { .. } => edit_outgoing(body, written.mentions.clone(), markdown),
             _ => outgoing(body, written.mentions.clone(), markdown),
@@ -1106,23 +1107,24 @@ impl ThreadPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = match event {
-            EmojiBoardEvent::Emoji(emoji) => Some(emoji.clone()),
-            EmojiBoardEvent::CustomEmoji(picked) => {
-                Some(PickedEmoji::Custom(picked.clone()).write(self.mentions_mut()))
+        let (text, more) = match event {
+            EmojiBoardEvent::Emoji { emoji, more } => {
+                (Some(emoji.write(self.mentions_mut())), *more)
             }
-            EmojiBoardEvent::Sticker(sticker) => {
+            EmojiBoardEvent::Sticker { sticker, more } => {
                 self.send_sticker(sticker.clone(), cx);
-                None
+                (None, *more)
             }
-            EmojiBoardEvent::TabChanged(_) | EmojiBoardEvent::Dismissed => None,
+            EmojiBoardEvent::TabChanged(_) | EmojiBoardEvent::Dismissed => (None, false),
         };
         if let Some(text) = text {
             self.composer
                 .update(cx, |input, cx| input.insert(&text, window, cx));
         }
-        self.board = None;
-        focus::offer(&self.composer.focus_handle(cx), window, cx);
+        if !more {
+            self.board = None;
+            focus::offer(&self.composer.focus_handle(cx), window, cx);
+        }
         cx.notify();
     }
 
@@ -1432,7 +1434,14 @@ impl ThreadPanel {
             key,
             shortcode,
         );
-        super::timeline::detach_logged(cx, request, "toggling the reaction");
+        // Only taking one back fails here: a new one is queued, and a refusal
+        // of that is told when it comes.
+        cx.spawn(async move |_, cx| {
+            if let Err(err) = request.await {
+                cx.update(|cx| FailedAction::React.tell(&err, cx));
+            }
+        })
+        .detach();
     }
 
     fn vote(&mut self, event_id: String, answers: Vec<String>, cx: &mut Context<Self>) {
@@ -1490,11 +1499,13 @@ impl ThreadPanel {
                     self.room_id.clone(),
                     window,
                     cx,
-                    |this: &mut Self, event_id, picked, _, cx| {
+                    |this: &mut Self, event_id, picked, more, _, cx| {
                         if let Some(emoji) = picked {
                             this.toggle_reaction(event_id.to_owned(), emoji.reaction(), cx);
                         }
-                        this.picker = None;
+                        if !more {
+                            this.picker = None;
+                        }
                         cx.notify();
                     },
                 ));
@@ -2166,6 +2177,7 @@ impl ThreadPanel {
                     },
                     available,
                     &self.menu_recents,
+                    emoji::tone(cx),
                     &handler,
                     &theme,
                     dismiss,

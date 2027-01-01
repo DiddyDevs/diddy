@@ -103,6 +103,21 @@ impl MessageLayout {
     }
 }
 
+/// The skin tone of emoji that come in several.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmojiTone {
+    Light,
+    MediumLight,
+    Medium,
+    MediumDark,
+    Dark,
+    /// Yellow. Last, because `serde(other)` must be; unknown values map here.
+    #[default]
+    #[serde(other)]
+    Default,
+}
+
 /// Which way a finger drags a message to reply to it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -441,6 +456,8 @@ pub struct Settings {
     /// Enter inserts a newline, Ctrl+Enter sends.
     pub enter_for_newline: bool,
     pub markdown_formatting: bool,
+    /// Chosen in the emoji picker; also for the `:` menu and typed shortcodes.
+    pub emoji_skin_tone: EmojiTone,
     /// Misspelled words in the composer get a red wavy underline.
     pub spell_check: bool,
     /// Off: only "stopped typing" is sent.
@@ -617,6 +634,7 @@ impl Default for Settings {
             url_preview_encrypted: true,
             enter_for_newline: false,
             markdown_formatting: true,
+            emoji_skin_tone: EmojiTone::default(),
             spell_check: true,
             send_typing_notifications: true,
             send_read_receipts: true,
@@ -1122,6 +1140,17 @@ mod tests {
             read(r#"{"notification_content":"future"}"#),
             NotificationContent::Full
         );
+    }
+
+    #[test]
+    fn an_unknown_skin_tone_is_the_default_one() {
+        let read = |json: &str| parse(json.as_bytes()).unwrap().emoji_skin_tone;
+        assert_eq!(read("{}"), EmojiTone::Default);
+        assert_eq!(
+            read(r#"{"emoji_skin_tone":"medium_dark"}"#),
+            EmojiTone::MediumDark
+        );
+        assert_eq!(read(r#"{"emoji_skin_tone":"future"}"#), EmojiTone::Default);
     }
 
     #[test]

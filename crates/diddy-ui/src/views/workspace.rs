@@ -663,16 +663,15 @@ impl Workspace {
             &board,
             window,
             |this, _, event: &EmojiBoardEvent, window, cx| {
-                match event {
+                let more = match event {
                     EmojiBoardEvent::TabChanged(_) => return,
-                    EmojiBoardEvent::Emoji(emoji) => {
+                    EmojiBoardEvent::Emoji { emoji, more } => {
+                        let text = emoji.write(&mut this.mentions);
                         this.composer
-                            .update(cx, |input, cx| input.insert(emoji, window, cx));
+                            .update(cx, |input, cx| input.insert(&text, window, cx));
+                        *more
                     }
-                    EmojiBoardEvent::CustomEmoji(picked) => {
-                        this.insert_custom_emoji(picked, window, cx)
-                    }
-                    EmojiBoardEvent::Sticker(sticker) => {
+                    EmojiBoardEvent::Sticker { sticker, more } => {
                         if let Some(room_id) = this.state.read(cx).selected_room.clone() {
                             let reply_to = this.take_reply_target();
                             let request = this.state.read(cx).core().send_sticker(
@@ -685,11 +684,15 @@ impl Workspace {
                             this.timeline
                                 .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
                         }
+                        *more
                     }
-                    EmojiBoardEvent::Dismissed => {}
+                    EmojiBoardEvent::Dismissed => false,
+                };
+                // With Shift the board stays, and keeps the keyboard.
+                if !more {
+                    this.board = None;
+                    focus::offer(&this.composer.focus_handle(cx), window, cx);
                 }
-                this.board = None;
-                focus::offer(&this.composer.focus_handle(cx), window, cx);
                 cx.notify();
             },
         )
@@ -780,7 +783,11 @@ impl Workspace {
         {
             return;
         }
-        let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim(), &self.mentions);
+        let body = emoji::replace_shortcodes(
+            self.composer.read(cx).value().trim(),
+            &self.mentions,
+            emoji::tone(cx),
+        );
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
@@ -826,7 +833,7 @@ impl Workspace {
         let room = self.state.read(cx).mentioned_room(&room_id);
         let encrypted = room.is_some_and(|room| room.is_encrypted);
         if !autocomplete::needs_a_file(
-            emoji::replace_shortcodes(text, &self.mentions),
+            emoji::replace_shortcodes(text, &self.mentions, emoji::tone(cx)),
             self.mentions.clone(),
             crate::settings::markdown(cx),
             quote,
@@ -1413,7 +1420,8 @@ impl Workspace {
             return false;
         };
         let mut written = self.written(cx);
-        let text = emoji::replace_shortcodes(written.text.trim(), &written.mentions);
+        let text =
+            emoji::replace_shortcodes(written.text.trim(), &written.mentions, emoji::tone(cx));
         let caption = (!text.is_empty()).then_some(text);
         // A file cannot carry the quote of a private reply: it stays for the
         // next text.
