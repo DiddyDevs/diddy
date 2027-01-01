@@ -104,6 +104,16 @@ impl Nav {
         self.leaving.is_some()
     }
 
+    /// How many of `open` screens stay: the one that slides out is gone already.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn staying(&self, open: usize) -> usize {
+        if self.is_leaving() {
+            open.min(self.shown.len().saturating_sub(1))
+        } else {
+            open
+        }
+    }
+
     /// Whether what `leaving` is about is still to be closed.
     pub fn is_over(&self, leaving: Leaving) -> bool {
         self.leaving == Some(leaving)
@@ -182,6 +192,18 @@ mod tests {
             *now += FRAME;
         }
         panic!("it never comes to rest");
+    }
+
+    #[test]
+    fn a_screen_that_slides_out_stays_no_more() {
+        let now = Instant::now();
+        let mut nav = Nav::default();
+        nav.sync(open(&["room", "members"]));
+        assert_eq!(nav.staying(2), 2);
+        nav.leave(now);
+        assert_eq!(nav.staying(2), 1);
+        // Closed already, before the slide has heard of it.
+        assert_eq!(nav.staying(1), 1);
     }
 
     #[test]

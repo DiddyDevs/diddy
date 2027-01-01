@@ -4,8 +4,8 @@
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, BackGestureEvent, BackGesturePhase, Div, Pixels, StyleRefinement, Window, canvas,
-    div, px,
+    AnyElement, App, BackGestureEvent, BackGesturePhase, Div, Pixels, StyleRefinement, Window,
+    canvas, div, px,
 };
 use web_time::Instant;
 
@@ -21,7 +21,34 @@ use crate::views::{phone, sidebar, sync_banner};
 use crate::visits_model::Direction;
 
 impl Workspace {
-    fn open_over_lists(&self, cx: &Context<Self>) -> Open {
+    /// How many steps there are to go back, for the browser's history.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn back_depth(&self, cx: &App) -> usize {
+        let open = self.open_over_lists(cx);
+        let looked_at = usize::from(open.search) + usize::from(open.viewer);
+        let state = self.state.read(cx);
+        if state.phone {
+            // A profile is a sheet there, counted with the other sheets.
+            self.nav.staying(screens(open).len()) + looked_at
+        } else {
+            state.back_len() + looked_at + usize::from(open.profile)
+        }
+    }
+
+    /// For a second press of back while a screen still slides out: that one is closed at once.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn finish_leaving(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.nav.is_leaving() {
+            return;
+        }
+        self.close_top_screen(window, cx);
+        let open = screens(self.open_over_lists(cx));
+        let keys = open.iter().map(|&screen| self.screen_key(screen, cx));
+        let keys = keys.collect();
+        self.nav.sync(keys);
+    }
+
+    fn open_over_lists(&self, cx: &App) -> Open {
         let state = self.state.read(cx);
         let room = state.selected_room().map(|room| room.id.as_str());
         Open {

@@ -101,6 +101,20 @@ impl Visits {
         None
     }
 
+    /// How many times [`Self::step`] can go back from `here`.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn back_len(&self, here: &Place, reachable: impl Fn(&Place) -> bool) -> usize {
+        let mut last = &self.now;
+        let mut steps = usize::from(!here.is_kept() && reachable(last));
+        for place in self.back.iter().rev() {
+            if place != last && reachable(place) {
+                last = place;
+                steps += 1;
+            }
+        }
+        steps
+    }
+
     /// The visited rooms, the latest first.
     pub fn recent_rooms(&self) -> &[String] {
         &self.rooms
@@ -231,6 +245,22 @@ mod tests {
             visits.step(Direction::Back, &here, there),
             Some(Place::default())
         );
+    }
+
+    #[test]
+    fn back_len_counts_the_steps_there_are() {
+        let mut visits = Visits::default();
+        for place in [room("!a"), room("!gone"), room("!a"), room("!b")] {
+            visits.visited(place);
+        }
+        let there = |place: &Place| place.room.as_deref() != Some("!gone");
+        // The two `!a` with what is gone between them are one step.
+        assert_eq!(visits.back_len(&room("!b"), there), 2);
+        assert_eq!(visits.back_len(&page(Page::CreateChat), there), 3);
+        visits.step(Direction::Back, &room("!b"), there);
+        assert_eq!(visits.back_len(&room("!a"), there), 1);
+        visits.step(Direction::Back, &room("!a"), there);
+        assert_eq!(visits.back_len(&Place::default(), there), 0);
     }
 
     #[test]

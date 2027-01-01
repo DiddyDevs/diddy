@@ -1,3 +1,5 @@
+#[cfg(target_family = "wasm")]
+mod browser_back;
 mod sign_in;
 
 use web_time::{Duration, Instant};
@@ -77,6 +79,9 @@ pub struct DiddyRoot {
     recovery: Recovery,
     /// Whether the last look at the session found it signed in.
     was_logged_in: bool,
+    /// The browser's history, which follows what there is to go back from.
+    #[cfg(target_family = "wasm")]
+    browser_back: browser_back::BrowserBack,
 }
 
 /// What gets the keyboard when nothing on the screen has it.
@@ -214,6 +219,8 @@ impl DiddyRoot {
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let intro = (!prefs::get(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
         cx.set_global(IntroOpen(intro.is_some()));
+        #[cfg(target_family = "wasm")]
+        let browser_back = browser_back::BrowserBack::start(window, cx);
         Self {
             state,
             focus: cx.focus_handle(),
@@ -236,6 +243,8 @@ impl DiddyRoot {
             window_title: crate::desktop::current_window_title(cx),
             recovery: Recovery::new(Instant::now()),
             was_logged_in: false,
+            #[cfg(target_family = "wasm")]
+            browser_back,
         }
     }
 
@@ -670,7 +679,7 @@ impl DiddyRoot {
 
 /// A mouse's back and forward buttons. Heard by the window, so that they also
 /// work over what keeps the mouse from the root. The browser uses them for its
-/// own history.
+/// own history, which `browser_back` follows there.
 fn history_buttons() -> impl IntoElement {
     canvas(
         |_, _, _| {},
@@ -914,6 +923,9 @@ impl Render for DiddyRoot {
         } else {
             theme.window_bg
         };
+        // Once the views below have drawn too: a sheet is only known from then on.
+        #[cfg(target_family = "wasm")]
+        cx.defer_in(window, |this, _, cx| this.follow_back_depth(cx));
         div()
             .size_full()
             .bg(around)

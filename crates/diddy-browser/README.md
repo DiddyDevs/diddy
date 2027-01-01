@@ -48,6 +48,13 @@ accounts in it, so their homeservers see the same push address. An account remov
 or signed out without reaching its homeserver, keeps its pusher there; while another account still
 takes pushes, such a pusher can still raise the general notification.
 
+## Back
+
+Back in the browser, as a button, a gesture or a key, closes what Diddy has open: a sheet, a
+screen or a dialog, or on a computer the room one came from. From the start it leaves the page.
+`web/history.js` keeps one history entry for each step. A browser may skip an entry that a page
+adds without a tap or click, and then goes back two steps at once.
+
 ## Prototype limits
 
 GPUI draws to a canvas on a single browser thread and has no screen reader tree here.

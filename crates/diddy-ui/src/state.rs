@@ -1616,6 +1616,14 @@ impl AppState {
         self.user_moved(cx);
     }
 
+    /// How many places there are to go back to, see [`Self::travel`].
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn back_len(&self) -> usize {
+        self.visits.back_len(&self.place(), |place| {
+            place.is_reachable(&self.rooms, &self.spaces)
+        })
+    }
+
     /// The rooms the user went to, the latest first.
     pub(crate) fn recent_rooms(&self) -> &[String] {
         self.visits.recent_rooms()

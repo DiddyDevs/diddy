@@ -86,6 +86,19 @@ impl<P: Clone + Debug + PartialEq, T: Default> Stack<P, T> {
         self.open.len()
     }
 
+    /// How many pages stay: the one that slides out is gone already.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn staying(&self) -> usize {
+        self.depth() - usize::from(self.nav.is_leaving())
+    }
+
+    /// Closes the page that slides out at once, for a second way back. Returns it.
+    #[cfg(any(target_family = "wasm", test))]
+    pub fn finish(&mut self) -> Option<P> {
+        let leaving = self.leaving?;
+        self.slid_out(leaving)
+    }
+
     pub fn swipe(&mut self, progress: f32, now: Instant) {
         self.nav.swipe(progress, now);
     }
@@ -101,3 +114,20 @@ impl<P: Clone + Debug + PartialEq, T: Default> Stack<P, T> {
 
 #[cfg(test)]
 mod spec;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_way_back_closes_the_page_that_still_slides_out() {
+        let mut stack = Stack::<u8, ()>::default();
+        stack.start(1);
+        stack.push(2);
+        assert_eq!((stack.staying(), stack.finish()), (2, None));
+        stack.back(Instant::now());
+        assert_eq!(stack.staying(), 1);
+        assert_eq!(stack.finish(), Some(2));
+        assert_eq!((stack.staying(), stack.depth()), (1, 1));
+    }
+}
