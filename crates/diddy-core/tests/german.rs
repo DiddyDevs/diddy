@@ -164,7 +164,7 @@ fn scheduled_messages() {
 
 fn other_texts() {
     assert_eq!(
-        cancel_message(CancelKind::Other, false, "{{reason}}"),
+        cancel_message(CancelKind::Other, false, "{{reason}}", false),
         "Die Verifizierung ist fehlgeschlagen: {{reason}}."
     );
     let report = ModerationReport {
