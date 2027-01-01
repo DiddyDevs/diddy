@@ -203,6 +203,7 @@ fn about_group(group: &str) -> &'static str {
         "soundboard" => "The soundboard, in calls of the desktop app",
         "space" => "Spaces",
         "stream" => "Stream the screen, in the desktop app",
+        "thread" => "Threads",
         "user" => "People",
         _ => "",
     }
@@ -324,6 +325,22 @@ mod tests {
         assert_eq!(
             typed(&["call", "microphone", "off"]).unwrap().1,
             json!({ "on": false })
+        );
+    }
+
+    #[test]
+    fn what_was_missed_is_asked_for() {
+        assert_eq!(
+            typed(&["message", "list", "Lounge", "--thread", "$1"]).unwrap(),
+            ("message.list", json!({ "room": "Lounge", "thread": "$1" }))
+        );
+        assert_eq!(
+            typed(&["thread", "list", "Lounge"]).unwrap(),
+            ("thread.list", json!({ "room": "Lounge" }))
+        );
+        assert_eq!(
+            typed(&["inbox", "--mentions"]).unwrap(),
+            ("inbox", json!({ "mentions": true }))
         );
     }
 

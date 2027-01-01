@@ -32,6 +32,33 @@ pub enum EventKind {
     SignedOut,
 }
 
+impl EventKind {
+    pub const ALL: [Self; 8] = [
+        Self::Message,
+        Self::Reaction,
+        Self::Edit,
+        Self::Deletion,
+        Self::Call,
+        Self::CallEnded,
+        Self::Invite,
+        Self::SignedOut,
+    ];
+
+    /// As it is written in JSON and on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Message => "message",
+            Self::Reaction => "reaction",
+            Self::Edit => "edit",
+            Self::Deletion => "deletion",
+            Self::Call => "call",
+            Self::CallEnded => "call_ended",
+            Self::Invite => "invite",
+            Self::SignedOut => "signed_out",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Event {
     /// Pass it as `after` to go on from here.
@@ -247,6 +274,13 @@ mod tests {
             .iter()
             .map(|e| e.data["text"].as_str().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_kind_is_called_as_it_is_written() {
+        for kind in EventKind::ALL {
+            assert_eq!(serde_json::to_value(kind).unwrap(), json!(kind.name()));
+        }
     }
 
     #[test]

@@ -33,6 +33,25 @@ A room is given by its ID, its address or its exact name, or by the Matrix ID of
 
 **Encrypted rooms** work like in the app. `diddy recover` verifies the device with your recovery key, so that it can read older messages.
 
+## Catching up
+
+```sh
+diddy inbox --unread                        # what you were notified of and have not read
+diddy inbox --mentions                      # only what names you
+diddy thread list Lounge                    # the threads of a room, each with its first message
+diddy message list Lounge --thread '$…'     # one thread
+diddy message search "release" --room Lounge
+diddy event watch --for-me                  # what comes in, one line each
+```
+
+An event ID begins with `$`: put it in single quotes, or the shell takes it for a variable.
+
+In an encrypted room `message search` looks on this device, a stretch of the history at a time: an answer can have no messages and still a `next`, which goes on further back. `searched_to_ms` says how far it got and `unreadable` how many messages had no key. Without `--room` only the homeserver is asked, which cannot look into encrypted rooms.
+
+`inbox --unread` leaves out what was read once a page is loaded, so a page may be empty and still have a `next`. The `text` of an entry that is not written text (a photo without a caption, a poll without its question) is worded by Diddy, in the app's language if the app answers: programs go by `event_id`.
+
+In a terminal `event watch` prints a line for people, in a pipe or with `--json` one line of JSON. `--kinds` picks, for example `--kinds message --kinds call`.
+
 ## For scripts
 
 In a pipe, or with `--json`, every result is one line of JSON. Failures are JSON on the standard error output, with a `code` that stays the same, and the exit status says what kind it was:

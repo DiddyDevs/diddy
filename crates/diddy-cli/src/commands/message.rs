@@ -6,10 +6,10 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use diddy_core::automation::{Posting, PostingFile};
-use diddy_core::{MessageSearchQuery, Outgoing, TextKind};
+use diddy_core::{MessageSearchQuery, Outgoing, RoomSummary, SearchHit, TextKind};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{OneMessage, room, yes};
 use crate::command::Context;
@@ -18,6 +18,9 @@ use crate::failure::{Code, Failure, Outcome};
 /// What fits into an answer. Larger files go to the disk.
 const MAX_CONTENT: usize = 20 * 1024 * 1024;
 
+/// Marks the token of a search on this device, which the homeserver could make nothing of.
+const LOCAL: &str = "local:";
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct List {
@@ -25,14 +28,20 @@ pub struct List {
     pub room: String,
     /// How far to look back in this page: 1 to 200 events (default 20). Edits and reactions count, but are shown with their message
     pub limit: Option<usize>,
-    /// `next` of the page before
+    /// `next` of the page before, of the same room and thread
     pub before: Option<String>,
+    /// The ID of the first message of a thread: only that thread
+    pub thread: Option<String>,
 }
 
 pub async fn list(context: Context, input: List) -> Outcome {
     let (core, id) = context.room(&input.room).await?;
     let limit = input.limit.unwrap_or(20);
-    room::page(core.posts(id, input.before, limit).await?)
+    let page = match input.thread {
+        Some(root) => core.posts_in_thread(id, root, input.before, limit).await?,
+        None => core.posts(id, input.before, limit).await?,
+    };
+    room::page(page)
 }
 
 pub async fn get(context: Context, input: OneMessage) -> Outcome {
@@ -54,32 +63,77 @@ pub struct Search {
 
 pub async fn search(context: Context, input: Search) -> Outcome {
     let core = context.core().await?;
-    let rooms = match &input.room {
-        Some(room) => vec![crate::command::room_id(&core, room)?],
-        None => Vec::new(),
+    let room = input
+        .room
+        .as_deref()
+        .map(|room| crate::command::room_id(&core, room))
+        .transpose()?;
+    let rooms = core.rooms();
+    // The homeserver cannot read it, so it is searched here.
+    let encrypted = room
+        .clone()
+        .filter(|id| rooms.iter().any(|room| room.id == *id && room.is_encrypted));
+    let from = search_from(encrypted.is_some(), input.from)?;
+    let (hits, next, searched_to_ms, unreadable) = match encrypted {
+        Some(room) => {
+            let page = core.search_room_history(room, input.text, from).await?;
+            let next = page.next.map(|token| format!("{LOCAL}{token}"));
+            (page.hits, next, page.searched_to_ms, page.unreadable)
+        }
+        None => {
+            let query = MessageSearchQuery {
+                term: input.text,
+                rooms: room.into_iter().collect(),
+                next_batch: from,
+                ..Default::default()
+            };
+            let found = core.search_messages(query).await?;
+            (found.hits, found.next_batch, None, 0)
+        }
     };
-    let query = MessageSearchQuery {
-        term: input.text,
-        rooms,
-        next_batch: input.from,
-        ..Default::default()
+    let messages: Vec<_> = hits.iter().map(|hit| found(hit, &rooms)).collect();
+    let mut answer = json!({ "messages": messages, "next": next });
+    if let Some(at) = searched_to_ms {
+        answer["searched_to_ms"] = json!(at);
+    }
+    if unreadable > 0 {
+        answer["unreadable"] = json!(unreadable);
+    }
+    Ok(answer)
+}
+
+/// The token to search on from, given where this search looks: on this device in an encrypted
+/// room, else on the homeserver. A token of the other kind is a mistake.
+fn search_from(encrypted: bool, from: Option<String>) -> Outcome<Option<String>> {
+    let Some(from) = from else {
+        return Ok(None);
     };
-    let found = core.search_messages(query).await?;
-    let hits: Vec<_> = found
-        .hits
-        .iter()
-        .map(|hit| {
-            json!({
-                "room_id": hit.room_id,
-                "event_id": hit.event_id,
-                "sender_id": hit.sender_id,
-                "sender_name": hit.sender_name,
-                "timestamp_ms": hit.timestamp_ms,
-                "text": hit.snippet,
-            })
-        })
-        .collect();
-    Ok(json!({ "messages": hits, "next": found.next_batch }))
+    match (encrypted, from.strip_prefix(LOCAL).map(str::to_owned)) {
+        (true, Some(token)) => Ok(Some(token)),
+        (false, None) => Ok(Some(from)),
+        _ => Err(Failure::invalid(
+            "`from` is from another search: pass the `next` of the one before, with the same room, or without one as then.",
+        )),
+    }
+}
+
+/// One message that was found.
+fn found(hit: &SearchHit, rooms: &[RoomSummary]) -> Value {
+    let mut shown = json!({
+        "room_id": hit.room_id,
+        "event_id": hit.event_id,
+        "sender_id": hit.sender_id,
+        "sender_name": hit.sender_name,
+        "timestamp_ms": hit.timestamp_ms,
+        "text": hit.snippet,
+    });
+    if let Some(room) = rooms.iter().find(|room| room.id == hit.room_id) {
+        shown["room_name"] = json!(room.title());
+    }
+    if let Some(warning) = hit.trust.filter(|warning| warning.marks_message()) {
+        shown["warning"] = json!(warning.reason.text());
+    }
+    shown
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -402,6 +456,19 @@ pub async fn typing(context: Context, input: Typing) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_search_goes_on_only_where_it_looked() {
+        let from = |encrypted, token: &str| search_from(encrypted, Some(token.to_owned()));
+        assert_eq!(from(true, "local:t1").unwrap().as_deref(), Some("t1"));
+        assert_eq!(from(false, "s1").unwrap().as_deref(), Some("s1"));
+        for (encrypted, token) in [(true, "s1"), (false, "local:t1")] {
+            let refused = from(encrypted, token).unwrap_err();
+            assert_eq!(refused.code, Code::InvalidInput, "{token}");
+        }
+        assert_eq!(search_from(true, None).unwrap(), None);
+        assert_eq!(search_from(false, None).unwrap(), None);
+    }
 
     #[test]
     fn a_file_name_leads_nowhere_else() {

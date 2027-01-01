@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::io::{IsTerminal as _, Read as _, Write as _};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::{Arg, ArgAction, ArgMatches, Command as Clap};
 use diddy_core::AppPaths;
@@ -12,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS, Agent, Entry};
 use crate::command::{commands, find};
-use crate::events::Filter;
+use crate::events::{EventKind, Filter};
 use crate::failure::{Failure, Outcome};
 use crate::gateway::{Gateway, allowed};
 use crate::link::{Client, Flavor, Starter};
@@ -23,6 +24,8 @@ use crate::{arguments, http, login, mcp, output, webhook};
 const LISTEN: &str = "127.0.0.1:7878";
 /// The token of `diddy serve` in the profile.
 const TOKEN_FILE: &str = "serve-token";
+/// After this long without an answer a person is told that it is on its way.
+const PATIENCE: Duration = Duration::from_millis(1500);
 
 const HELP: &str = "\
 Rooms are given by their ID, address or exact name, or by the Matrix ID of a person.
@@ -81,7 +84,7 @@ fn root(flavor: Flavor) -> Clap {
         .mut_subcommand("event", |event| {
             event.subcommand(
                 Clap::new("watch")
-                    .about("Print every event as one line of JSON until it is stopped")
+                    .about("Print every event until it is stopped: a line for people in a terminal, else JSON")
                     .arg(option("room", "room", "Only this room"))
                     .arg(option("from", "matrix-id", "Only what this person does"))
                     .arg(option("after", "cursor", "Go on from this cursor"))
@@ -96,6 +99,16 @@ fn root(flavor: Flavor) -> Clap {
                             .long("include-own")
                             .action(ArgAction::SetTrue)
                             .help("Also what the account itself does"),
+                    )
+                    .arg(
+                        Arg::new("kinds")
+                            .long("kinds")
+                            .value_name("kind")
+                            .action(ArgAction::Append)
+                            .value_parser(clap::builder::PossibleValuesParser::new(
+                                EventKind::ALL.map(EventKind::name),
+                            ))
+                            .help("Only these kinds; can be given more than once"),
                     ),
             )
         })
@@ -201,7 +214,7 @@ pub fn main(flavor: Flavor, args: Vec<OsString>) -> ExitCode {
         .build();
     let outcome = match runtime {
         Ok(runtime) => {
-            let outcome = runtime.block_on(run(flavor, &matches));
+            let outcome = runtime.block_on(run(flavor, &matches, json));
             // Not dropped: that would wait for a read of the terminal that nobody ends.
             runtime.shutdown_background();
             outcome
@@ -261,7 +274,7 @@ fn read_stdin() -> std::io::Result<String> {
     Ok(text)
 }
 
-async fn run(flavor: Flavor, matches: &ArgMatches) -> Outcome<Option<Value>> {
+async fn run(flavor: Flavor, matches: &ArgMatches, json: bool) -> Outcome<Option<Value>> {
     let paths = match std::env::var_os("DIDDY_PROFILE_DIR").filter(|dir| !dir.is_empty()) {
         Some(dir) => AppPaths::in_dir(std::path::absolute(dir)?),
         None => AppPaths::from_system()?,
@@ -322,7 +335,9 @@ async fn run(flavor: Flavor, matches: &ArgMatches) -> Outcome<Option<Value>> {
         "stop" => Ok(Some(json!({ "stopped": client.stop().await }))),
         "event" if matches.subcommand_name() == Some("watch") => {
             let watch = matches.subcommand_matches("watch").expect("just seen");
-            watch_events(&client, watch, account).await.map(|()| None)
+            watch_events(&client, watch, account, json)
+                .await
+                .map(|()| None)
         }
         name => {
             let (name, matches) = match matches.subcommand() {
@@ -332,9 +347,35 @@ async fn run(flavor: Flavor, matches: &ArgMatches) -> Outcome<Option<Value>> {
             let command = find(&name)
                 .ok_or_else(|| Failure::invalid(format!("There is no command {name}.")))?;
             let input = arguments::input(command, matches, read_stdin)?;
-            client.call(command, account, input).await.map(Some)
+            let call = client.call(command, account, input);
+            let outcome = if !json && !command.waits && std::io::stderr().is_terminal() {
+                with_a_word(call).await
+            } else {
+                call.await
+            };
+            outcome.map(Some)
         }
     }
+}
+
+/// Runs `call`, and says that it is on its way when no answer came for a moment: the first
+/// command after a pause starts a process and waits for the sync.
+async fn with_a_word<T>(call: impl Future<Output = T>) -> T {
+    let mut call = std::pin::pin!(call);
+    tokio::select! {
+        outcome = &mut call => return outcome,
+        () = tokio::time::sleep(PATIENCE) => {}
+    }
+    let _ = writeln!(std::io::stderr(), "Connecting …");
+    call.await
+}
+
+/// The kinds `event watch` was asked for.
+fn kinds(matches: &ArgMatches) -> Vec<EventKind> {
+    let words = matches.get_many::<String>("kinds").into_iter().flatten();
+    words
+        .filter_map(|word| EventKind::ALL.into_iter().find(|kind| kind.name() == word))
+        .collect()
 }
 
 /// The values of an option, or what the environment says.
@@ -393,18 +434,24 @@ async fn watch_events(
     client: &Arc<Client>,
     matches: &ArgMatches,
     account: Option<String>,
+    json: bool,
 ) -> Outcome<()> {
     let filter = Filter {
         room: matches.get_one::<String>("room").cloned(),
         from: matches.get_one::<String>("from").cloned(),
         for_me: matches.get_flag("for-me"),
         include_own: matches.get_flag("include-own"),
-        kinds: Vec::new(),
+        kinds: kinds(matches),
     };
     let after = matches.get_one::<String>("after").cloned();
     let mut events = client.watch(account, filter, after);
     while let Some(event) = events.recv().await {
-        let line = json!(event?).to_string();
+        let event = event?;
+        let line = if json {
+            json!(event).to_string()
+        } else {
+            output::event(&event)
+        };
         let mut out = std::io::stdout().lock();
         if writeln!(out, "{line}").and_then(|()| out.flush()).is_err() {
             break;
@@ -512,6 +559,31 @@ mod tests {
         ] {
             assert!(!is(start), "{start:?}");
         }
+    }
+
+    #[test]
+    fn event_watch_takes_the_kinds() {
+        let matches = root(Flavor::Slim)
+            .try_get_matches_from([
+                "diddy",
+                "event",
+                "watch",
+                "--kinds",
+                "message",
+                "--kinds",
+                "call_ended",
+            ])
+            .unwrap();
+        let watch = matches
+            .subcommand_matches("event")
+            .and_then(|event| event.subcommand_matches("watch"))
+            .unwrap();
+        assert_eq!(kinds(watch), [EventKind::Message, EventKind::CallEnded]);
+        assert!(
+            root(Flavor::Slim)
+                .try_get_matches_from(["diddy", "event", "watch", "--kinds", "other"])
+                .is_err()
+        );
     }
 
     #[test]
