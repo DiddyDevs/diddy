@@ -38,9 +38,10 @@ impl SettingsView {
                 )
             }
             Offer::Push { on } => {
-                let switch = Toggle::new("browser-push", on)
-                    .disabled(browser_notifications::switching(cx))
-                    .on_change(|on, _, cx| browser_notifications::set_push(on, cx));
+                let switch =
+                    Toggle::new("browser-push", diddy_i18n::t!("When Diddy is closed"), on)
+                        .disabled(browser_notifications::switching(cx))
+                        .on_change(|on, _, cx| browser_notifications::set_push(on, cx));
                 card(
                     cx,
                     vec![row(
