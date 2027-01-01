@@ -233,6 +233,7 @@ impl Model for Composer {
                 s.edit = Some(ComposerMode::Edit {
                     event_id: "$edit".into(),
                     original: "original".into(),
+                    named: Vec::new(),
                 });
                 s.composer.text = "ask @Al".into();
                 s.composer.mentions = vec![("@Al".into(), "@al:x".into())];

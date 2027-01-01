@@ -279,11 +279,13 @@ impl Workspace {
         let mode = self.message_ui.mode.clone();
         let original = match &mode {
             ComposerMode::Send => return false,
-            ComposerMode::Edit { original, .. } => Some(original.as_str()),
+            ComposerMode::Edit {
+                original, named, ..
+            } => Some((original.as_str(), named.as_slice())),
             ComposerMode::Reply { .. } | ComposerMode::ReplyPrivately(_) => None,
         };
         let written = self.written(cx);
-        let Some(text) = outgoing_text(&written.text, original) else {
+        let Some(text) = outgoing_text(&written.text, &written.mentions, original) else {
             if original.is_some() && !written.text.trim().is_empty() {
                 self.cancel_mode(window, cx);
             }
@@ -310,14 +312,22 @@ impl Workspace {
                 self.send_written(&room_id, written, request, window, cx);
             }
             // No slash commands: an edit does not change what kind of message it is.
-            ComposerMode::Edit { event_id, original } => {
+            ComposerMode::Edit {
+                event_id,
+                original,
+                named,
+            } => {
                 let request = core.edit_message(
                     room_id.clone(),
                     None,
                     event_id.clone(),
                     edit_outgoing(body, mentions.clone(), markdown),
                 );
-                let mode = ComposerMode::Edit { event_id, original };
+                let mode = ComposerMode::Edit {
+                    event_id,
+                    original,
+                    named,
+                };
                 self.clear_mentions();
                 cx.spawn_in(window, async move |this, cx| {
                     let Err(err) = request.await else {

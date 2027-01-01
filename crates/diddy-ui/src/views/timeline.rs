@@ -41,8 +41,8 @@ use crate::failed_action::FailedAction;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::{bar_reactions, event_permalink};
 use crate::message_model::{
-    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
-    last_editable, message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
+    Available, ComposerMode, edit_failed_text, edit_outgoing, is_for_me, last_editable,
+    message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
 use crate::messenger_model::{self, BarPlace};
 use crate::phone_model::swipe::Swipe;
@@ -96,8 +96,10 @@ const OVERDRAW: Pixels = px(600.);
 
 struct InlineEdit {
     event_id: String,
-    /// What the message said, to skip sending an unchanged edit.
+    /// What the message said and whom it linked to, to skip sending an
+    /// unchanged edit.
     original: String,
+    named: Vec<diddy_core::Mention>,
     field: Entity<EditField>,
     /// Only one save can be in flight per field.
     saving: bool,
@@ -865,7 +867,12 @@ impl TimelineView {
     /// Turns `event` into an editor in place. Does nothing for a message that
     /// cannot be edited.
     pub fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ComposerMode::Edit { event_id, original }) = ComposerMode::edit(event) else {
+        let Some(ComposerMode::Edit {
+            event_id,
+            original,
+            named,
+        }) = ComposerMode::edit(event)
+        else {
             return;
         };
         if self
@@ -882,7 +889,7 @@ impl TimelineView {
             return;
         };
         let previous = self.editing.take().map(|edit| edit.event_id);
-        let mentions = edit_mentions(event);
+        let mentions = named.clone();
         let field = cx.new(|cx| EditField::new(room_id, &original, mentions, window, cx));
         let subscription = cx.subscribe_in(
             &field,
@@ -902,6 +909,7 @@ impl TimelineView {
         self.editing = Some(InlineEdit {
             event_id: event_id.clone(),
             original,
+            named,
             field,
             saving: false,
             error: None,
@@ -937,7 +945,8 @@ impl TimelineView {
         }
         let (value, mentions) = edit.field.read(cx).written(cx);
         let event_id = edit.event_id.clone();
-        let Some(text) = outgoing_text(&value, Some(&edit.original)) else {
+        let started = Some((edit.original.as_str(), edit.named.as_slice()));
+        let Some(text) = outgoing_text(&value, &mentions, started) else {
             if value.trim().is_empty() {
                 let event =
                     self.index
@@ -966,6 +975,7 @@ impl TimelineView {
         edit.saving = true;
         edit.error = None;
         let markdown = crate::settings::get(cx).markdown_formatting;
+        let sent = mentions.clone();
         let request = self.state.read(cx).core().edit_message(
             room_id,
             None,
@@ -993,6 +1003,7 @@ impl TimelineView {
                         // A later save may now revert to the pre-save text.
                         if result.is_ok() {
                             edit.original = text;
+                            edit.named = sent;
                         }
                     }
                     Completion::ShowError => {
