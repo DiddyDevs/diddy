@@ -141,6 +141,9 @@ pub struct Native {
     pub choose_audio: fn(AudioChoice) -> Result<(), String>,
     pub route_picker: fn(&mut Window, &mut App) -> Option<NativeView>,
     pub haptic: fn(Haptic),
+    /// Keeps the screen from dimming and locking while `true`. The system does not undo it by
+    /// itself.
+    pub keep_screen_on: fn(bool),
     /// The focused field takes `kind` of text, secret if it shows bullets.
     pub field: fn(kind: FieldKind, secret: bool),
     /// The fields of a sign-in on the screen, each time the window was drawn. The system answers

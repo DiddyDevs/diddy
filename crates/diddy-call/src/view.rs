@@ -6,7 +6,7 @@
 use crate::failure::{CallBlock, CallFailure, CallNotice};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use web_time::Instant;
+use web_time::{Duration, Instant};
 
 /// A decoded video frame in BGRA byte order (what GPUI's `RenderImage` wants).
 #[derive(Debug)]
@@ -56,6 +56,8 @@ struct SlotState {
     news: bool,
     /// Told about every request.
     media: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// When a viewer last asked for a frame, until the viewer went away.
+    looked: Option<Instant>,
 }
 
 impl FrameSlot {
@@ -104,9 +106,11 @@ impl FrameSlot {
     pub fn request(&self, drawn: Drawn) {
         let media = {
             let mut state = self.lock();
+            let at = Instant::now();
+            state.looked = Some(at);
             state.requested = Some(Request {
                 drawn,
-                at: Instant::now(),
+                at,
                 viewer: state.viewer,
             });
             state.media.clone()
@@ -129,7 +133,14 @@ impl FrameSlot {
         let mut state = self.lock();
         state.requested = None;
         state.frame = None;
+        state.looked = None;
         state.viewer = state.viewer.wrapping_add(1);
+    }
+
+    /// Whether a viewer asked for a frame in the last `time`: what is on screen does, again and
+    /// again.
+    pub fn looked_at_within(&self, time: Duration) -> bool {
+        self.lock().looked.is_some_and(|at| at.elapsed() <= time)
     }
 
     /// Skip preparing frames until a viewer asks for another one: nobody is
@@ -539,6 +550,19 @@ mod tests {
         assert!(!slot.requested());
         assert!(slot.take_latest().is_some());
         assert!(!slot.requested());
+    }
+
+    #[test]
+    fn a_slot_is_looked_at_from_a_request_until_the_viewer_goes() {
+        let slot = FrameSlot::new();
+        let long = Duration::from_secs(60);
+        assert!(!slot.looked_at_within(long));
+        slot.request(TILE);
+        slot.publish(frame(1));
+        assert!(slot.take_latest().is_some());
+        assert!(slot.looked_at_within(long), "answered and painted");
+        slot.release();
+        assert!(!slot.looked_at_within(long));
     }
 
     #[test]

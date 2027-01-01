@@ -3,7 +3,11 @@
 //! `WAYLAND_DISPLAY` means Wayland. Where the display server's own source is
 //! missing (GNOME on Wayland: mutter has no `ext-idle-notify-v1`), Mutter's
 //! idle monitor on the session bus answers instead.
+//!
+//! The screen is kept on over the session bus: by the desktop portal, which a
+//! Flatpak may use too, and where there is none by the screen saver.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -19,6 +23,108 @@ use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtId
 use x11rb::connection::Connection as _;
 use x11rb::protocol::screensaver::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
+use zbus::{OwnedObjectPath, Variant};
+
+const PORTAL: &str = "org.freedesktop.portal.Desktop";
+/// The portal's flag for the session going idle, which is what blanks the screen.
+const PORTAL_IDLE: u32 = 8;
+const SCREEN_SAVER: &str = "org.freedesktop.ScreenSaver";
+const SCREEN_SAVER_PATH: &str = "/org/freedesktop/ScreenSaver";
+
+pub struct ScreenOn {
+    /// Either kind of inhibitor ends with the connection that asked for it.
+    connection: zbus::Connection,
+    inhibitor: Inhibitor,
+}
+
+#[derive(Clone)]
+enum Inhibitor {
+    /// The portal's request, which is closed to let go.
+    Portal(OwnedObjectPath),
+    /// The screen saver's cookie.
+    ScreenSaver(u32),
+}
+
+impl ScreenOn {
+    pub fn new(reason: &str) -> Result<Self, String> {
+        let connection = zbus::block_on(zbus::Connection::session())
+            .map_err(|err| format!("no session bus: {err}"))?;
+        let inhibitor = match inhibit_by_portal(&connection, reason) {
+            Ok(request) => Inhibitor::Portal(request),
+            Err(portal) => {
+                let cookie = inhibit_screen_saver(&connection, reason).map_err(|saver| {
+                    format!("the desktop portal: {portal}; the screen saver: {saver}")
+                })?;
+                Inhibitor::ScreenSaver(cookie)
+            }
+        };
+        Ok(Self {
+            connection,
+            inhibitor,
+        })
+    }
+}
+
+impl Drop for ScreenOn {
+    fn drop(&mut self) {
+        let connection = self.connection.clone();
+        let inhibitor = self.inhibitor.clone();
+        // Not on the caller's thread, which may be the one that draws.
+        let released = thread::Builder::new()
+            .name("diddy-screen-off".into())
+            .spawn(move || release(&connection, &inhibitor));
+        if let Err(err) = released {
+            // The connection closes with this, and the inhibitor with it.
+            tracing::debug!("cannot start the thread that lets the screen go dark: {err}");
+        }
+    }
+}
+
+fn inhibit_by_portal(connection: &zbus::Connection, reason: &str) -> zbus::Result<OwnedObjectPath> {
+    // No window to name, and the reason as the only option.
+    let options = HashMap::from([("reason", Variant::from(reason))]);
+    let answer = zbus::block_on(connection.call_method(
+        Some(PORTAL),
+        "/org/freedesktop/portal/desktop",
+        Some("org.freedesktop.portal.Inhibit"),
+        "Inhibit",
+        &("", PORTAL_IDLE, options),
+    ))?;
+    answer.body().deserialize::<OwnedObjectPath>()
+}
+
+fn inhibit_screen_saver(connection: &zbus::Connection, reason: &str) -> zbus::Result<u32> {
+    let answer = zbus::block_on(connection.call_method(
+        Some(SCREEN_SAVER),
+        SCREEN_SAVER_PATH,
+        Some(SCREEN_SAVER),
+        "Inhibit",
+        &("Diddy", reason),
+    ))?;
+    answer.body().deserialize::<u32>()
+}
+
+fn release(connection: &zbus::Connection, inhibitor: &Inhibitor) {
+    let answer = match inhibitor {
+        Inhibitor::Portal(request) => zbus::block_on(connection.call_method(
+            Some(PORTAL),
+            request.as_str(),
+            Some("org.freedesktop.portal.Request"),
+            "Close",
+            &(),
+        )),
+        Inhibitor::ScreenSaver(cookie) => zbus::block_on(connection.call_method(
+            Some(SCREEN_SAVER),
+            SCREEN_SAVER_PATH,
+            Some(SCREEN_SAVER),
+            "UnInhibit",
+            cookie,
+        )),
+    };
+    if let Err(err) = answer {
+        tracing::debug!("letting the screen go dark again: {err}");
+    }
+}
 
 pub enum Source {
     Wayland(Wayland),
