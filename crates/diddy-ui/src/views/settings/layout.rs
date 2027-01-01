@@ -1241,6 +1241,28 @@ mod tests {
     }
 
     #[test]
+    fn the_search_index_has_every_setting() {
+        let screens = pages();
+        let only_computers = [
+            Setting::DynamicTitle,
+            Setting::SpellCheck,
+            Setting::Hour24,
+            Setting::TerminalCommand,
+        ];
+        for setting in screens
+            .iter()
+            .flat_map(|(_, screen)| settings_on(screen))
+            .chain(only_computers)
+        {
+            let title = setting.title_key();
+            assert!(
+                INDEX.iter().any(|entry| entry.titles.contains(&title)),
+                "the search does not find {title}"
+            );
+        }
+    }
+
+    #[test]
     fn what_only_computers_have_is_on_no_page() {
         for (_, screen) in pages() {
             for setting in settings_on(&screen) {
