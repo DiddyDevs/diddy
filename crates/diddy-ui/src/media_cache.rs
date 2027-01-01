@@ -24,6 +24,7 @@ use crate::media_model::{
 };
 use crate::picture_retry;
 use crate::picture_retry_model::Outcome;
+use crate::picture_turn;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
@@ -91,9 +92,8 @@ pub fn preview(
 ) -> Option<Arc<RenderImage>> {
     let key = (preview.source.clone(), preview.format);
     let side = crate::preview_shrink::side();
-    still(key, side, view, cx, |core| {
-        core.fetch_preview(preview.clone())
-    })
+    let preview = preview.clone();
+    still(key, side, view, cx, move |core| core.fetch_preview(preview))
 }
 
 /// [`preview`] of a picture inside a text: an emoji or an inline picture.
@@ -110,7 +110,7 @@ pub fn text_picture(
     };
     let side = asked.min(crate::preview_shrink::side());
     let key = (source, format);
-    still(key.clone(), side, view, cx, |core| {
+    still(key.clone(), side, view, cx, move |core| {
         core.fetch_media_source(key.0, format)
     })
 }
@@ -122,7 +122,7 @@ fn still(
     side: u32,
     view: Option<EntityId>,
     cx: &mut App,
-    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>>,
+    fetch: impl FnOnce(&Core) -> CoreFuture<Arc<Vec<u8>>> + 'static,
 ) -> Option<Arc<RenderImage>> {
     media_budget::draw(&Key::Preview(key.clone()), view, cx);
     let ui = cx.default_global::<MediaUi>();
@@ -141,25 +141,25 @@ fn still(
     let ui = cx.default_global::<MediaUi>();
     ui.previews_waiting.wait(key.clone(), view);
     ui.previews.insert(key.clone(), Entry::Loading);
-    let request = fetch(AppState::global(cx).read(cx).core());
+    let core = AppState::global(cx).read(cx).core().clone();
+    let queued = picture_turn::needs_turn(&key.0, key.1);
     cx.spawn(async move |cx| {
-        let result = request.await;
+        let turn = if queued {
+            Some(picture_turn::Turn::wait().await)
+        } else {
+            None
+        };
+        // One that was scrolled past while it waited is not downloaded.
+        if turn.is_some() && cx.update(|cx| forget_scrolled_past(&key, view, cx)) {
+            return;
+        }
+        // The core is asked now, not before: it starts at once.
+        let result = fetch(&core).await;
+        drop(turn);
         let decoder = crate::media_decoder::Decoder::acquire().await;
         // One that did not come is remembered also off screen, or scrolling
         // would ask for it each time.
-        if result.is_ok()
-            && cx.update(|cx| {
-                let picture = Key::Preview(key.clone());
-                if !media_budget::scrolled_past(&picture, view, cx) {
-                    return false;
-                }
-                picture_retry::unloaded(&picture, cx);
-                let cache = cx.default_global::<MediaUi>();
-                cache.previews.remove(&key);
-                cache.previews_waiting.arrived(&key);
-                true
-            })
-        {
+        if result.is_ok() && cx.update(|cx| forget_scrolled_past(&key, view, cx)) {
             return;
         }
         let decoded = match (result, decoder) {
@@ -197,6 +197,20 @@ fn still(
     })
     .detach();
     None
+}
+
+/// Forgets a picture on its way that nothing shows any more, so that drawing it asks again:
+/// whether it did.
+fn forget_scrolled_past(key: &Source, view: Option<EntityId>, cx: &mut App) -> bool {
+    let picture = Key::Preview(key.clone());
+    if picture_turn::still_wanted(media_budget::scrolled_past(&picture, view, cx)) {
+        return false;
+    }
+    picture_retry::unloaded(&picture, cx);
+    let cache = cx.default_global::<MediaUi>();
+    cache.previews.remove(key);
+    cache.previews_waiting.arrived(key);
+    true
 }
 
 pub(crate) fn evict_preview(source: &Source, cx: &mut App) {
