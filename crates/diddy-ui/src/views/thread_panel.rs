@@ -55,6 +55,7 @@ use crate::message_model::{
 };
 use crate::messenger_model;
 use crate::native::FieldKind;
+use crate::phone_model::let_go::Way;
 use crate::phone_model::swipe::Swipe;
 use crate::read_request_model::ReadRequests;
 use crate::retention_model::look;
@@ -2040,6 +2041,8 @@ impl Render for ThreadPanel {
         v_flex()
             .relative()
             .size_full()
+            // Before the bounce, which keeps drags at the ends for itself.
+            .child(phone::lets_go_of_keyboard("thread-keyboard", Way::Down))
             .child(bounce(
                 "thread-ends",
                 Scrolls::list(self.list.clone(), px(0.)),

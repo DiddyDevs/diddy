@@ -3,12 +3,14 @@
 //! that of the previous client's app for iPhone (`ios/Diddy` there).
 
 pub(crate) mod glass;
+mod let_go;
 mod swipe;
 mod system_bar;
 mod tabs;
 mod taps;
 mod you;
 
+pub use let_go::lets_go_of_keyboard;
 pub use swipe::{Swipes, hear_swipes, scrolls_sideways, swipeable};
 pub use system_bar::system_bar;
 pub use tabs::{choose_tab, count_badge, floating, no_spaces, server_rail, tab_bar_room};

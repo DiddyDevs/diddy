@@ -22,6 +22,7 @@ use crate::components::{Avatar, InputEvent, TextInput, h_flex, icon, kbd, unread
 use crate::explore_model::ExploreTarget;
 use crate::icons::Icon;
 use crate::native::FieldKind;
+use crate::phone_model::let_go::Way;
 use crate::search_model::{
     ActionContext, QuickAction, QuickEntry, QuickList, SearchScope, SwitchItem, SwitchKind,
     Visited, entry_row, keep_selected, match_ranges, quick_list, shortcut_label, step_selection,
@@ -568,14 +569,21 @@ impl QuickSearch {
             )
             .child(
                 v_flex()
-                    .id("quick-search-list")
+                    .relative()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(px(8.))
-                    .pb(px(16.) + insets.bottom)
-                    .children(rows),
+                    .child(phone::lets_go_of_keyboard("search-keyboard", Way::Any))
+                    .child(
+                        v_flex()
+                            .id("quick-search-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .px(px(8.))
+                            .pb(px(16.) + insets.bottom)
+                            .children(rows),
+                    ),
             );
         div()
             .id("quick-search")

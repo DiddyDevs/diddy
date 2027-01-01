@@ -45,6 +45,7 @@ use crate::message_model::{
     message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
 use crate::messenger_model::{self, BarPlace};
+use crate::phone_model::let_go::Way;
 use crate::phone_model::swipe::Swipe;
 
 use crate::unread_jump_model::{Step, UnreadJump};
@@ -2790,6 +2791,19 @@ impl Render for TimelineView {
                                 cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
                             )
                             .child(measure)
+                            // Before the bounce, which keeps drags at the ends for itself.
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(self.under.0)
+                                    .bottom(self.under.1)
+                                    .left_0()
+                                    .right_0()
+                                    .child(phone::lets_go_of_keyboard(
+                                        "timeline-keyboard",
+                                        Way::Down,
+                                    )),
+                            )
                             .child(bounce(
                                 "timeline-ends",
                                 Scrolls::list(self.list.clone(), self.under.1),
