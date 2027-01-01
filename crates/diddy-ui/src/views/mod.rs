@@ -2,6 +2,8 @@ mod attachments;
 mod audio_player;
 mod auth;
 mod backdrop;
+#[cfg(target_family = "wasm")]
+mod browser_hint;
 mod call;
 mod call_devices;
 mod connection_recovery;

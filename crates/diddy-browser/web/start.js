@@ -1,4 +1,5 @@
 import "./access.js";
+import "./alerts.js";
 import "./preview.js";
 import "./background.js";
 import "./login.js";

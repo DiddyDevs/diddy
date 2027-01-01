@@ -454,6 +454,8 @@ pub struct Settings {
     // Notifications and sounds
     /// Desktop notifications.
     pub show_notifications: bool,
+    /// The browser client's hint to turn its notifications on has been answered. Per device.
+    pub browser_alerts_asked: bool,
     /// A phone keeps running in the background, so that messages and calls arrive. Per device.
     pub stay_connected: bool,
     /// How much of a message notifications show, in the app too. Per device.
@@ -621,6 +623,7 @@ impl Default for Settings {
             hour24_clock: false,
             date_format: DATE_FORMAT_DEFAULT.into(),
             show_notifications: true,
+            browser_alerts_asked: false,
             stay_connected: true,
             notification_content: NotificationContent::Full,
             notification_sounds: true,

@@ -1093,6 +1093,15 @@ impl Render for Workspace {
             .flatten();
         let in_rail = super::titlebar::OVERLAY && !phone;
         let notices: Vec<_> = notices.into_iter().flatten().collect();
+        #[cfg(target_family = "wasm")]
+        let notices = {
+            let mut notices = notices;
+            if !phone {
+                let state = self.state.read(cx);
+                notices.extend(super::browser_hint::bar(state, window, cx));
+            }
+            notices
+        };
         // Beside the rail a notice is not under the traffic lights.
         let (notices, beside_rail) = if in_rail {
             (Vec::new(), notices)

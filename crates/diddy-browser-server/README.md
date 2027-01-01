@@ -64,7 +64,9 @@ chat.example.org {
 }
 ```
 
-People turn it on under "Open keyboard and screen reader controls" (Alt+Shift+D).
+People turn it on under Settings → Notifications → "When Diddy is closed", or under "Open keyboard
+and screen reader controls" (Alt+Shift+D), each account for itself. The switch shows up only where
+`/push/config` answers.
 
 ## Environment
 

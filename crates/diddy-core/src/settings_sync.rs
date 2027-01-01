@@ -373,6 +373,7 @@ mod tests {
         for key in [
             "font_scale",
             "show_notifications",
+            "browser_alerts_asked",
             "stay_connected",
             "notification_content",
             "notification_sounds",

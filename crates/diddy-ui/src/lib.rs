@@ -17,8 +17,12 @@ pub mod avatar_motion_model;
 pub mod background_model;
 #[cfg(target_family = "wasm")]
 mod browser_access;
+#[cfg(any(target_family = "wasm", test))]
+mod browser_alerts_model;
 #[cfg(target_family = "wasm")]
 mod browser_drop;
+#[cfg(target_family = "wasm")]
+mod browser_notifications;
 mod call_people_model;
 mod call_state;
 mod call_volume_model;

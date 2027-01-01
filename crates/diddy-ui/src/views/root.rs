@@ -167,6 +167,8 @@ impl DiddyRoot {
         )
         .detach();
         crate::hidden_window::follow(window, cx);
+        #[cfg(target_family = "wasm")]
+        crate::wake::follow_page(window);
         cx.observe_window_activation(window, |this, window, cx| {
             let focused = window.is_window_active();
             let changed = this
@@ -286,6 +288,9 @@ impl DiddyRoot {
             window.set_window_title(&title);
             self.window_title = title;
         }
+        // The number of the title, on the icon of the installed web app as well.
+        #[cfg(target_family = "wasm")]
+        crate::browser_notifications::badge(cx);
     }
 
     /// The settings window of the account on screen; it draws the security
