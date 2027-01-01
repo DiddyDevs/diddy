@@ -1448,8 +1448,16 @@ mod tests {
         let len = video.len() as u64;
         // A window of 125 ms of the 576 ms.
         let limits = Limits::of(2000, Duration::from_millis(50));
-        let feed = PcmFeed::decode_in(Cursor::new(video), Some(len), "mp4", limits);
+        // The whole file is less than a piece of the decoder: it must not read before it is
+        // told where to start, or it may be done with all of it.
+        let open = Arc::new(AtomicU64::new(0));
+        let gate = Gate {
+            bytes: Cursor::new(video),
+            open: open.clone(),
+        };
+        let feed = PcmFeed::decode_in(gate, Some(len), "mp4", limits);
         feed.prepare(Duration::from_millis(400));
+        open.store(u64::MAX, Ordering::Release);
         wait_until(|| feed.format().is_some());
         let mut source = feed.source(Duration::from_millis(400)).unwrap();
         // A decoder that starts in the middle is not in the state of one that began at the start.
