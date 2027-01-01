@@ -233,6 +233,38 @@ impl LogoutCheck {
     }
 }
 
+/// How far [`Core::begin_identity_reset`](crate::Core::begin_identity_reset)
+/// got.
+#[derive(Clone, PartialEq, Eq)]
+pub enum ResetStep {
+    /// The identity is reset.
+    Done,
+    /// The person has to allow the reset on their account's page first.
+    Approve { url: String },
+}
+
+impl std::fmt::Debug for ResetStep {
+    // Keeps the address of the approval out of logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ResetStep::Done => "Done",
+            ResetStep::Approve { .. } => "Approve",
+        })
+    }
+}
+
+/// What became of a reset that waited for its approval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResetEnd {
+    /// The account has a new identity.
+    Reset,
+    /// The old identity stays.
+    Cancelled,
+    /// Waiting failed, for a reason such as a lost connection. The approval
+    /// still counts: asking again waits for it.
+    Interrupted(String),
+}
+
 /// The account password is needed to complete a user-interactive auth step
 /// (uploading or resetting cross-signing keys). Retry with the password.
 #[derive(Debug)]

@@ -157,8 +157,8 @@ pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 pub use encryption::{
     BackupStatus, CancelKind, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
-    LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,
-    format_recovery_key, is_password_required, looks_like_recovery_key,
+    LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, ResetEnd, ResetStep, VerificationFlow,
+    VerificationStage, format_recovery_key, is_password_required, looks_like_recovery_key,
 };
 pub use encryption_service::SetupRecovery;
 pub use events::{

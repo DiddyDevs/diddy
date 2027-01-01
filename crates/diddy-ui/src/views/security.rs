@@ -6,20 +6,22 @@ mod save;
 use std::collections::HashSet;
 
 use diddy_core::{
-    BackupStatus, DeviceVerification, EncryptionStatus, LogoutCheck, RecoveryStatus, SetupRecovery,
-    VerificationFlow, VerificationId, VerificationStage, is_password_required,
+    BackupStatus, Core, DeviceVerification, EncryptionStatus, LogoutCheck, RecoveryStatus,
+    ResetEnd, SetupRecovery, VerificationFlow, VerificationId, VerificationStage,
+    is_password_required,
 };
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Entity, Focusable as _, FontWeight, Global, Hsla,
-    SharedString, Window, actions, div, px, relative,
+    SharedString, Subscription, Window, actions, div, px, relative,
 };
 
-use super::auth;
+use super::{auth, oauth};
 use crate::components::{
     Alert, Button, InputEvent, Modal, Spinner, TextInput, focus, h_flex, icon, qr_code, v_flex,
 };
 use crate::icons::Icon;
+use crate::identity_reset_model::{IdentityReset, Next, Phase};
 use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, fs, radius};
@@ -67,7 +69,10 @@ enum Dialog {
     EnterKey,
     /// The recovery key worked and verified this session.
     Recovered,
-    SetupRecovery,
+    SetupRecovery {
+        /// The identity was just reset, so the old key is worth nothing.
+        after_reset: bool,
+    },
     /// The new key, shown exactly once.
     ShowKey {
         key: String,
@@ -77,6 +82,8 @@ enum Dialog {
     ChangeKey,
     DisableRecovery,
     ResetIdentity,
+    /// A reset that waits to be allowed on the account's page.
+    ApproveReset,
     /// "Log Out", with whatever signing out would cost.
     Logout,
 }
@@ -107,12 +114,26 @@ pub struct SecurityCenter {
     account_url: Option<String>,
     /// Whether signing out would lose the only copy of the keys, once known.
     logout_check: Option<LogoutCheck>,
+    /// The identity reset of the dialogs.
+    reset: IdentityReset,
+    /// The account the reset was opened for, which keeps it after a switch.
+    reset_core: Option<Core>,
+    /// The approval page of a reset, as the waiting dialog follows it.
+    browser_wait: oauth::BrowserWait,
+    _window_watch: Subscription,
+}
+
+impl oauth::BrowserView for SecurityCenter {
+    fn browser_wait(&mut self) -> &mut oauth::BrowserWait {
+        &mut self.browser_wait
+    }
 }
 
 impl SecurityCenter {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
         cx.observe(&state, |this, _, cx| {
+            this.drop_foreign_reset(cx);
             this.maybe_prompt(cx);
             cx.notify();
         })
@@ -137,11 +158,17 @@ impl SecurityCenter {
         for input in [&key_input, &passphrase_input, &password_input] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
                 match event {
-                    InputEvent::PressEnter { .. } => this.submit(cx),
+                    InputEvent::PressEnter { .. } => {
+                        if matches!(this.dialog, Some(Dialog::ResetIdentity)) {
+                            this.start_reset(window, cx)
+                        } else {
+                            this.submit(cx)
+                        }
+                    }
                     // As the step's close button: the dialog leaves Escape in
                     // a field to the field's owner.
                     InputEvent::PressEscape
-                        if this.dialog.is_some() && !this.inline_recovery && !this.busy =>
+                        if this.dialog.is_some() && !this.inline_recovery && !this.working() =>
                     {
                         this.back(window, cx)
                     }
@@ -169,6 +196,10 @@ impl SecurityCenter {
             prompted: false,
             account_url: None,
             logout_check: None,
+            reset: IdentityReset::default(),
+            reset_core: None,
+            browser_wait: oauth::BrowserWait::default(),
+            _window_watch: oauth::watch_window(window, cx),
         }
     }
 
@@ -287,6 +318,7 @@ impl SecurityCenter {
                 return;
             }
         }
+        self.leave_reset(cx);
         self.dialog = Some(Dialog::Logout);
         self.busy = false;
         self.logout_check = None;
@@ -371,12 +403,16 @@ impl SecurityCenter {
         }
         let focus = match dialog {
             Dialog::EnterKey => Some(&self.key_input),
-            Dialog::SetupRecovery | Dialog::ChangeKey => Some(&self.passphrase_input),
-            Dialog::ResetIdentity => Some(&self.password_input),
+            Dialog::SetupRecovery { .. } | Dialog::ChangeKey => Some(&self.passphrase_input),
             _ => None,
         };
         if let Some(input) = focus {
             window.focus(&input.focus_handle(cx), cx);
+        }
+        self.leave_reset(cx);
+        if matches!(dialog, Dialog::ResetIdentity) {
+            self.reset.open(self.session_id(cx).unwrap_or_default());
+            self.reset_core = Some(self.state.read(cx).core().clone());
         }
         self.dialog = Some(dialog);
         self.reset_form_state();
@@ -426,6 +462,7 @@ impl SecurityCenter {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.leave_reset(cx);
         // Drops a shown recovery key from memory.
         self.dialog = None;
         self.inline_recovery = false;
@@ -496,7 +533,7 @@ impl SecurityCenter {
                     this.reset_form_state();
                 });
             }
-            Some(Dialog::SetupRecovery) => {
+            Some(Dialog::SetupRecovery { .. }) => {
                 let options = SetupRecovery {
                     passphrase: self.passphrase(cx),
                     password: self.password(cx),
@@ -526,13 +563,192 @@ impl SecurityCenter {
                     this.dialog = Some(Dialog::Panel);
                 });
             }
-            Some(Dialog::ResetIdentity) => {
-                let password = self.password(cx);
-                self.run(core.reset_identity(password), cx, |this, (), _| {
-                    this.dialog = Some(Dialog::Panel);
-                });
-            }
             _ => {}
+        }
+    }
+
+    // ---- identity reset ---------------------------------------------------
+
+    /// Whether the dialog on screen waits for an answer of the server.
+    fn working(&self) -> bool {
+        self.busy || self.reset.is_asking()
+    }
+
+    /// The red button of "Reset identity?".
+    fn start_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let Some(core) = self.reset_core.clone() else {
+            return;
+        };
+        if self.session_id(cx).as_deref() != Some(self.reset.session()) {
+            self.drop_foreign_reset(cx);
+            return;
+        }
+        let Some(run) = self.reset.begin() else {
+            return;
+        };
+        self.error = None;
+        cx.notify();
+        let request = core.begin_identity_reset(self.password(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let result = request.await;
+            this.update_in(cx, |this, window, cx| {
+                let session = this.session_id(cx);
+                let next = this.reset.begun(run, session.as_deref(), result);
+                this.follow_reset(run, next, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Waits for the approval of the reset.
+    fn await_reset(&mut self, run: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(core) = self.reset_core.clone() else {
+            return;
+        };
+        let finish = core.finish_identity_reset();
+        cx.spawn_in(window, async move |this, cx| {
+            let result: anyhow::Result<ResetEnd> = finish.await;
+            this.update_in(cx, |this, window, cx| {
+                let session = this.session_id(cx);
+                let next = this.reset.finished(run, session.as_deref(), result);
+                this.follow_reset(run, next, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Does with the dialogs what an answer about the reset `run` calls for.
+    fn follow_reset(
+        &mut self,
+        run: u64,
+        next: Next<anyhow::Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let waiting = matches!(self.dialog, Some(Dialog::ApproveReset));
+        match next {
+            Next::Nothing => return,
+            Next::Approve(url) => {
+                self.browser_wait.ended();
+                self.browser_wait.begin();
+                self.browser_wait.opened(url.clone());
+                self.error = None;
+                self.dialog = Some(Dialog::ApproveReset);
+                // A browser takes a page opened after a request for a pop-up,
+                // so there only the button opens it.
+                if cfg!(not(target_family = "wasm")) {
+                    cx.open_url(&url);
+                }
+                self.await_reset(run, window, cx);
+            }
+            Next::CallOff => self.call_off_reset(cx),
+            Next::NewKey => {
+                self.browser_wait.ended();
+                // A key that is shown only once stays, and so does a sign-out
+                // under way.
+                let keep = self.inline_recovery
+                    || matches!(self.dialog, Some(Dialog::ShowKey { .. }))
+                    || (self.busy && matches!(self.dialog, Some(Dialog::Logout)));
+                if !keep {
+                    self.from_choice = false;
+                    self.from_panel = false;
+                    self.prompted = false;
+                    self.open(Dialog::SetupRecovery { after_reset: true }, window, cx);
+                }
+            }
+            Next::Back => {
+                self.browser_wait.ended();
+                if waiting {
+                    self.back(window, cx);
+                }
+            }
+            Next::Failed(err) => {
+                self.browser_wait.ended();
+                if waiting {
+                    self.open(Dialog::ResetIdentity, window, cx);
+                }
+                if matches!(self.dialog, Some(Dialog::ResetIdentity)) {
+                    self.fail(&err);
+                    if self.needs_password {
+                        window.focus(&self.password_input.focus_handle(cx), cx);
+                    }
+                }
+            }
+            Next::Interrupted(why) => {
+                if waiting {
+                    self.error = Some(why.into());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Try Again" after waiting for the approval failed.
+    fn retry_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(run) = self.reset.retry() {
+            self.error = None;
+            cx.notify();
+            self.await_reset(run, window, cx);
+        }
+    }
+
+    /// Cancel while waiting for the approval.
+    fn cancel_reset(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.call_off_reset(cx);
+        if self.reset.cancel() {
+            self.browser_wait.ended();
+            self.back(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Another dialog, or none, takes the place of the reset's.
+    fn leave_reset(&mut self, cx: &mut Context<Self>) {
+        if self.reset.phase() != Phase::Idle {
+            self.call_off_reset(cx);
+            self.reset.cancel();
+        }
+    }
+
+    /// Tells the account the reset was opened for to drop it.
+    fn call_off_reset(&self, cx: &mut Context<Self>) {
+        let Some(core) = &self.reset_core else {
+            return;
+        };
+        let cancel = core.cancel_identity_reset();
+        cx.spawn(async move |_, _| {
+            if let Err(err) = cancel.await {
+                tracing::warn!("cancelling the identity reset failed: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    /// Closes the reset of an account that is not on screen any more, so that
+    /// nothing in its dialogs acts on the account that is.
+    fn drop_foreign_reset(&mut self, cx: &mut Context<Self>) {
+        if self.reset_core.is_none() || self.session_id(cx).as_deref() == Some(self.reset.session())
+        {
+            return;
+        }
+        self.call_off_reset(cx);
+        self.reset.cancel();
+        self.reset_core = None;
+        self.browser_wait.ended();
+        if matches!(
+            self.dialog,
+            Some(
+                Dialog::ResetIdentity
+                    | Dialog::ApproveReset
+                    | Dialog::SetupRecovery { after_reset: true }
+            )
+        ) {
+            self.close(cx);
         }
     }
 
@@ -729,7 +945,7 @@ impl SecurityCenter {
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("dialog-cancel", diddy_i18n::t!("Cancel"))
             .ghost()
-            .disabled(self.busy)
+            .disabled(self.working())
             .on_click(cx.listener(|this, _, window, cx| this.back(window, cx)))
     }
 
@@ -749,7 +965,7 @@ impl SecurityCenter {
     /// A sheet of a step, whose close button does what its Cancel does.
     fn step(&self, id: &'static str, title: &'static str, cx: &mut Context<Self>) -> Modal {
         Modal::new(id, title).on_close(cx.listener(|this, _, window, cx| {
-            if !this.busy {
+            if !this.working() {
                 this.back(window, cx);
             }
         }))
@@ -808,7 +1024,7 @@ impl SecurityCenter {
                 Button::new("panel-setup", diddy_i18n::t!("Set up recovery"))
                     .primary()
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open(Dialog::SetupRecovery, window, cx)
+                        this.open(Dialog::SetupRecovery { after_reset: false }, window, cx)
                     }))
                     .into_any_element(),
             ),
@@ -918,7 +1134,7 @@ impl SecurityCenter {
             options.recovery_key,
             cx.listener(move |this, _, window, cx| {
                 let next = if options.setup {
-                    Dialog::SetupRecovery
+                    Dialog::SetupRecovery { after_reset: false }
                 } else {
                     Dialog::EnterKey
                 };
@@ -1099,7 +1315,7 @@ impl SecurityCenter {
         self.inline_recovery = true;
         self.open(
             if setup {
-                Dialog::SetupRecovery
+                Dialog::SetupRecovery { after_reset: false }
             } else {
                 Dialog::EnterKey
             },
@@ -1131,8 +1347,8 @@ impl SecurityCenter {
         let mut content = v_flex().gap_2().px(px(16.)).py(px(14.)).text_sm();
         let mut actions = h_flex().gap_2().justify_end();
         match self.dialog.as_ref()? {
-            Dialog::EnterKey | Dialog::SetupRecovery => {
-                let setup = matches!(self.dialog, Some(Dialog::SetupRecovery));
+            Dialog::EnterKey | Dialog::SetupRecovery { .. } => {
+                let setup = matches!(self.dialog, Some(Dialog::SetupRecovery { .. }));
                 content = if setup {
                     content.child(diddy_i18n::t!("Create a recovery key to restore your encrypted history. A passphrase is optional."))
                         .child(self.passphrase_input.clone()).children(self.password_field())
@@ -1186,18 +1402,33 @@ impl SecurityCenter {
         )
     }
 
-    fn render_setup(&self, cx: &mut Context<Self>) -> Modal {
-        self.step("setup-recovery", diddy_i18n::t!("Set up recovery"), cx)
-            .child(self.muted(
-                cx,
+    fn render_setup(&self, after_reset: bool, cx: &mut Context<Self>) -> Modal {
+        let (title, text, dismiss) = if after_reset {
+            (
+                diddy_i18n::t!("Save a new recovery key"),
+                diddy_i18n::t!(
+                    "Your identity was reset. The old recovery key no longer works. Without a new one, this device is the only place that can read your encrypted messages."
+                ),
+                Button::new("setup-later", diddy_i18n::t!("Later"))
+                    .ghost()
+                    .disabled(self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+            )
+        } else {
+            (
+                diddy_i18n::t!("Set up recovery"),
                 diddy_i18n::t!(
                     "Diddy creates a recovery key and a backup of your message keys. With the key you can restore your history after signing out of every session. A passphrase is optional and lets you unlock recovery without the key."
                 ),
-            ))
+                self.cancel_button(cx),
+            )
+        };
+        self.step("setup-recovery", title, cx)
+            .child(self.muted(cx, text))
             .child(self.passphrase_input.clone())
             .children(self.password_field())
             .error(self.error.clone())
-            .footer(self.cancel_button(cx))
+            .footer(dismiss)
             .footer(
                 Button::new("setup-submit", diddy_i18n::t!("Create recovery key"))
                     .primary()
@@ -1274,19 +1505,75 @@ impl SecurityCenter {
                     "Use this only if you lost your recovery key and have no verified session. Diddy creates a new cross-signing identity and deletes the old key backup. Your other sessions become unverified, and encrypted messages that only exist in the old backup are lost."
                 ),
             ))
-            .child(self.muted(
-                cx,
-                diddy_i18n::t!("Enter your account password if your server asks for it."),
-            ))
-            .child(self.password_input.clone())
+            .children(self.password_field())
             .error(self.error.clone())
             .footer(self.cancel_button(cx))
             .footer(
                 Button::new("reset-submit", diddy_i18n::t!("Reset identity"))
                     .danger()
-                    .loading(self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                    .loading(self.reset.is_asking())
+                    .on_click(cx.listener(|this, _, window, cx| this.start_reset(window, cx))),
             )
+    }
+
+    fn render_approve_reset(&self, cx: &mut Context<Self>) -> Modal {
+        let modal = Modal::new(
+            "approve-reset",
+            diddy_i18n::t!("Approve the reset in your browser"),
+        );
+        let muted = cx.theme().muted_foreground;
+        match self.reset.phase() {
+            // Closing does not wait: the answer comes all the same.
+            Phase::Cancelling => modal
+                .on_close(cx.listener(|this, _, _, cx| this.close(cx)))
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(Spinner::new())
+                        .child(self.muted(cx, diddy_i18n::t!("Cancelling…"))),
+                ),
+            Phase::Interrupted => modal
+                .on_close(cx.listener(|this, _, window, cx| this.cancel_reset(window, cx)))
+                .child(self.muted(
+                    cx,
+                    diddy_i18n::t!(
+                        "Diddy could not go on waiting for your approval. What you allow on the page still counts."
+                    ),
+                ))
+                .error(self.error.clone())
+                .footer(
+                    Button::new("reset-cancel", diddy_i18n::t!("Cancel"))
+                        .ghost()
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.cancel_reset(window, cx)),
+                        ),
+                )
+                .footer(
+                    Button::new("reset-retry", diddy_i18n::t!("Try Again"))
+                        .primary()
+                        .on_click(cx.listener(|this, _, window, cx| this.retry_reset(window, cx))),
+                ),
+            _ => modal
+                .on_close(cx.listener(|this, _, window, cx| this.cancel_reset(window, cx)))
+                .child(oauth::waiting_for(
+                    &self.browser_wait,
+                    "reset-browser",
+                    "reset-cancel",
+                    muted,
+                    oauth::WaitingTexts {
+                        hint: diddy_i18n::t!(
+                            "Sign in on your account\u{2019}s page and allow the reset. Diddy continues here by itself."
+                        ),
+                        open: if cfg!(target_family = "wasm") {
+                            diddy_i18n::t!("Open the page")
+                        } else {
+                            diddy_i18n::t!("Open the browser again")
+                        },
+                    },
+                    cx.listener(|this, _, window, cx| this.cancel_reset(window, cx)),
+                    cx,
+                )),
+        }
     }
 
     fn render_logout(&self, cx: &mut Context<Self>) -> Alert {
@@ -1329,7 +1616,7 @@ impl SecurityCenter {
                     .primary()
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.open(Dialog::SetupRecovery, window, cx)
+                        this.open(Dialog::SetupRecovery { after_reset: false }, window, cx)
                     })),
             );
         }
@@ -1799,7 +2086,9 @@ impl Render for SecurityCenter {
             Some(Dialog::VerifyChoice) => self.render_verify_choice(cx).into_any_element(),
             Some(Dialog::EnterKey) => self.render_enter_key(cx).into_any_element(),
             Some(Dialog::Recovered) => self.render_recovered(cx).into_any_element(),
-            Some(Dialog::SetupRecovery) => self.render_setup(cx).into_any_element(),
+            Some(Dialog::SetupRecovery { after_reset }) => {
+                self.render_setup(*after_reset, cx).into_any_element()
+            }
             Some(Dialog::ShowKey { key, changed, .. }) => {
                 let (key, changed) = (key.clone(), *changed);
                 self.render_show_key(&key, changed, cx).into_any_element()
@@ -1807,6 +2096,7 @@ impl Render for SecurityCenter {
             Some(Dialog::ChangeKey) => self.render_change_key(cx).into_any_element(),
             Some(Dialog::DisableRecovery) => self.render_disable(cx).into_any_element(),
             Some(Dialog::ResetIdentity) => self.render_reset(cx).into_any_element(),
+            Some(Dialog::ApproveReset) => self.render_approve_reset(cx).into_any_element(),
             Some(Dialog::Logout) => self.render_logout(cx).into_any_element(),
         }
     }
