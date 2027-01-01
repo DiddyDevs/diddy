@@ -1459,6 +1459,12 @@
     "No results found for \"{{term}}\"": "未找到“{{term}}”的结果",
     "There are no rooms to search here. Pick rooms or search globally.": "此处没有可搜索的房间。请选择房间或全局搜索。",
     "Messages in encrypted rooms are not found: your homeserver cannot read them.": "未找到加密房间中的消息：你的主服务器无法读取它们。",
+    "Searching on this device. Your homeserver does not see what you search for.": "正在此设备上搜索。你的主服务器看不到你搜索的内容。",
+    "Searched back to {{date}}.": "已向前搜索到 {{date}}。",
+    "{{count}} messages could not be decrypted.": {
+      "one": "{{count}} 条消息无法解密。",
+      "other": "{{count}} 条消息无法解密。"
+    },
     "In 1 hour": "1 小时后",
     "This evening": "今晚",
     "Tomorrow morning": "明早",
@@ -1987,6 +1993,7 @@
     "Search for keyword": "搜索关键词",
     "Select Rooms": "选择房间",
     "Search all rooms": "搜索所有房间",
+    "Search older messages": "搜索更早的消息",
     "Search Messages": "搜索消息",
     "Type a keyword to find messages.": "输入关键词以查找消息。",
     "Search failed": "搜索失败",
@@ -1995,7 +2002,6 @@
     "Save ({{count}})": "保存（{{count}}）",
     "Deselect All": "全部取消选择",
     "Message Search": "消息搜索",
-    "Searching loaded messages on this device only.": "仅在已加载的消息中搜索。",
     "Select none": "取消选择",
     "Stop": "停止",
     "Finish signing in in your browser. Diddy continues here when you are done.": "请在浏览器中完成登录。完成后 Diddy 会在这里继续。",

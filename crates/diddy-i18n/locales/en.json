@@ -1461,6 +1461,12 @@
     "No results found for \"{{term}}\"": "No results found for \"{{term}}\"",
     "There are no rooms to search here. Pick rooms or search globally.": "There are no rooms to search here. Pick rooms or search globally.",
     "Messages in encrypted rooms are not found: your homeserver cannot read them.": "Messages in encrypted rooms are not found: your homeserver cannot read them.",
+    "Searching on this device. Your homeserver does not see what you search for.": "Searching on this device. Your homeserver does not see what you search for.",
+    "Searched back to {{date}}.": "Searched back to {{date}}.",
+    "{{count}} messages could not be decrypted.": {
+      "one": "{{count}} message could not be decrypted.",
+      "other": "{{count}} messages could not be decrypted."
+    },
     "In 1 hour": "In 1 hour",
     "This evening": "This evening",
     "Tomorrow morning": "Tomorrow morning",
@@ -2012,6 +2018,7 @@
     "Search for keyword": "Search for keyword",
     "Select Rooms": "Select Rooms",
     "Search all rooms": "Search all rooms",
+    "Search older messages": "Search older messages",
     "Type a keyword to find messages.": "Type a keyword to find messages.",
     "Search failed": "Search failed",
     "Rooms for \"{{wanted}}\"": "Rooms for \"{{wanted}}\"",
@@ -2019,7 +2026,6 @@
     "Save ({{count}})": "Save ({{count}})",
     "Deselect All": "Deselect All",
     "Message Search": "Message Search",
-    "Searching loaded messages on this device only.": "Searching loaded messages on this device only.",
     "Select none": "Select none",
     "Stop": "Stop",
     "Finish signing in in your browser. Diddy continues here when you are done.": "Finish signing in in your browser. Diddy continues here when you are done.",

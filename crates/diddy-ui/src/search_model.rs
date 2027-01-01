@@ -6,7 +6,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use diddy_core::{
-    MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults, SpaceSummary,
+    HistoryPage, MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults,
+    SpaceSummary,
 };
 
 use crate::membership_model::searched_id;
@@ -849,6 +850,15 @@ pub enum SearchStatus {
 pub struct SearchRequest {
     pub generation: u64,
     pub query: MessageSearchQuery,
+    /// The one room of `query` is encrypted: the term stays on this device, which searches the
+    /// room's history itself.
+    pub private: bool,
+}
+
+/// Whether a search of `ids` is searched on this device: they are one joined, encrypted room,
+/// which the homeserver cannot read anyway.
+pub fn is_private(ids: &[String], rooms: &[RoomSummary]) -> bool {
+    matches!(ids, [id] if rooms.iter().any(|room| room.id == *id && room.is_encrypted))
 }
 
 /// Results of consecutive hits in the same room, shown under one header.
@@ -877,6 +887,12 @@ pub struct SearchList {
     empty_pages: u32,
     /// Changes with every search, so answers to an older one are dropped.
     generation: u64,
+    /// This search is [`is_private`].
+    private: bool,
+    /// How far back a private search has looked.
+    searched_to_ms: Option<u64>,
+    /// Messages a private search could not read.
+    unreadable: usize,
 }
 
 impl SearchList {
@@ -893,10 +909,24 @@ impl SearchList {
         &self.query.term
     }
 
+    /// Whether the term of this search stays on this device.
+    pub fn private(&self) -> bool {
+        self.private
+    }
+
+    /// When the oldest message a private search has looked at was sent.
+    pub fn searched_to_ms(&self) -> Option<u64> {
+        self.searched_to_ms
+    }
+
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
+    }
+
     /// Requiring a fresh submit prevents a scope change from forwarding
     /// a term entered in an encrypted chat to the homeserver.
     pub fn leaving_private_room(&self, picked: &[String], rooms: &[RoomSummary]) -> bool {
-        matches!(self.query.rooms.as_slice(), [id] if picked != self.query.rooms && rooms.iter().any(|room| room.id == *id && room.is_encrypted))
+        picked != self.query.rooms && is_private(&self.query.rooms, rooms)
     }
 
     /// The chips, empty state and scope menu replace the picked rooms.
@@ -925,9 +955,14 @@ impl SearchList {
             return None;
         }
         if term.trim() != self.term() || self.leaving_private_room(&filter.rooms, rooms) {
-            return self.search("", None, filter.order);
+            return self.search("", None, filter.order, rooms);
         }
-        self.search(term, rooms_to_search(filter, rooms, spaces), filter.order)
+        self.search(
+            term,
+            rooms_to_search(filter, rooms, spaces),
+            filter.order,
+            rooms,
+        )
     }
 
     /// Words to mark in the snippets: what the server matched, else the
@@ -941,17 +976,20 @@ impl SearchList {
     }
 
     /// Starts over. An empty term clears the list instead; `rooms` of `None`
-    /// means there is nothing to search in.
+    /// means there is nothing to search in. `all` are the rooms of the account.
     pub fn search(
         &mut self,
         term: &str,
         rooms: Option<Vec<String>>,
         order: SearchOrder,
+        all: &[RoomSummary],
     ) -> Option<SearchRequest> {
         self.hits.clear();
         self.seen.clear();
         self.highlights.clear();
         self.empty_pages = 0;
+        self.searched_to_ms = None;
+        self.unreadable = 0;
         self.generation += 1;
         let no_rooms = rooms.is_none();
         self.query = MessageSearchQuery {
@@ -960,6 +998,11 @@ impl SearchList {
             order,
             next_batch: None,
         };
+        self.private = !self.query.term.is_empty() && is_private(&self.query.rooms, all);
+        if self.private {
+            // Marked as it is searched for: the whole term.
+            self.highlights.push(self.query.term.clone());
+        }
         if self.query.term.is_empty() {
             self.status = SearchStatus::Idle;
             return None;
@@ -986,12 +1029,70 @@ impl SearchList {
         SearchRequest {
             generation: self.generation,
             query: self.query.clone(),
+            private: self.private,
+        }
+    }
+
+    /// Whether the answer to `generation` is still wanted.
+    fn awaits(&self, generation: u64) -> bool {
+        generation == self.generation && self.status == SearchStatus::Loading
+    }
+
+    /// Shows what the loaded messages of a private search already have, while the first page of
+    /// the history is on its way.
+    pub fn preview(&mut self, generation: u64, hits: Vec<SearchHit>) -> bool {
+        if !self.awaits(generation) {
+            return false;
+        }
+        self.add(hits);
+        true
+    }
+
+    /// Takes the answer to a private request: the next stretch of the room's history. Returns
+    /// whether it was still wanted.
+    pub fn apply_history(&mut self, generation: u64, result: Result<HistoryPage, String>) -> bool {
+        if !self.awaits(generation) {
+            return false;
+        }
+        let page = match result {
+            Ok(page) => page,
+            Err(error) => {
+                self.status = SearchStatus::Failed(error);
+                return true;
+            }
+        };
+        self.add(page.hits);
+        // An older page can have a newer message than the preview: that one had older ones.
+        self.hits.sort_by_key(|hit| Reverse(hit.timestamp_ms));
+        self.unreadable += page.unreadable;
+        self.searched_to_ms = self
+            .searched_to_ms
+            .into_iter()
+            .chain(page.searched_to_ms)
+            .min();
+        let stuck = page.next == self.query.next_batch;
+        self.status = match page.next {
+            Some(next) if !stuck => {
+                self.query.next_batch = Some(next);
+                SearchStatus::More
+            }
+            _ => SearchStatus::End,
+        };
+        true
+    }
+
+    /// Appends the hits that are not listed yet.
+    fn add(&mut self, hits: Vec<SearchHit>) {
+        for hit in hits {
+            if self.seen.insert(hit.event_id.clone()) {
+                self.hits.push(hit);
+            }
         }
     }
 
     /// Takes the answer to a request. Returns whether it was still wanted.
     pub fn apply(&mut self, generation: u64, result: Result<SearchResults, String>) -> bool {
-        if generation != self.generation || self.status != SearchStatus::Loading {
+        if !self.awaits(generation) {
             return false;
         }
         let page = match result {
@@ -1002,11 +1103,7 @@ impl SearchList {
             }
         };
         let before = self.hits.len();
-        for hit in page.hits {
-            if self.seen.insert(hit.event_id.clone()) {
-                self.hits.push(hit);
-            }
-        }
+        self.add(page.hits);
         for word in page.highlights {
             if !self.highlights.contains(&word) {
                 self.highlights.push(word);
@@ -1031,7 +1128,13 @@ impl SearchList {
     /// Whether to ask for the next page by itself: a page whose hits were all
     /// seen before shows nothing new, so scrolling would never reach the end.
     pub fn wants_more_now(&self) -> bool {
-        self.status == SearchStatus::More && self.empty_pages > 0
+        self.loads_on_scroll() && self.empty_pages > 0
+    }
+
+    /// Whether the next page may be asked for without a click. Not in a private search, where a
+    /// rare word would read the whole history of the room.
+    pub fn loads_on_scroll(&self) -> bool {
+        self.status == SearchStatus::More && !self.private
     }
 
     pub fn groups(&self) -> Vec<ResultGroup> {
@@ -1068,6 +1171,24 @@ pub const ENCRYPTED_NOTE: &str = diddy_i18n::t_mark!(
     "Messages in encrypted rooms are not found: your homeserver cannot read them."
 );
 
+/// Instead of it in a search that [`is_private`].
+pub const PRIVATE_NOTE: &str = diddy_i18n::t_mark!(
+    "Searching on this device. Your homeserver does not see what you search for."
+);
+
+/// Under the results of a private search that has not reached the beginning of the room.
+pub fn searched_back_to(date: &str) -> String {
+    diddy_i18n::t!("Searched back to {{date}}.", date = date)
+}
+
+pub fn undecrypted_text(count: usize) -> String {
+    diddy_i18n::tn!(
+        "{{count}} message could not be decrypted.",
+        "{{count}} messages could not be decrypted.",
+        count
+    )
+}
+
 #[cfg(test)]
 mod spec;
 
@@ -1081,7 +1202,7 @@ mod tests {
     fn sorting_with_a_draft_waits_for_enter_and_drops_the_old_answer() {
         let mut list = SearchList::default();
         let first = list
-            .search("alpha", Some(vec![]), SearchOrder::Recent)
+            .search("alpha", Some(vec![]), SearchOrder::Recent, &[])
             .unwrap();
         let filter = SearchFilter {
             base: SearchBase::Home,
@@ -1093,7 +1214,9 @@ mod tests {
         assert_eq!(list.status(), &SearchStatus::Idle);
         assert!(!list.apply(first.generation, page(&[], None)));
         assert!(list.refresh(&filter, "beta", &[], &[]).is_none());
-        let next = list.search("beta", Some(vec![]), filter.order).unwrap();
+        let next = list
+            .search("beta", Some(vec![]), filter.order, &[])
+            .unwrap();
         assert_eq!(next.query.term, "beta");
         assert_eq!(next.query.order, SearchOrder::Relevance);
     }
@@ -1109,7 +1232,7 @@ mod tests {
                 order: SearchOrder::Recent,
             };
             let mut list = SearchList::default();
-            list.search("alpha", Some(filter.rooms.clone()), filter.order)
+            list.search("alpha", Some(filter.rooms.clone()), filter.order, &rooms)
                 .unwrap();
             let request = list
                 .change_scope(&mut filter, global, " alpha ", &rooms, &[])
@@ -1130,7 +1253,7 @@ mod tests {
         let rooms = [private];
         let mut list = SearchList::default();
         let picked = vec!["!dm".to_owned()];
-        list.search("private", Some(picked.clone()), SearchOrder::Recent)
+        list.search("private", Some(picked.clone()), SearchOrder::Recent, &rooms)
             .unwrap();
         assert!(!list.leaving_private_room(&picked, &rooms));
         assert!(list.leaving_private_room(&[], &rooms));
@@ -1151,7 +1274,7 @@ mod tests {
             };
             let mut list = SearchList::default();
             let first = list
-                .search("cat", Some(filter.rooms.clone()), filter.order)
+                .search("cat", Some(filter.rooms.clone()), filter.order, &rooms)
                 .unwrap();
             list.apply(first.generation, page(&[], None));
             assert_eq!(list.status(), &SearchStatus::End);
@@ -1164,7 +1287,12 @@ mod tests {
                 let generation = list.generation;
                 assert!(list.refresh(&filter, "cat", &rooms, &[]).is_none());
                 assert_eq!(list.generation, generation);
-                list.search("cat", rooms_to_search(&filter, &rooms, &[]), filter.order)
+                list.search(
+                    "cat",
+                    rooms_to_search(&filter, &rooms, &[]),
+                    filter.order,
+                    &rooms,
+                )
             } else {
                 request
             }
@@ -1172,6 +1300,116 @@ mod tests {
             assert_eq!(request.query.term, "cat");
             assert!(request.query.rooms.is_empty());
         }
+    }
+
+    /// A private search for "cat" in the encrypted room `!dm`.
+    fn private_search() -> (SearchList, SearchRequest) {
+        let mut private = room("!dm", "Alice");
+        private.is_encrypted = true;
+        let mut list = SearchList::default();
+        let first = list
+            .search(
+                " cat ",
+                Some(vec!["!dm".into()]),
+                SearchOrder::Recent,
+                &[private],
+            )
+            .unwrap();
+        (list, first)
+    }
+
+    fn found_at(event: &str, sent_ms: u64) -> SearchHit {
+        SearchHit {
+            timestamp_ms: sent_ms,
+            ..hit("!dm", event)
+        }
+    }
+
+    fn history(hits: &[(&str, u64)], next: Option<&str>, to: u64) -> Result<HistoryPage, String> {
+        Ok(HistoryPage {
+            hits: hits
+                .iter()
+                .map(|(event, sent_ms)| found_at(event, *sent_ms))
+                .collect(),
+            next: next.map(str::to_owned),
+            searched_to_ms: Some(to),
+            unreadable: 2,
+        })
+    }
+
+    fn listed(list: &SearchList) -> Vec<&str> {
+        list.hits()
+            .iter()
+            .map(|hit| hit.event_id.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn one_joined_encrypted_room_is_searched_on_the_device() {
+        let mut private = room("!dm", "Alice");
+        private.is_encrypted = true;
+        let rooms = [private, room("!open", "Open")];
+        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).into()).collect() };
+        assert!(is_private(&ids(&["!dm"]), &rooms));
+        for other in [&[][..], &["!open"], &["!gone"], &["!dm", "!open"]] {
+            assert!(!is_private(&ids(other), &rooms), "{other:?}");
+        }
+        let (list, first) = private_search();
+        assert!(first.private && list.private());
+        assert_eq!(list.marks(), ["cat"]);
+    }
+
+    #[test]
+    fn the_history_joins_the_preview_once_and_in_order() {
+        let (mut list, first) = private_search();
+        assert!(list.preview(
+            first.generation,
+            vec![found_at("$new", 30), found_at("$old", 10)]
+        ));
+        assert_eq!(list.status(), &SearchStatus::Loading);
+        assert!(list.apply_history(
+            first.generation,
+            history(&[("$new", 30), ("$mid", 20)], Some("t1"), 20),
+        ));
+        assert_eq!(listed(&list), ["$new", "$mid", "$old"]);
+        assert_eq!(list.status(), &SearchStatus::More);
+        assert_eq!((list.searched_to_ms(), list.unreadable()), (Some(20), 2));
+        // Only a click asks for older messages.
+        assert!(!list.loads_on_scroll() && !list.wants_more_now());
+        let older = list.load_more().unwrap();
+        assert!(older.private);
+        assert_eq!(older.query.next_batch.as_deref(), Some("t1"));
+        assert!(list.apply_history(older.generation, history(&[("$oldest", 1)], None, 1)));
+        assert_eq!(listed(&list), ["$new", "$mid", "$old", "$oldest"]);
+        assert_eq!(list.status(), &SearchStatus::End);
+        assert_eq!((list.searched_to_ms(), list.unreadable()), (Some(1), 4));
+    }
+
+    #[test]
+    fn a_page_without_hits_waits_for_a_click() {
+        let (mut list, first) = private_search();
+        assert!(list.apply_history(first.generation, history(&[], Some("t1"), 5)));
+        assert_eq!(list.status(), &SearchStatus::More);
+        assert!(!list.wants_more_now());
+    }
+
+    #[test]
+    fn a_failed_history_page_keeps_the_preview() {
+        let (mut list, first) = private_search();
+        list.preview(first.generation, vec![found_at("$new", 30)]);
+        assert!(list.apply_history(first.generation, Err("offline".into())));
+        assert_eq!(listed(&list), ["$new"]);
+        assert_eq!(list.status(), &SearchStatus::Failed("offline".into()));
+        assert_eq!(list.retry(), Some(first));
+    }
+
+    #[test]
+    fn a_new_term_drops_the_old_history() {
+        let (mut list, first) = private_search();
+        list.search("dog", Some(vec!["!dm".into()]), SearchOrder::Recent, &[]);
+        assert!(!list.preview(first.generation, vec![found_at("$new", 30)]));
+        assert!(!list.apply_history(first.generation, history(&[("$a", 1)], None, 1)));
+        assert!(list.hits().is_empty());
     }
 
     #[test]
@@ -1700,11 +1938,11 @@ mod tests {
     fn an_empty_term_or_no_rooms_send_nothing() {
         let mut list = SearchList::default();
         assert_eq!(
-            list.search("  ", Some(Vec::new()), SearchOrder::Recent),
+            list.search("  ", Some(Vec::new()), SearchOrder::Recent, &[]),
             None
         );
         assert_eq!(*list.status(), SearchStatus::Idle);
-        assert_eq!(list.search("hi", None, SearchOrder::Recent), None);
+        assert_eq!(list.search("hi", None, SearchOrder::Recent, &[]), None);
         assert_eq!(*list.status(), SearchStatus::End);
     }
 
@@ -1712,7 +1950,12 @@ mod tests {
     fn pages_are_appended_grouped_and_deduped() {
         let mut list = SearchList::default();
         let first = list
-            .search(" text ", Some(vec!["!r".into()]), SearchOrder::Relevance)
+            .search(
+                " text ",
+                Some(vec!["!r".into()]),
+                SearchOrder::Relevance,
+                &[],
+            )
             .unwrap();
         assert_eq!(first.query.term, "text");
         assert_eq!(first.query.rooms, ["!r"]);
@@ -1755,10 +1998,10 @@ mod tests {
     fn stale_answers_are_dropped() {
         let mut list = SearchList::default();
         let old = list
-            .search("a", Some(Vec::new()), SearchOrder::Recent)
+            .search("a", Some(Vec::new()), SearchOrder::Recent, &[])
             .unwrap();
         let new = list
-            .search("b", Some(Vec::new()), SearchOrder::Recent)
+            .search("b", Some(Vec::new()), SearchOrder::Recent, &[])
             .unwrap();
         assert!(!list.apply(old.generation, page(&[("!r", "$old")], None)));
         assert!(list.hits().is_empty());
@@ -1772,7 +2015,7 @@ mod tests {
     fn failures_can_be_retried_and_empty_pages_load_on() {
         let mut list = SearchList::default();
         let first = list
-            .search("a", Some(Vec::new()), SearchOrder::Recent)
+            .search("a", Some(Vec::new()), SearchOrder::Recent, &[])
             .unwrap();
         list.apply(first.generation, Err("offline".into()));
         assert_eq!(*list.status(), SearchStatus::Failed("offline".into()));
@@ -2045,7 +2288,7 @@ mod tests {
     fn marks_fall_back_to_the_term() {
         let mut list = SearchList::default();
         let request = list
-            .search("two words", Some(Vec::new()), SearchOrder::Recent)
+            .search("two words", Some(Vec::new()), SearchOrder::Recent, &[])
             .unwrap();
         assert_eq!(list.marks(), ["two", "words"]);
         list.apply(

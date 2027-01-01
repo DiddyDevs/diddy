@@ -558,6 +558,12 @@
     "No results found for \"{{term}}\"": "Keine Ergebnisse für \"{{term}}\"",
     "There are no rooms to search here. Pick rooms or search globally.": "Hier gibt es keine Räume zum Durchsuchen. Wähle Räume oder suche global.",
     "Messages in encrypted rooms are not found: your homeserver cannot read them.": "Nachrichten in verschlüsselten Räumen werden nicht gefunden: Dein Homeserver kann sie nicht lesen.",
+    "Searching on this device. Your homeserver does not see what you search for.": "Die Suche läuft auf diesem Gerät. Dein Homeserver sieht nicht, wonach du suchst.",
+    "Searched back to {{date}}.": "Bis zum {{date}} durchsucht.",
+    "{{count}} messages could not be decrypted.": {
+      "one": "{{count}} Nachricht konnte nicht entschlüsselt werden.",
+      "other": "{{count}} Nachrichten konnten nicht entschlüsselt werden."
+    },
     "In 1 hour": "In einer Stunde",
     "This evening": "Heute Abend",
     "Tomorrow morning": "Morgen früh",
@@ -2514,7 +2520,6 @@
       "other": "{{number}} Mitglieder"
     },
     "Searching": "Suche läuft",
-    "Searching loaded messages on this device only.": "Nur auf diesem Gerät geladene Nachrichten werden durchsucht.",
     "Downloading": "Wird heruntergeladen",
     "Now playing": "Läuft gerade",
     "Paused": "Pausiert",
@@ -3026,6 +3031,7 @@
     "Search rooms or enter an address": "Räume suchen oder Adresse eingeben",
     "Jump": "Hingehen",
     "Search all rooms": "Alle Räume durchsuchen",
+    "Search older messages": "Ältere Nachrichten durchsuchen",
     "Where would you like to go?": "Wohin möchtest du?",
     "Navigate": "Auswählen",
     "Addresses look like:": "Adressen sehen so aus:",

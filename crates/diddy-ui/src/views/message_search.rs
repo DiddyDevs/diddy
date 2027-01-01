@@ -1,7 +1,9 @@
 //! Message search: a page with a search field, one row of filters (Home or a
 //! space, Global, picked rooms, order) and the results grouped by room; a
-//! click on a result shows the message in its room. The rules are in
-//! [`crate::search_model`]; this view sends the queries and draws the answers.
+//! click on a result shows the message in its room. An encrypted room on its
+//! own is searched on this device, stretch by stretch of its history. The rules
+//! are in [`crate::search_model`]; this view sends the queries and draws the
+//! answers.
 
 use std::collections::HashMap;
 
@@ -28,15 +30,16 @@ use crate::load_more_model::{Paging, remaining_below, should_load_more};
 use crate::name_search::folded;
 use crate::native::FieldKind;
 use crate::search_model::{
-    ENCRYPTED_NOTE, Handoff, NO_ROOMS_TEXT, SearchFilter, SearchList, SearchRequest, SearchScope,
-    SearchStatus, base_label, escape_clears, match_ranges, no_results_text, order_label,
-    picker_rows, results_title, rooms_to_search,
+    ENCRYPTED_NOTE, Handoff, NO_ROOMS_TEXT, PRIVATE_NOTE, SearchFilter, SearchList, SearchRequest,
+    SearchScope, SearchStatus, base_label, escape_clears, is_private, match_ranges,
+    no_results_text, order_label, picker_rows, results_title, rooms_to_search, searched_back_to,
+    undecrypted_text,
 };
 use crate::sender_model::sender_color;
 use crate::settings;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
-use crate::timeline_model::local_header_time_label;
+use crate::timeline_model::{local_date_label, local_header_time_label};
 
 // Match the trimming in SearchList::search. Retry must never submit a draft.
 fn retry_matches(input: &str, list: &SearchList) -> bool {
@@ -225,7 +228,8 @@ impl MessageSearchView {
             rooms_to_search(&self.filter, &state.rooms, &state.spaces)
         };
         let term = self.term.read(cx).value().to_owned();
-        let request = self.list.search(&term, rooms, self.filter.order);
+        let all = &self.state.read(cx).rooms;
+        let request = self.list.search(&term, rooms, self.filter.order, all);
         self.scroll.set_offset(Point::default());
         match request {
             Some(request) => self.send(request, cx),
@@ -271,7 +275,7 @@ impl MessageSearchView {
     fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.term
             .update(cx, |input, cx| input.set_value("", window, cx));
-        self.list.search("", None, self.filter.order);
+        self.list.search("", None, self.filter.order, &[]);
         cx.notify();
     }
 
@@ -287,31 +291,17 @@ impl MessageSearchView {
         }
     }
 
-    fn local_room(&self, cx: &App) -> Option<&str> {
-        let [id] = self.filter.rooms.as_slice() else {
-            return None;
-        };
-        self.state
-            .read(cx)
-            .selected_room()
-            .filter(|room| room.id == *id && room.is_encrypted)
-            .map(|_| id.as_str())
+    /// Whether what the page shows, or would search next, stays on this device.
+    fn private_search(&self, cx: &App) -> bool {
+        match self.list.status() {
+            SearchStatus::Idle => is_private(&self.filter.rooms, &self.state.read(cx).rooms),
+            _ => self.list.private(),
+        }
     }
 
     fn send(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
-        if let Some(room) = self.local_room(cx) {
-            let (items, filter) = self.timeline.read(cx).loaded_messages(room);
-            let result = diddy_core::search::search_loaded(
-                room,
-                items,
-                filter,
-                &request.query.term,
-                request.query.order,
-            );
-            if self.list.apply(request.generation, Ok(result)) {
-                self.load_senders(cx);
-            }
-            cx.notify();
+        if request.private {
+            self.search_history(request, cx);
             return;
         }
         let response = self.state.read(cx).core().search_messages(request.query);
@@ -324,6 +314,47 @@ impl MessageSearchView {
                     if this.list.wants_more_now() {
                         this.load_more(cx);
                     }
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Searches the history of an encrypted room on this device. The first page shows what
+    /// the loaded messages have while the older ones are fetched.
+    fn search_history(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
+        let SearchRequest {
+            generation, query, ..
+        } = request;
+        let Some(room) = query.rooms.into_iter().next() else {
+            return;
+        };
+        if query.next_batch.is_none() {
+            let (items, filter) = self.timeline.read(cx).loaded_messages(&room);
+            let loaded = diddy_core::search::search_loaded(
+                &room,
+                items,
+                filter,
+                &query.term,
+                SearchOrder::Recent,
+            );
+            if self.list.preview(generation, loaded.hits) {
+                self.load_senders(cx);
+            }
+        }
+        let response =
+            self.state
+                .read(cx)
+                .core()
+                .search_room_history(room, query.term, query.next_batch);
+        cx.spawn(async move |this, cx| {
+            let result = response.await.map_err(|err| format!("{err:#}"));
+            this.update(cx, |this, cx| {
+                if this.list.apply_history(generation, result) {
+                    this.load_senders(cx);
                     cx.notify();
                 }
             })
@@ -435,6 +466,8 @@ impl MessageSearchView {
     }
 
     fn render_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        // Searched on this device, the results are always the newest first.
+        let sortable = !self.private_search(cx);
         let state = self.state.read(cx);
         let base = base_label(&self.filter.base, &state.spaces).to_owned();
         let picked: Vec<(String, String)> = self
@@ -490,15 +523,15 @@ impl MessageSearchView {
                         .flex_1()
                         .justify_between(),
                 )
-                .child(
+                .children(sortable.then(|| {
                     button(
                         "search-order",
                         FilterMenu::Order,
                         Icon::Sort,
                         sort_title(order, true).to_owned(),
                     )
-                    .max_w(gpui::relative(0.47)),
-                )
+                    .max_w(gpui::relative(0.47))
+                }))
                 .into_any_element();
         }
         // Picked rooms replace the base and Global.
@@ -556,7 +589,7 @@ impl MessageSearchView {
                     })),
             )
             .child(div().flex_1())
-            .child(
+            .children(sortable.then(|| {
                 pill("search-order", theme)
                     .child(icon(Icon::Sort, px(12.)))
                     .child(order_label(order))
@@ -564,8 +597,8 @@ impl MessageSearchView {
                     .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                         this.menu = Some((FilterMenu::Order, event.position()));
                         cx.notify();
-                    })),
-            )
+                    }))
+            }))
             .into_any_element()
     }
 
@@ -725,6 +758,42 @@ impl MessageSearchView {
         .into_any_element()
     }
 
+    /// Under a private search: how far back it has looked, what it could not read, and the
+    /// way to look further.
+    fn render_history(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.list.private() {
+            return None;
+        }
+        let more = *self.list.status() == SearchStatus::More;
+        let searched_to = self
+            .list
+            .searched_to_ms()
+            .filter(|_| more)
+            .map(|sent| searched_back_to(&local_date_label(sent)));
+        let count = self.list.unreadable();
+        let unreadable = (count > 0).then(|| undecrypted_text(count));
+        if !more && unreadable.is_none() {
+            return None;
+        }
+        let older = more.then(|| {
+            Button::new("search-older", diddy_i18n::t!("Search older messages"))
+                .secondary()
+                .on_click(cx.listener(|this, _, _, cx| this.load_more(cx)))
+        });
+        Some(
+            v_flex()
+                .items_center()
+                .gap(px(8.))
+                .text_center()
+                .text_size(fs(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .children(searched_to)
+                .children(unreadable)
+                .children(older)
+                .into_any_element(),
+        )
+    }
+
     fn render_results(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let term = self.list.term().to_owned();
         let show_retry = retry_matches(self.term.read(cx).value(), &self.list);
@@ -742,9 +811,18 @@ impl MessageSearchView {
                         .compact()
                         .into_any_element();
                 }
-                SearchStatus::End => return self.render_nothing(cx),
-                SearchStatus::Loading | SearchStatus::More => {
-                    return skeleton_rows(5, theme).into_any_element();
+                SearchStatus::End => {
+                    return v_flex()
+                        .gap(px(12.))
+                        .child(self.render_nothing(cx))
+                        .children(self.render_history(theme, cx))
+                        .into_any_element();
+                }
+                SearchStatus::Loading => return skeleton_rows(5, theme).into_any_element(),
+                SearchStatus::More => {
+                    return self
+                        .render_history(theme, cx)
+                        .unwrap_or_else(|| skeleton_rows(5, theme).into_any_element());
                 }
                 SearchStatus::Failed(error) => {
                     let title = diddy_i18n::t!("Search failed");
@@ -770,10 +848,13 @@ impl MessageSearchView {
             })
             .collect();
         let end: Option<AnyElement> = match self.list.status() {
-            // More results load as the end of the list comes near.
-            SearchStatus::Loading | SearchStatus::More => {
-                Some(skeleton_rows(2, theme).into_any_element())
-            }
+            // More results load as the end of the list comes near, but in a private search
+            // only on a click.
+            SearchStatus::Loading => Some(skeleton_rows(2, theme).into_any_element()),
+            SearchStatus::More => Some(
+                self.render_history(theme, cx)
+                    .unwrap_or_else(|| skeleton_rows(2, theme).into_any_element()),
+            ),
             SearchStatus::Failed(error) => Some(
                 note(Tone::Critical, theme)
                     .child(
@@ -785,7 +866,8 @@ impl MessageSearchView {
                     .when(show_retry, |note| note.child(h_flex().child(retry(cx))))
                     .into_any_element(),
             ),
-            _ => None,
+            SearchStatus::End => self.render_history(theme, cx),
+            SearchStatus::Idle => None,
         };
         v_flex()
             .gap(px(20.))
@@ -1082,7 +1164,7 @@ impl Render for MessageSearchView {
         // Near the end of the results the next page is asked for.
         let status = self.list.status();
         let paging = Paging {
-            has_more: status == &SearchStatus::More,
+            has_more: self.list.loads_on_scroll(),
             loading: status == &SearchStatus::Loading,
             failed: matches!(status, SearchStatus::Failed(_)),
         };
@@ -1094,6 +1176,11 @@ impl Render for MessageSearchView {
             cx.defer_in(window, |this, _, cx| this.load_more(cx));
         }
         self.update_choices(cx);
+        let note = if self.private_search(cx) {
+            PRIVATE_NOTE
+        } else {
+            ENCRYPTED_NOTE
+        };
         let header = page_header(Icon::Search, diddy_i18n::t!("Message Search"), None, cx);
         let column = page_column()
             .gap(px(20.))
@@ -1108,13 +1195,7 @@ impl Render for MessageSearchView {
                             .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
                             .child(icon(Icon::Lock, px(12.)))
-                            .child(div().flex_1().min_w_0().child(
-                                if self.local_room(cx).is_some() {
-                                    diddy_i18n::t!("Searching loaded messages on this device only.")
-                                } else {
-                                    diddy_i18n::text(ENCRYPTED_NOTE)
-                                },
-                            )),
+                            .child(div().flex_1().min_w_0().child(diddy_i18n::text(note))),
                     ),
             )
             .child(self.render_results(&theme, cx));
@@ -1143,7 +1224,7 @@ mod tests {
     fn editing_a_failed_search_blocks_retry_until_the_term_is_restored() {
         let mut list = SearchList::default();
         let first = list
-            .search("alpha", Some(Vec::new()), SearchOrder::Recent)
+            .search("alpha", Some(Vec::new()), SearchOrder::Recent, &[])
             .unwrap();
         list.apply(first.generation, Err("offline".into()));
         assert!(!retry_matches("beta", &list));
@@ -1156,7 +1237,7 @@ mod tests {
     fn retry_keeps_the_failed_page_only_for_the_submitted_term() {
         let mut list = SearchList::default();
         let first = list
-            .search("alpha", Some(Vec::new()), SearchOrder::Recent)
+            .search("alpha", Some(Vec::new()), SearchOrder::Recent, &[])
             .unwrap();
         list.apply(
             first.generation,

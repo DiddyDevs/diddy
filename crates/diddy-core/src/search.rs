@@ -1,17 +1,24 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use anyhow::anyhow;
+use anyhow::{Context as _, anyhow};
 use futures_util::StreamExt as _;
+use matrix_sdk::room::{Messages, MessagesOptions};
 use matrix_sdk::ruma::api::client::filter::RoomEventFilter;
 use matrix_sdk::ruma::api::client::search::search_events::v3::{
     Categories, Criteria, EventContext, OrderBy, Request, SearchKeys,
 };
 use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UInt, UserId};
+use matrix_sdk::{Client, RoomState};
 use serde::Deserialize;
+use serde_json::Value;
 
+use crate::encryption_service::with_backed_up_keys;
+use crate::ignored_users::ignored_user_ids;
 use crate::message_actions::raw_quote_text;
-use crate::retention::is_expired;
+use crate::retention::{all_expired, event_expired, is_expired};
+use crate::room_media::{history_filter, next_token};
 use crate::service::{Core, CoreFuture};
 use crate::timeline::{distinct_users, member_profiles};
 use crate::trust::{self, TrustWarning};
@@ -70,6 +77,28 @@ pub struct SearchResults {
 
 const PAGE_SIZE: u32 = 20;
 
+/// Events asked for per request of [`Core::search_room_history`].
+const HISTORY_PAGE_SIZE: u32 = 100;
+
+/// A search through a room's history gives the user the say again after this many requests…
+const HISTORY_REQUESTS: usize = 5;
+
+/// …or once it has found this many messages.
+const HISTORY_HITS: usize = 20;
+
+/// One stretch of a room's history, searched on this device by [`Core::search_room_history`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryPage {
+    /// Newest first.
+    pub hits: Vec<SearchHit>,
+    /// Where the next older stretch starts; `None` at the beginning of the room.
+    pub next: Option<String>,
+    /// When the oldest event looked at was sent, milliseconds since the epoch.
+    pub searched_to_ms: Option<u64>,
+    /// Messages that could not be searched, as their key is not here.
+    pub unreadable: usize,
+}
+
 /// Longest snippet in characters, ellipses not counted.
 const SNIPPET_CHARS: usize = 160;
 
@@ -110,7 +139,7 @@ pub fn search_loaded(
             }
             let plain = crate::message_actions::quote_text(body, formatted_html.as_deref());
             let body = visible_text::clean(&plain);
-            let position = body.to_lowercase().find(&needle)?;
+            let position = position_of(&body, &needle)?;
             Some((
                 position,
                 SearchHit {
@@ -135,7 +164,199 @@ pub fn search_loaded(
     }
 }
 
+/// Where `text` contains the whole of `needle`, which is in lower case, ignoring case.
+fn position_of(text: &str, needle: &str) -> Option<usize> {
+    text.to_lowercase().find(needle)
+}
+
+/// The messages among `events` (decrypted where the key was there, newest first) that contain
+/// `term`, as they read now. An edit is never one itself: its original is, with the edit the
+/// server bundled, or else the newest edit of the same sender among `events`.
+fn history_hits(
+    events: &[Value],
+    term: &str,
+    cutoff: Option<u64>,
+    ignored: &HashSet<String>,
+) -> Vec<RawHit> {
+    let needle = term.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let messages: Vec<HitEvent> = events
+        .iter()
+        .filter(|event| event["type"] == "m.room.message" && !event_expired(event, cutoff))
+        .filter_map(|event| HitEvent::deserialize(event).ok())
+        .filter(|event| event.unsigned.redacted_because.is_none())
+        .collect();
+    let mut edits: HashMap<(&str, &str), &HitEvent> = HashMap::new();
+    for edit in &messages {
+        if let Some(original) = edit.replaces() {
+            let newest = edits
+                .entry((original, edit.sender.as_str()))
+                .or_insert(edit);
+            if edit.origin_server_ts > newest.origin_server_ts {
+                *newest = edit;
+            }
+        }
+    }
+    messages
+        .iter()
+        .filter(|event| event.replaces().is_none() && !ignored.contains(&event.sender))
+        .filter_map(|event| {
+            let bundled = event
+                .unsigned
+                .relations
+                .as_ref()
+                .and_then(|relations| relations.replace.as_deref())
+                .is_some_and(|edit| edit.content.new_content.is_some());
+            let edit = edits.get(&(event.event_id.as_str(), event.sender.as_str()));
+            let mut event = event.clone();
+            if !bundled && let Some(edit) = edit {
+                event.unsigned.relations = Some(Relations {
+                    replace: Some(Box::new((*edit).clone())),
+                });
+            }
+            let text = event.current_text()?;
+            let text = visible_text::clean(&text);
+            position_of(&text, &needle)?;
+            Some(RawHit {
+                event,
+                profile_name: None,
+            })
+        })
+        .collect()
+}
+
+/// How many of `events` are messages that stayed encrypted.
+fn unreadable(events: &[Value], cutoff: Option<u64>) -> usize {
+    events
+        .iter()
+        .filter(|event| {
+            event["type"] == "m.room.encrypted"
+                && event["unsigned"]["redacted_because"].is_null()
+                && !event_expired(event, cutoff)
+        })
+        .count()
+}
+
+/// The people the account blocks, as far as the last sync told.
+async fn ignored_senders(client: &Client) -> HashSet<String> {
+    let list = client
+        .account()
+        .account_data::<IgnoredUserListEventContent>()
+        .await
+        .ok()
+        .flatten();
+    list.and_then(|list| list.deserialize().ok())
+        .map(|list| ignored_user_ids(&list).into_iter().collect())
+        .unwrap_or_default()
+}
+
 impl Core {
+    /// Searches one stretch of a room's history on this device, older than `from` (`None`
+    /// starts at the newest message): for encrypted rooms, whose messages the server cannot
+    /// read. The term is neither sent nor logged; the server is only asked for the events.
+    /// The page can have no hits and still a `next` one.
+    pub fn search_room_history(
+        &self,
+        room_id: String,
+        term: String,
+        from: Option<String>,
+    ) -> CoreFuture<HistoryPage> {
+        let core = self.clone();
+        self.run(async move {
+            let term = term.trim().to_owned();
+            if term.is_empty() {
+                return Err(anyhow!(SearchFailure::EmptyQuery.message()));
+            }
+            let room_id =
+                RoomId::parse(&room_id).map_err(|_| anyhow!(SearchFailure::BadRoom.message()))?;
+            let client = core.client().await?;
+            let room = client
+                .get_room(&room_id)
+                .filter(|room| room.state() == RoomState::Joined)
+                .context(diddy_i18n::t!("You are not in this room."))?;
+            let cutoff = core.retention_cutoff(&room).await;
+            let ignored = ignored_senders(&client).await;
+
+            // Each event as JSON, and as the SDK has it for its warning.
+            let mut events: Vec<Value> = Vec::new();
+            let mut read = Vec::new();
+            let mut asked = HashSet::new();
+            let mut next = from;
+            let mut searched_to_ms: Option<u64> = None;
+            let mut raw_hits: Vec<RawHit> = Vec::new();
+            for _ in 0..HISTORY_REQUESTS {
+                let mut options = MessagesOptions::backward();
+                options.limit = UInt::from(HISTORY_PAGE_SIZE);
+                options.from = next.clone();
+                options.filter = history_filter(true);
+                let answer = room
+                    .messages(options)
+                    .await
+                    .map_err(crate::tasks::error)
+                    .context(diddy_i18n::t!("Could not load older messages."));
+                let Messages { end, chunk, .. } = match answer {
+                    Ok(messages) => messages,
+                    // What was found is worth more than the error. `next` stays where this
+                    // request started, so the next page asks again.
+                    Err(_) if !raw_hits.is_empty() => break,
+                    Err(err) => return Err(err),
+                };
+                let mut times: Vec<u64> = Vec::new();
+                for event in with_backed_up_keys(&room, chunk, &mut asked).await {
+                    let Ok(json) = serde_json::from_str::<Value>(event.raw().json().get()) else {
+                        continue;
+                    };
+                    times.extend(json["origin_server_ts"].as_u64());
+                    events.push(json);
+                    read.push(event);
+                }
+                next = next_token(next.as_deref(), end);
+                if all_expired(times.iter().copied(), cutoff) {
+                    next = None;
+                }
+                searched_to_ms = times.into_iter().chain(searched_to_ms).min();
+                raw_hits = history_hits(&events, &term, cutoff, &ignored);
+                if raw_hits.len() >= HISTORY_HITS || next.is_none() {
+                    break;
+                }
+            }
+
+            let senders: Vec<OwnedUserId> = raw_hits
+                .iter()
+                .filter_map(|hit| UserId::parse(&hit.event.sender).ok())
+                .collect();
+            let senders = distinct_users(senders.iter().map(|sender| &**sender));
+            let profiles = member_profiles(&room, &senders).await.unwrap_or_default();
+            for hit in &mut raw_hits {
+                hit.profile_name = UserId::parse(&hit.event.sender)
+                    .ok()
+                    .and_then(|sender| profiles.get(&sender)?.name.clone());
+            }
+            let mut hits = resolve_hits(
+                raw_hits,
+                Some(room.room_id().as_str()),
+                std::slice::from_ref(&term),
+                &term,
+            );
+            for hit in &mut hits {
+                let at = events
+                    .iter()
+                    .position(|event| event["event_id"] == hit.event_id.as_str());
+                if let Some(at) = at {
+                    hit.trust = trust::of_event(&room, &read[at]).await;
+                }
+            }
+            Ok(HistoryPage {
+                hits,
+                next,
+                searched_to_ms,
+                unreadable: unreadable(&events, cutoff),
+            })
+        })
+    }
+
     /// Searches message text, in the rooms of `query` or in all joined rooms,
     /// newest or best match first. Pass the previous page's `next_batch` to
     /// continue.
@@ -630,6 +851,99 @@ mod tests {
                 "m.relates_to": { "rel_type": "m.replace", "event_id": of },
             },
         })
+    }
+
+    fn found(events: &[serde_json::Value], term: &str) -> Vec<(String, String)> {
+        let raw = history_hits(
+            events,
+            term,
+            Some(10),
+            &HashSet::from(["@bad:x".to_owned()]),
+        );
+        resolve_hits(raw, Some("!room:example.org"), &[term.to_owned()], term)
+            .into_iter()
+            .map(|hit| (hit.event_id, hit.snippet))
+            .collect()
+    }
+
+    fn one(id: &str, text: &str) -> Vec<(String, String)> {
+        vec![(id.to_owned(), text.to_owned())]
+    }
+
+    #[test]
+    fn history_hits_contain_the_whole_term_ignoring_case() {
+        let events = [
+            message("$b", "@alice:x", 30, "Der GROSSE Hund"),
+            message("$a", "@alice:x", 20, "der kleine Hund"),
+        ];
+        assert_eq!(
+            found(&events, " grosse hund "),
+            one("$b", "Der GROSSE Hund")
+        );
+        assert_eq!(found(&events, "hund").len(), 2);
+        assert!(found(&events, "kleine grosse").is_empty());
+        assert!(found(&events, "  ").is_empty());
+    }
+
+    #[test]
+    fn history_hits_read_as_their_bundled_edit_has_them() {
+        let mut original = message("$a", "@alice:x", 20, "a cat");
+        original["unsigned"] = json!({
+            "m.relations": {"m.replace": edit("$e", "@alice:x", 30, "$a", "a dog")}
+        });
+        let events = [original];
+        assert_eq!(found(&events, "dog"), one("$a", "a dog"));
+        assert!(found(&events, "cat").is_empty());
+    }
+
+    #[test]
+    fn history_hits_read_as_the_newest_edit_beside_them_has_them() {
+        let events = [
+            edit("$m", "@mallory:x", 50, "$a", "forged"),
+            edit("$f", "@alice:x", 40, "$a", "a dog"),
+            edit("$e", "@alice:x", 30, "$a", "a fish"),
+            message("$a", "@alice:x", 20, "a cat"),
+        ];
+        assert_eq!(found(&events, "dog"), one("$a", "a dog"));
+        for gone in ["cat", "fish", "forged"] {
+            assert!(found(&events, gone).is_empty(), "{gone}");
+        }
+        // An edit is not found without its original: that is on an older page.
+        assert!(found(&events[..3], "dog").is_empty());
+    }
+
+    #[test]
+    fn history_hits_leave_out_what_the_timeline_does() {
+        let mut redacted = message("$r", "@alice:x", 20, "a cat");
+        redacted["unsigned"] = json!({"redacted_because": {"type": "m.room.redaction"}});
+        let events = [
+            redacted,
+            message("$expired", "@alice:x", 9, "a cat"),
+            message("$blocked", "@bad:x", 20, "a cat"),
+        ];
+        assert!(found(&events, "cat").is_empty());
+        let file = json!({
+            "type": "m.room.message",
+            "event_id": "$f",
+            "sender": "@alice:x",
+            "origin_server_ts": 20,
+            "content": {"msgtype": "m.file", "body": "cat.pdf", "url": "mxc://x/f"},
+        });
+        assert_eq!(found(&[file], "cat"), one("$f", "cat.pdf"));
+    }
+
+    #[test]
+    fn only_messages_that_stayed_encrypted_count_as_unreadable() {
+        let locked = |ts: u64| json!({"type": "m.room.encrypted", "origin_server_ts": ts});
+        let mut deleted = locked(20);
+        deleted["unsigned"] = json!({"redacted_because": {"type": "m.room.redaction"}});
+        let events = [
+            locked(20),
+            locked(9),
+            deleted,
+            message("$a", "@a:x", 20, "hi"),
+        ];
+        assert_eq!(unreadable(&events, Some(10)), 1);
     }
 
     #[test]

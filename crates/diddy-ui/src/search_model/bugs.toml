@@ -25,7 +25,7 @@ rule = "a handed term searches every room and drops the selection"
 name = "search-all-resubmits-private-term"
 file = "search_model.rs"
 find = "self.refresh(filter, term, rooms, spaces)"
-plant = "self.search(term, rooms_to_search(filter, rooms, spaces), filter.order)"
+plant = "self.search(term, rooms_to_search(filter, rooms, spaces), filter.order, rooms)"
 rule = "leaving an encrypted search waits for Enter"
 
 [[bug]]
@@ -41,3 +41,10 @@ file = "search_model.rs"
 find = "filter.global = global;\n        filter.rooms.clear()"
 plant = "filter.global = global"
 rule = "choosing Global replaces picked rooms"
+
+[[bug]]
+name = "private-search-asks-the-server"
+file = "search_model.rs"
+find = "matches!(ids, [id] if rooms.iter().any(|room| room.id == *id && room.is_encrypted))"
+plant = "false"
+rule = "a private term is only ever sent in a private request"
