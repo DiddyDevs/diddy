@@ -52,7 +52,7 @@ impl Sidebar {
         {
             let room_id = room.id.clone();
             self.cursor = Some(ix);
-            self.list.scroll_to_reveal_item(ix);
+            self.bring_into_view(ix);
             self.state
                 .update(cx, |state, cx| state.select_room(room_id, cx));
             return;
@@ -128,7 +128,7 @@ impl Sidebar {
             _ => {
                 if let Some(next) = rows::move_stop(&self.list_rows, current, key) {
                     self.cursor = Some(next);
-                    self.list.scroll_to_reveal_item(next);
+                    self.bring_into_view(next);
                 }
             }
         }

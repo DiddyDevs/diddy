@@ -1,9 +1,13 @@
 //! The room list as rows of a virtual list: only the rows in view are built,
 //! so a long list costs no more to draw than a short one. Which rooms and
 //! categories there are is decided in [`crate::rail`]. Going through them with
-//! the keyboard is in here too.
+//! the keyboard is in here too, as are the rows to scroll to and what is
+//! unread out of view.
 //!
 //! Kept free of GPUI so the order and the scroll anchoring can be tested.
+
+use std::collections::HashSet;
+use std::ops::Range;
 
 use diddy_core::RoomSummary;
 
@@ -343,6 +347,98 @@ pub fn anchor(old: &[String], new: &[String], top: usize, same_list: bool) -> Op
     }
     let key = old.get(top)?;
     same_place(old, new, top, |candidate| candidate == key)
+}
+
+/// The row to scroll to the top of the view so that `ix` shows, with a few
+/// of the rows above it.
+pub fn reveal_top(ix: usize) -> usize {
+    ix.saturating_sub(3)
+}
+
+/// The row to scroll to for the room that was `selected`: the one the
+/// keyboard is on if it is a row of that room, else its first. `None` if the
+/// room is not listed, or one of its rows is `visible` already.
+pub fn row_to_reveal(
+    rows: &[Row],
+    mut visible: Range<usize>,
+    selected: &str,
+    cursor: Option<usize>,
+) -> Option<usize> {
+    let is_it =
+        |ix: &usize| matches!(rows.get(*ix), Some(Row::Room { room, .. }) if room.id == selected);
+    if visible.any(|ix| is_it(&ix)) {
+        return None;
+    }
+    cursor.filter(is_it).or_else(|| (0..rows.len()).find(is_it))
+}
+
+/// The unread rooms on one side of the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hidden {
+    /// The row of the one nearest to the view.
+    pub row: usize,
+    /// How many there are.
+    pub rooms: usize,
+    /// One of them has a mention.
+    pub mention: bool,
+}
+
+/// The unread rooms above and below the view.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OutOfView {
+    pub above: Option<Hidden>,
+    pub below: Option<Hidden>,
+}
+
+/// What is unread outside the `visible` rows. A room counts once: not at all
+/// if one of its rows is visible or it is the open one, and above if it has
+/// rows on both sides.
+pub fn unread_out_of_view(rows: &[Row], visible: Range<usize>) -> OutOfView {
+    let unread: Vec<(usize, &RoomSummary)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(ix, row)| match row {
+            Row::Room {
+                room,
+                active: false,
+            } if !Unread::of(room).is_empty() => Some((ix, room)),
+            _ => None,
+        })
+        .collect();
+    let mut counted: HashSet<&str> = unread
+        .iter()
+        .filter(|(ix, _)| visible.contains(ix))
+        .map(|(_, room)| room.id.as_str())
+        .collect();
+    let mut found = OutOfView::default();
+    // From the view outwards, so that the first one is the nearest.
+    let above = unread.iter().rev().filter(|(ix, _)| *ix < visible.start);
+    let below = unread.iter().filter(|(ix, _)| *ix >= visible.end);
+    for (ix, room) in above {
+        count_hidden(&mut found.above, *ix, room, &mut counted);
+    }
+    for (ix, room) in below {
+        count_hidden(&mut found.below, *ix, room, &mut counted);
+    }
+    found
+}
+
+fn count_hidden<'a>(
+    side: &mut Option<Hidden>,
+    row: usize,
+    room: &'a RoomSummary,
+    counted: &mut HashSet<&'a str>,
+) {
+    if !counted.insert(room.id.as_str()) {
+        return;
+    }
+    let hidden = side.get_or_insert(Hidden {
+        row,
+        rooms: 0,
+        mention: false,
+    });
+    hidden.rooms += 1;
+    hidden.mention |= room.unread_highlights > 0;
 }
 
 #[cfg(test)]
@@ -703,6 +799,117 @@ mod tests {
         assert_eq!(keep_stop(&old, &new, 4), Some(2));
         assert_eq!(keep_stop(&old, &new, 2), None);
         assert_eq!(keep_stop(&[], &new, 0), None);
+    }
+
+    #[test]
+    fn a_room_that_was_selected_is_scrolled_to_unless_it_shows() {
+        let rows = listed_twice();
+        // header, !a, !b, header, !a, !c
+        assert_eq!(row_to_reveal(&rows, 0..1, "!c", None), Some(5));
+        assert_eq!(row_to_reveal(&rows, 0..6, "!c", None), None);
+        assert_eq!(row_to_reveal(&rows, 0..1, "!gone", None), None);
+        // Listed twice: the row the keyboard is on, else the first.
+        assert_eq!(row_to_reveal(&rows, 0..1, "!a", None), Some(1));
+        assert_eq!(row_to_reveal(&rows, 0..1, "!a", Some(4)), Some(4));
+        assert_eq!(row_to_reveal(&rows, 0..1, "!a", Some(5)), Some(1));
+        // Its second row was clicked: the first one stays out of view.
+        assert_eq!(row_to_reveal(&rows, 3..6, "!a", None), None);
+    }
+
+    #[test]
+    fn the_view_starts_a_few_rows_above_the_one_scrolled_to() {
+        assert_eq!(reveal_top(0), 0);
+        assert_eq!(reveal_top(2), 0);
+        assert_eq!(reveal_top(10), 7);
+    }
+
+    fn hidden(row: usize, rooms: usize, mention: bool) -> Option<Hidden> {
+        Some(Hidden {
+            row,
+            rooms,
+            mention,
+        })
+    }
+
+    #[test]
+    fn unread_rooms_outside_the_view_are_counted_on_their_side() {
+        let rows = rows(Parts {
+            entries: [
+                unread("!above-far", 1, 1),
+                unread("!above", 1, 0),
+                summary("!read"),
+                unread("!seen", 1, 0),
+                unread("!below", 4, 0),
+                unread("!below-far", 1, 0),
+            ]
+            .map(Entry::Room)
+            .into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            unread_out_of_view(&rows, 2..4),
+            OutOfView {
+                above: hidden(1, 2, true),
+                below: hidden(4, 2, false),
+            }
+        );
+        assert_eq!(unread_out_of_view(&rows, 0..6), OutOfView::default());
+        // Nothing shows: every row is on one side of the view.
+        assert_eq!(
+            unread_out_of_view(&rows, 3..3),
+            OutOfView {
+                above: hidden(1, 2, true),
+                below: hidden(3, 3, false),
+            }
+        );
+    }
+
+    #[test]
+    fn a_muted_room_is_out_of_view_only_with_a_mention() {
+        let muted = |id: &str, highlights| RoomSummary {
+            notification_level: diddy_core::NotificationLevel::Mute,
+            ..unread(id, 3, highlights)
+        };
+        let rows = |room| {
+            rows(Parts {
+                entries: vec![Entry::Room(summary("!a")), Entry::Room(room)],
+                ..Default::default()
+            })
+        };
+        assert_eq!(
+            unread_out_of_view(&rows(muted("!m", 0)), 0..1),
+            OutOfView::default()
+        );
+        assert_eq!(
+            unread_out_of_view(&rows(muted("!m", 1)), 0..1).below,
+            hidden(1, 1, true)
+        );
+    }
+
+    #[test]
+    fn the_open_room_is_not_out_of_view() {
+        let rows = rows(Parts {
+            entries: vec![Entry::Room(summary("!a")), Entry::Room(unread("!b", 1, 0))],
+            selected: Some("!b".into()),
+            ..Default::default()
+        });
+        assert_eq!(unread_out_of_view(&rows, 0..1), OutOfView::default());
+    }
+
+    #[test]
+    fn a_room_listed_twice_is_counted_once() {
+        let rows = listed_twice();
+        // One of its rows shows.
+        assert_eq!(unread_out_of_view(&rows, 4..6), OutOfView::default());
+        assert_eq!(unread_out_of_view(&rows, 0..2), OutOfView::default());
+        // A row on each side.
+        assert_eq!(
+            unread_out_of_view(&rows, 2..4),
+            OutOfView {
+                above: hidden(1, 1, false),
+                below: None,
+            }
+        );
     }
 
     #[test]

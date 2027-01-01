@@ -8,6 +8,7 @@ mod membership;
 mod phone_rows;
 mod rail_folders;
 mod resize;
+mod reveal;
 mod rows;
 mod space_rail;
 
@@ -22,7 +23,7 @@ use diddy_core::settings::CallDeviceKind;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Entity, FocusHandle, ListAlignment, ListOffset, ListState, Pixels, SharedString,
-    Window, div, list, px,
+    Window, canvas, div, list, px,
 };
 
 use self::membership::SidebarMembership;
@@ -36,7 +37,7 @@ use crate::components::{Button, EmptyState, StatusMenu, Tooltip, h_flex, icon, s
 use crate::home_model::HomeState;
 use crate::icons::Icon;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
-use crate::room_list_rows::{self, Add, Entry, Header, Parts, Row, Section};
+use crate::room_list_rows::{self, Add, Entry, Header, OutOfView, Parts, Row, Section};
 use crate::room_preview::RowClock;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_model::changed_rows;
@@ -101,6 +102,12 @@ pub struct Sidebar {
     list_scale: u16,
     /// Today's date for the times of the rows in view.
     clock: RowClock,
+    /// The selected room as of the last time the rows were built.
+    revealed: Option<String>,
+    /// Another room was selected: scroll to it, if it does not show.
+    reveal: bool,
+    /// What is unread above and below the view, as of the last layout.
+    out_of_view: OutOfView,
 }
 
 /// How far past the edges of the room list rows are built ahead.
@@ -178,6 +185,9 @@ impl Sidebar {
             list_stale: true,
             list_scale: 0,
             clock: RowClock::now(false),
+            revealed: None,
+            reveal: false,
+            out_of_view: OutOfView::default(),
         }
     }
 
@@ -362,7 +372,7 @@ impl Sidebar {
                 rooms: owned(direct),
             }),
             left_rooms: selection == RailSelection::Home && has_left_rooms,
-            selected,
+            selected: selected.clone(),
         };
         let mut rows = room_list_rows::rows(parts);
         let state = self.state.read(cx);
@@ -373,6 +383,10 @@ impl Sidebar {
         }
         self.sync_list(rows, &selection);
         self.list_empty = empty_state;
+        if self.revealed != selected {
+            self.reveal = selected.is_some();
+            self.revealed = selected;
+        }
     }
 
     /// Tells the list which rows changed since it was last drawn, keeping
@@ -381,6 +395,10 @@ impl Sidebar {
         let keys: Vec<String> = rows.iter().map(Row::key).collect();
         let same_list = self.list_selection.as_ref() == Some(selection);
         self.list_selection = Some(selection.clone());
+        if !same_list {
+            // It counted the rows of another list.
+            self.out_of_view = OutOfView::default();
+        }
         self.cursor = self
             .cursor
             .and_then(|ix| room_list_rows::keep_stop(&self.list_rows, &rows, ix));
@@ -471,7 +489,29 @@ impl Sidebar {
                         rows.p(px(8.))
                     }
                 });
-                self.with_keyboard(div().id("room-list"), cx)
+                // On a computer the rows are padded, on a phone the tab bar covers their end.
+                let (padding, covered, chip_bottom) = if phone {
+                    (px(0.), below, below + px(8.))
+                } else {
+                    (px(8.), px(0.), px(8.))
+                };
+                let sidebar = cx.weak_entity();
+                // Drawn after the list, so that its layout is the one of this frame.
+                let look = canvas(
+                    move |_, window, cx| {
+                        // The list is still being drawn.
+                        window.defer(cx, move |_, cx| {
+                            sidebar
+                                .update(cx, |this, cx| this.after_layout(padding, covered, cx))
+                                .ok();
+                        });
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_0();
+                let scroller = self
+                    .with_keyboard(div().id("room-list"), cx)
                     .flex_1()
                     .min_h_0()
                     .flex()
@@ -480,7 +520,17 @@ impl Sidebar {
                         "room-list-ends",
                         Scrolls::list(self.list.clone(), below),
                         rows,
-                    ))
+                    ));
+                div()
+                    .id("room-list-frame")
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(scroller)
+                    .child(look)
+                    .children(self.render_unread_chips(chip_bottom, cx))
             }
         };
         v_flex()
