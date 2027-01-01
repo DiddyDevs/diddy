@@ -1,9 +1,21 @@
 //! Pure rules of the server: kept free of I/O so they can be unit-tested.
 
-/// Whether the client takes Brotli. Honours `q=0`; without an `Accept-Encoding` header the body
-/// goes out unencoded.
-pub fn accepts_brotli<'a>(accept_encoding: impl IntoIterator<Item = &'a str>) -> bool {
+/// How a file goes out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoding {
+    Brotli,
+    Identity,
+}
+
+/// The encoding for a body held with (`has_brotli`) or without a Brotli copy, `None` if the
+/// client takes neither. Brotli wins a tie and over an identity the header does not name; without
+/// an `Accept-Encoding` header the body goes out unencoded.
+pub fn pick_encoding<'a>(
+    accept_encoding: impl IntoIterator<Item = &'a str>,
+    has_brotli: bool,
+) -> Option<Encoding> {
     let mut brotli = None;
+    let mut identity = None;
     let mut any = None;
     for part in accept_encoding
         .into_iter()
@@ -18,11 +30,20 @@ pub fn accepts_brotli<'a>(accept_encoding: impl IntoIterator<Item = &'a str>) ->
         // A repeated name counts with its last weight.
         if name.eq_ignore_ascii_case("br") {
             brotli = Some(weight);
+        } else if name.eq_ignore_ascii_case("identity") {
+            identity = Some(weight);
         } else if name == "*" {
             any = Some(weight);
         }
     }
-    brotli.or(any).is_some_and(|weight| weight > 0.0)
+    let brotli = brotli.or(any).filter(|weight| has_brotli && *weight > 0.0);
+    match identity {
+        Some(weight) if weight > brotli.unwrap_or(0.0) => Some(Encoding::Identity),
+        _ if brotli.is_some() => Some(Encoding::Brotli),
+        // Unnamed, identity is what is left unless `*` excludes it.
+        None if any.is_none_or(|weight| weight > 0.0) => Some(Encoding::Identity),
+        _ => None,
+    }
 }
 
 /// The `Content-Type` for a file name.
@@ -235,7 +256,7 @@ mod tests {
 
     #[test]
     fn brotli_goes_only_to_those_who_take_it() {
-        for (header, accepts) in [
+        for (header, brotli) in [
             (None, false),
             (Some(""), false),
             (Some("gzip, deflate, br"), true),
@@ -250,8 +271,39 @@ mod tests {
             (Some("br;q=NaN"), false),
             (Some("br, br;q=0"), false),
         ] {
-            assert_eq!(accepts_brotli(header), accepts, "{header:?}");
+            let expected = if brotli {
+                Encoding::Brotli
+            } else {
+                Encoding::Identity
+            };
+            assert_eq!(pick_encoding(header, true), Some(expected), "{header:?}");
         }
+    }
+
+    #[test]
+    fn identity_goes_by_its_own_weight() {
+        use Encoding::{Brotli, Identity};
+        // With a Brotli copy, then without one.
+        for (header, copy, none) in [
+            ("gzip, br", Some(Brotli), Some(Identity)),
+            ("br;q=0", Some(Identity), Some(Identity)),
+            ("identity, br;q=0.2", Some(Identity), Some(Identity)),
+            ("identity, br", Some(Brotli), Some(Identity)),
+            ("identity;q=0.5, br", Some(Brotli), Some(Identity)),
+            ("identity;q=0, br", Some(Brotli), None),
+            ("Identity;Q=0, br", Some(Brotli), None),
+            ("identity;q=0", None, None),
+            ("identity;q=0, br;q=0", None, None),
+            ("identity;q=0, *", Some(Brotli), None),
+            ("*;q=0", None, None),
+            ("*;q=0, br", Some(Brotli), None),
+            ("*;q=0, identity;q=0.2", Some(Identity), Some(Identity)),
+            ("identity, identity;q=0", None, None),
+        ] {
+            assert_eq!(pick_encoding([header], true), copy, "{header}");
+            assert_eq!(pick_encoding([header], false), none, "{header}");
+        }
+        assert_eq!(pick_encoding(None, false), Some(Identity));
     }
 
     #[test]
