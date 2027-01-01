@@ -2,14 +2,17 @@
 //! changes that cannot be undone, the room to invite to) and the notices at
 //! its bottom (blocked, banned, kicked, invited).
 
+use std::ops::Range;
+use std::time::Duration;
+
 use diddy_core::PowerChange;
 use diddy_core::member_moderation::{button_label, confirm_text, confirm_title, reason_of};
 use diddy_core::moderation::ModerationAction;
 use diddy_core::slash_commands::Targets;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Entity, Focusable, FontWeight, Pixels, SharedString, Size, Window, anchored,
-    deferred, div, point, px,
+    AnyElement, App, Entity, Focusable, FontWeight, Pixels, ScrollStrategy, SharedString, Size,
+    UniformListScrollHandle, Window, anchored, deferred, div, point, px, uniform_list,
 };
 
 use super::ProfileCard;
@@ -18,11 +21,35 @@ use crate::components::{
 };
 use crate::native::FieldKind;
 use crate::profile_card_model::{
-    AwaitedChange, DeletePast, RoomEntry, deletion_title, invite_candidates,
+    AwaitedChange, DeletePast, InviteLoad, InviteRoom, Listing, deletion_title, first_match,
+    invite_candidates, matching, step_highlight,
 };
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::{local_clock_label, local_day_label};
+
+/// Height of the list of "Invite to Room". It stays while one searches, so
+/// that nothing moves under the pointer or the typing.
+const INVITE_LIST_HEIGHT: f32 = 360.;
+/// How long that list waits for the rooms in common before it is filled
+/// without them.
+const MUTUAL_WAIT: Duration = Duration::from_secs(3);
+
+/// "Invite to Room": the rooms the user can be invited to.
+pub(super) struct InviteDialog {
+    load: InviteLoad,
+    search: Entity<TextInput>,
+    /// `None` while loading.
+    rooms: Option<Vec<InviteRoom>>,
+    /// Which of the rooms found Enter invites to.
+    highlight: Option<usize>,
+    /// The room an invite is being sent to.
+    busy: Option<String>,
+    /// Rooms the invite went out for.
+    invited: Vec<String>,
+    error: Option<SharedString>,
+    scroll: UniformListScrollHandle,
+}
 
 pub(super) enum CardDialog {
     /// Kick or ban, with an optional reason.
@@ -35,16 +62,11 @@ pub(super) enum CardDialog {
         error: Option<SharedString>,
     },
     /// A power change that needs a yes first.
-    Power { power: i64, change: PowerChange },
-    /// "Invite to Room": the rooms the user can be invited to.
-    Invite {
-        rooms: Vec<RoomEntry>,
-        /// The room an invite is being sent to.
-        busy: Option<String>,
-        /// Rooms the invite went out for.
-        invited: Vec<String>,
-        error: Option<SharedString>,
+    Power {
+        power: i64,
+        change: PowerChange,
     },
+    Invite(Box<InviteDialog>),
 }
 
 impl ProfileCard {
@@ -245,31 +267,156 @@ impl ProfileCard {
     }
 
     pub(super) fn open_invite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.invite_openings += 1;
+        let opening = self.invite_openings;
+        let search = cx.new(|cx| {
+            let mut input = TextInput::new(window, cx)
+                .kind(FieldKind::Search)
+                .placeholder(diddy_i18n::t!("Search rooms"));
+            // Down and Tab arrive as events.
+            input.set_intercept(true);
+            input
+        });
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => this.highlight_match(cx),
+                InputEvent::PressUp => this.step_invite(-1, cx),
+                InputEvent::PressDown => this.step_invite(1, cx),
+                InputEvent::PressTab => window.focus_next(cx),
+                InputEvent::PressEnter { .. } => this.invite_highlighted(cx),
+                InputEvent::PressEscape => this.close_dialog(window, cx),
+                _ => {}
+            },
+        )
+        .detach();
+        self.focus.focus(window, cx);
+        // Not on a phone, where the keyboard would cover the list.
+        focus::offer(&search.focus_handle(cx), window, cx);
+        let mutual_known = !matches!(self.mutual, super::Mutual::Loading);
+        self.dialog = Some(CardDialog::Invite(Box::new(InviteDialog {
+            load: InviteLoad::new(opening, mutual_known),
+            search,
+            rooms: None,
+            highlight: None,
+            busy: None,
+            invited: Vec::new(),
+            error: None,
+            scroll: UniformListScrollHandle::new(),
+        })));
+        let open = self.state.read(cx).core().rooms_open_to_invites();
+        cx.spawn(async move |this, cx| {
+            let allowed = open
+                .await
+                .inspect_err(|err| tracing::warn!("reading where one may invite failed: {err:#}"))
+                .ok();
+            this.update(cx, |this, cx| {
+                this.invite_answer(|load| load.permissions(opening, allowed), cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(MUTUAL_WAIT).await;
+            this.update(cx, |this, cx| {
+                this.invite_answer(|load| load.waited(opening), cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Hands an answer to what the open "Invite to Room" waits for, and lists
+    /// the rooms if that was the last thing missing.
+    pub(super) fn invite_answer(
+        &mut self,
+        answer: impl FnOnce(&mut InviteLoad) -> Option<Listing>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(CardDialog::Invite(dialog)) = &mut self.dialog else {
+            return;
+        };
+        let Some(listing) = answer(&mut dialog.load) else {
+            return;
+        };
         let state = self.state.read(cx);
         let mutual: &[String] = match &self.mutual {
             super::Mutual::Loaded(ids) => ids,
             _ => &[],
         };
-        let rooms = invite_candidates(&state.rooms, &state.spaces, mutual, self.room_id.as_deref());
-        self.dialog = Some(CardDialog::Invite {
-            rooms,
-            busy: None,
-            invited: Vec::new(),
-            error: None,
-        });
-        self.focus.focus(window, cx);
+        dialog.rooms = Some(invite_candidates(
+            &state.rooms,
+            &state.spaces,
+            mutual,
+            self.room_id.as_deref(),
+            listing.allowed.as_ref(),
+        ));
+        // What was typed while it loaded counts.
+        self.highlight_match(cx);
+    }
+
+    /// Highlights the first room found, once something is typed.
+    fn highlight_match(&mut self, cx: &mut Context<Self>) {
+        let Some(CardDialog::Invite(dialog)) = &mut self.dialog else {
+            return;
+        };
+        let typed = dialog.search.read(cx).value();
+        let found = dialog
+            .rooms
+            .as_deref()
+            .map_or(0, |rooms| matching(rooms, typed).len());
+        dialog.highlight = first_match(typed, found);
+        dialog.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
     }
 
-    fn invite_to(&mut self, room_id: String, cx: &mut Context<Self>) {
-        let Some(CardDialog::Invite { busy, error, .. }) = &mut self.dialog else {
+    fn step_invite(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(CardDialog::Invite(dialog)) = &mut self.dialog else {
             return;
         };
-        if busy.is_some() {
+        let typed = dialog.search.read(cx).value();
+        let found = dialog
+            .rooms
+            .as_deref()
+            .map_or(0, |rooms| matching(rooms, typed).len());
+        dialog.highlight = step_highlight(dialog.highlight, delta, found);
+        if let Some(at) = dialog.highlight {
+            dialog.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
+        cx.notify();
+    }
+
+    fn invite_highlighted(&mut self, cx: &mut Context<Self>) {
+        let Some(CardDialog::Invite(dialog)) = &self.dialog else {
+            return;
+        };
+        let (Some(at), Some(rooms)) = (dialog.highlight, &dialog.rooms) else {
+            return;
+        };
+        let typed = dialog.search.read(cx).value();
+        let Some(room_id) = matching(rooms, typed)
+            .get(at)
+            .map(|room| room.entry.id.clone())
+        else {
+            return;
+        };
+        if !dialog.invited.contains(&room_id) {
+            self.invite_to(room_id, cx);
+        }
+    }
+
+    fn invite_to(&mut self, room_id: String, cx: &mut Context<Self>) {
+        let Some(CardDialog::Invite(dialog)) = &mut self.dialog else {
+            return;
+        };
+        if dialog.busy.is_some() {
             return;
         }
-        *busy = Some(room_id.clone());
-        *error = None;
+        dialog.busy = Some(room_id.clone());
+        dialog.error = None;
+        let opening = dialog.load.opening();
         let task = self
             .state
             .read(cx)
@@ -281,17 +428,14 @@ impl ProfileCard {
                 if result.is_ok() && this.room_id.as_deref() == Some(room_id.as_str()) {
                     this.follow_change(AwaitedChange::after(ModerationAction::Invite), cx);
                 }
-                if let Some(CardDialog::Invite {
-                    busy,
-                    invited,
-                    error,
-                    ..
-                }) = &mut this.dialog
+                // The dialog may have been closed and opened again.
+                if let Some(CardDialog::Invite(dialog)) = &mut this.dialog
+                    && dialog.load.opening() == opening
                 {
-                    *busy = None;
+                    dialog.busy = None;
                     match result {
-                        Ok(()) => invited.push(room_id),
-                        Err(err) => *error = Some(format!("{err:#}").into()),
+                        Ok(()) => dialog.invited.push(room_id),
+                        Err(err) => dialog.error = Some(format!("{err:#}").into()),
                     }
                 }
                 cx.notify();
@@ -300,6 +444,115 @@ impl ProfileCard {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The rows of "Invite to Room" that are on screen.
+    fn invite_rows(&self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(CardDialog::Invite(dialog)) = &self.dialog else {
+            return Vec::new();
+        };
+        let Some(rooms) = &dialog.rooms else {
+            return Vec::new();
+        };
+        let theme = cx.theme().clone();
+        let found = matching(rooms, dialog.search.read(cx).value());
+        range
+            .filter_map(|ix| Some((ix, *found.get(ix)?)))
+            .map(|(ix, room)| {
+                let entry = &room.entry;
+                let sent = dialog.invited.contains(&entry.id);
+                let sending = dialog.busy.as_deref() == Some(entry.id.as_str());
+                let room_id = entry.id.clone();
+                let muted = |text: &'static str| {
+                    div()
+                        .text_size(fs(font_size::CAPTION))
+                        .text_color(theme.muted_foreground)
+                        .child(text)
+                };
+                h_flex()
+                    .id(SharedString::from(format!("invite-{}", entry.id)))
+                    .w_full()
+                    .h(fs(40.))
+                    .px_2()
+                    .gap_2()
+                    .rounded(radius::ROW)
+                    .when(dialog.highlight == Some(ix), |el| el.bg(theme.list_active))
+                    .child(
+                        Avatar::new(entry.name.clone())
+                            .seed(entry.id.clone())
+                            .image(entry.avatar_url.clone())
+                            .radius(px(8.))
+                            .size(px(28.)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.name.clone()),
+                    )
+                    .children(room.space.then(|| muted(diddy_i18n::t!("Space"))))
+                    .map(|el| {
+                        if sending {
+                            el.child(Spinner::new().size(px(14.)))
+                        } else if sent {
+                            el.child(
+                                div()
+                                    .text_size(fs(font_size::CAPTION))
+                                    .text_color(theme.success)
+                                    .child(diddy_i18n::t!("Invited")),
+                            )
+                        } else {
+                            focus::control(el, &theme)
+                                .cursor_pointer()
+                                .hover(|el| el.bg(theme.list_hover))
+                                .child(muted(diddy_i18n::t!("Invite")))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.invite_to(room_id.clone(), cx)
+                                }))
+                        }
+                    })
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The list of "Invite to Room", or what stands in its place.
+    fn invite_list(&self, dialog: &InviteDialog, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let typed = dialog.search.read(cx).value();
+        let searching = !typed.trim().is_empty();
+        let found = dialog
+            .rooms
+            .as_deref()
+            .map(|rooms| matching(rooms, typed).len());
+        let in_the_middle = || {
+            v_flex()
+                .h(px(INVITE_LIST_HEIGHT))
+                .items_center()
+                .justify_center()
+        };
+        match found {
+            None => in_the_middle()
+                .child(Spinner::new().size(px(20.)))
+                .into_any_element(),
+            Some(0) => in_the_middle()
+                .text_color(theme.muted_foreground)
+                .child(if searching {
+                    diddy_i18n::t!("No Results")
+                } else {
+                    diddy_i18n::t!("There is no room you can invite them to.")
+                })
+                .into_any_element(),
+            Some(count) => uniform_list(
+                "profile-invite-rooms",
+                count,
+                cx.processor(|this, range: Range<usize>, _, cx| this.invite_rows(range, cx)),
+            )
+            .track_scroll(&dialog.scroll)
+            .h(px(INVITE_LIST_HEIGHT))
+            .into_any_element(),
+        }
     }
 
     /// The notices at the bottom of the card: blocked, banned, kicked or
@@ -434,75 +687,19 @@ impl ProfileCard {
                             })),
                     )
             }
-            CardDialog::Invite {
-                rooms,
-                busy,
-                invited,
-                error,
-            } => {
-                let rows = rooms.iter().map(|room| {
-                    let sent = invited.contains(&room.id);
-                    let sending = busy.as_deref() == Some(room.id.as_str());
-                    let room_id = room.id.clone();
-                    h_flex()
-                        .id(SharedString::from(format!("invite-{}", room.id)))
-                        .min_h(fs(40.))
-                        .px_2()
-                        .gap_2()
-                        .rounded(radius::ROW)
-                        .child(
-                            Avatar::new(room.name.clone())
-                                .seed(room.id.clone())
-                                .image(room.avatar_url.clone())
-                                .radius(px(8.))
-                                .size(px(28.)),
-                        )
-                        .child(div().flex_1().truncate().child(room.name.clone()))
-                        .map(|el| {
-                            if sending {
-                                el.child(Spinner::new().size(px(14.)))
-                            } else if sent {
-                                el.child(
-                                    div()
-                                        .text_size(fs(font_size::CAPTION))
-                                        .text_color(theme.success)
-                                        .child(diddy_i18n::t!("Invited")),
-                                )
-                            } else {
-                                focus::control(el, &theme)
-                                    .cursor_pointer()
-                                    .hover(|el| el.bg(theme.list_hover))
-                                    .child(
-                                        div()
-                                            .text_size(fs(font_size::CAPTION))
-                                            .text_color(theme.muted_foreground)
-                                            .child(diddy_i18n::t!("Invite")),
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.invite_to(room_id.clone(), cx)
-                                    }))
-                            }
-                        })
-                });
-                Modal::new(
-                    "profile-invite",
-                    diddy_i18n::t!("Invite {{name}}", name = name),
-                )
-                .width(px(400.))
-                .child(
-                    v_flex()
-                        .id("profile-invite-rooms")
-                        .max_h(px(360.))
-                        .overflow_y_scroll()
-                        .children(rows),
-                )
-                .error(error.clone())
-                .footer(
-                    Button::new("profile-dialog-done", diddy_i18n::t!("Done"))
-                        .secondary()
-                        .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
-                )
-            }
+            CardDialog::Invite(dialog) => Modal::new(
+                "profile-invite",
+                diddy_i18n::t!("Invite {{name}}", name = name),
+            )
+            .width(px(400.))
+            .child(dialog.search.clone())
+            .child(self.invite_list(dialog, cx))
+            .error(dialog.error.clone())
+            .footer(
+                Button::new("profile-dialog-done", diddy_i18n::t!("Done"))
+                    .secondary()
+                    .on_click(cx.listener(|this, _, window, cx| this.close_dialog(window, cx))),
+            ),
         };
         let modal =
             modal.on_close(cx.listener(|this, _, window, cx| this.close_dialog(window, cx)));

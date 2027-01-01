@@ -1,0 +1,27 @@
+[[bug]]
+name = "invite-list-filled-again"
+file = "profile_card_model.rs"
+find = "self.allowed.take()?"
+plant = "self.allowed.clone()?"
+rule = "the list is filled once"
+
+[[bug]]
+name = "invite-list-before-permissions"
+file = "profile_card_model.rs"
+find = "self.allowed.take()?"
+plant = "self.allowed.take().unwrap_or_default()"
+rule = "the list is filled after the permissions answered"
+
+[[bug]]
+name = "invite-list-without-waiting"
+file = "profile_card_model.rs"
+find = "self.mutual_known || self.waited"
+plant = "true"
+rule = "the list waits for the rooms in common"
+
+[[bug]]
+name = "invite-late-answer-taken"
+file = "profile_card_model.rs"
+find = "opening == self.opening"
+plant = "true"
+rule = "an answer for another opening changes nothing"

@@ -41,7 +41,8 @@ use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, status_ic
 use crate::icons::Icon;
 use crate::images;
 use crate::profile_card_model::{
-    AwaitedChange, CARD_WIDTH, LARGE_CARD_WIDTH, WINDOW_MARGIN, card_position, dark_text_on,
+    AwaitedChange, CARD_WIDTH, InviteLoad, LARGE_CARD_WIDTH, WINDOW_MARGIN, card_position,
+    dark_text_on,
 };
 use crate::profile_model::{name_color, parse_color, presence_label, shown_presence};
 use crate::rail::RailSelection;
@@ -539,6 +540,8 @@ pub struct ProfileCard {
     copies: u64,
     menu: Option<(CardMenu, Point<Pixels>)>,
     dialog: Option<CardDialog>,
+    /// How often "Invite to Room" was opened: numbers each opening.
+    invite_openings: u64,
     /// What the user may do to the member in `room_id`, once known.
     moderation: Option<MemberModeration>,
     /// Reads `moderation`; a newer read drops an older one.
@@ -618,6 +621,7 @@ impl ProfileCard {
             copies: 0,
             menu: None,
             dialog: None,
+            invite_openings: 0,
             moderation: None,
             moderation_read: None,
             mutual: if own { Mutual::Failed } else { Mutual::Loading },
@@ -736,6 +740,7 @@ impl ProfileCard {
                         Mutual::Failed
                     }
                 };
+                this.invite_answer(InviteLoad::mutual_known, cx);
                 cx.notify();
             })
             .ok();

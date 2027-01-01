@@ -1,8 +1,12 @@
 //! Rules of the profile card that need no GPUI: where it opens, what its
 //! chips say and list, and which rooms somebody can be invited to.
 
+use std::collections::HashSet;
+
 use diddy_core::moderation::ModerationAction;
 use diddy_core::{MemberStanding, RedactReport, RoomSummary, SpaceSummary};
+
+use crate::name_search::folded;
 
 pub const CARD_WIDTH: f32 = 340.;
 /// Width of the large profile window.
@@ -140,8 +144,12 @@ impl MutualGroups {
     }
 }
 
+fn name_key(entry: &RoomEntry) -> (String, String) {
+    (entry.name.to_lowercase(), entry.id.clone())
+}
+
 fn by_name(entries: &mut [RoomEntry]) {
-    entries.sort_by_cached_key(|entry| (entry.name.to_lowercase(), entry.id.clone()));
+    entries.sort_by_cached_key(name_key);
 }
 
 /// Sorts the mutual `ids` into spaces, rooms and direct chats, each A to Z.
@@ -178,42 +186,164 @@ pub fn group_mutual_rooms(
     groups
 }
 
+/// A room or space in the "Invite to Room" dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteRoom {
+    pub entry: RoomEntry,
+    pub space: bool,
+}
+
 /// The rooms and spaces of the user that `user_id` can be invited to: not
-/// direct chats, and not those they are in already (`mutual`). The room the
-/// card was opened in comes first, the rest A to Z.
+/// direct chats, not those they are in already (`mutual`), and only those in
+/// `allowed`, if that is known. The room the card was opened in comes first,
+/// the rest A to Z.
 pub fn invite_candidates(
     rooms: &[RoomSummary],
     spaces: &[SpaceSummary],
     mutual: &[String],
     current_room: Option<&str>,
-) -> Vec<RoomEntry> {
-    let mut entries: Vec<RoomEntry> = spaces
+    allowed: Option<&HashSet<String>>,
+) -> Vec<InviteRoom> {
+    let mut found: Vec<InviteRoom> = spaces
         .iter()
-        .map(|space| RoomEntry {
-            id: space.id.clone(),
-            name: space.name.clone(),
-            avatar_url: space.avatar_url.clone(),
+        .map(|space| InviteRoom {
+            entry: RoomEntry {
+                id: space.id.clone(),
+                name: space.name.clone(),
+                avatar_url: space.avatar_url.clone(),
+            },
+            space: true,
         })
         .chain(
             rooms
                 .iter()
                 .filter(|room| !room.is_direct)
-                .map(|room| RoomEntry {
-                    id: room.id.clone(),
-                    name: room.title().to_owned(),
-                    avatar_url: room.avatar_url.clone(),
+                .map(|room| InviteRoom {
+                    entry: RoomEntry {
+                        id: room.id.clone(),
+                        name: room.title().to_owned(),
+                        avatar_url: room.avatar_url.clone(),
+                    },
+                    space: false,
                 }),
         )
-        .filter(|entry| !mutual.contains(&entry.id))
+        .filter(|room| {
+            !mutual.contains(&room.entry.id)
+                && allowed.is_none_or(|allowed| allowed.contains(&room.entry.id))
+        })
         .collect();
-    by_name(&mut entries);
+    found.sort_by_cached_key(|room| name_key(&room.entry));
     if let Some(current) = current_room
-        && let Some(ix) = entries.iter().position(|entry| entry.id == current)
+        && let Some(ix) = found.iter().position(|room| room.entry.id == current)
     {
-        let entry = entries.remove(ix);
-        entries.insert(0, entry);
+        let room = found.remove(ix);
+        found.insert(0, room);
     }
-    entries
+    found
+}
+
+/// The rooms whose name has what was typed, in their order.
+pub fn matching<'a>(rooms: &'a [InviteRoom], typed: &str) -> Vec<&'a InviteRoom> {
+    let typed = folded(typed.trim());
+    rooms
+        .iter()
+        .filter(|room| folded(&room.entry.name).contains(&typed))
+        .collect()
+}
+
+/// The row Enter invites to after typing: the first match. None without text,
+/// so that a stray Enter invites nobody.
+pub fn first_match(typed: &str, found: usize) -> Option<usize> {
+    (!typed.trim().is_empty() && found > 0).then_some(0)
+}
+
+/// Where Up (-1) and Down (1) take the highlight of a list of `len` rows.
+pub fn step_highlight(highlight: Option<usize>, delta: isize, len: usize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    Some(match highlight {
+        None if delta < 0 => last,
+        None => 0,
+        Some(at) => at.saturating_add_signed(delta).min(last),
+    })
+}
+
+/// What the "Invite to Room" dialog waits for before it lists the rooms: what
+/// the user may invite to, and the rooms in common, which the card asks the
+/// server for. It lists them once: rows that moved under the pointer would get
+/// invites to the wrong room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteLoad {
+    /// Which opening of the dialog this is: answers for another one are late.
+    opening: u64,
+    /// The rooms the user may invite to, once read and until they are listed.
+    /// `Some(None)`: they could not be read, so all are listed and the server
+    /// decides.
+    allowed: Option<Option<HashSet<String>>>,
+    /// The rooms in common have arrived, or will not.
+    mutual_known: bool,
+    /// They have been waited for long enough.
+    waited: bool,
+}
+
+/// The dialog is to list its rooms now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listing {
+    /// `None`: all of them.
+    pub allowed: Option<HashSet<String>>,
+}
+
+impl InviteLoad {
+    pub fn new(opening: u64, mutual_known: bool) -> Self {
+        Self {
+            opening,
+            allowed: None,
+            mutual_known,
+            waited: false,
+        }
+    }
+
+    pub fn opening(&self) -> u64 {
+        self.opening
+    }
+
+    fn is_for(&self, opening: u64) -> bool {
+        opening == self.opening
+    }
+
+    /// What the user may invite to was read, or could not be (`None`).
+    pub fn permissions(
+        &mut self,
+        opening: u64,
+        allowed: Option<HashSet<String>>,
+    ) -> Option<Listing> {
+        if !self.is_for(opening) {
+            return None;
+        }
+        self.allowed = Some(allowed);
+        self.due()
+    }
+
+    pub fn mutual_known(&mut self) -> Option<Listing> {
+        self.mutual_known = true;
+        self.due()
+    }
+
+    /// The time for the rooms in common is up.
+    pub fn waited(&mut self, opening: u64) -> Option<Listing> {
+        if !self.is_for(opening) {
+            return None;
+        }
+        self.waited = true;
+        self.due()
+    }
+
+    fn due(&mut self) -> Option<Listing> {
+        if !(self.mutual_known || self.waited) {
+            return None;
+        }
+        let allowed = self.allowed.take()?;
+        Some(Listing { allowed })
+    }
 }
 
 pub fn dark_text_on(red: f32, green: f32, blue: f32) -> bool {
@@ -295,6 +425,9 @@ impl AwaitedChange {
         }
     }
 }
+
+#[cfg(test)]
+mod spec;
 
 #[cfg(test)]
 mod tests {
@@ -433,6 +566,13 @@ mod tests {
         );
     }
 
+    fn ids<'a>(rooms: impl IntoIterator<Item = &'a InviteRoom>) -> Vec<&'a str> {
+        rooms
+            .into_iter()
+            .map(|room| room.entry.id.as_str())
+            .collect()
+    }
+
     #[test]
     fn invite_candidates_skip_dms_and_shared_rooms() {
         let rooms = [
@@ -442,27 +582,51 @@ mod tests {
             room("!d", "Bob", true),
         ];
         let spaces = [space("!s", "Space")];
-        let ids = |entries: Vec<RoomEntry>| -> Vec<String> {
-            entries.into_iter().map(|e| e.id).collect()
+        let found = |mutual: &[&str], current| {
+            let mutual: Vec<String> = mutual.iter().map(|id| (*id).to_owned()).collect();
+            invite_candidates(&rooms, &spaces, &mutual, current, None)
         };
-        assert_eq!(
-            ids(invite_candidates(&rooms, &spaces, &["!b".into()], None)),
-            ["!a", "!c", "!s"]
-        );
-        assert_eq!(
-            ids(invite_candidates(&rooms, &spaces, &[], Some("!c"))),
-            ["!c", "!a", "!b", "!s"]
-        );
+        assert_eq!(ids(&found(&["!b"], None)), ["!a", "!c", "!s"]);
+        assert_eq!(ids(&found(&[], Some("!c"))), ["!c", "!a", "!b", "!s"]);
         // The current room is not offered if they are in it.
-        assert_eq!(
-            ids(invite_candidates(
-                &rooms,
-                &spaces,
-                &["!c".into()],
-                Some("!c")
-            )),
-            ["!a", "!b", "!s"]
-        );
+        assert_eq!(ids(&found(&["!c"], Some("!c"))), ["!a", "!b", "!s"]);
+        let spaces_of: Vec<bool> = found(&[], None).iter().map(|room| room.space).collect();
+        assert_eq!(spaces_of, [false, false, false, true]);
+    }
+
+    #[test]
+    fn invite_candidates_are_only_the_rooms_one_may_invite_to() {
+        let rooms = [room("!a", "Alpha", false), room("!b", "Beta", false)];
+        let allowed = HashSet::from(["!b".to_owned()]);
+        // The current room does not come first if one may not invite there.
+        let found = invite_candidates(&rooms, &[], &[], Some("!a"), Some(&allowed));
+        assert_eq!(ids(&found), ["!b"]);
+    }
+
+    #[test]
+    fn rooms_are_found_by_a_part_of_their_name() {
+        let rooms = [
+            room("!a", "Café Crew", false),
+            room("!b", "Garden", false),
+            room("!c", "The CAFE", false),
+        ];
+        let rooms = invite_candidates(&rooms, &[], &[], Some("!c"), None);
+        assert_eq!(ids(matching(&rooms, " cafe ")), ["!c", "!a"]);
+        assert_eq!(ids(matching(&rooms, "")), ["!c", "!a", "!b"]);
+        assert!(matching(&rooms, "zz").is_empty());
+    }
+
+    #[test]
+    fn enter_invites_nobody_without_a_highlight() {
+        assert_eq!(first_match("  ", 3), None);
+        assert_eq!(first_match("a", 0), None);
+        assert_eq!(first_match("a", 3), Some(0));
+        assert_eq!(step_highlight(None, 1, 3), Some(0));
+        assert_eq!(step_highlight(None, -1, 3), Some(2));
+        assert_eq!(step_highlight(Some(0), -1, 3), Some(0));
+        assert_eq!(step_highlight(Some(2), 1, 3), Some(2));
+        assert_eq!(step_highlight(Some(0), 1, 3), Some(1));
+        assert_eq!(step_highlight(None, 1, 0), None);
     }
 
     #[test]
