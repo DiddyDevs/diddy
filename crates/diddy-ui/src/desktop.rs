@@ -35,16 +35,22 @@ pub(crate) fn init(cx: &mut App) {
 struct PendingClick {
     tapped: Tapped,
     ticket: Option<Ticket>,
+    /// The message the tapped notification leads to, read at the tap: the notification may be
+    /// withdrawn while its account is still coming.
+    event: Option<String>,
 }
 
 impl gpui::Global for PendingClick {}
 
 /// A notification was tapped; opens what it is about as soon as its account is there.
 fn tapped(tag: &str, cx: &mut App) {
-    let ticket = AppState::global(cx).update(cx, |state, _| state.ask_for_room());
+    let (ticket, event) = AppState::global(cx).update(cx, |state, _| {
+        (state.ask_for_room(), state.notified_event(tag))
+    });
     let alerts = cx.global_mut::<PendingClick>();
     alerts.tapped.tap(tag);
     alerts.ticket = Some(ticket);
+    alerts.event = event;
     open_tapped(cx);
 }
 
@@ -65,13 +71,14 @@ fn open_tapped(cx: &mut App) {
         return;
     };
     let (account, target) = parse_tag(&tag);
+    let event = cx.global_mut::<PendingClick>().event.take();
     let state = AppState::global(cx);
     match next {
         Next::Switch => {
             let Some(account) = account else { return };
             let room_id = (target != INVITES_TAG).then(|| target.to_owned());
             state.update(cx, |state, cx| {
-                state.open_account_at(ticket, account, room_id, cx)
+                state.open_account_at(ticket, account, room_id, event, cx)
             });
         }
         Next::Open if target == INVITES_TAG => {
@@ -79,7 +86,7 @@ fn open_tapped(cx: &mut App) {
         }
         Next::Open => {
             state.update(cx, |state, cx| {
-                state.open_notified_room(target.to_owned(), cx)
+                state.open_notified_room(target.to_owned(), event, cx)
             });
         }
         Next::Forget | Next::Wait => return,

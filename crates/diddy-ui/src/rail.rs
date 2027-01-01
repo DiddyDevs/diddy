@@ -1860,7 +1860,7 @@ mod tests {
             (&other, "!loose", &home),
         ] {
             let mut waiting = WaitingRoom::default();
-            waiting.notify_room(id.into());
+            waiting.notify_room(id.into(), None);
             let resolve = |id: &str, listed: &[RoomSummary], phone| {
                 notification_selection(id, listed, from, &spaces, phone)
             };
@@ -1873,11 +1873,11 @@ mod tests {
                 .take_notification(|id| resolve(id, &rooms, false))
                 .unwrap();
             assert_eq!(&rail, expected);
-            assert_eq!(selected, id);
+            assert_eq!(selected.room, id);
             for remembered in [false, true] {
                 let shown = members_shown(false, remembered, false, false);
                 assert_eq!(
-                    drawer_room(shown, None, Some(&selected)),
+                    drawer_room(shown, None, Some(&selected.room)),
                     remembered.then_some(id)
                 );
             }
