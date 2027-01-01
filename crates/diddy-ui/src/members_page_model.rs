@@ -2,8 +2,56 @@
 //! a long list is drawn, what a row says, and who may be unbanned. The list
 //! itself (grouping, filter, sort, search) is [`crate::membership_model`].
 
+use std::rc::Rc;
+
+use crate::membership_model::SettingsMembers;
 use diddy_core::membership::CREATOR_POWER;
-use diddy_core::{MemberSummary, Membership};
+use diddy_core::{MemberSummary, Membership, RoomMembers};
+
+/// A local fallback is useful on first load, but must not replace a
+/// previously fetched roster or re-enable moderation.
+pub fn update_roster(
+    cached: &mut Option<Rc<SettingsMembers>>,
+    result: Result<RoomMembers, String>,
+) -> Result<(), String> {
+    let room = result?;
+    let incomplete = room.incomplete;
+    if !incomplete || cached.is_none() {
+        *cached = Some(Rc::new(SettingsMembers::new(room)));
+    }
+    if incomplete {
+        return Err(diddy_i18n::t!(
+            "The server could not be reached; this list may be incomplete."
+        )
+        .to_owned());
+    }
+    Ok(())
+}
+
+/// Load feedback is independent of the last successful roster. Only a
+/// current roster can be used for moderation.
+#[derive(Debug, PartialEq, Eq)]
+pub enum MemberStatus<'a> {
+    Loading,
+    Retry(&'a str),
+    Current,
+}
+
+impl MemberStatus<'_> {
+    pub fn can_unban(&self, unbanning: bool) -> bool {
+        !unbanning && *self == Self::Current
+    }
+}
+
+pub fn member_status(cached: bool, loading: bool, error: Option<&str>) -> MemberStatus<'_> {
+    if let Some(error) = error {
+        MemberStatus::Retry(error)
+    } else if loading || !cached {
+        MemberStatus::Loading
+    } else {
+        MemberStatus::Current
+    }
+}
 
 /// Rows drawn at first and added by each "Show more": the page is not
 /// virtualised, and a big room has thousands of members.
@@ -106,6 +154,10 @@ pub(crate) struct MemberLoads {
 }
 
 impl MemberLoads {
+    pub(crate) fn loading(&self) -> bool {
+        self.loading
+    }
+
     pub(crate) fn started(&self) -> bool {
         self.generation != 0
     }
@@ -169,6 +221,76 @@ mod tests {
             since,
             bot: false,
         }
+    }
+
+    #[test]
+    fn initial_failure_offers_retry_without_a_roster() {
+        let mut cached = None;
+        let error = update_roster(&mut cached, Err("offline".into())).unwrap_err();
+        assert!(cached.is_none());
+        assert_eq!(
+            member_status(false, false, Some(&error)),
+            MemberStatus::Retry("offline")
+        );
+        assert!(
+            update_roster(
+                &mut cached,
+                Ok(RoomMembers {
+                    incomplete: true,
+                    ..Default::default()
+                })
+            )
+            .is_err()
+        );
+        assert!(cached.is_some());
+    }
+
+    #[test]
+    fn cached_refresh_keeps_the_query_and_blocks_unban_until_retry_succeeds() {
+        use crate::membership_model::MemberQuery;
+        use diddy_core::MemberSort;
+
+        let query = MemberQuery {
+            filter: Membership::Banned,
+            search: "bob",
+            sort: MemberSort::AToZ,
+            own_user_id: None,
+        };
+        let roster = |membership| {
+            let mut other = member(Membership::Banned, None);
+            other.user_id = "@alice:example.org".into();
+            RoomMembers {
+                members: vec![member(membership, None), other],
+                ..Default::default()
+            }
+        };
+        let mut cached = None;
+        update_roster(&mut cached, Ok(roster(Membership::Banned))).unwrap();
+        let error = update_roster(&mut cached, Err("offline".into())).unwrap_err();
+        let failed = member_status(cached.is_some(), false, Some(&error));
+        assert_eq!(failed, MemberStatus::Retry("offline"));
+        assert!(!failed.can_unban(false));
+        assert!(
+            update_roster(
+                &mut cached,
+                Ok(RoomMembers {
+                    incomplete: true,
+                    ..Default::default()
+                })
+            )
+            .is_err()
+        );
+        assert_eq!(cached.as_ref().unwrap().rows(&query).matched, 1);
+        let loading = member_status(true, true, None);
+        assert_eq!(loading, MemberStatus::Loading);
+        assert!(!loading.can_unban(false));
+        let retry = update_roster(&mut cached, Ok(roster(Membership::Left)));
+        let error = retry.err();
+        let current = member_status(cached.is_some(), false, error.as_deref());
+        assert_eq!(current, MemberStatus::Current);
+        assert!(current.can_unban(false));
+        assert!(!current.can_unban(true));
+        assert_eq!(cached.unwrap().rows(&query).matched, 0);
     }
 
     #[test]
