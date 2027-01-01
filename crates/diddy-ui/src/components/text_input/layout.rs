@@ -105,14 +105,14 @@ impl TextLayout {
     /// The row the cursor at `offset` is drawn in. A cursor at a wrap point
     /// belongs to the row that starts there.
     fn row_for_offset(&self, offset: usize) -> usize {
-        if self.lines.is_empty() {
+        if self.first_row.is_empty() {
             return 0;
         }
         let line = self
             .starts
             .partition_point(|&start| start <= offset)
             .saturating_sub(1)
-            .min(self.lines.len() - 1);
+            .min(self.first_row.len() - 1);
         let local = offset - self.starts[line].min(offset);
         let first = self.first_row[line];
         let count = self.rows[first..]
@@ -124,6 +124,25 @@ impl TextLayout {
             .rposition(|row| row.start <= local)
             .unwrap_or(0);
         first + in_line
+    }
+
+    /// Where Home, or with `end` End, goes from `offset`: the start or end of
+    /// the row it is drawn in. The end of a wrapped row is before its last
+    /// character; after it the cursor is drawn in the next row.
+    pub fn row_edge(&self, offset: usize, end: bool, text: &str) -> usize {
+        let Some(row) = self.rows.get(self.row_for_offset(offset)).copied() else {
+            return if end { text.len() } else { 0 };
+        };
+        let base = self.starts[row.line];
+        let (first, past) = (base + row.start, base + row.end);
+        let edge = if !end {
+            first
+        } else if row.last {
+            past
+        } else {
+            super::grapheme_before(text, past).max(first)
+        };
+        edge.min(text.len())
     }
 
     fn x_in_row(&self, row: Row, local: usize) -> Pixels {
@@ -262,10 +281,9 @@ fn line_starts(text: &str) -> Vec<usize> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn scrolled_selection_crosses_a_wrap_and_a_newline() {
-        // "abcdefgh\nij" wraps after d. Use fixed advances without a window or fonts.
-        let layout = TextLayout {
+    /// "abcdefgh\nij", which wraps after d, without a window or fonts.
+    fn wrapped() -> TextLayout {
+        TextLayout {
             lines: vec![],
             starts: vec![0, 9],
             rows: vec![
@@ -290,7 +308,32 @@ mod tests {
             ],
             first_row: vec![0, 2],
             line_height: px(20.),
+        }
+    }
+
+    #[test]
+    fn home_and_end_stay_in_their_row() {
+        let (layout, text) = (wrapped(), "abcdefgh\nij");
+        let edges = |at| {
+            (
+                layout.row_edge(at, false, text),
+                layout.row_edge(at, true, text),
+            )
         };
+        // Before d, the last character of the wrapped row.
+        assert_eq!(edges(0), (0, 3));
+        assert_eq!(edges(3), (0, 3));
+        // A cursor at the wrap belongs to the row that starts there.
+        assert_eq!(edges(4), (4, 8));
+        assert_eq!(edges(8), (4, 8));
+        assert_eq!(edges(9), (9, 11));
+        assert_eq!(edges(11), (9, 11));
+    }
+
+    #[test]
+    fn scrolled_selection_crosses_a_wrap_and_a_newline() {
+        // Fixed advances.
+        let layout = wrapped();
         let rects = |range| {
             layout
                 .row_rects(
