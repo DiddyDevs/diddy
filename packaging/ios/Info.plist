@@ -9,6 +9,7 @@
 	<array>
 		<string>en</string>
 		<string>de</string>
+		<string>zh-Hans</string>
 	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Diddy</string>
