@@ -14,6 +14,15 @@
 //!
 //! [`SystemIdle::new`] returns `None` where none of these is available; the
 //! caller then counts only the input Diddy receives itself.
+//!
+//! The other way round, [`keep_screen_on`] has the system treat the user as
+//! present: the display stays on and the screen is not locked.
+//!
+//! | Platform | Means |
+//! |---|---|
+//! | Windows | a power request for the display |
+//! | macOS | an `NSProcessInfo` activity that disables display sleep |
+//! | Linux | the desktop portal's `Inhibit`, else `org.freedesktop.ScreenSaver` |
 
 use std::time::Duration;
 
@@ -61,6 +70,18 @@ impl SystemIdle {
     }
 }
 
+/// Keeps the display on until dropped.
+pub struct ScreenOn {
+    _held: platform::ScreenOn,
+}
+
+/// Keeps the display from going dark and the screen from being locked for
+/// want of input. `reason` is what the system shows for it. Blocks until the
+/// system has answered.
+pub fn keep_screen_on(reason: &str) -> Result<ScreenOn, String> {
+    platform::ScreenOn::new(reason).map(|held| ScreenOn { _held: held })
+}
+
 #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
 mod platform {
     use std::time::Duration;
@@ -74,6 +95,14 @@ mod platform {
 
         pub fn is_idle(&self, _threshold: Duration) -> Option<bool> {
             None
+        }
+    }
+
+    pub struct ScreenOn;
+
+    impl ScreenOn {
+        pub fn new(_reason: &str) -> Result<Self, String> {
+            Err("this platform cannot be asked to keep the display on".to_owned())
         }
     }
 }

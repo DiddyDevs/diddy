@@ -2509,7 +2509,9 @@ dependencies = [
 name = "diddy-idle"
 version = "0.1.0"
 dependencies = [
+ "objc2 0.6.5",
  "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
  "tracing",
  "wayland-client",
  "wayland-protocols",

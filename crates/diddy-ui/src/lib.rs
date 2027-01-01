@@ -46,6 +46,7 @@ pub mod jump_to_time_model;
 /// The credential store of the system, which the app installs before the first session is read.
 #[cfg(not(target_family = "wasm"))]
 pub use diddy_keychain as keychain;
+mod keep_awake;
 mod language_model;
 mod licenses;
 mod link_cache;
@@ -271,6 +272,7 @@ pub fn init(
     idle::init(cx);
     unwatched::init(cx);
     wake::init(cx);
+    keep_awake::init(cx);
     picture_retry::init(cx);
     memory_report::init(cx);
     system_hotkeys::init(system_key, cx);

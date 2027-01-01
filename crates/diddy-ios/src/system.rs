@@ -34,6 +34,7 @@ pub fn native() -> Native {
                 Haptic::Failure => ios::Haptic::Failure,
             })
         },
+        keep_screen_on,
         field: |kind, secret| ios::set_text_field(field(kind), secret),
         edit_menu: |menu| ios::show_edit_menu(menu.at, menu.field),
         hour24,
@@ -171,6 +172,15 @@ pub fn field(kind: FieldKind) -> TextFieldKind {
         FieldKind::Code => TextFieldKind::OneTimeCode,
         FieldKind::Exact => TextFieldKind::Exact,
     }
+}
+
+/// iOS dims and locks a screen nobody touches.
+fn keep_screen_on(on: bool) {
+    let Some(main) = MainThreadMarker::new() else {
+        tracing::warn!("the screen can only be kept on from the main thread");
+        return;
+    };
+    UIApplication::sharedApplication(main).setIdleTimerDisabled(on);
 }
 
 /// Whether the user's region or their setting writes 16:00: then the pattern for the hours has no

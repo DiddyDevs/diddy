@@ -1,6 +1,6 @@
 [package]
 name = "diddy-idle"
-description = "System-wide user idle time for Diddy (desktop only)"
+description = "System-wide user idle time and keeping the display on for Diddy (desktop only)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,8 +9,9 @@ authors.workspace = true
 publish.workspace = true
 
 # The workspace forbids `unsafe`. Windows has no safe way to ask for the time of
-# the last input, so this crate denies it instead and the one call that needs it
-# (src/windows.rs) opts in. Everything else is as in the workspace.
+# the last input or to keep the display on, and macOS none to end the latter, so
+# this crate denies it instead and those two modules (src/windows.rs,
+# src/macos.rs) opt in. Everything else is as in the workspace.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -32,11 +33,21 @@ wayland-client = "0.31.11"
 wayland-protocols = { version = "0.32.9", features = ["client", "staging"] }
 # GNOME (Wayland and X11): Mutter's `org.gnome.Mutter.IdleMonitor` on the session bus, since
 # mutter offers no `ext-idle-notify-v1`. The zbus that the tray (ksni) and the notifications
-# (notify-rust) build as well.
+# (notify-rust) build as well. Also for keeping the screen on, through the desktop portal.
 zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+# `NSProcessInfo`'s activities, which keep the display on. The versions GPUI uses.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo", "NSString"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGEventSource", "CGEventTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = ["Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
