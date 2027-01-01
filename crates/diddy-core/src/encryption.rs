@@ -40,7 +40,7 @@ pub(crate) fn refused_send(error: &QueueWedgeError) -> Option<(String, bool)> {
             let users: Vec<&str> = users.iter().map(|user| user.as_str()).collect();
             Some((
                 diddy_i18n::t!(
-                    "Identity changed since you verified: {{users}}. Verify again in another Matrix app, or turn off \"Only verified devices\".",
+                    "Identity changed since you verified: {{users}}. Open their profile to verify them again, or turn off “Only verified devices”.",
                     users = users.join(", ")
                 ),
                 false,
@@ -177,11 +177,67 @@ impl EncryptionStatus {
         self.device == DeviceVerification::Unverified
     }
 
+    /// Vouching for somebody else takes a trusted session with the key that
+    /// signs other people. Without it a comparison finishes and verifies
+    /// nobody.
+    pub fn can_verify_people(&self) -> bool {
+        self.has_identity
+            && self.device == DeviceVerification::Verified
+            && self.cross_signing.has_user_signing
+    }
+
     /// Setting up recovery here only works if we can upload the secrets.
     pub fn can_set_up_recovery(&self) -> bool {
         self.recovery == RecoveryStatus::Disabled
             && (!self.has_identity || self.cross_signing.is_complete())
     }
+}
+
+/// Whether the identity of somebody else is one the account has vouched for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PersonTrust {
+    /// They have no encryption identity, so there is nothing to verify.
+    NoIdentity,
+    Unverified,
+    Verified,
+    /// They were verified once and the signature does not hold any more.
+    Changed,
+}
+
+pub fn person_trust(has_identity: bool, verified: bool, violated: bool) -> PersonTrust {
+    match (has_identity, violated, verified) {
+        (false, _, _) => PersonTrust::NoIdentity,
+        (true, true, _) => PersonTrust::Changed,
+        (true, false, true) => PersonTrust::Verified,
+        (true, false, false) => PersonTrust::Unverified,
+    }
+}
+
+/// Whether somebody else can be asked to verify.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskPerson {
+    Yes,
+    /// This session cannot vouch for anybody yet.
+    VerifyYourselfFirst,
+    /// There is no direct chat they have joined, which the request goes to.
+    NoChat,
+}
+
+pub fn ask_person(status: &EncryptionStatus, joined_chat: bool) -> AskPerson {
+    if !status.can_verify_people() {
+        AskPerson::VerifyYourselfFirst
+    } else if !joined_chat {
+        AskPerson::NoChat
+    } else {
+        AskPerson::Yes
+    }
+}
+
+/// What a profile says and offers about verifying somebody else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersonVerification {
+    pub trust: PersonTrust,
+    pub ask: AskPerson,
 }
 
 /// Whether a session of our own account can be sent a verification request.
@@ -486,13 +542,19 @@ pub fn is_request_fresh(sent_ms: u64, now_ms: u64) -> bool {
 
 /// Human-readable explanation of why a flow ended. `fallback` is the
 /// reason the SDK or the other side gave, used for unusual codes.
-pub fn cancel_message(kind: CancelKind, by_us: bool, fallback: &str) -> String {
+/// `own_session` says that both sides are sessions of this account, not two
+/// people.
+pub fn cancel_message(kind: CancelKind, by_us: bool, fallback: &str, own_session: bool) -> String {
     match kind {
         CancelKind::User if by_us => t!("You cancelled the verification.").to_owned(),
-        CancelKind::User => t!("The verification was cancelled on the other device.").to_owned(),
-        CancelKind::Timeout => t!("Nobody answered in time. Make sure the other device is online and has Diddy or Element open, then try again.").to_owned(),
-        CancelKind::Mismatch => t!("This session stays unverified. If the emojis really were different, someone may be trying to intercept your messages: only try again if you are sure both devices are yours.").to_owned(),
-        CancelKind::KeyMismatch => t!("The devices could not confirm each other's keys, so the verification was stopped. This session stays unverified.").to_owned(),
+        CancelKind::User if own_session => t!("The verification was cancelled on the other device.").to_owned(),
+        CancelKind::User => t!("The other person cancelled the verification.").to_owned(),
+        CancelKind::Timeout if own_session => t!("Nobody answered in time. Make sure the other device is online and has Diddy or Element open, then try again.").to_owned(),
+        CancelKind::Timeout => t!("Nobody answered in time. Make sure the other person has Diddy or Element open, then try again.").to_owned(),
+        CancelKind::Mismatch if own_session => t!("This session stays unverified. If the emojis really were different, someone may be trying to intercept your messages: only try again if you are sure both devices are yours.").to_owned(),
+        CancelKind::Mismatch => t!("This person stays unverified. If the emojis really were different, someone may be trying to intercept your messages. Ask them in person or on the phone before you try again.").to_owned(),
+        CancelKind::KeyMismatch if own_session => t!("The devices could not confirm each other's keys, so the verification was stopped. This session stays unverified.").to_owned(),
+        CancelKind::KeyMismatch => t!("Diddy and the other person could not confirm each other's keys, so the verification was stopped. This person stays unverified.").to_owned(),
         CancelKind::AcceptedElsewhere => {
             t!("Another session already accepted this request.").to_owned()
         }
@@ -504,11 +566,11 @@ pub fn cancel_message(kind: CancelKind, by_us: bool, fallback: &str) -> String {
 }
 
 /// [`cancel_message`] for matrix-sdk's cancel info.
-pub fn cancelled_stage(info: &CancelInfo) -> VerificationStage {
+pub fn cancelled_stage(info: &CancelInfo, own_session: bool) -> VerificationStage {
     let kind = CancelKind::from(info.cancel_code());
     let by_us = info.cancelled_by_us();
     VerificationStage::Cancelled {
-        reason: cancel_message(kind, by_us, info.reason()),
+        reason: cancel_message(kind, by_us, info.reason(), own_session),
         by_us,
         kind,
     }
@@ -832,25 +894,88 @@ mod tests {
 
     #[test]
     fn cancel_messages() {
+        let own = |kind, by_us, fallback| cancel_message(kind, by_us, fallback, true);
         assert_eq!(
-            cancel_message(CancelKind::User, true, ""),
+            own(CancelKind::User, true, ""),
             "You cancelled the verification."
         );
-        assert!(cancel_message(CancelKind::User, false, "").contains("other device"));
-        assert!(cancel_message(CancelKind::Timeout, true, "").contains("in time"));
-        assert!(cancel_message(CancelKind::Mismatch, true, "").contains("stays unverified"));
-        assert!(cancel_message(CancelKind::KeyMismatch, false, "").contains("keys"));
-        assert!(
-            cancel_message(CancelKind::AcceptedElsewhere, false, "").contains("Another session")
-        );
+        assert!(own(CancelKind::User, false, "").contains("other device"));
+        assert!(own(CancelKind::Timeout, true, "").contains("in time"));
+        assert!(own(CancelKind::Mismatch, true, "").contains("This session stays unverified"));
+        assert!(own(CancelKind::KeyMismatch, false, "").contains("keys"));
+        assert!(own(CancelKind::AcceptedElsewhere, false, "").contains("Another session"));
         assert_eq!(
-            cancel_message(CancelKind::Other, false, "Unknown method"),
+            own(CancelKind::Other, false, "Unknown method"),
             "The verification failed: Unknown method."
         );
         assert_eq!(
-            cancel_message(CancelKind::Other, false, ""),
+            own(CancelKind::Other, false, ""),
             "The verification was cancelled."
         );
+    }
+
+    #[test]
+    fn a_flow_with_a_person_speaks_of_that_person() {
+        for kind in [
+            CancelKind::User,
+            CancelKind::Timeout,
+            CancelKind::Mismatch,
+            CancelKind::KeyMismatch,
+        ] {
+            let text = cancel_message(kind, false, "", false);
+            for own in ["device", "This session", "your devices", "yours"] {
+                assert!(!text.contains(own), "{kind:?}: {text}");
+            }
+        }
+        assert!(
+            cancel_message(CancelKind::Mismatch, true, "", false)
+                .starts_with("This person stays unverified.")
+        );
+    }
+
+    #[test]
+    fn only_a_signature_that_holds_is_verified() {
+        use PersonTrust::{Changed, NoIdentity, Unverified, Verified};
+        for (has_identity, verified, violated, trust) in [
+            (false, false, false, NoIdentity),
+            (false, true, true, NoIdentity),
+            (true, false, false, Unverified),
+            (true, true, false, Verified),
+            (true, false, true, Changed),
+            (true, true, true, Changed),
+        ] {
+            assert_eq!(person_trust(has_identity, verified, violated), trust);
+        }
+    }
+
+    #[test]
+    fn only_a_session_that_can_sign_people_asks_them() {
+        let able = EncryptionStatus {
+            has_identity: true,
+            device: DeviceVerification::Verified,
+            cross_signing: CrossSigningStatus {
+                has_master: true,
+                has_self_signing: true,
+                has_user_signing: true,
+            },
+            ..Default::default()
+        };
+        assert_eq!(ask_person(&able, true), AskPerson::Yes);
+        assert_eq!(ask_person(&able, false), AskPerson::NoChat);
+
+        let mut no_key = able;
+        no_key.cross_signing.has_user_signing = false;
+        let mut unverified = able;
+        unverified.device = DeviceVerification::Unverified;
+        let mut unknown = able;
+        unknown.device = DeviceVerification::Unknown;
+        let mut no_identity = able;
+        no_identity.has_identity = false;
+        for status in [no_key, unverified, unknown, no_identity] {
+            assert!(!status.can_verify_people());
+            assert_eq!(ask_person(&status, true), AskPerson::VerifyYourselfFirst);
+            assert_eq!(ask_person(&status, false), AskPerson::VerifyYourselfFirst);
+        }
     }
 
     fn cancelled(kind: CancelKind, by_us: bool) -> VerificationStage {

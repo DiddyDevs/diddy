@@ -1601,6 +1601,10 @@ pub(crate) fn map_message_type(msgtype: &MessageType, edited: bool) -> EventCont
             geo_uri: c.geo_uri.clone(),
             live: false,
         },
+        // The body is for apps that cannot verify.
+        MessageType::VerificationRequest(_) => {
+            EventContent::Placeholder(diddy_i18n::t!("Asked to verify each other").to_owned())
+        }
         // Of a kind nobody here knows: its text is there for this.
         MessageType::_Custom(_) if !msgtype.body().trim().is_empty() => {
             message(MessageStyle::Text, msgtype.body(), None)
@@ -1621,7 +1625,7 @@ fn formatted_html(
 mod tests {
     use super::*;
     use matrix_sdk::ruma::events::room::message::{
-        ImageMessageEventContent, RoomMessageEventContent,
+        ImageMessageEventContent, KeyVerificationRequestEventContent, RoomMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
 
@@ -1894,6 +1898,20 @@ mod tests {
             "org.matrix.msc4075.rtc.notification"
         ));
         assert!(!is_call_plumbing_event("m.rtc.member"));
+    }
+
+    #[test]
+    fn a_verification_request_says_so_and_not_its_fallback() {
+        let request = KeyVerificationRequestEventContent::new(
+            "Your client does not support verification.".into(),
+            Vec::new(),
+            "DEVICE".into(),
+            matrix_sdk::ruma::owned_user_id!("@bob:example.org"),
+        );
+        assert_eq!(
+            map_message_type(&MessageType::VerificationRequest(request), false),
+            EventContent::Placeholder("Asked to verify each other".to_owned())
+        );
     }
 
     #[test]

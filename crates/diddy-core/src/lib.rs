@@ -155,6 +155,7 @@ pub use diddy_call::{
 };
 pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
+pub use encryption::{AskPerson, PersonTrust, PersonVerification};
 pub use encryption::{
     BackupStatus, CancelKind, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
     LogoutCheck, PasswordRequired, QrImage, RecoveryStatus, VerificationFlow, VerificationStage,

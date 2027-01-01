@@ -13,6 +13,7 @@ mod chips;
 mod dialogs;
 mod modules;
 mod phone;
+mod verification;
 
 pub(super) use modules::activity_icon;
 
@@ -22,7 +23,7 @@ use web_time::{Duration, Instant};
 
 use crate::theme::img;
 use diddy_core::moderation::ModerationAction;
-use diddy_core::{Badge, MemberModeration, Presence, UserProfile, UserRef};
+use diddy_core::{Badge, MemberModeration, PersonVerification, Presence, UserProfile, UserRef};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClipboardItem, Corners, ElementId, Entity, EntityId, EventEmitter,
@@ -550,6 +551,12 @@ pub struct ProfileCard {
     /// Reads `moderation`; a newer read drops an older one.
     moderation_read: Option<Task<()>>,
     mutual: Mutual,
+    /// Whether the person is verified, once known.
+    verification: Option<PersonVerification>,
+    /// Reads `verification`; a newer read drops an older one.
+    verification_read: Option<Task<()>>,
+    /// A verification with the person was under way when last looked.
+    flow_open: bool,
     /// Whether the user is on the ignore list, once known.
     ignored: Option<bool>,
     blocking: bool,
@@ -585,7 +592,11 @@ impl ProfileCard {
         cx: &mut Context<Self>,
     ) -> Self {
         let state = AppState::global(cx);
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&state, |this, _, cx| {
+            this.follow_verification(cx);
+            cx.notify();
+        })
+        .detach();
         redraw_on(
             &state,
             cx,
@@ -629,6 +640,9 @@ impl ProfileCard {
             moderation: None,
             moderation_read: None,
             mutual: if own { Mutual::Failed } else { Mutual::Loading },
+            verification: None,
+            verification_read: None,
+            flow_open: false,
             ignored: None,
             blocking: false,
             power_busy: false,
@@ -644,6 +658,7 @@ impl ProfileCard {
         if !own {
             this.load_mutual_rooms(cx);
             this.load_ignored(cx);
+            this.load_verification(cx);
         }
         this
     }

@@ -67,6 +67,16 @@ pub(super) enum CardDialog {
         change: PowerChange,
     },
     Invite(Box<InviteDialog>),
+    /// "Verify…": what it is for, and the request.
+    Verify {
+        busy: bool,
+        error: Option<SharedString>,
+    },
+    /// Taking back a verification that does not hold any more.
+    Unverify {
+        busy: bool,
+        error: Option<SharedString>,
+    },
 }
 
 impl ProfileCard {
@@ -631,6 +641,7 @@ impl ProfileCard {
                     .into_any_element(),
             );
         }
+        notices.extend(self.identity_notice(&theme, cx));
         if let Some(error) = self.error.clone() {
             notices.push(
                 div()
@@ -706,6 +717,8 @@ impl ProfileCard {
                             })),
                     )
             }
+            CardDialog::Verify { busy, error } => self.verify_dialog(*busy, error.clone(), cx),
+            CardDialog::Unverify { busy, error } => self.unverify_dialog(*busy, error.clone(), cx),
             CardDialog::Invite(dialog) => Modal::new(
                 "profile-invite",
                 diddy_i18n::t!("Invite {{name}}", name = name),
@@ -821,7 +834,7 @@ fn delete_messages(
 }
 
 /// The tinted box of a notice: green for invites, red for the rest.
-fn notice_box(positive: bool, theme: &Theme) -> gpui::Div {
+pub(super) fn notice_box(positive: bool, theme: &Theme) -> gpui::Div {
     let (bg, fg) = if positive {
         (theme.success_container, theme.success_on_container)
     } else {
@@ -835,7 +848,7 @@ fn notice_box(positive: bool, theme: &Theme) -> gpui::Div {
         .text_color(fg)
 }
 
-fn notice_title(title: &'static str, when: Option<String>) -> gpui::Div {
+pub(super) fn notice_title(title: &'static str, when: Option<String>) -> gpui::Div {
     h_flex()
         .justify_between()
         .gap_2()

@@ -110,6 +110,14 @@ pub fn flow_text(flow: &VerificationFlow, this_session_verified: bool) -> FlowTe
             waiting: None,
             note: Some(diddy_i18n::t!("If you did not ask for this, decline.")),
         },
+        VerificationStage::Requested if subject == FlowSubject::OtherUser => FlowText {
+            lead: diddy_i18n::t!(
+                "Ask {{other}} to accept the request in your direct chat. Compare the emojis over a call or in person, not in this chat.",
+                other = other
+            ),
+            waiting: Some(diddy_i18n::t!("Waiting for {{other}}…", other = other)),
+            note: Some(diddy_i18n::t!("The request expires after 10 minutes.")),
+        },
         VerificationStage::Requested => FlowText {
             lead: if subject == FlowSubject::OtherSession {
                 diddy_i18n::t!("Open Diddy or Element on the device you selected and accept the request there.")
@@ -124,7 +132,7 @@ pub fn flow_text(flow: &VerificationFlow, this_session_verified: bool) -> FlowTe
             note: Some(diddy_i18n::t!("The request expires after 10 minutes.")),
         },
         VerificationStage::Ready { qr: Some(_), .. } => text(diddy_i18n::t!(
-            "Scan this code with {{other}}. This computer cannot scan codes, so if {{other}} cannot either, compare emojis instead.",
+            "Scan this code with {{other}}. Diddy cannot scan codes, so if {{other}} cannot either, compare emojis instead.",
             other = other
         )),
         VerificationStage::Ready { qr: None, .. } => text(diddy_i18n::t!(
@@ -153,9 +161,15 @@ pub fn flow_text(flow: &VerificationFlow, this_session_verified: bool) -> FlowTe
                 )
             },
             waiting: None,
-            note: Some(diddy_i18n::t!(
-                "Only confirm if they are exactly the same. If anything differs, someone may be listening in."
-            )),
+            note: Some(if subject == FlowSubject::OtherUser {
+                diddy_i18n::t!(
+                    "Compare over a call or in person, not in this chat. Only confirm if they are exactly the same. If anything differs, someone may be listening in."
+                )
+            } else {
+                diddy_i18n::t!(
+                    "Only confirm if they are exactly the same. If anything differs, someone may be listening in."
+                )
+            }),
         },
         VerificationStage::Confirming => FlowText {
             lead: diddy_i18n::t!(
@@ -462,6 +476,50 @@ mod tests {
         assert_eq!(
             flow_text(&vouching(VerificationStage::Done), true).lead,
             "Phone (ABC) is verified now."
+        );
+    }
+
+    #[test]
+    fn no_text_of_a_flow_with_a_person_speaks_of_sessions_of_ones_own() {
+        let qr = diddy_core::QrImage::from_modules(1, vec![true]);
+        assert!(qr.is_some());
+        let stages = [
+            VerificationStage::Incoming,
+            VerificationStage::Requested,
+            VerificationStage::Ready {
+                qr,
+                emoji_available: true,
+            },
+            VerificationStage::Ready {
+                qr: None,
+                emoji_available: true,
+            },
+            VerificationStage::QrScanned,
+            VerificationStage::EmojiWaiting,
+            VerificationStage::Emoji {
+                emojis: Vec::new(),
+                decimals: (1, 2, 3),
+            },
+            VerificationStage::Confirming,
+            VerificationStage::Done,
+        ];
+        for stage in stages {
+            let text = flow_text(&at(stage, false), true);
+            let words = format!(
+                "{} {} {}",
+                text.lead,
+                text.waiting.unwrap_or_default(),
+                text.note.unwrap_or_default()
+            );
+            for own in ["session", "your device", "This computer"] {
+                assert!(!words.contains(own), "{words}");
+            }
+        }
+        let asked = flow_text(&at(VerificationStage::Requested, false), true);
+        assert!(asked.lead.contains("in your direct chat"));
+        assert_eq!(
+            asked.waiting.as_deref(),
+            Some("Waiting for @me:example.org\u{2026}")
         );
     }
 

@@ -39,6 +39,8 @@ use crate::encryption::{
 use crate::events::CoreEvent;
 use crate::service::{Core, CoreFuture, challenge_password};
 
+mod people;
+
 /// How often the status is re-read even without a change notification:
 /// private cross-signing keys can arrive through to-device messages that no
 /// stream reports.
@@ -593,7 +595,7 @@ impl Core {
             }
             VerificationRequestState::Cancelled(info) => {
                 let stage = withdrawn_if_unanswered(
-                    cancelled_stage(&info),
+                    cancelled_stage(&info, meta.is_self_verification),
                     meta.is_self_verification,
                     meta.unanswered,
                 );
@@ -648,7 +650,9 @@ impl Core {
                     VerificationStage::Confirming
                 }
                 QrVerificationState::Done { .. } => VerificationStage::Done,
-                QrVerificationState::Cancelled(info) => cancelled_stage(&info),
+                QrVerificationState::Cancelled(info) => {
+                    cancelled_stage(&info, meta.is_self_verification)
+                }
             };
             let finished = stage.is_finished();
             self.emit_flow(&meta, stage);
@@ -920,7 +924,7 @@ async fn follow_sas(sas: SasVerification, mut report: impl FnMut(VerificationSta
                     by_us = info.cancelled_by_us(),
                     "emoji verification cancelled"
                 );
-                cancelled_stage(&info)
+                cancelled_stage(&info, sas.is_self_verification())
             }
         };
         let finished = stage.is_finished();

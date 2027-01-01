@@ -303,6 +303,9 @@ pub enum PreviewText {
     Kicked(Who),
     Banned(Who),
     AskedToJoin,
+    /// A request to verify each other, which the direct chat holds as a
+    /// message.
+    VerificationRequest,
     ChangedMembership,
     UpdatedProfile,
     ChangedDisplayName(String),
@@ -365,6 +368,7 @@ impl PreviewText {
             Self::Banned(You) => t!("Banned you"),
             Self::Banned(Named(name)) => return t!("Banned {{name}}", name = name),
             Self::AskedToJoin => t!("Asked to join the room"),
+            Self::VerificationRequest => t!("Asked to verify each other"),
             Self::ChangedMembership => t!("Changed a membership"),
             Self::UpdatedProfile => t!("Updated their profile"),
             Self::ChangedDisplayName(name) => {
@@ -453,6 +457,8 @@ pub(crate) fn event_text(event: &Value, own_user_id: Option<&str>) -> PreviewTex
         }
         "m.file" => P::File(name),
         "m.location" => P::Location,
+        // The body is for apps that cannot verify.
+        "m.key.verification.request" => P::VerificationRequest,
         _ => {
             let field = |key: &str| content.get(key).and_then(Value::as_str);
             let text = raw_quote_text(body, field("format"), field("formatted_body"));
@@ -656,6 +662,15 @@ mod tests {
 
     fn event_text_plain(event: &Value) -> String {
         event_text(event, None).to_plain()
+    }
+
+    #[test]
+    fn a_verification_request_says_so_and_not_its_fallback() {
+        let event = message(json!({
+            "msgtype": "m.key.verification.request",
+            "body": "Alice is requesting to verify your key, but your client does not support it.",
+        }));
+        assert_eq!(event_text_plain(&event), "Asked to verify each other");
     }
 
     fn parts(event: &Value) -> NotificationParts<'_> {

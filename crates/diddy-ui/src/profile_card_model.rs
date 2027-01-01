@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use diddy_core::moderation::ModerationAction;
-use diddy_core::{MemberStanding, RedactReport, RoomSummary, SpaceSummary};
+use diddy_core::{MemberStanding, RedactReport, RoomSummary, SpaceSummary, VerificationFlow};
 
 use crate::name_search::folded;
 
@@ -429,9 +429,46 @@ impl AwaitedChange {
 #[cfg(test)]
 mod spec;
 
+/// Whether a verification with `user_id`, somebody else, is still under way.
+/// Another request would only be a second one beside it.
+pub fn verification_open(flows: &[VerificationFlow], user_id: &str) -> bool {
+    flows.iter().any(|flow| {
+        !flow.is_self_verification && flow.id.other_user_id == user_id && !flow.stage.is_finished()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_unfinished_flow_with_the_person_is_under_way() {
+        use diddy_core::{VerificationId, VerificationStage};
+
+        let flow = |user: &str, own: bool, stage| VerificationFlow {
+            id: VerificationId {
+                flow_id: "flow".into(),
+                other_user_id: user.into(),
+                generation: 1,
+            },
+            other_device: None,
+            is_self_verification: own,
+            for_this_session: false,
+            we_started: true,
+            stage,
+        };
+        let bob = "@bob:x.org";
+        let open = |flows: &[VerificationFlow]| verification_open(flows, bob);
+        assert!(!open(&[]));
+        assert!(open(&[flow(bob, false, VerificationStage::Requested)]));
+        assert!(!open(&[flow(bob, false, VerificationStage::Done)]));
+        assert!(!open(&[flow(
+            "@eve:x.org",
+            false,
+            VerificationStage::Requested
+        )]));
+        assert!(!open(&[flow(bob, true, VerificationStage::Requested)]));
+    }
 
     #[test]
     fn a_ban_deletes_nothing_unless_asked_to() {

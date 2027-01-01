@@ -8,7 +8,7 @@ use diddy_core::profile_decor::profile_effect;
 use diddy_core::profile_layout::{
     CardLayout, CardModule, activity_label, card_layout, link_display_name, visible_modules,
 };
-use diddy_core::{DiddyProfile, Presence, UserProfile};
+use diddy_core::{DiddyProfile, PersonTrust, Presence, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, Hsla, KeyDownEvent, SharedString, Stateful,
@@ -338,6 +338,22 @@ impl ProfileCard {
                     cx.listener(|this, event, _, cx| this.toggle_menu(CardMenu::Power, event, cx)),
                 )
             });
+        }
+        let verification = match self.trust() {
+            Some(PersonTrust::Verified) => Some((diddy_i18n::t!("Verified"), theme.success)),
+            Some(PersonTrust::Changed) => Some((diddy_i18n::t!("Identity changed"), theme.danger)),
+            _ => None,
+        };
+        if let Some((value, color)) = verification {
+            let value = div().text_color(color).child(value);
+            rows.push(
+                row(
+                    "profile-verification",
+                    diddy_i18n::t!("Verification"),
+                    theme,
+                )
+                .child(value),
+            );
         }
         if !own && let Mutual::Loaded(rooms) = &self.mutual {
             let label = mutual_rooms_label(Some(rooms.len()));

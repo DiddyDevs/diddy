@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use super::{CardMenu, Copied, Mutual, ProfileCard, ProfileCardEvent};
+use diddy_core::PersonTrust;
 use diddy_core::member_moderation::menu_label;
 use diddy_core::profile_layout::MetaChips;
 
@@ -25,8 +26,8 @@ const MENU_WIDTH: f32 = 200.;
 /// Where a chip's menu opens relative to the click on the chip.
 const MENU_OFFSET: Point<Pixels> = point(px(-16.), px(16.));
 
-/// A pill-shaped chip; `tone` colours it (foreign server, copied).
-fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful<Div> {
+/// The look of a chip; `tone` colours it (foreign server, copied, verified).
+fn chip_shape(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful<Div> {
     let (bg, border, fg) = match tone {
         Some(tone) => (tone.opacity(0.12), tone.opacity(0.4), tone),
         None => (
@@ -35,11 +36,7 @@ fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful
             theme.foreground,
         ),
     };
-    let hover = match tone {
-        Some(tone) => tone.opacity(0.2),
-        None => theme.secondary_hover,
-    };
-    let chip = h_flex()
+    h_flex()
         .id(id)
         .flex_none()
         .max_w(px(220.))
@@ -52,8 +49,16 @@ fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful
         .bg(bg)
         .text_color(fg)
         .text_size(fs(font_size::CAPTION))
-        .font_weight(FontWeight::MEDIUM);
-    focus::control(chip, theme)
+        .font_weight(FontWeight::MEDIUM)
+}
+
+/// A chip that does something on a click.
+fn chip(id: impl Into<ElementId>, tone: Option<Hsla>, theme: &Theme) -> Stateful<Div> {
+    let hover = match tone {
+        Some(tone) => tone.opacity(0.2),
+        None => theme.secondary_hover,
+    };
+    focus::control(chip_shape(id, tone, theme), theme)
         .cursor_pointer()
         .hover(move |el| el.bg(hover))
 }
@@ -254,7 +259,19 @@ impl ProfileCard {
             .then(|| self.mutual_chip(&theme, cx))
             .flatten();
 
-        let chips: Vec<AnyElement> = [power, mutual, server].into_iter().flatten().collect();
+        // A signature on the server cannot be taken back from here, so it does
+        // nothing on a click.
+        let verified = (self.trust() == Some(PersonTrust::Verified)).then(|| {
+            chip_shape("profile-chip-verified", Some(theme.success), &theme)
+                .child(icon(Icon::ShieldUser, px(14.)))
+                .child(diddy_i18n::t!("Verified"))
+                .into_any_element()
+        });
+
+        let chips: Vec<AnyElement> = [verified, power, mutual, server]
+            .into_iter()
+            .flatten()
+            .collect();
         (!chips.is_empty()).then(|| {
             h_flex()
                 .flex_wrap()
@@ -465,6 +482,10 @@ impl ProfileCard {
                 None,
             )
             .is_empty();
+        // Only for somebody not verified yet: a changed identity has its
+        // notice, and what cannot be verified has neither.
+        let verify = !own && self.trust() == Some(PersonTrust::Unverified);
+        let verify_open = self.flow_with_person(cx);
         let moderation = self
             .moderation
             .as_ref()
@@ -557,6 +578,21 @@ impl ProfileCard {
                     on_card(&view, |this, window, cx| this.open_invite(window, cx)),
                 )
                 .phone_icon(Icon::UserPlus, cx);
+        }
+        if verify {
+            if !can_invite {
+                menu = menu.separator();
+            }
+            menu = menu
+                .item(
+                    diddy_i18n::t!("Verify…"),
+                    None,
+                    verify_open,
+                    on_card(&view, |this, window, cx| {
+                        this.open_verify_person(window, cx)
+                    }),
+                )
+                .phone_icon(Icon::ShieldUser, cx);
         }
         if !moderation.is_empty() || !own {
             menu = menu.separator();
