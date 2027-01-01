@@ -1589,6 +1589,7 @@
     "Could not read {{name}}: {{error}}": "无法读取 {{name}}：{{error}}",
     "Attach": "附加",
     "Could not open the file dialog: {{error}}": "无法打开文件对话框：{{error}}",
+    "This message is too long, so it is attached as a file. Send it, or undo to get the text back.": "这条消息太长，因此已作为文件附加。直接发送，或撤销以取回文本。",
     "At most {{max}} files can be attached at once.": "一次最多可附加 {{max}} 个文件。",
     "{{name}} is a folder; only files can be sent.": "{{name}} 是文件夹；只能发送文件。",
     "{{name}} is empty.": "{{name}} 为空。",

@@ -4,6 +4,7 @@ use std::rc::Rc;
 use web_time::Instant;
 
 use diddy_core::CoreEvent;
+use diddy_core::slash_commands::parse_slash_command;
 use gpui::prelude::*;
 use gpui::{
     Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, StyleRefinement,
@@ -764,7 +765,8 @@ impl Workspace {
         if self.command_running {
             return;
         }
-        if self.send_attachments(window, cx)
+        if self.attach_if_too_long(window, cx)
+            || self.send_attachments(window, cx)
             || self.run_slash_command(window, cx)
             || self.send_in_mode(window, cx)
         {
@@ -790,6 +792,51 @@ impl Workspace {
             .core()
             .send_message(room_id.clone(), message);
         self.send_written(&room_id, written, request, window, cx);
+    }
+
+    /// A text too long for a message is attached as a file instead: no server
+    /// takes it. Returns whether that is what this Enter did, or why it could
+    /// not be done stands above the composer.
+    fn attach_if_too_long(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_editing() {
+            return false;
+        }
+        let Some(room_id) = self.state.read(cx).selected_room.clone() else {
+            return false;
+        };
+        let typed = self.composer.read(cx).value().to_owned();
+        let text = typed.trim();
+        let caption = self.attachments.read(cx).has_staged();
+        // Under files nothing is run as a command.
+        if !caption && (parse_slash_command(text).is_some() || plugins::has_command(text, cx)) {
+            return false;
+        }
+        let quote = match self.composer_mode() {
+            ComposerMode::ReplyPrivately(quote) => Some(quote.clone()),
+            _ => None,
+        };
+        let room = self.state.read(cx).mentioned_room(&room_id);
+        let encrypted = room.is_some_and(|room| room.is_encrypted);
+        if !autocomplete::needs_a_file(
+            emoji::replace_shortcodes(text, &self.mentions),
+            self.mentions.clone(),
+            crate::settings::markdown(cx),
+            quote,
+            encrypted,
+            caption,
+        ) {
+            return false;
+        }
+        let attached = self
+            .attachments
+            .update(cx, |files, cx| files.attach_long_message(&typed, cx));
+        if attached {
+            // Unlike `set_value`, this can be undone.
+            self.composer.update(cx, |input, cx| {
+                input.replace_range(0..typed.len(), "", window, cx)
+            });
+        }
+        true
     }
 
     /// Clears the composer once a plugin's slash command succeeded; keeps

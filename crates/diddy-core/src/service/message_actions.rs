@@ -38,7 +38,7 @@ use web_time::Duration;
 
 use super::{Core, CoreEvent, CoreFuture};
 use crate::message_actions::{EventSource, MessageSource, RoomPermissions};
-use crate::outgoing::{Outgoing, text_content};
+use crate::outgoing::{Outgoing, check_length, text_content};
 use crate::private_reply::{PrivateQuote, take_quote};
 use crate::quotes::{self, Loaded};
 use crate::timeline::{NameCache, TimelineUpdate};
@@ -259,6 +259,7 @@ impl Core {
                 room.own_user_id(),
                 timeline.is_threaded(),
             )?;
+            check_length(&content, 1, room)?;
             timeline
                 .send(content.into())
                 .await
@@ -286,8 +287,11 @@ impl Core {
             // The new text keeps the quote of a private reply.
             message.quote = quote_of_content(original.raw());
             let id = TimelineEventItemId::EventId(event_id);
+            let content = without_relation(message);
+            // The event of an edit holds the new text twice.
+            check_length(&content, 2, timeline.room())?;
             timeline
-                .edit(&id, EditedContent::RoomMessage(without_relation(message)))
+                .edit(&id, EditedContent::RoomMessage(content))
                 .await
                 .map_err(crate::tasks::error)?;
             Ok(())
@@ -538,6 +542,7 @@ impl Core {
             let last = last.unwrap_or_else(|| root.clone());
             let mut content = text_content(message);
             content.relates_to = Some(Relation::Thread(Thread::plain(root, last)));
+            check_length(&content, 1, timeline.room())?;
             timeline
                 .send(content.into())
                 .await

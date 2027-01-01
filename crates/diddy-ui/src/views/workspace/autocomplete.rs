@@ -11,7 +11,8 @@ use diddy_core::bot_commands::{
 };
 use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
 use diddy_core::{
-    MemberSummary, Mention, Outgoing, ROOM_MENTION, RoomPermissions, TextKind, mention_spans,
+    MemberSummary, Mention, Outgoing, PrivateQuote, ROOM_MENTION, RoomPermissions, TextKind,
+    mention_spans,
 };
 use gpui::Focusable as _;
 use gpui::prelude::*;
@@ -202,6 +203,35 @@ pub fn outgoing(text: String, mentions: Vec<Mention>, markdown: bool) -> Outgoin
         plain: !markdown,
         quote: None,
     }
+}
+
+/// Whether what is typed is too long for a message and has to go as a file.
+/// `caption`: files wait, which it would be the caption of. Else a command that
+/// shapes a message stays as it is typed: as a file it would be lost.
+pub fn needs_a_file(
+    text: String,
+    mentions: Vec<Mention>,
+    markdown: bool,
+    quote: Option<PrivateQuote>,
+    encrypted: bool,
+    caption: bool,
+) -> bool {
+    let message = if caption {
+        // As typed, and a file carries no quote.
+        Outgoing {
+            body: text,
+            mentions,
+            plain: !markdown,
+            ..Outgoing::default()
+        }
+    } else {
+        let message = outgoing(text, mentions, markdown);
+        if message.kind != TextKind::Text {
+            return false;
+        }
+        Outgoing { quote, ..message }
+    };
+    diddy_core::too_long(&message, encrypted, caption)
 }
 
 /// Whether `@room` is offered for what was typed after the `@`: part of the
@@ -1083,6 +1113,21 @@ pub trait Completes: Sized + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_message_goes_as_a_file_and_a_command_stays() {
+        let needs = |text: &str, caption| {
+            needs_a_file(text.to_owned(), Vec::new(), true, None, false, caption)
+        };
+        let long = "a".repeat(70_000);
+        assert!(!needs("hi", false));
+        assert!(needs(&long, false));
+        assert!(!needs(&format!("/me {long}"), false));
+        // Under files it is their caption, and no command.
+        assert!(needs(&format!("/me {long}"), true));
+        // A path is no command.
+        assert!(needs(&format!("/var/log: {long}"), false));
+    }
 
     #[test]
     fn member_failure_discards_early_permissions_and_closes_only_mentions() {

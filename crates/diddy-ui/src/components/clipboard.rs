@@ -12,6 +12,12 @@ pub enum ClipboardPaste {
     Images(Vec<(ImageFormat, Arc<Vec<u8>>)>),
 }
 
+/// Whether a pasted text can never be a message: it becomes a file rather than
+/// going into the field, where it would be shaped and spell-checked as well.
+pub fn too_long_to_paste(text: &str) -> bool {
+    text.len() > diddy_core::MAX_CONTENT_BYTES
+}
+
 fn pasteable_image(image: &gpui::Image) -> bool {
     image.format != ImageFormat::Svg && !image.bytes.is_empty()
 }
@@ -61,6 +67,13 @@ mod tests {
 
     fn text(text: &str) -> ClipboardEntry {
         ClipboardItem::new_string(text.to_owned()).entries.remove(0)
+    }
+
+    #[test]
+    fn only_a_text_that_no_message_takes_becomes_a_file() {
+        let most = "a".repeat(diddy_core::MAX_CONTENT_BYTES);
+        assert!(!too_long_to_paste(&most));
+        assert!(too_long_to_paste(&format!("{most}a")));
     }
 
     #[test]

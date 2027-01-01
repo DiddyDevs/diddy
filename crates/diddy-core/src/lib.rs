@@ -193,7 +193,10 @@ pub use message_preview::MessagePreview;
 pub use notify_modes::{NotifyMode, NotifyModes, NotifyTarget};
 pub use oauth::{LoginOptions, SsoProvider};
 pub use onboarding::Onboarding;
-pub use outgoing::{Mention, Outgoing, ROOM_MENTION, TextKind, link_mentions, mention_spans};
+pub use outgoing::{
+    MAX_CONTENT_BYTES, Mention, Outgoing, ROOM_MENTION, TextKind, link_mentions, mention_spans,
+    too_long,
+};
 pub use password_reset::{PasswordResetStart, check_new_password, normalize_reset_email};
 pub use paths::AppPaths;
 pub use planned::DeviceInfo;

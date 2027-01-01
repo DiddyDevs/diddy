@@ -38,7 +38,9 @@ use super::timeline::{self, sender};
 use super::trust_mark;
 use super::unsent_bar::unsent_bar;
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton};
-use super::workspace::autocomplete::{Completes, Completion, outgoing, writes_a_message};
+use super::workspace::autocomplete::{
+    Completes, Completion, needs_a_file, outgoing, writes_a_message,
+};
 use crate::components::bounce::{Scrolls, bounce};
 use crate::components::focus;
 use crate::components::{
@@ -381,7 +383,11 @@ impl ThreadPanel {
             window,
             |this, attachments, event: &AttachmentsEvent, window, cx| {
                 match event {
-                    AttachmentsEvent::SendRequested => this.send_files(window, cx),
+                    AttachmentsEvent::SendRequested => {
+                        if !this.attach_if_too_long(window, cx) {
+                            this.send_files(window, cx)
+                        }
+                    }
                     AttachmentsEvent::Sent => this.follow_end(cx),
                     AttachmentsEvent::NotSent(unsent) => {
                         let (place, message) = unsent.as_ref().clone();
@@ -997,7 +1003,42 @@ impl ThreadPanel {
             .update(cx, |attachments, cx| attachments.take_files(cx))
     }
 
+    /// A text too long for a message is attached as a file instead, as in the
+    /// room. Returns whether that is what this Enter did.
+    fn attach_if_too_long(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.writing.is_editing() {
+            return false;
+        }
+        let typed = self.composer.read(cx).value().to_owned();
+        let state = AppState::global(cx);
+        let room = state.read(cx).mentioned_room(&self.room_id);
+        let encrypted = room.is_some_and(|room| room.is_encrypted);
+        if !needs_a_file(
+            emoji::replace_shortcodes(typed.trim(), &self.mentions),
+            self.mentions.clone(),
+            crate::settings::markdown(cx),
+            None,
+            encrypted,
+            self.attachments.read(cx).has_staged(),
+        ) {
+            return false;
+        }
+        let attached = self
+            .attachments
+            .update(cx, |files, cx| files.attach_long_message(&typed, cx));
+        if attached {
+            // Unlike `set_value`, this can be undone.
+            self.composer.update(cx, |input, cx| {
+                input.replace_range(0..typed.len(), "", window, cx)
+            });
+        }
+        true
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.attach_if_too_long(window, cx) {
+            return;
+        }
         if !self.writing.is_editing() && self.attachments.read(cx).has_staged() {
             self.send_files(window, cx);
             return;

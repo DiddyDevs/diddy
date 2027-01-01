@@ -903,7 +903,8 @@ impl Core {
         room_id: &RoomId,
         content: matrix_sdk::ruma::events::room::message::RoomMessageEventContent,
     ) -> Result<()> {
-        let (timeline, _) = self.timeline_for(room_id).await?;
+        let (timeline, room) = self.timeline_for(room_id).await?;
+        crate::outgoing::check_length(&content, 1, &room)?;
         timeline
             .send(content.into())
             .await

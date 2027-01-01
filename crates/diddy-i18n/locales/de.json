@@ -670,6 +670,7 @@
     "Play": "Wiedergabe",
     "Attach": "Anhängen",
     "Could not open the file dialog: {{error}}": "Der Dateidialog konnte nicht geöffnet werden: {{error}}",
+    "This message is too long, so it is attached as a file. Send it, or undo to get the text back.": "Die Nachricht ist zu lang, deshalb ist sie als Datei angehängt. Sende sie, oder mach es rückgängig, um den Text zurückzuholen.",
     "{{name}} is a folder; only files can be sent.": "{{name}} ist ein Ordner; es können nur Dateien gesendet werden.",
     "Could not read {{name}}: {{error}}": "{{name}} konnte nicht gelesen werden: {{error}}",
     "At most {{max}} files can be attached at once.": "Höchstens {{max}} Dateien können gleichzeitig angehängt werden.",
