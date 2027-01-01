@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use matrix_sdk::ruma::api::client::membership::get_mutual_rooms;
 use matrix_sdk::ruma::events::StateEventType;
 use matrix_sdk::ruma::events::room::member::MembershipState;
+use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
 use matrix_sdk::ruma::{Int, UserId};
 use matrix_sdk::{Client, Room};
 use tracing::debug;
@@ -85,6 +86,15 @@ impl Core {
 
 use super::ignored_users::parse_user;
 
+pub(super) fn action_levels(levels: &RoomPowerLevels) -> ActionLevels {
+    ActionLevels {
+        kick: levels.kick.into(),
+        ban: levels.ban.into(),
+        invite: levels.invite.into(),
+        change_power: levels.for_state(StateEventType::RoomPowerLevels).into(),
+    }
+}
+
 async fn moderation_of(room: &Room, user_id: &UserId, bots: &RoomBots) -> MemberModeration {
     let own = room.own_user_id();
     let levels = room.power_levels_or_default().await;
@@ -113,12 +123,7 @@ async fn moderation_of(room: &Room, user_id: &UserId, bots: &RoomBots) -> Member
         is_space: room.is_space(),
         own_power: power_level(levels.for_user(own)),
         target_power: power_level(levels.for_user(user_id)),
-        levels: ActionLevels {
-            kick: levels.kick.into(),
-            ban: levels.ban.into(),
-            invite: levels.invite.into(),
-            change_power: levels.for_state(StateEventType::RoomPowerLevels).into(),
-        },
+        levels: action_levels(&levels),
         may_delete_messages: levels.user_can_redact_event_of_other(own),
         standing,
         change,

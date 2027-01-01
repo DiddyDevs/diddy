@@ -3,6 +3,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use diddy_core::member_moderation::menu_label;
+use diddy_core::moderation::ModerationAction;
+use diddy_core::slash_commands::Targets;
 use diddy_core::{
     Core, CoreEvent, MemberRole, MemberSort, MemberSummary, Membership, RoomMembers, UserRef,
 };
@@ -21,13 +24,14 @@ use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
     Tooltip, focus, h_flex, icon, skeleton, skeleton_circle, v_flex,
 };
+use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::members_page_model::count_label;
 use crate::membership_model::{
-    MemberList, MemberRow, MemberSearchIndex, MemberView, ReadMembers, Standing, changed_typists,
-    compact_count, filter_title, groups_offline, member_badge, member_result_label,
-    member_subtitle, member_tag, no_members_label, reads_at_once, role_note, rows_show,
-    waiting_requests,
+    KnockAnswers, MemberList, MemberRow, MemberSearchIndex, MemberView, ReadMembers, Standing,
+    changed_typists, compact_count, filter_title, groups_offline, member_badge,
+    member_result_label, member_subtitle, member_tag, moderation_actions, no_members_label,
+    reads_at_once, role_note, rows_show, waiting_requests,
 };
 use crate::native::FieldKind;
 use crate::profile_model::shown_presence;
@@ -45,6 +49,9 @@ const ROW_HEIGHT: Rems = fs(44.);
 const AVATAR_SIZE: Pixels = px(32.);
 /// As [`ROW_HEIGHT`], on a phone.
 const PHONE_ROW: f32 = 56.;
+/// The rows of those who ask to join, with their reason and the answers.
+const REQUEST_ROW: Rems = fs(80.);
+const PHONE_REQUEST_ROW: f32 = 100.;
 
 pub enum MemberPanelEvent {
     Close,
@@ -52,6 +59,8 @@ pub enum MemberPanelEvent {
     /// A member was clicked, or "Profile" chosen in their menu; their profile
     /// card opens.
     MemberClicked(UserRef),
+    /// "Kick" or "Ban" in a member's menu.
+    Moderate(UserRef, ModerationAction),
 }
 
 /// The open menu of the drawer, where it was opened.
@@ -86,6 +95,8 @@ pub struct MemberPanel {
     /// Cached counts from `members`, avoiding a full scan per render.
     joined_count: Option<u64>,
     knocked_count: usize,
+    /// The requests to join answered from their rows.
+    answers: KnockAnswers,
     /// Whether historic left/kicked/banned members have been requested for
     /// this room yet.
     include_historic: bool,
@@ -200,6 +211,7 @@ impl MemberPanel {
             search_index: MemberSearchIndex::default(),
             joined_count: None,
             knocked_count: 0,
+            answers: KnockAnswers::default(),
             include_historic: false,
             loading_historic: false,
             filter: Membership::Joined,
@@ -290,6 +302,7 @@ impl MemberPanel {
         self.loading_historic &= !historic;
         self.joined_count = Some(joined as u64);
         self.knocked_count = knocked;
+        self.answers.listed(&list.members);
         let old_index = std::mem::replace(&mut self.search_index, index);
         let old = (self.members.replace(list), old_index);
         // Letting go of the names of a big room takes a moment as well.
@@ -456,6 +469,50 @@ impl MemberPanel {
         self.scroll.scroll_to_item(0, gpui::ScrollStrategy::Top);
     }
 
+    /// "Let In" or "Turn Down" in the row of somebody who asks to join: no
+    /// question, as on their card.
+    fn answer_request(
+        &mut self,
+        user_id: String,
+        since: Option<u64>,
+        answer: ModerationAction,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.answers.start(&user_id, since, answer) {
+            return;
+        }
+        let targets = Targets {
+            users: vec![user_id.clone()],
+            servers: Vec::new(),
+        };
+        let run = self
+            .core
+            .moderate_users(self.room_id.clone(), answer, targets, None);
+        cx.spawn(async move |this, cx| {
+            let error = match run.await {
+                Ok(report) => report
+                    .failed
+                    .into_iter()
+                    .next()
+                    .map(|(_, why)| anyhow::anyhow!(why)),
+                Err(err) => Some(err),
+            };
+            let Some(error) = error else {
+                return;
+            };
+            // The panel may be of another room by now; this is told all the
+            // same.
+            cx.update(|cx| FailedAction::answering(answer).tell(&error, cx));
+            this.update(cx, |this, cx| {
+                this.answers.failed(&user_id, since);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn open_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
         self.menu = Some(menu);
         cx.notify();
@@ -505,18 +562,35 @@ impl MemberPanel {
             }
             Menu::User(position, user) => {
                 let profile_user = user.clone();
-                user_menu(
+                let actions = self.members.as_deref().map_or_else(Vec::new, |list| {
+                    moderation_actions(list, &user.id, self.state.read(cx).own_user_id())
+                });
+                let profile_view = view.clone();
+                let menu = user_menu(
                     *position,
                     user.clone(),
                     None,
                     cx,
                     move |_, cx| {
                         let user = profile_user.clone();
-                        view.update(cx, |_, cx| cx.emit(MemberPanelEvent::MemberClicked(user)))
+                        profile_view
+                            .update(cx, |_, cx| cx.emit(MemberPanelEvent::MemberClicked(user)))
                             .ok();
                     },
                     close,
-                )
+                );
+                actions
+                    .into_iter()
+                    .enumerate()
+                    .fold(menu, |menu, (ix, action)| {
+                        let (view, user) = (view.clone(), user.clone());
+                        let menu = if ix == 0 { menu.separator() } else { menu };
+                        menu.item(menu_label(action), None, false, move |_, _, cx| {
+                            let event = MemberPanelEvent::Moderate(user.clone(), action);
+                            view.update(cx, |_, cx| cx.emit(event)).ok();
+                        })
+                        .danger()
+                    })
             }
         })
     }
@@ -527,6 +601,8 @@ impl MemberPanel {
         let typing = self.typing.clone();
         let selected = self.selected.clone();
         let panel = cx.weak_entity();
+        let requests = self.filter == Membership::Knocked;
+        let answers = self.answers.clone();
         let rows = uniform_list("member-list", list.rows.len(), move |range, _, cx| {
             panel
                 .update(cx, |panel, cx| panel.watch_rows(range.clone(), cx))
@@ -566,7 +642,17 @@ impl MemberPanel {
                         let note = theme
                             .cell
                             .and_then(|_| role_note(member.power_level, &members.power_tags));
-                        render_member(member, row, tag, note, &state, &panel, &theme, cx)
+                        let request = requests.then(|| {
+                            let standing = member.membership.into();
+                            Request {
+                                let_in: members.moderator.may_let_in(standing),
+                                turn_down: members
+                                    .moderator
+                                    .may_turn_down(member.power_level, standing),
+                                running: answers.running(&member.user_id),
+                            }
+                        });
+                        render_member(member, row, tag, note, request, &state, &panel, &theme, cx)
                     }
                 })
                 .collect::<Vec<_>>()
@@ -783,12 +869,68 @@ struct RowData {
     selected: bool,
 }
 
+/// What the row of somebody who asks to join offers.
+#[derive(Clone, Copy)]
+struct Request {
+    let_in: bool,
+    turn_down: bool,
+    /// The answer on its way.
+    running: Option<ModerationAction>,
+}
+
+/// "Let In" and "Turn Down", as far as allowed.
+fn answer_buttons(
+    member: &MemberSummary,
+    row: usize,
+    request: Request,
+    panel: &WeakEntity<MemberPanel>,
+) -> impl IntoElement + use<> {
+    let button = |id: &'static str, label: &'static str, answer: ModerationAction| {
+        let panel = panel.clone();
+        let user_id = member.user_id.clone();
+        let since = member.since;
+        Button::new((id, row), label)
+            .loading(request.running == Some(answer))
+            .disabled(request.running.is_some_and(|running| running != answer))
+            .on_click(move |_, _, cx| {
+                panel
+                    .update(cx, |panel, cx| {
+                        panel.answer_request(user_id.clone(), since, answer, cx)
+                    })
+                    .ok();
+            })
+    };
+    h_flex()
+        .id(("member-answers", row))
+        .mt(px(4.))
+        .gap(px(6.))
+        // A press on a button that waits is not one on the row.
+        .on_click(|_, _, cx| cx.stop_propagation())
+        .children(request.let_in.then(|| {
+            button(
+                "member-let-in",
+                diddy_i18n::t!("Let In"),
+                ModerationAction::Invite,
+            )
+            .primary()
+        }))
+        .children(request.turn_down.then(|| {
+            button(
+                "member-turn-down",
+                diddy_i18n::t!("Turn Down"),
+                ModerationAction::Kick,
+            )
+            .secondary()
+        }))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_member(
     member: &MemberSummary,
     row: RowData,
     tag: SharedString,
     note: Option<String>,
+    request: Option<Request>,
     state: &Entity<AppState>,
     panel: &WeakEntity<MemberPanel>,
     theme: &Theme,
@@ -808,14 +950,19 @@ fn render_member(
     } else {
         known.map(|p| p.state)
     };
-    let subtitle = member_subtitle(
-        if own {
-            state.own_presence.status_message.as_deref()
-        } else {
-            known.and_then(|p| p.status_msg.as_deref())
-        },
-        member.bot,
-    );
+    let subtitle = match request {
+        // Why they ask says more here than how they are.
+        Some(_) => member_subtitle(member.reason.as_deref(), false),
+        None => member_subtitle(
+            if own {
+                state.own_presence.status_message.as_deref()
+            } else {
+                known.and_then(|p| p.status_msg.as_deref())
+            },
+            member.bot,
+        ),
+    };
+    let asks = request.is_some();
     // The drawer shows the Diddy name style only, not the tag colour.
     let color =
         sender_color(&member.user_id, profile, None, false, theme).unwrap_or(theme.foreground);
@@ -856,7 +1003,8 @@ fn render_member(
         .absolute()
         .right(px(6.))
         .top_0()
-        .bottom_0()
+        // Level with the name where answers stand below it.
+        .map(|el| if asks { el.pt(px(6.)) } else { el.bottom_0() })
         .invisible()
         .group_hover("member-row", |el| el.visible())
         .child(
@@ -899,12 +1047,15 @@ fn render_member(
         .id(("member", row.index))
         .group("member-row")
         .relative()
-        .h(ROW_HEIGHT)
+        .h(if asks { REQUEST_ROW } else { ROW_HEIGHT })
         .w_full()
         .px(px(8.))
         .gap(px(10.))
         .rounded(corner)
-        .when(phone, |el| el.h(fs(54.)).gap(px(12.)))
+        .when(phone, |el| {
+            let height = if asks { PHONE_REQUEST_ROW - 2. } else { 54. };
+            el.h(fs(height)).gap(px(12.))
+        })
         .when(row.selected && !phone, |el| el.bg(active))
         .when(plate.is_some(), |el| el.overflow_hidden())
         .children(plate.map(|plate| {
@@ -946,7 +1097,12 @@ fn render_member(
                         .line_height(fs(if phone { 17. } else { 15. }))
                         .text_color(theme.muted_foreground)
                         .child(subtitle)
-                })),
+                }))
+                .children(
+                    request
+                        .filter(|request| request.let_in || request.turn_down)
+                        .map(|request| answer_buttons(member, row.index, request, panel)),
+                ),
         )
         .when(row.typing, |el| el.child(typing_badge(theme)))
         .children(note.map(|note| {
@@ -996,7 +1152,7 @@ fn render_member(
         .into_any_element();
     if phone {
         div()
-            .h(fs(PHONE_ROW))
+            .h(fs(if asks { PHONE_REQUEST_ROW } else { PHONE_ROW }))
             .pt(fs(1.))
             .child(element)
             .into_any_element()

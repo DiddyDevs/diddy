@@ -1096,6 +1096,8 @@
     "Could not open the chat": "无法打开聊天",
     "Could not join the old room": "无法加入旧房间",
     "Could not send the command": "无法发送命令",
+    "Could not let them in": "无法允许对方加入",
+    "Could not turn down the request": "无法拒绝加入请求",
     "Good morning": "早上好",
     "Good afternoon": "下午好",
     "Good evening": "晚上好",

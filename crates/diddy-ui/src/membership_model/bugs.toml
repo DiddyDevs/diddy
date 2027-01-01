@@ -1,0 +1,27 @@
+[[bug]]
+name = "knock-answered-twice"
+file = "membership_model.rs"
+find = "self.sent.contains_key(user_id)"
+plant = "false"
+rule = "a request is answered once"
+
+[[bug]]
+name = "knock-answer-forgotten-on-any-list"
+file = "membership_model.rs"
+find = "member.user_id == *user_id && asks(member, *since)"
+plant = "false"
+rule = "the buttons wait while their answer is under way"
+
+[[bug]]
+name = "knock-answer-kept-for-the-next-request"
+file = "membership_model.rs"
+find = "member.since == since"
+plant = "true"
+rule = "no button is left waiting"
+
+[[bug]]
+name = "knock-late-failure-taken"
+file = "membership_model.rs"
+find = "*asked == since"
+plant = "true"
+rule = "the buttons wait while their answer is under way"

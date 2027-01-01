@@ -4,7 +4,7 @@
 //! invited members. The requests are in `service/member_moderation.rs` and
 //! `service/slash.rs` ([`ModerationAction`] is shared with the commands).
 
-use crate::membership::CREATOR_POWER;
+use crate::membership::{CREATOR_POWER, Membership};
 use crate::moderation::ModerationAction;
 use crate::senders::{PowerTag, RoomSenders};
 use diddy_i18n::{t, tc};
@@ -21,6 +21,18 @@ pub enum MemberStanding {
     /// The server does not tell.
     #[default]
     Unknown,
+}
+
+impl From<Membership> for MemberStanding {
+    fn from(membership: Membership) -> Self {
+        match membership {
+            Membership::Joined => Self::Joined,
+            Membership::Invited => Self::Invited,
+            Membership::Knocked => Self::Knocked,
+            Membership::Left | Membership::Kicked => Self::Left,
+            Membership::Banned => Self::Banned,
+        }
+    }
 }
 
 /// The last membership change: who made it, why and when.
@@ -51,6 +63,54 @@ impl Default for ActionLevels {
             invite: 0,
             change_power: 50,
         }
+    }
+}
+
+/// What the user's own level in a room lets them do to others there: what the
+/// profile card and the member list offer. Nothing of it applies to
+/// themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Moderator {
+    /// [`CREATOR_POWER`] for room creators with unlimited power.
+    pub own_power: i64,
+    pub levels: ActionLevels,
+}
+
+impl Moderator {
+    /// Whether the user has the level an action takes and more power than
+    /// somebody with `power`.
+    fn above(self, level: i64, power: i64) -> bool {
+        self.own_power >= level && self.own_power > power
+    }
+
+    pub fn may_kick(self, power: i64, standing: MemberStanding) -> bool {
+        standing == MemberStanding::Joined && self.above(self.levels.kick, power)
+    }
+
+    pub fn may_ban(self, power: i64, standing: MemberStanding) -> bool {
+        standing != MemberStanding::Banned && self.above(self.levels.ban, power)
+    }
+
+    /// Whether the user may answer a request to join with an invite.
+    pub fn may_let_in(self, standing: MemberStanding) -> bool {
+        standing == MemberStanding::Knocked && self.own_power >= self.levels.invite
+    }
+
+    /// Whether the user may refuse a request to join, which is a kick.
+    pub fn may_turn_down(self, power: i64, standing: MemberStanding) -> bool {
+        standing == MemberStanding::Knocked && self.above(self.levels.kick, power)
+    }
+
+    /// The moderation entries of a person's menu, in the previous client's
+    /// order. Inviting is offered apart from these.
+    pub fn menu_actions(self, power: i64, standing: MemberStanding) -> Vec<ModerationAction> {
+        [
+            (self.may_kick(power, standing), ModerationAction::Kick),
+            (self.may_ban(power, standing), ModerationAction::Ban),
+        ]
+        .into_iter()
+        .filter_map(|(allowed, action)| allowed.then_some(action))
+        .collect()
     }
 }
 
@@ -218,32 +278,28 @@ impl MemberModeration {
     }
 
     /// Whether the user has more power than the member. Creators outrank
-    /// everybody but other creators.
+    /// everybody but other creators, as no level reaches theirs.
     pub fn outranks(&self) -> bool {
-        match (self.own_creator(), self.target_creator()) {
-            (true, true) => false,
-            (true, false) => true,
-            (false, true) => false,
-            (false, false) => self.own_power > self.target_power,
-        }
+        self.own_power > self.target_power
     }
 
     fn may(&self, level: i64) -> bool {
-        self.own_creator() || self.own_power >= level
+        self.own_power >= level
+    }
+
+    fn moderator(&self) -> Moderator {
+        Moderator {
+            own_power: self.own_power,
+            levels: self.levels,
+        }
     }
 
     pub fn may_kick(&self) -> bool {
-        !self.is_self()
-            && self.standing == MemberStanding::Joined
-            && self.may(self.levels.kick)
-            && self.outranks()
+        !self.is_self() && self.moderator().may_kick(self.target_power, self.standing)
     }
 
     pub fn may_ban(&self) -> bool {
-        !self.is_self()
-            && self.standing != MemberStanding::Banned
-            && self.may(self.levels.ban)
-            && self.outranks()
+        !self.is_self() && self.moderator().may_ban(self.target_power, self.standing)
     }
 
     /// Unbanning is a kick of a banned member: it takes both levels.
@@ -260,24 +316,23 @@ impl MemberModeration {
 
     /// Whether the user may answer a request to join with an invite.
     pub fn may_let_in(&self) -> bool {
-        self.standing == MemberStanding::Knocked && self.may(self.levels.invite)
+        self.moderator().may_let_in(self.standing)
     }
 
     /// Whether the user may refuse a request to join, which is a kick.
     pub fn may_turn_down(&self) -> bool {
-        self.standing == MemberStanding::Knocked && self.may(self.levels.kick) && self.outranks()
+        self.moderator()
+            .may_turn_down(self.target_power, self.standing)
     }
 
-    /// The moderation entries of the card's options menu, in the previous
-    /// client's order. Inviting is offered for every room by the card itself.
+    /// The moderation entries of the card's options menu. Inviting is offered
+    /// for every room by the card itself.
     pub fn menu_actions(&self) -> Vec<ModerationAction> {
-        [
-            (self.may_kick(), ModerationAction::Kick),
-            (self.may_ban(), ModerationAction::Ban),
-        ]
-        .into_iter()
-        .filter_map(|(allowed, action)| allowed.then_some(action))
-        .collect()
+        if self.is_self() {
+            return Vec::new();
+        }
+        self.moderator()
+            .menu_actions(self.target_power, self.standing)
     }
 
     /// Whether the power chip opens the picker.
@@ -504,6 +559,30 @@ mod tests {
         m.target_power = CREATOR_POWER;
         assert!(!m.may_kick());
         assert!(!m.may_change_power());
+    }
+
+    #[test]
+    fn the_member_list_offers_what_the_card_offers() {
+        let moderator = Moderator {
+            own_power: 50,
+            levels: ActionLevels::default(),
+        };
+        let menu = |power, membership: Membership| moderator.menu_actions(power, membership.into());
+        assert_eq!(
+            menu(0, Membership::Joined),
+            [ModerationAction::Kick, ModerationAction::Ban]
+        );
+        assert_eq!(menu(50, Membership::Joined), []);
+        assert_eq!(menu(0, Membership::Kicked), [ModerationAction::Ban]);
+        assert_eq!(menu(0, Membership::Banned), []);
+        assert!(moderator.may_let_in(Membership::Knocked.into()));
+        assert!(moderator.may_turn_down(0, Membership::Knocked.into()));
+        assert!(!moderator.may_turn_down(0, Membership::Joined.into()));
+        // Everybody may invite by default, but not turn somebody down.
+        let member = Moderator::default();
+        assert!(member.may_let_in(MemberStanding::Knocked));
+        assert!(!member.may_turn_down(0, MemberStanding::Knocked));
+        assert_eq!(member.menu_actions(0, MemberStanding::Joined), []);
     }
 
     #[test]

@@ -297,6 +297,7 @@ mod tests {
             membership,
             since: None,
             bot: false,
+            reason: None,
         };
         let mut present = Present::default();
         present.invited(&["@quick:x".into()]);

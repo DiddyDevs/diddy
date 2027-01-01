@@ -180,7 +180,9 @@ pub use media_message::{
     MediaPreview, MediaSourceRef, Spoiler, UploadProgress, check_upload_size, default_download_dir,
     format_size, image_blurhash, kind_for_mime, kind_label, media_summary,
 };
-pub use member_moderation::{MemberModeration, MemberNotice, MemberStanding, PowerChange};
+pub use member_moderation::{
+    MemberModeration, MemberNotice, MemberStanding, Moderator, PowerChange,
+};
 pub use membership::{
     AskFirst, CreatedRoom, InviteKind, InviteSummary, LeaveWarning, LeftRoomSummary, MemberRole,
     MemberSort, MemberSummary, Membership, NewRoom, RoomMembers, alias_local_part,
