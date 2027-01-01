@@ -63,6 +63,15 @@ fn thread_key(room_id: &str, root_event_id: &str) -> Result<ThreadKey> {
     Ok((RoomId::parse(room_id)?, EventId::parse(root_event_id)?))
 }
 
+fn thread_receipt(event_id: &str, public: bool) -> Result<(ReceiptType, OwnedEventId)> {
+    let kind = if public {
+        ReceiptType::Read
+    } else {
+        ReceiptType::ReadPrivate
+    };
+    Ok((kind, EventId::parse(event_id)?))
+}
+
 struct OpenThread {
     timeline: Arc<Timeline>,
     forwarder: JoinHandle<()>,
@@ -468,24 +477,25 @@ impl Core {
         })
     }
 
-    /// Sends a read receipt for the newest event of the open thread, with the
-    /// thread's `thread_id`. The room's own receipt covers only messages
-    /// outside of threads, so without this a room with a new thread reply
-    /// would stay unread.
-    pub fn mark_thread_read(&self, room_id: String, root_event_id: String) -> CoreFuture<()> {
+    /// The thread timeline supplies the thread_id. Its tail may already be
+    /// ahead of the reply the panel displayed when it requested the receipt.
+    pub fn mark_thread_read(
+        &self,
+        room_id: String,
+        root_event_id: String,
+        event_id: String,
+        timestamp_ms: u64,
+    ) -> CoreFuture<()> {
         let core = self.clone();
         self.run(async move {
             let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
-            let kind = if core.inner.public_receipts.load(Ordering::Relaxed) {
-                ReceiptType::Read
-            } else {
-                ReceiptType::ReadPrivate
-            };
+            let public = core.inner.public_receipts.load(Ordering::Relaxed);
+            let (kind, target) = thread_receipt(&event_id, public)?;
             timeline
-                .mark_as_read(kind)
+                .send_single_receipt(kind, target)
                 .await
                 .map_err(crate::tasks::error)?;
-            core.thread_marked_read(&room_id, &root_event_id);
+            core.thread_marked_read(&room_id, &root_event_id, timestamp_ms);
             Ok(())
         })
     }
@@ -737,6 +747,15 @@ async fn edit_sources(room: &Room, event_id: &EventId) -> Vec<EventSource> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_thread_receipts_target_the_displayed_reply() {
+        for (public, expected) in [(true, ReceiptType::Read), (false, ReceiptType::ReadPrivate)] {
+            let (kind, target) = thread_receipt("$displayed", public).unwrap();
+            assert_eq!(kind, expected);
+            assert_eq!(target.as_str(), "$displayed");
+        }
+    }
 
     #[test]
     fn an_edit_finds_the_quote_of_a_private_reply() {

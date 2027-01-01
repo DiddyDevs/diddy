@@ -731,16 +731,19 @@ impl ThreadPanel {
         if !(self.at_bottom && window_active && self.loaded) {
             return;
         }
-        let Some(latest) = newest_reply(&self.items, &self.root_event_id) else {
+        let Some((latest, timestamp_ms)) = newest_reply(&self.items, &self.root_event_id) else {
             return;
         };
         if self.last_read_event.as_deref() == Some(latest) {
             return;
         }
         self.last_read_event = Some(latest.to_owned());
-        let request = self
-            .core
-            .mark_thread_read(self.room_id.clone(), self.root_event_id.clone());
+        let request = self.core.mark_thread_read(
+            self.room_id.clone(),
+            self.root_event_id.clone(),
+            latest.to_owned(),
+            timestamp_ms,
+        );
         cx.spawn(async move |this, cx| {
             if let Err(err) = request.await {
                 tracing::warn!("marking the thread as read failed: {err:#}");
