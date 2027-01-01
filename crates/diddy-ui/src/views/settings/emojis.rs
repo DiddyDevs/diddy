@@ -251,6 +251,7 @@ impl SettingsView {
         });
         let usage = kit::segmented(
             "pack-image-usage",
+            diddy_i18n::t!("Use as"),
             &PackUsage::LABELS.map(diddy_i18n::text),
             edit.usage.index(),
             on_usage,
@@ -302,6 +303,7 @@ impl SettingsView {
         });
         let usage = kit::segmented(
             "personal-pack-usage",
+            diddy_i18n::t!("Use new images as"),
             &PackUsage::LABELS.map(diddy_i18n::text),
             self.emojis.usage.index(),
             on_usage,

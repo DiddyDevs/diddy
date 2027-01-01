@@ -75,6 +75,10 @@ pub(in crate::views) fn switch_row(
     change: impl Fn(bool, &mut Window, &mut App) + 'static,
     theme: &Theme,
 ) -> Div {
+    let title: SharedString = title.into();
+    let toggle = Toggle::new(id, title.clone(), on)
+        .description(text)
+        .on_change(change);
     h_flex()
         .flex_none()
         .gap(px(12.))
@@ -89,7 +93,7 @@ pub(in crate::views) fn switch_row(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().font_weight(FontWeight::MEDIUM).child(title.into()))
+                .child(div().font_weight(FontWeight::MEDIUM).child(title))
                 .child(
                     div()
                         .text_size(fs(font_size::CAPTION))
@@ -98,7 +102,7 @@ pub(in crate::views) fn switch_row(
                         .child(text),
                 ),
         )
-        .child(Toggle::new(id, on).on_change(change))
+        .child(toggle)
 }
 
 /// Cards of which one is chosen, side by side. `pick` gets the index of the

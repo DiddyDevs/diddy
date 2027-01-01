@@ -73,7 +73,7 @@ impl PhoneRoleSheet {
                     .gap(px(14.))
                     .child(icon(glyph, px(22.)))
                     .child(div().flex_1().text_size(px(17.)).child(label))
-                    .child(Toggle::new(id, on).on_change(move |on, _, cx| {
+                    .child(Toggle::new(id, label, on).on_change(move |on, _, cx| {
                         this.update(cx, |this, cx| {
                             if let Some((_, media)) = &mut this.choice {
                                 if camera {

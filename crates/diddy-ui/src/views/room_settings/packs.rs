@@ -358,6 +358,7 @@ impl RoomSettingsDialog {
                 let view = cx.weak_entity();
                 let usage = kit::segmented(
                     "room-pack-usage",
+                    diddy_i18n::t!("Use as"),
                     &PackUsage::LABELS.map(diddy_i18n::text),
                     self.packs.usage.index(),
                     move |index, _, cx| {

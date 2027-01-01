@@ -155,7 +155,8 @@ impl CallView {
         let slider = if theme.cell.is_some() {
             cells::slider(cx, window, id, percent, range, None, None, None, on_change)
         } else {
-            controls::surface(cx, window, id, percent, range, None, on_change)
+            let name = call_volume_model::title(sound);
+            controls::surface(cx, window, id, name, percent, range, None, on_change)
                 .w_full()
                 .into_any_element()
         };

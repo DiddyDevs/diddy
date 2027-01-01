@@ -284,7 +284,8 @@ impl SettingsView {
             )
             .child({
                 let view = view.clone();
-                Toggle::new("report-redact", dialog.redact).on_change(move |on, _, cx| {
+                let label = t!("Replace identifying details");
+                Toggle::new("report-redact", label, dialog.redact).on_change(move |on, _, cx| {
                     view.update(cx, |this, cx| {
                         if let Some(dialog) = this.about.report.as_mut() {
                             dialog.redact = on;

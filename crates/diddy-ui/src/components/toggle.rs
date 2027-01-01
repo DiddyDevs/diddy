@@ -1,6 +1,6 @@
 use gpui::{
-    AnimationExt as _, App, ClickEvent, ElementId, IntoElement, ParentElement, RenderOnce,
-    SpringAnimation, Styled, Window, div, prelude::*, px,
+    AnimationExt as _, App, ClickEvent, ElementId, IntoElement, ParentElement, RenderOnce, Role,
+    SharedString, SpringAnimation, Styled, Toggled, Window, div, prelude::*, px,
 };
 
 use super::{focus, motion};
@@ -14,19 +14,30 @@ type ChangeHandler = Box<dyn Fn(bool, &mut Window, &mut App) + 'static>;
 #[derive(IntoElement)]
 pub struct Toggle {
     id: ElementId,
+    /// What it switches, for a screen reader: nothing of it is drawn.
+    label: SharedString,
+    description: Option<SharedString>,
     checked: bool,
     disabled: bool,
     on_change: Option<ChangeHandler>,
 }
 
 impl Toggle {
-    pub fn new(id: impl Into<ElementId>, checked: bool) -> Self {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, checked: bool) -> Self {
         Self {
             id: id.into(),
+            label: label.into(),
+            description: None,
             checked,
             disabled: false,
             on_change: None,
         }
+    }
+
+    /// What a screen reader adds after the name, such as the note under a row's title.
+    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
+        self.description = Some(description.into());
+        self
     }
 
     /// Dimmed and ignores clicks.
@@ -132,6 +143,12 @@ impl RenderOnce for Toggle {
             );
         let control = div()
             .id(self.id)
+            .role(Role::Switch)
+            .aria_label(self.label)
+            .aria_toggled(Toggled::from(checked))
+            .when_some(self.description, |el, description| {
+                el.aria_description(description)
+            })
             .flex()
             .items_center()
             .flex_none()

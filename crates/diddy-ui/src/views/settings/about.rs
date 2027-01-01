@@ -573,6 +573,7 @@ impl SettingsView {
                             ),
                             Some(kit::segmented(
                                 "update-channel",
+                                t!("Update channel"),
                                 &CHANNELS.map(channel_label),
                                 CHANNELS
                                     .iter()

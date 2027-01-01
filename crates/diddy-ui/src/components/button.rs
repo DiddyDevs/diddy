@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use gpui::{
     App, ClickEvent, ElementId, FontWeight, IntoElement, ParentElement, RenderImage, RenderOnce,
-    SharedString, Styled, Window, img, prelude::*, px,
+    Role, SharedString, Styled, Window, img, prelude::*, px,
 };
 
 use super::press::rounded_press_mark;
@@ -45,6 +45,8 @@ pub(super) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App) + '
 pub struct Button {
     id: ElementId,
     label: SharedString,
+    /// What a screen reader calls it, where the label alone does not say enough.
+    spoken: Option<SharedString>,
     variant: ButtonVariant,
     loading: bool,
     disabled: bool,
@@ -64,6 +66,7 @@ impl Button {
         Self {
             id: id.into(),
             label: label.into(),
+            spoken: None,
             variant: ButtonVariant::default(),
             loading: false,
             disabled: false,
@@ -161,6 +164,12 @@ impl Button {
         self
     }
 
+    /// Names the button for a screen reader, in place of its label.
+    pub fn spoken(mut self, name: impl Into<SharedString>) -> Self {
+        self.spoken = Some(name.into());
+        self
+    }
+
     /// Shows a spinner and ignores clicks.
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
@@ -249,6 +258,8 @@ impl RenderOnce for Button {
         let corner = px(if emphasis { 14. } else { 11. });
         h_flex()
             .id(self.id)
+            .role(Role::Button)
+            .aria_label(self.spoken.unwrap_or_else(|| self.label.clone()))
             .flex_none()
             .h(if self.pill || self.tall {
                 fs(40.)

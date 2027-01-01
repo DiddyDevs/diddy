@@ -734,6 +734,7 @@ fn delete_choice(
         labels.to_vec(),
         selected.unwrap_or_default(),
     )
+    .label(diddy_i18n::t!("Delete their messages"))
     .disabled(busy)
     .on_select(move |index, _, cx| {
         view.update(cx, |this, cx| {

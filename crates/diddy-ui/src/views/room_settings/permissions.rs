@@ -303,14 +303,23 @@ impl RoomSettingsDialog {
                 levels.iter().map(|level| label(*level).into()).collect();
             let selected = levels.iter().position(|level| *level == value).unwrap_or(0);
             let view = cx.weak_entity();
-            kit::select(cx, window, id, &labels, selected, move |index, _, cx| {
-                let level = levels[index];
-                view.update(cx, |this, cx| {
-                    this.permissions.pending.set(permission, level, current);
-                    cx.notify();
-                })
-                .ok();
-            })
+            let title = row.title();
+            kit::select(
+                cx,
+                window,
+                id,
+                title,
+                &labels,
+                selected,
+                move |index, _, cx| {
+                    let level = levels[index];
+                    view.update(cx, |this, cx| {
+                        this.permissions.pending.set(permission, level, current);
+                        cx.notify();
+                    })
+                    .ok();
+                },
+            )
         };
         // A frame marks what is not applied yet.
         let control = div()

@@ -312,7 +312,8 @@ impl SettingsView {
         let this = cx.entity();
         let id = plugin.id.clone();
         let broken = matches!(plugin.status, PluginStatus::Broken { .. });
-        let toggle = switch(("plugin-enabled", index), plugin.enabled, {
+        let name = plugin.name.clone();
+        let toggle = switch(("plugin-enabled", index), name, plugin.enabled, {
             move |enabled, _, cx| {
                 let id = id.clone();
                 this.update(cx, |this, cx| {
@@ -833,7 +834,7 @@ fn setting_row(
     };
     let control = match (&spec.kind, &setting.value) {
         (SettingKind::Toggle { .. }, SettingValue::Toggle(on)) => {
-            switch(id, *on, move |on, _, cx| {
+            switch(id, spec.label.clone(), *on, move |on, _, cx| {
                 change(SettingValue::Toggle(on), cx)
             })
         }
@@ -844,11 +845,20 @@ fn setting_row(
                 .collect();
             let values: Vec<String> = options.iter().map(|option| option.value.clone()).collect();
             let selected = values.iter().position(|v| v == current).unwrap_or(0);
-            kit::select(cx, window, id, &labels, selected, move |index, _, cx| {
-                if let Some(value) = values.get(index) {
-                    change(SettingValue::Choice(value.clone()), cx);
-                }
-            })
+            let title = spec.label.clone();
+            kit::select(
+                cx,
+                window,
+                id,
+                title,
+                &labels,
+                selected,
+                move |index, _, cx| {
+                    if let Some(value) = values.get(index) {
+                        change(SettingValue::Choice(value.clone()), cx);
+                    }
+                },
+            )
         }
         (SettingKind::Range { min, max, step, .. }, SettingValue::Number(number)) => {
             let (min, max, step, number) = (*min, *max, *step, *number);

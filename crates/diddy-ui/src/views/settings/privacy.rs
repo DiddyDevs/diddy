@@ -375,7 +375,8 @@ impl SettingsView {
             Some(marked) => {
                 let view = cx.weak_entity();
                 let choices = AUDIENCES.map(|(_, label)| label);
-                let control = segmented(item.id, &choices, marked, move |choice, _, cx| {
+                let title = item.title;
+                let control = segmented(item.id, title, &choices, marked, move |choice, _, cx| {
                     view.update(cx, |this, cx| this.choose_audience(AUDIENCES[choice].0, cx))
                         .ok();
                 });

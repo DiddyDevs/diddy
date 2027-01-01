@@ -1176,6 +1176,7 @@ impl SettingsView {
         };
         let card_theme = kit::segmented(
             "card-theme",
+            diddy_i18n::t!("Card theme"),
             &[
                 diddy_i18n::t!("Match app"),
                 diddy_i18n::t!("Light"),
@@ -1189,6 +1190,7 @@ impl SettingsView {
         );
         let glass = kit::switch(
             "card-glass",
+            diddy_i18n::t!("Glass effect"),
             settings.glass,
             flip(&view, |settings, on| CardLayoutSettings {
                 glass: on,
@@ -1197,6 +1199,7 @@ impl SettingsView {
         );
         let calm = kit::switch(
             "card-calm",
+            diddy_i18n::t!("Calm card"),
             settings.calm,
             flip(&view, |settings, on| CardLayoutSettings {
                 calm: on,
@@ -1239,6 +1242,7 @@ impl SettingsView {
 
         let big_layout = kit::segmented(
             "big-layout",
+            diddy_i18n::t!("Layout"),
             &[diddy_i18n::t!("Expanded"), diddy_i18n::t!("Tabs")],
             usize::from(settings.big.layout == CardLayout::Tabs),
             pick(&view, |settings, index| {
@@ -1254,6 +1258,7 @@ impl SettingsView {
         };
         let big_banner = kit::segmented(
             "big-banner",
+            diddy_i18n::t!("Banner"),
             &[
                 diddy_i18n::t!("Normal"),
                 diddy_i18n::t!("Tall"),
@@ -1268,6 +1273,7 @@ impl SettingsView {
         );
         let big_avatar = kit::segmented(
             "big-avatar",
+            diddy_i18n::t!("Picture"),
             &[diddy_i18n::t!("Normal"), diddy_i18n::t!("Large")],
             usize::from(settings.big.large_avatar),
             pick(&view, |settings, index| {
@@ -1329,6 +1335,7 @@ impl SettingsView {
                     let view = view.clone();
                     kit::switch(
                         ElementId::named_usize("module-shown", index),
+                        module_label(module),
                         shown,
                         move |on, _, cx| {
                             view.update(cx, |this, cx| {
@@ -1492,7 +1499,8 @@ impl SettingsView {
             this.profile.error = None;
             cx.notify();
         });
-        let font = kit::select(cx, window, "name-font", &fonts, font_ix, pick_font);
+        let title = diddy_i18n::t!("Font");
+        let font = kit::select(cx, window, "name-font", title, &fonts, font_ix, pick_font);
         let effect_labels: Vec<&str> = NAME_EFFECTS
             .iter()
             .map(|(_, label)| diddy_i18n::text(label))
@@ -1506,10 +1514,21 @@ impl SettingsView {
             this.profile.error = None;
             cx.notify();
         });
-        let effects = kit::segmented("name-effect", &effect_labels, effect_ix, pick_effect);
+        let effects = kit::segmented(
+            "name-effect",
+            diddy_i18n::t!("Effect"),
+            &effect_labels,
+            effect_ix,
+            pick_effect,
+        );
         let toggle = |cx: &mut Context<Self>, id: &'static str, on: bool, bold: bool| {
             let view = cx.weak_entity();
-            kit::switch(id, on, move |value, _, cx| {
+            let label = if bold {
+                diddy_i18n::t!("Bold")
+            } else {
+                diddy_i18n::t!("Italic")
+            };
+            kit::switch(id, label, on, move |value, _, cx| {
                 view.update(cx, |this, cx| {
                     if bold {
                         this.profile.style.bold = value;
@@ -1567,6 +1586,7 @@ impl SettingsView {
         };
         let fill = kit::segmented(
             "name-fill",
+            diddy_i18n::t!("Name colour"),
             &[diddy_i18n::t!("Solid"), diddy_i18n::t!("Gradient")],
             usize::from(style.gradient),
             pick_fill,
@@ -2081,7 +2101,16 @@ impl SettingsView {
             this.profile.error = None;
             cx.notify();
         });
-        let kind = kit::select(cx, window, "activity-kind", &kinds, kind_ix, pick_kind);
+        let title = diddy_i18n::t!("Kind");
+        let kind = kit::select(
+            cx,
+            window,
+            "activity-kind",
+            title,
+            &kinds,
+            kind_ix,
+            pick_kind,
+        );
         let activity = panel(cx, compact)
             .child(heading(
                 cx,
@@ -2274,7 +2303,13 @@ impl SettingsView {
             this.profile.preview = PreviewTarget::ALL[index];
             cx.notify();
         });
-        let switch = kit::segmented("profile-preview-target", &labels, selected, pick);
+        let switch = kit::segmented(
+            "profile-preview-target",
+            diddy_i18n::t!("Preview"),
+            &labels,
+            selected,
+            pick,
+        );
         let diddy = preview.diddy.as_ref();
         let frame = profile_frame(diddy);
         let effect = profile_effect(diddy);

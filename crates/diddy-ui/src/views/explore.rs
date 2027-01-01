@@ -743,6 +743,7 @@ impl ExploreView {
             let this = cx.weak_entity();
             let types = super::settings::kit::segmented(
                 "explore-types",
+                diddy_i18n::t!("Type"),
                 &ROOM_TYPES.map(room_type_label),
                 selected,
                 move |index, _, cx| {
