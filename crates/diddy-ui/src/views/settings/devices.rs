@@ -21,6 +21,7 @@ use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::ActiveTheme as _;
 use crate::timeline_model::{local_clock_label, local_day_label};
+use crate::verification_prompt_model::encryption_value;
 
 #[derive(Default)]
 pub struct DevicesState {
@@ -1011,11 +1012,8 @@ impl SettingsView {
 
     /// Whether this device is verified, for the list of the pages.
     pub(super) fn verification_value(&self, cx: &gpui::App) -> Option<SharedString> {
-        Some(match self.state.read(cx).encryption.device {
-            DeviceVerification::Verified => diddy_i18n::t!("Verified").into(),
-            DeviceVerification::Unverified => diddy_i18n::t!("Not verified").into(),
-            DeviceVerification::Unknown => return None,
-        })
+        let state = self.state.read(cx);
+        encryption_value(&state.encryption, state.session_expired).map(Into::into)
     }
 
     pub(super) fn devices_cells(&self, cx: &mut Context<Self>) -> Vec<Cells> {

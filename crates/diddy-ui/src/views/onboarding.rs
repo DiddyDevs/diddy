@@ -19,6 +19,7 @@ use crate::onboarding_profile_model::{
 use crate::startup_dialogs_model::{GuideBlockers, STATE_GRACE, sheet_width, verification_unknown};
 use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, fs, radius};
+use crate::verification_prompt_model::{RecoveryOffer, recovery_missing, recovery_offer};
 use diddy_i18n::{t, t_mark};
 
 /// Whether the guide is open, or may still open for the account that was just signed in.
@@ -35,7 +36,9 @@ pub(crate) struct Step {
     pub bullets: &'static [(Icon, &'static str, &'static str)],
 }
 
-pub(crate) const STEPS: [Step; 4] = [
+/// The last one is only there for an account without a recovery key, see
+/// [`step_count`].
+pub(crate) const STEPS: [Step; 5] = [
     Step {
         icon: Icon::Sun,
         title: t_mark!("Choose a theme"),
@@ -105,6 +108,15 @@ pub(crate) const STEPS: [Step; 4] = [
             ),
         ],
     },
+    Step {
+        icon: Icon::ShieldLock,
+        title: t_mark!("Keep your messages"),
+        intro: Some(t_mark!(
+            "Your messages are encrypted. If you lose this device, only a recovery key can \
+             bring them back."
+        )),
+        bullets: &[],
+    },
 ];
 
 const SHEET_MAX_WIDTH: f32 = 560.;
@@ -113,21 +125,28 @@ const SHEET_MAX_WIDTH: f32 = 560.;
 /// stay where they are from one step to the next.
 const BODY_MIN_HEIGHT: f32 = 360.;
 
-pub(crate) const LAST_STEP: usize = STEPS.len() - 1;
-
 const THEME: usize = 0;
 
 /// The small profile editor.
 pub(crate) const PROFILE: usize = 2;
+
+/// The step about the recovery key.
+const RECOVERY: usize = STEPS.len() - 1;
+
+/// How many steps the guide has, with the one about the recovery key or not.
+pub(crate) fn step_count(recovery_step: bool) -> usize {
+    if recovery_step { STEPS.len() } else { RECOVERY }
+}
 
 /// The step after Back.
 pub(crate) fn back(step: usize) -> usize {
     step.saturating_sub(1)
 }
 
-/// The step after Next; `None` on the last one, where the button finishes.
-pub(crate) fn next(step: usize) -> Option<usize> {
-    (step < LAST_STEP).then_some(step + 1)
+/// The step after Next; `None` on the last of `count`, where the button
+/// finishes.
+pub(crate) fn next(step: usize, count: usize) -> Option<usize> {
+    (step + 1 < count).then_some(step + 1)
 }
 
 /// What a key does in the guide.
@@ -140,20 +159,25 @@ pub(crate) enum GuideKey {
 
 /// Escape closes, the arrows and Enter step through. Enter on a control the
 /// user walked to with Tab presses that control instead.
-pub(crate) fn guide_key(key: &str, step: usize, on_control: bool) -> Option<GuideKey> {
+pub(crate) fn guide_key(
+    key: &str,
+    step: usize,
+    count: usize,
+    on_control: bool,
+) -> Option<GuideKey> {
     match key {
         "escape" => Some(GuideKey::Close),
         "enter" if on_control => None,
-        "enter" => Some(next(step).map_or(GuideKey::Finish, GuideKey::Go)),
-        "right" => next(step).map(GuideKey::Go),
+        "enter" => Some(next(step, count).map_or(GuideKey::Finish, GuideKey::Go)),
+        "right" => next(step, count).map(GuideKey::Go),
         "left" => (step > 0).then(|| GuideKey::Go(back(step))),
         _ => None,
     }
 }
 
 /// The main button's label.
-pub(crate) fn primary_label(step: usize) -> &'static str {
-    if step < LAST_STEP {
+pub(crate) fn primary_label(step: usize, count: usize) -> &'static str {
+    if next(step, count).is_some() {
         t!("Next")
     } else {
         t!("Finish")
@@ -184,6 +208,10 @@ pub struct OnboardingGuide {
     /// `None` until read; the guide stays hidden meanwhile.
     onboarding: Option<Onboarding>,
     step: usize,
+    /// The account lacked a recovery key at some point while this guide was
+    /// there. The step stays then, or it would vanish under the person who has
+    /// just made one.
+    recovery_step: bool,
     focus: FocusHandle,
     /// The signed-in user’s profile, once loaded for editing.
     mine: Option<UserProfile>,
@@ -205,7 +233,8 @@ impl OnboardingGuide {
         let state = AppState::global(cx);
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
         cx.observe_in(&state, window, |this, _, window, cx| {
-            this.sync_account(window, cx)
+            this.sync_account(window, cx);
+            this.note_recovery(cx);
         })
         .detach();
         let mut guide = Self {
@@ -215,6 +244,7 @@ impl OnboardingGuide {
             user_id: None,
             onboarding: None,
             step: 0,
+            recovery_step: false,
             focus: cx.focus_handle(),
             mine: None,
             loading_mine: false,
@@ -223,7 +253,21 @@ impl OnboardingGuide {
             closed_for_session: false,
         };
         guide.sync_account(window, cx);
+        guide.note_recovery(cx);
         guide
+    }
+
+    /// Adds the step about the recovery key once the account turns out to lack
+    /// one. It is the last, so a late arrival moves nothing.
+    fn note_recovery(&mut self, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if !self.recovery_step
+            && self.user_id.is_some()
+            && recovery_missing(&state.encryption, state.session_expired)
+        {
+            self.recovery_step = true;
+            cx.notify();
+        }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -252,6 +296,7 @@ impl OnboardingGuide {
         self.onboarding = None;
         self.ready_at = None;
         self.step = 0;
+        self.recovery_step = false;
         self.mine = None;
         self.saved = None;
         self.closed_for_session = false;
@@ -300,7 +345,7 @@ impl OnboardingGuide {
     }
 
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
-        self.step = step.min(LAST_STEP);
+        self.step = step.min(step_count(self.recovery_step) - 1);
         if self.step == PROFILE {
             self.load_mine(cx);
         }
@@ -411,6 +456,39 @@ impl OnboardingGuide {
             .ok();
         })
         .detach();
+    }
+
+    /// The step about the recovery key, with its button or what became of it.
+    fn recovery_body(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let state = self.state.read(cx);
+        let offer = recovery_offer(&state.encryption, state.session_expired);
+        let below = match offer {
+            RecoveryOffer::Create => {
+                let button = Button::new("onboarding-recovery", t!("Create a recovery key"))
+                    .soft()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.security
+                            .update(cx, |security, cx| security.open_setup_recovery(window, cx))
+                    }));
+                Some(h_flex().justify_center().child(button))
+            }
+            RecoveryOffer::AlreadySetUp => Some(
+                h_flex()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(icon(Icon::Check, px(16.)).color(theme.success))
+                    .child(small_text(
+                        t!("Your recovery key is set up."),
+                        theme.foreground,
+                    )),
+            ),
+            RecoveryOffer::Nothing => None,
+        };
+        v_flex()
+            .gap(px(16.))
+            .child(step_body(&STEPS[RECOVERY], theme))
+            .children(below)
+            .into_any_element()
     }
 
     /// Name font, name colour and status, each saved as soon as it is picked.
@@ -546,6 +624,7 @@ impl Render for OnboardingGuide {
         }
         let theme = cx.theme().clone();
         let step = self.step;
+        let count = step_count(self.recovery_step);
         let content = if step == THEME {
             let first = &STEPS[THEME];
             v_flex()
@@ -559,11 +638,13 @@ impl Render for OnboardingGuide {
                 .into_any_element()
         } else if step == PROFILE {
             self.mini_editor(&theme, cx)
+        } else if step == RECOVERY {
+            self.recovery_body(&theme, cx)
         } else {
             step_body(&STEPS[step], &theme)
         };
 
-        let dots = h_flex().gap(px(6.)).children((0..STEPS.len()).map(|index| {
+        let dots = h_flex().gap(px(6.)).children((0..count).map(|index| {
             let active = index == step;
             div()
                 .h(px(8.))
@@ -583,12 +664,14 @@ impl Render for OnboardingGuide {
             Button::new("onboarding-back", t!("Back"))
                 .on_click(cx.listener(|this, _, _, cx| this.go(back(this.step), cx)))
         });
-        let next = Button::new("onboarding-next", primary_label(step))
+        let next = Button::new("onboarding-next", primary_label(step, count))
             .primary()
-            .on_click(cx.listener(|this, _, _, cx| match next(this.step) {
-                Some(step) => this.go(step, cx),
-                None => this.finish(cx),
-            }));
+            .on_click(
+                cx.listener(move |this, _, _, cx| match next(this.step, count) {
+                    Some(step) => this.go(step, cx),
+                    None => this.finish(cx),
+                }),
+            );
         let footer = if theme.cell.is_some() {
             v_flex()
                 .flex_none()
@@ -660,7 +743,8 @@ impl OnboardingGuide {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 let on_control = !this.focus.is_focused(window);
                 let key = event.keystroke.key.as_str();
-                match guide_key(key, this.step, on_control) {
+                let count = step_count(this.recovery_step);
+                match guide_key(key, this.step, count, on_control) {
                     Some(GuideKey::Close) => this.escape(cx),
                     Some(GuideKey::Go(step)) => this.go(step, cx),
                     Some(GuideKey::Finish) => this.finish(cx),
@@ -912,27 +996,55 @@ mod tests {
     use super::*;
     use crate::views::settings::Page;
 
+    const CALLS: usize = 3;
+
     #[test]
     fn steps_go_forward_back_and_finish_on_the_last() {
-        assert_eq!(next(0), Some(1));
-        assert_eq!(next(2), Some(3));
-        assert_eq!(next(LAST_STEP), None);
+        let count = step_count(false);
+        assert_eq!(count, 4);
+        assert_eq!(next(0, count), Some(1));
+        assert_eq!(next(2, count), Some(3));
+        assert_eq!(next(CALLS, count), None);
         assert_eq!(back(0), 0);
         assert_eq!(back(3), 2);
-        assert_eq!(primary_label(0), "Next");
-        assert_eq!(primary_label(LAST_STEP), "Finish");
+        assert_eq!(primary_label(0, count), "Next");
+        assert_eq!(primary_label(CALLS, count), "Finish");
+    }
+
+    #[test]
+    fn a_missing_recovery_key_adds_a_last_step() {
+        let count = step_count(true);
+        assert_eq!(count, 5);
+        assert_eq!(STEPS[RECOVERY].title, "Keep your messages");
+        assert_eq!(next(CALLS, count), Some(RECOVERY));
+        assert_eq!(primary_label(CALLS, count), "Next");
+        assert_eq!(next(RECOVERY, count), None);
+        assert_eq!(primary_label(RECOVERY, count), "Finish");
+        assert_eq!(
+            guide_key("enter", RECOVERY, count, false),
+            Some(GuideKey::Finish)
+        );
+        assert_eq!(guide_key("right", RECOVERY, count, false), None);
+        assert_eq!(
+            guide_key("left", RECOVERY, count, false),
+            Some(GuideKey::Go(CALLS))
+        );
     }
 
     #[test]
     fn keys_step_through_the_guide() {
-        assert_eq!(guide_key("enter", 0, false), Some(GuideKey::Go(1)));
-        assert_eq!(guide_key("enter", LAST_STEP, false), Some(GuideKey::Finish));
-        assert_eq!(guide_key("enter", 0, true), None);
-        assert_eq!(guide_key("right", LAST_STEP, false), None);
-        assert_eq!(guide_key("left", 0, false), None);
-        assert_eq!(guide_key("left", 2, true), Some(GuideKey::Go(1)));
-        assert_eq!(guide_key("escape", 2, true), Some(GuideKey::Close));
-        assert_eq!(guide_key("a", 2, false), None);
+        let count = step_count(false);
+        assert_eq!(guide_key("enter", 0, count, false), Some(GuideKey::Go(1)));
+        assert_eq!(
+            guide_key("enter", CALLS, count, false),
+            Some(GuideKey::Finish)
+        );
+        assert_eq!(guide_key("enter", 0, count, true), None);
+        assert_eq!(guide_key("right", CALLS, count, false), None);
+        assert_eq!(guide_key("left", 0, count, false), None);
+        assert_eq!(guide_key("left", 2, count, true), Some(GuideKey::Go(1)));
+        assert_eq!(guide_key("escape", 2, count, true), Some(GuideKey::Close));
+        assert_eq!(guide_key("a", 2, count, false), None);
     }
 
     #[test]
@@ -963,7 +1075,7 @@ mod tests {
     fn the_places_named_in_the_steps_exist() {
         assert_eq!(STEPS[PROFILE].title, "Your profile");
         // The calls tip names the settings page as the navigation does.
-        let calls_tip = STEPS[LAST_STEP].bullets[0].2;
+        let calls_tip = STEPS[CALLS].bullets[0].2;
         let page = format!("Settings > {} ", Page::Calls.name());
         assert!(calls_tip.contains(&page), "{calls_tip}");
     }
