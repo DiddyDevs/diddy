@@ -176,6 +176,8 @@ pub struct SettingsView {
     search: Entity<TextInput>,
     /// Where the page on screen is scrolled to.
     scroll: ScrollHandle,
+    /// The rows of the page, which it scrolls to as the keyboard reaches them.
+    rows: kit::Rows,
     /// A search result was opened: scroll to its first marked row.
     jump: bool,
     /// The hotkey the next key press sets.
@@ -280,11 +282,13 @@ impl SettingsView {
             this.profile.drop_images(cx);
         })
         .detach();
+        let focus = cx.focus_handle();
         Self {
             appearance_only: !matches!(state.read(cx).session, SessionState::LoggedIn { .. }),
             state,
             security,
-            focus: cx.focus_handle(),
+            rows: kit::Rows::new(focus.clone()),
+            focus,
             page: Page::Appearance,
             phone: phone::PhoneState::default(),
             search,
@@ -688,6 +692,21 @@ impl SettingsView {
         });
     }
 
+    /// Brings the row with the focused control on screen after the keyboard moved the focus
+    /// to it.
+    fn follow_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // A jump to a search result wins.
+        if !self.rows.keyboard_moved(window, cx) || self.jump {
+            return;
+        }
+        // The rows are where they are once this frame is drawn.
+        cx.on_next_frame(window, |this, window, cx| {
+            if this.rows.reveal(&this.scroll, window, cx) {
+                cx.notify();
+            }
+        });
+    }
+
     fn page_body(
         &mut self,
         window: &mut Window,
@@ -728,8 +747,15 @@ impl Render for SettingsView {
         }
         let query = self.search.read(cx).value().to_owned();
         kit::set_search(&query);
-        let (sections, actions) = self.page_body(window, cx);
+        // The profile page scrolls by itself.
+        let (sections, actions) = if self.page == Page::Profile {
+            self.page_body(window, cx)
+        } else {
+            let rows = self.rows.clone();
+            kit::follow(&rows, || self.page_body(window, cx))
+        };
         kit::set_search("");
+        self.follow_focus(window, cx);
         if self.jump {
             self.jump_to_match(window, cx);
         }

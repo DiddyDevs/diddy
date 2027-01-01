@@ -21,7 +21,8 @@ use diddy_core::{CoreEvent, RoomChange, RoomSetting, RoomSettings, RoomSettingsW
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, BackGestureEvent, BackGesturePhase, Context, Entity, EventEmitter,
-    FocusHandle, FontWeight, KeyDownEvent, MouseButton, SharedString, Window, div, px,
+    FocusHandle, FontWeight, KeyDownEvent, MouseButton, Point, ScrollHandle, SharedString, Window,
+    div, px,
 };
 
 use self::pages::{Page, RoomKind, partner_name, sheet_label, shown_page, visible_pages};
@@ -59,6 +60,10 @@ pub struct RoomSettingsDialog {
     list_shown: bool,
     nav: Nav,
     focus: FocusHandle,
+    /// Where the page on screen is scrolled to; "Media & Files" has its own.
+    scroll: ScrollHandle,
+    /// The rows of the page, which it scrolls to as the keyboard reaches them.
+    rows: kit::Rows,
     /// The change being sent; one at a time.
     busy: Option<RoomSetting>,
     /// Changes made while another was being sent, sent after it in order
@@ -128,6 +133,8 @@ impl RoomSettingsDialog {
             page: Page::General,
             list_shown: true,
             nav: Nav::default(),
+            scroll: ScrollHandle::new(),
+            rows: kit::Rows::new(focus.clone()),
             focus,
             busy: None,
             queued: VecDeque::new(),
@@ -294,6 +301,7 @@ impl RoomSettingsDialog {
 
     fn switch_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.scroll.set_offset(Point::default());
         self.list_shown = false;
         match page {
             Page::MediaFiles => self.open_media_page(cx),
@@ -378,6 +386,30 @@ impl RoomSettingsDialog {
             name,
             avatar_url,
         })
+    }
+
+    /// What the page on screen scrolls with.
+    fn page_scroll(&self, page: Page) -> &ScrollHandle {
+        // The media grid loads what is on screen.
+        if page == Page::MediaFiles {
+            &self.media.scroll
+        } else {
+            &self.scroll
+        }
+    }
+
+    /// Brings the row with the focused control on screen after the keyboard moved the focus
+    /// to it.
+    fn follow_focus(&self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.rows.keyboard_moved(window, cx) {
+            return;
+        }
+        // The rows are where they are once this frame is drawn.
+        cx.on_next_frame(window, move |this, window, cx| {
+            if this.rows.reveal(this.page_scroll(page), window, cx) {
+                cx.notify();
+            }
+        });
     }
 
     /// The sections of the page on screen.
@@ -569,8 +601,18 @@ impl Render for RoomSettingsDialog {
         let kind = self.kind(cx);
         let partner = self.partner(cx);
         let page_shown = shown_page(self.page, kind, crate::settings::get(cx).developer_tools);
+        let phone = self.state.read(cx).phone;
         let sections = match self.settings.clone() {
-            Some(settings) => self.page_body(&settings, kind, partner.as_ref(), window, cx),
+            Some(settings) => {
+                let rows = self.rows.clone();
+                let mut build = || self.page_body(&settings, kind, partner.as_ref(), window, cx);
+                // A phone has no keyboard to follow.
+                if phone {
+                    build()
+                } else {
+                    kit::follow(&rows, build)
+                }
+            }
             None => vec![
                 h_flex()
                     .justify_center()
@@ -579,7 +621,8 @@ impl Render for RoomSettingsDialog {
             ],
         };
 
-        let phone = self.state.read(cx).phone;
+        self.follow_focus(page_shown, window, cx);
+
         let column = v_flex()
             .gap(px(24.))
             .pt(px(if phone { 12. } else { 24. }))
@@ -590,10 +633,7 @@ impl Render for RoomSettingsDialog {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            // The media grid loads what is on screen.
-            .when(page_shown == Page::MediaFiles, |el| {
-                el.track_scroll(&self.media.scroll)
-            })
+            .track_scroll(self.page_scroll(page_shown))
             // As wide as the list of the pages on a phone.
             .child(if phone {
                 div().px(px(16.)).child(column.w_full())
