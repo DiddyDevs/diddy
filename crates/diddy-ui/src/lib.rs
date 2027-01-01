@@ -330,22 +330,28 @@ fn key_bindings() -> Vec<gpui::KeyBinding> {
 
 /// The keys for back and forward.
 #[cfg(not(target_family = "wasm"))]
-fn history_keys() -> [gpui::KeyBinding; 2] {
-    let (back, forward) = if cfg!(any(target_os = "macos", target_os = "ios")) {
-        ("cmd-[", "cmd-]")
+fn history_keys() -> Vec<gpui::KeyBinding> {
+    let (back, forward): (&[&str], &[&str]) = if cfg!(target_os = "macos") {
+        // In the message field ⌘[ is inline code, so there is a second pair that no field uses.
+        (&["cmd-[", "cmd-alt-left"], &["cmd-]", "cmd-alt-right"])
+    } else if cfg!(target_os = "ios") {
+        (&["cmd-["], &["cmd-]"])
     } else {
-        ("alt-left", "alt-right")
+        (&["alt-left"], &["alt-right"])
     };
-    [
-        gpui::KeyBinding::new(back, GoBack, None),
-        gpui::KeyBinding::new(forward, GoForward, None),
-    ]
+    let back = back
+        .iter()
+        .map(|&keys| gpui::KeyBinding::new(keys, GoBack, None));
+    let forward = forward
+        .iter()
+        .map(|&keys| gpui::KeyBinding::new(keys, GoForward, None));
+    back.chain(forward).collect()
 }
 
 /// The browser uses them for its own history.
 #[cfg(target_family = "wasm")]
-fn history_keys() -> [gpui::KeyBinding; 0] {
-    []
+fn history_keys() -> Vec<gpui::KeyBinding> {
+    Vec::new()
 }
 
 /// The window a shortcut is for.
@@ -681,7 +687,7 @@ mod tests {
     fn key_bindings_parse() {
         // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
         let bindings = key_bindings();
-        assert_eq!(bindings.len(), 8);
+        assert_eq!(bindings.len(), 6 + history_keys().len());
         for (binding, key) in bindings.iter().zip(["k", "f"]) {
             let keystroke = &binding.keystrokes()[0];
             assert_eq!(keystroke.key(), key);
