@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "unread-jump-survives-another-click"
+file = "unread_jump_model.rs"
+find = "*self = Self::default()"
+plant = "()"
+rule = "a later click wins over the jump to unread"
+
+[[bug]]
+name = "unread-jump-ended-by-a-new-message"
+file = "unread_jump_model.rs"
+find = "!self.wanted"
+plant = "true"
+rule = "the jump to unread gets to a marker that loads"
