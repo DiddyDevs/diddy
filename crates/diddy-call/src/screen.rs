@@ -36,12 +36,23 @@ mod live_bench;
 #[cfg(not(target_os = "ios"))]
 mod desktop;
 #[cfg(not(target_os = "ios"))]
-pub use desktop::list_sources;
+pub use desktop::{list_sources, share_choices, share_preview};
 
 /// A phone only has its own screen.
 #[cfg(target_os = "ios")]
 pub fn list_sources() -> Vec<ShareSource> {
     Vec::new()
+}
+
+/// The system of a phone asks by itself.
+#[cfg(target_os = "ios")]
+pub fn share_choices() -> Option<Vec<ShareSource>> {
+    None
+}
+
+#[cfg(target_os = "ios")]
+pub fn share_preview(_source: &ShareSource) -> Option<crate::view::VideoFrame> {
+    None
 }
 
 /// Converts a captured BGRA frame (what libyuv calls ARGB on little-endian
@@ -142,9 +153,10 @@ pub struct ScreenCapture {
 }
 
 impl ScreenCapture {
-    /// Starts capturing `source` (the default screen, or the portal's choice
-    /// on Wayland, when `None`) into `track`. Resolves once the capturer is up
-    /// or failed to start. `interval` is the time between two captures.
+    /// Starts capturing `source` (the default screen, or the choice made in the
+    /// system's own picker on Wayland and macOS 14, when `None`) into `track`.
+    /// Resolves once the capturer is up or failed to start. `interval` is the
+    /// time between two captures.
     #[cfg(not(target_os = "ios"))]
     pub async fn start(
         track: Arc<dyn LocalTrack>,

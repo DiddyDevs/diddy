@@ -86,6 +86,15 @@ pub fn list_share_sources() -> Vec<ShareSource> {
     Vec::new()
 }
 
+/// Nothing to choose from here, for the same reason.
+pub fn share_choices() -> Option<Vec<ShareSource>> {
+    None
+}
+
+pub fn share_preview(_source: &ShareSource) -> Option<VideoFrame> {
+    None
+}
+
 /// What the page has to know of our settings. Device choices are sent separately after startup.
 fn config(options: &JoinOptions, audio: &LocalFlags) -> Value {
     let voice = options.voice.processing();

@@ -873,6 +873,7 @@
     "could not publish the microphone": "无法发布麦克风",
     "could not publish the screen share": "无法发布屏幕共享",
     "Screen capture is not available here (missing permission or display server support).": "此处无法进行屏幕捕获（缺少权限或显示服务器支持）。",
+    "That screen or window is not there any more. Choose another one.": "该屏幕或窗口已不存在，请另选一个。",
     "Undeafen to use the soundboard.": "取消静音才能使用声音板。",
     "The clip has no audio.": "片段没有音频。",
     "A soundboard clip is already playing.": "声音板片段正在播放。",
@@ -908,6 +909,8 @@
     "The call server refused the connection.": "通话服务器拒绝了连接。",
     "Could not connect to the call server.": "无法连接到通话服务器。",
     "This homeserver does not support calls (no LiveKit token endpoint).": "此主服务器不支持通话（没有 LiveKit 令牌端点）。",
+    "Screen {{number}}": "屏幕 {{number}}",
+    "Screen {{number}} ({{name}})": "屏幕 {{number}}（{{name}}）",
     "Diddy cannot record the screen: it was installed without its extension for that. Install Diddy again and keep its extensions.": "Diddy 无法录制屏幕：安装时缺少相关扩展。请重新安装 Diddy 并保留其扩展。",
     "Cancel": "取消",
     "Leave": "离开",
@@ -1702,6 +1705,7 @@
     "Join call": "加入通话",
     "Back to the messages": "返回消息",
     "You're in another call. Joining this one ends it.": "你正在另一通话中。加入此通话将结束它。",
+    "Choose what to share": "选择要共享的内容",
     "Search sounds": "搜索声音",
     "Stop {{name}}": "停止 {{name}}",
     "No sounds yet": "还没有声音",
@@ -3511,6 +3515,9 @@
     },
     "noun": {
       "Call": "通话"
+    },
+    "share picker": {
+      "Windows": "窗口"
     },
     "message": {
       "Sending": "发送中",

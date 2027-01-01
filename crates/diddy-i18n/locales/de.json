@@ -125,6 +125,8 @@
     "The call server refused the connection.": "Der Anrufserver hat die Verbindung abgelehnt.",
     "Could not connect to the call server.": "Der Anrufserver ist nicht erreichbar.",
     "This homeserver does not support calls (no LiveKit token endpoint).": "Dieser Homeserver unterstützt keine Anrufe (kein LiveKit-Token-Endpunkt).",
+    "Screen {{number}}": "Bildschirm {{number}}",
+    "Screen {{number}} ({{name}})": "Bildschirm {{number}} ({{name}})",
     "Cancel": "Abbrechen",
     "Leave": "Verlassen",
     "Lower hand": "Hand senken",
@@ -2415,6 +2417,7 @@
     "could not publish the microphone": "das Mikrofon konnte nicht übertragen werden",
     "could not publish the screen share": "die Bildschirmfreigabe konnte nicht übertragen werden",
     "Screen capture is not available here (missing permission or display server support).": "Der Bildschirm lässt sich hier nicht aufnehmen (fehlende Berechtigung oder keine Unterstützung durch das Anzeigesystem).",
+    "That screen or window is not there any more. Choose another one.": "Diesen Bildschirm oder dieses Fenster gibt es nicht mehr. Wähle etwas anderes.",
     "The clip has no audio.": "Der Clip enthält keinen Ton.",
     "A soundboard clip is already playing.": "Es läuft schon ein Soundboard-Clip.",
     "Wait a second between clips.": "Warte eine Sekunde zwischen zwei Clips.",
@@ -2946,6 +2949,7 @@
     "Join call": "Anruf beitreten",
     "Back to the messages": "Zurück zu den Nachrichten",
     "You're in another call. Joining this one ends it.": "Du bist in einem anderen Anruf. Wenn du hier beitrittst, endet er.",
+    "Choose what to share": "Auswählen, was geteilt wird",
     "Add short clips ({{formats}}) and click them to play for everyone in the call.": "Füge kurze Clips hinzu ({{formats}}) und spiele sie per Klick für alle im Anruf ab.",
     "Nobody else is here yet. Others see the call in the room.": "Noch ist niemand sonst hier. Die anderen sehen den Anruf im Raum.",
     "People in the call": "Personen im Anruf",
@@ -3460,6 +3464,9 @@
     },
     "noun": {
       "Call": "Anruf"
+    },
+    "share picker": {
+      "Windows": "Fenster"
     },
     "email addresses": {
       "None": "Keine"

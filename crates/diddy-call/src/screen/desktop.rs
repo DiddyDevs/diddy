@@ -1,8 +1,8 @@
 //! Recording the screen or a window of a computer, on the capture thread.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use livekit::webrtc::desktop_capturer::{
     CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
@@ -13,7 +13,13 @@ use super::{FrameSender, to_i420};
 use crate::CallFailure;
 use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::share_quality::next_capture;
-use crate::view::{FrameSlot, ShareSource};
+use crate::view::{FrameSlot, ShareSource, VideoFrame};
+
+/// How wide the picture of a screen to choose from is at most.
+const PREVIEW_WIDTH: u32 = 320;
+/// How often the capturer is asked for that picture: its first answers may be that it has none yet.
+const PREVIEW_TRIES: u32 = 10;
+const PREVIEW_PAUSE: Duration = Duration::from_millis(50);
 
 fn uses_portal() -> bool {
     cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some()
@@ -37,6 +43,89 @@ fn capturer(kind: DesktopCaptureSourceType) -> Option<DesktopCapturer> {
     DesktopCapturer::new(options)
 }
 
+/// The capturer that has the system's picker of macOS 14 and later offer windows as well as
+/// screens. There is none on older systems.
+#[cfg(target_os = "macos")]
+fn system_picker() -> Option<DesktopCapturer> {
+    capturer(DesktopCaptureSourceType::Generic)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_picker() -> Option<DesktopCapturer> {
+    None
+}
+
+/// The capturer for `requested`, or the one for whatever is shared when nothing is.
+fn capturer_for(requested: Option<&ShareSource>) -> Option<DesktopCapturer> {
+    match requested {
+        Some(source) if source.is_window => capturer(DesktopCaptureSourceType::Window),
+        Some(_) => capturer(screen_source_type()),
+        None => system_picker().or_else(|| capturer(screen_source_type())),
+    }
+}
+
+/// Whether the system has the user choose what to share, whatever we ask for: the desktop portal
+/// on Wayland and the picker of macOS 14 and later.
+fn system_asks() -> bool {
+    uses_portal() || system_picker().is_some()
+}
+
+/// What to choose from when sharing, or `None` where the system has the user choose itself.
+pub fn share_choices() -> Option<Vec<ShareSource>> {
+    (!system_asks()).then(list_sources)
+}
+
+/// A small picture of the screen `source` as it is now, to tell the screens apart. `None` for a
+/// window, where the system asks, and if the screen gives no picture in time.
+pub fn share_preview(source: &ShareSource) -> Option<VideoFrame> {
+    if source.is_window || system_asks() {
+        return None;
+    }
+    let screen = source.id;
+    // A thread of its own, as the share has: the capturer of Windows sets its thread up for itself.
+    std::thread::Builder::new()
+        .name("diddy-share-preview".into())
+        .spawn(move || first_picture(screen))
+        .ok()?
+        .join()
+        .ok()?
+}
+
+fn first_picture(screen: u64) -> Option<VideoFrame> {
+    let mut capturer = capturer(screen_source_type())?;
+    let source = capturer
+        .get_source_list()
+        .into_iter()
+        .find(|source| source.id() == screen)?;
+    let picture = Arc::new(Mutex::new(None::<VideoFrame>));
+    let taken = picture.clone();
+    capturer.start_capture(Some(source), move |result| {
+        if let Ok(frame) = result {
+            let width = u32::try_from(frame.width()).unwrap_or(0);
+            let height = u32::try_from(frame.height()).unwrap_or(0);
+            *taken.lock().unwrap_or_else(PoisonError::into_inner) = crate::video::bgra_subsample(
+                frame.data(),
+                width,
+                height,
+                frame.stride(),
+                PREVIEW_WIDTH,
+            );
+        }
+    });
+    for _ in 0..PREVIEW_TRIES {
+        capturer.capture_frame();
+        let found = picture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if found.is_some() {
+            return found;
+        }
+        std::thread::sleep(PREVIEW_PAUSE);
+    }
+    None
+}
+
 /// Whether libwebrtc may be asked for windows. On X11 it finds them by the mark that window
 /// managers put on them. Where there never was one, the X server does not know the name of that
 /// mark, and asking for it nevertheless is an error for which Xlib ends the whole process.
@@ -54,6 +143,9 @@ fn windows_can_be_listed() -> bool {
 }
 
 /// Screens and (where the platform lists them) windows.
+///
+/// On Windows our own windows are missing on purpose: webrtc-sys turns off their enumeration, as
+/// asking them for their titles from another thread can deadlock.
 pub fn list_sources() -> Vec<ShareSource> {
     let mut sources = Vec::new();
     let windows = windows_can_be_listed().then_some((DesktopCaptureSourceType::Window, true));
@@ -88,11 +180,7 @@ pub(super) fn capture_loop(
     failed_tx: tokio::sync::oneshot::Sender<()>,
     watchers: &Watchers,
 ) {
-    let kind = match &requested {
-        Some(source) if source.is_window => DesktopCaptureSourceType::Window,
-        _ => screen_source_type(),
-    };
-    let Some(mut capturer) = capturer(kind) else {
+    let Some(mut capturer) = capturer_for(requested.as_ref()) else {
         let _ = ready.send(Err(CallFailure::ScreenCaptureUnavailable));
         return;
     };
@@ -104,7 +192,7 @@ pub(super) fn capture_loop(
     };
 
     if missing_source(requested.is_some(), selected.is_some(), uses_portal()) {
-        let _ = ready.send(Err(CallFailure::ScreenCaptureUnavailable));
+        let _ = ready.send(Err(CallFailure::ShareSourceGone));
         return;
     }
     let failed = Arc::new(AtomicBool::new(false));

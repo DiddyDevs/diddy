@@ -1105,6 +1105,7 @@ impl Render for Workspace {
             .children(self.viewer.clone())
             .children(self.text_viewer.clone())
             .children(self.pdf_viewer.clone())
+            .children(super::call::share_picker(cx))
             .children(self.quick_search.clone())
             // Over everything of the room: the question of the computer, and working for it.
             .child(self.phone_role.clone())

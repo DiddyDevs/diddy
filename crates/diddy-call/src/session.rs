@@ -59,6 +59,7 @@ const DEVICE_CHECK_EVERY: Duration = Duration::from_secs(1);
 pub use audio::list_devices as list_audio_devices;
 pub use camera::list_devices as list_camera_devices;
 pub use screen::list_sources as list_share_sources;
+pub use screen::{share_choices, share_preview};
 
 async fn start_capture(
     track: Arc<dyn LocalTrack>,

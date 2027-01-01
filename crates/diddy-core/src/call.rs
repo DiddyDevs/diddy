@@ -36,7 +36,7 @@ use anyhow::Result;
 use anyhow::bail;
 use diddy_call::{
     AudioDevices, CallAudio, CallBlock, CallEvent, CallFailure, ClipAudio, MediaDevice,
-    ShareSource, VoiceSettings,
+    ShareSource, VideoFrame, VoiceSettings,
 };
 use futures_util::{StreamExt as _, stream};
 use matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels;
@@ -469,6 +469,18 @@ impl Core {
     /// Screens and windows that can be shared.
     pub fn call_share_sources(&self) -> CoreFuture<Vec<ShareSource>> {
         self.run(async move { blocking_share_sources().await })
+    }
+
+    /// What somebody about to share their screen can choose from, or `None` where the system (or
+    /// the browser) has them choose itself.
+    pub fn call_share_choices(&self) -> CoreFuture<Option<Vec<ShareSource>>> {
+        self.run(async move { blocking_share_choices().await })
+    }
+
+    /// A small picture of the screen `source`, to tell the screens apart. `None` where there is
+    /// none to be had.
+    pub fn call_share_preview(&self, source: ShareSource) -> CoreFuture<Option<VideoFrame>> {
+        self.run(async move { blocking_share_preview(source).await })
     }
 
     /// Publishes which rooms have a call and who is in it, in the format
@@ -1252,6 +1264,22 @@ async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
         .context("listing share sources failed")
 }
 
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
+async fn blocking_share_choices() -> Result<Option<Vec<ShareSource>>> {
+    crate::tasks::task::spawn_blocking(session::share_choices)
+        .await
+        .map_err(crate::tasks::error)
+        .context("listing what can be shared failed")
+}
+
+#[cfg(any(feature = "livekit", target_family = "wasm"))]
+async fn blocking_share_preview(source: ShareSource) -> Result<Option<VideoFrame>> {
+    crate::tasks::task::spawn_blocking(move || session::share_preview(&source))
+        .await
+        .map_err(crate::tasks::error)
+        .context("taking a picture of the screen failed")
+}
+
 /// Stands in for the call handle so the commands above compile either way.
 #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 struct CallHandle;
@@ -1343,6 +1371,16 @@ async fn blocking_audio_devices() -> Result<AudioDevices> {
 #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
 async fn blocking_share_sources() -> Result<Vec<ShareSource>> {
     Ok(Vec::new())
+}
+
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
+async fn blocking_share_choices() -> Result<Option<Vec<ShareSource>>> {
+    Ok(None)
+}
+
+#[cfg(not(any(feature = "livekit", target_family = "wasm")))]
+async fn blocking_share_preview(_source: ShareSource) -> Result<Option<VideoFrame>> {
+    Ok(None)
 }
 
 #[cfg(test)]

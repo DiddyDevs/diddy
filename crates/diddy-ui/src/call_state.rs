@@ -11,7 +11,7 @@ use diddy_core::settings::NotificationContent;
 use diddy_core::{
     CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice, CallParticipant,
     CallSessionView, CallStatus, IncomingCall, IncomingCallKind, KeyProblem, MicProblem,
-    SystemSoundState,
+    ShareSource, SystemSoundState,
 };
 
 use crate::audio::AppSound;
@@ -827,6 +827,9 @@ pub fn failure_text(failure: &CallFailure) -> String {
         F::ScreenCaptureUnavailable => diddy_i18n::t!(
             "Screen capture is not available here (missing permission or display server support)."
         ),
+        F::ShareSourceGone => {
+            diddy_i18n::t!("That screen or window is not there any more. Choose another one.")
+        }
         F::SoundboardDeafened => diddy_i18n::t!("Undeafen to use the soundboard."),
         F::ClipEmpty => diddy_i18n::t!("The clip has no audio."),
         F::ClipPlaying => diddy_i18n::t!("A soundboard clip is already playing."),
@@ -932,6 +935,58 @@ pub fn press_share(sharing: bool, ask: Option<impl FnOnce() -> bool>) -> SharePr
     } else {
         SharePress::NoRecorder
     }
+}
+
+/// A screen or window under the name the picker gives it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareEntry {
+    pub source: ShareSource,
+    pub name: String,
+}
+
+/// What the picker of a share offers, screens apart from windows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShareEntries {
+    pub screens: Vec<ShareEntry>,
+    pub windows: Vec<ShareEntry>,
+}
+
+/// Names what can be shared, in the order the system lists it. Screens are counted, as many have
+/// no name; a window without one cannot be told from others and is left out.
+pub fn share_entries(sources: Vec<ShareSource>) -> ShareEntries {
+    let mut entries = ShareEntries::default();
+    for source in sources {
+        let title = source.title.trim();
+        if source.is_window {
+            if !title.is_empty() {
+                let name = title.to_owned();
+                entries.windows.push(ShareEntry { source, name });
+            }
+            continue;
+        }
+        let number = entries.screens.len() + 1;
+        let name = if title.is_empty() {
+            diddy_i18n::t!("Screen {{number}}", number = number)
+        } else {
+            diddy_i18n::t!(
+                "Screen {{number}} ({{name}})",
+                number = number,
+                name = title
+            )
+        };
+        entries.screens.push(ShareEntry { source, name });
+    }
+    entries
+}
+
+/// Whether there is nothing left to choose a share for in the picker opened for the call of
+/// `room_id`: the call is over or another one has taken its place, or the screen is shared.
+pub fn picker_closes(session: Option<&CallSessionView>, room_id: &str) -> bool {
+    session.is_none_or(|session| {
+        session.room_id != room_id
+            || session.screen_sharing
+            || matches!(session.status, CallStatus::Ended(_))
+    })
 }
 
 /// Why the screen of a phone cannot be shared, see [`SharePress::NoRecorder`].
@@ -2144,6 +2199,63 @@ pub(crate) mod tests {
     fn stopping_a_share_does_not_ask_for_the_screen_again() {
         let ask = || -> bool { panic!("the dialog of the system opened") };
         assert_eq!(press_share(true, Some(ask)), SharePress::Stop);
+    }
+
+    fn source(id: u64, title: &str, is_window: bool) -> ShareSource {
+        ShareSource {
+            id,
+            title: title.to_owned(),
+            is_window,
+        }
+    }
+
+    #[test]
+    fn screens_are_counted_and_windows_without_a_name_left_out() {
+        let entries = share_entries(vec![
+            source(5, "", false),
+            source(2, "HDMI-1", false),
+            source(9, "Editor", true),
+            source(7, "  ", true),
+            source(8, "", true),
+            source(3, "Terminal", true),
+        ]);
+        let names = |entries: &[ShareEntry]| -> Vec<(u64, String)> {
+            entries
+                .iter()
+                .map(|entry| (entry.source.id, entry.name.clone()))
+                .collect()
+        };
+        assert_eq!(
+            names(&entries.screens),
+            [
+                (5, "Screen 1".to_owned()),
+                (2, "Screen 2 (HDMI-1)".to_owned())
+            ]
+        );
+        assert_eq!(
+            names(&entries.windows),
+            [(9, "Editor".to_owned()), (3, "Terminal".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_picker_closes_when_there_is_nothing_left_to_choose_for() {
+        assert!(picker_closes(None, ROOM));
+        for status in [
+            CallStatus::Connecting,
+            CallStatus::Ringing,
+            CallStatus::Connected,
+            CallStatus::Reconnecting,
+        ] {
+            assert!(!picker_closes(Some(&session(ROOM, status)), ROOM));
+        }
+        let ended = session(ROOM, CallStatus::Ended(CallEndReason::Over));
+        assert!(picker_closes(Some(&ended), ROOM));
+        let other = session("!other:x", CallStatus::Connected);
+        assert!(picker_closes(Some(&other), ROOM));
+        let mut sharing = session(ROOM, CallStatus::Connected);
+        sharing.screen_sharing = true;
+        assert!(picker_closes(Some(&sharing), ROOM));
     }
 
     #[test]
