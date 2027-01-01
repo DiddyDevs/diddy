@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FontWeight, Hsla, Pixels,
-    SharedString, Stateful, Window, canvas, div, point, px,
+    AnyElement, App, Bounds, ClickEvent, Div, ElementId, Entity, FocusHandle, FontWeight, Hsla,
+    Pixels, ScrollHandle, SharedString, Stateful, Window, canvas, div, point, px,
 };
 
 use super::cells::{self, pt};
@@ -29,6 +29,8 @@ thread_local! {
     static SEARCH: RefCell<TitleSearch> = RefCell::default();
     /// The top of the first row or heading of the page that matches it.
     static MATCH_TOP: Cell<Option<f32>> = const { Cell::new(None) };
+    /// The rows that are watched for the keyboard while a page is built.
+    static ROWS: RefCell<Option<Rows>> = const { RefCell::new(None) };
 }
 
 /// Marks the rows and headings built from now on whose title matches `query`; the empty
@@ -45,6 +47,149 @@ pub fn match_top() -> Option<f32> {
 
 fn is_searched(title: &str) -> bool {
     SEARCH.with_borrow(|search| search.finds(title))
+}
+
+/// The rows of a page's cards, so that the page can scroll to the one Tab reaches: GPUI moves
+/// the focus and leaves the scrolling to us. A sheet keeps them between frames and builds its
+/// page within [`follow`].
+#[derive(Clone)]
+pub struct Rows(Rc<RefCell<RowList>>);
+
+struct RowList {
+    /// The sheet, which has the keyboard after a click beside the controls of a row.
+    sheet: FocusHandle,
+    /// One around each row, in the order they are built.
+    handles: Vec<FocusHandle>,
+    /// The top and bottom of each, as last drawn.
+    spans: Vec<(f32, f32)>,
+    /// How many rows the page on screen has.
+    built: usize,
+    /// What had the focus when the sheet last looked.
+    focused: Option<FocusHandle>,
+}
+
+impl Rows {
+    pub fn new(sheet: FocusHandle) -> Self {
+        Self(Rc::new(RefCell::new(RowList {
+            sheet,
+            handles: Vec::new(),
+            spans: Vec::new(),
+            built: 0,
+            focused: None,
+        })))
+    }
+
+    /// Whether the keyboard moved the focus since this was last asked.
+    pub fn keyboard_moved(&self, window: &Window, cx: &App) -> bool {
+        let focused = window.focused(cx);
+        let mut list = self.0.borrow_mut();
+        if focused == list.focused {
+            return false;
+        }
+        list.focused = focused;
+        window.last_input_was_keyboard()
+    }
+
+    /// Scrolls `scroll` so that the row with the focus is on screen, as far as the last frame
+    /// says where it is. Whether it moved.
+    pub fn reveal(&self, scroll: &ScrollHandle, window: &Window, cx: &App) -> bool {
+        let list = self.0.borrow();
+        let Some(row) = list
+            .handles
+            .iter()
+            .take(list.built)
+            .position(|handle| handle.contains_focused(window, cx))
+        else {
+            return false;
+        };
+        let page = scroll.bounds();
+        let offset = scroll.offset();
+        let y = reveal_offset(
+            offset.y.into(),
+            list.spans[row],
+            (page.top().into(), page.bottom().into()),
+            scroll.max_offset().y.into(),
+        );
+        if y == f32::from(offset.y) {
+            return false;
+        }
+        scroll.set_offset(point(offset.x, px(y)));
+        true
+    }
+
+    /// `row`, watched for the focus.
+    fn watch(&self, row: Div, cx: &App) -> Div {
+        let mut list = self.0.borrow_mut();
+        let index = list.built;
+        list.built += 1;
+        if index == list.handles.len() {
+            list.handles.push(cx.focus_handle());
+            list.spans.push((0., 0.));
+        }
+        let handle = list.handles[index].clone();
+        let sheet = list.sheet.clone();
+        drop(list);
+        let rows = self.clone();
+        row.track_focus(&handle)
+            // Tracking would give the row the keyboard on a click beside its controls, which
+            // takes one more Escape to leave and keeps "/" from the search. This runs after the
+            // controls in the row have had their turn, and before GPUI does that.
+            .on_any_mouse_down(move |_, window, cx| {
+                if !window.default_prevented() {
+                    sheet.focus(window, cx);
+                    window.prevent_default();
+                }
+            })
+            .child(
+                canvas(
+                    move |bounds: Bounds<Pixels>, _, _| {
+                        rows.0.borrow_mut().spans[index] =
+                            (bounds.top().into(), bounds.bottom().into());
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+    }
+}
+
+/// Builds a page whose card rows are watched by `rows`.
+pub fn follow<R>(rows: &Rows, build: impl FnOnce() -> R) -> R {
+    rows.0.borrow_mut().built = 0;
+    ROWS.set(Some(rows.clone()));
+    let built = build();
+    ROWS.set(None);
+    built
+}
+
+/// Where to scroll (an offset of zero or less, at most `max` from it) so that a row from `top`
+/// to `bottom` is on the page: not at all if it is, else as little as that takes. A row taller
+/// than the page shows its top, unless it fills the page already.
+fn reveal_offset(
+    offset: f32,
+    (top, bottom): (f32, f32),
+    (page_top, page_bottom): (f32, f32),
+    max: f32,
+) -> f32 {
+    /// Kept free above and below the row.
+    const SPARE: f32 = 16.;
+    if top <= page_top && bottom >= page_bottom {
+        return offset;
+    }
+    // How far the row reaches past the top (negative) or the bottom.
+    let above = top - (page_top + SPARE);
+    let below = bottom - (page_bottom - SPARE);
+    let moved = if above < 0. {
+        offset - above
+    } else if below > 0. {
+        offset - below.min(above)
+    } else {
+        return offset;
+    };
+    moved.clamp(-max.max(0.), 0.)
 }
 
 /// How much of the text colour a settings card mixes into the surface.
@@ -197,9 +342,10 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
         .overflow_hidden();
     // The hairlines of iOS start where the text does.
     let inset = px(if theme.cell.is_some() { 16. } else { 0. });
+    let watching = ROWS.with_borrow(Clone::clone);
     for (index, row) in rows.into_iter().enumerate() {
         // The hairline overlays the row's top edge instead of adding to its height.
-        group = group.child(div().relative().w_full().child(row).when(index > 0, |el| {
+        let row = div().relative().w_full().child(row).when(index > 0, |el| {
             el.child(
                 div()
                     .absolute()
@@ -209,7 +355,11 @@ pub fn card(cx: &App, rows: Vec<AnyElement>) -> AnyElement {
                     .h(px(1.))
                     .bg(theme.border),
             )
-        }));
+        });
+        group = group.child(match &watching {
+            Some(watching) => watching.watch(row, cx),
+            None => row,
+        });
     }
     group.into_any_element()
 }
@@ -814,6 +964,41 @@ mod tests {
             phone_label_width("Neue Berechtigungsstufe"),
             phone_label_width("Berechtigungsstufe")
         );
+    }
+
+    #[test]
+    fn a_row_on_screen_stays_where_it_is() {
+        let page = (100., 600.);
+        assert_eq!(reveal_offset(0., (200., 260.), page, 1000.), 0.);
+        assert_eq!(reveal_offset(-300., (116., 584.), page, 1000.), -300.);
+    }
+
+    #[test]
+    fn a_row_off_screen_moves_as_little_as_it_takes() {
+        let page = (100., 600.);
+        // Below: its bottom comes to lie 16 px above the page's.
+        assert_eq!(reveal_offset(0., (700., 760.), page, 1000.), -176.);
+        // Half below counts as below.
+        assert_eq!(reveal_offset(-50., (570., 630.), page, 1000.), -96.);
+        // Above: its top comes to lie 16 px below the page's.
+        assert_eq!(reveal_offset(-400., (40., 100.), page, 1000.), -324.);
+    }
+
+    #[test]
+    fn a_row_does_not_scroll_the_page_past_its_ends() {
+        let page = (100., 600.);
+        assert_eq!(reveal_offset(0., (700., 760.), page, 100.), -100.);
+        assert_eq!(reveal_offset(-10., (90., 150.), page, 100.), 0.);
+        assert_eq!(reveal_offset(0., (700., 760.), page, -1.), 0.);
+    }
+
+    #[test]
+    fn a_row_taller_than_the_page_shows_its_top() {
+        let page = (100., 600.);
+        assert_eq!(reveal_offset(0., (400., 1200.), page, 2000.), -284.);
+        assert_eq!(reveal_offset(-900., (-300., 500.), page, 2000.), -484.);
+        // Filling the page, it stays where one scrolled it to.
+        assert_eq!(reveal_offset(-500., (0., 800.), page, 2000.), -500.);
     }
 
     fn hex(color: Hsla) -> u32 {
