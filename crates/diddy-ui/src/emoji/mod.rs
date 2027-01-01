@@ -1,6 +1,8 @@
 //! Emoji metadata, search, shortcode helpers, and usage history.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -9,6 +11,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 use diddy_core::Mention;
 use diddy_core::private_file::{self, Stored};
+use diddy_core::settings::EmojiTone;
 use emojis::{Emoji, Group, SkinTone};
 use gpui::AppContext as _;
 use serde::{Deserialize, Serialize};
@@ -26,6 +29,53 @@ pub use board::{BoardTab, EmojiBoard, EmojiBoardEvent};
 pub use drawn::look_at_fonts;
 pub use picker::{CustomEmojiPicked, EmojiPicker, EmojiPickerEvent, PickedEmoji};
 pub use sticker_picker::{StickerPicker, StickerPickerEvent, sticker_board_packs};
+
+/// The skin tone chosen in a picker, for every emoji that comes in several.
+pub fn tone(cx: &gpui::App) -> SkinTone {
+    skin_tone(crate::settings::get(cx).emoji_skin_tone)
+}
+
+fn skin_tone(tone: EmojiTone) -> SkinTone {
+    match tone {
+        EmojiTone::Default => SkinTone::Default,
+        EmojiTone::Light => SkinTone::Light,
+        EmojiTone::MediumLight => SkinTone::MediumLight,
+        EmojiTone::Medium => SkinTone::Medium,
+        EmojiTone::MediumDark => SkinTone::MediumDark,
+        EmojiTone::Dark => SkinTone::Dark,
+    }
+}
+
+/// `emoji` in `tone`, if it comes in tones. The default tone leaves it as it is.
+fn in_tone(emoji: &'static Emoji, tone: SkinTone) -> &'static Emoji {
+    if tone == SkinTone::Default {
+        return emoji;
+    }
+    emoji.with_skin_tone(tone).unwrap_or(emoji)
+}
+
+/// [`in_tone`] for an emoji given as text. Anything else stays as it is.
+pub fn with_tone(emoji: &str, tone: SkinTone) -> String {
+    emojis::get(emoji).map_or_else(
+        || emoji.to_owned(),
+        |known| in_tone(known, tone).as_str().to_owned(),
+    )
+}
+
+/// What the history counts a use of `emoji` under: a standard emoji without its
+/// skin tone, or the address of a picture. `None` for anything else.
+pub(crate) fn history_key(emoji: &str) -> Option<&str> {
+    if emoji.starts_with("mxc://") {
+        return Some(emoji);
+    }
+    let known = emojis::get(emoji)?;
+    Some(
+        known
+            .with_skin_tone(SkinTone::Default)
+            .unwrap_or(known)
+            .as_str(),
+    )
+}
 
 /// A search hit. The emoji reference is static data bundled in the `emojis` crate.
 #[derive(Clone, Copy, Debug)]
@@ -186,11 +236,7 @@ fn index() -> &'static [Indexed] {
 }
 
 fn match_for(emoji: &'static Emoji, tone: SkinTone, rank: Rank) -> Option<EmojiMatch> {
-    let selected = if tone == SkinTone::Default {
-        emoji
-    } else {
-        emoji.with_skin_tone(tone).unwrap_or(emoji)
-    };
+    let selected = in_tone(emoji, tone);
     Some(EmojiMatch {
         emoji: selected,
         shortcode: selected.shortcode().or(emoji.shortcode())?,
@@ -201,8 +247,9 @@ fn match_for(emoji: &'static Emoji, tone: SkinTone, rank: Rank) -> Option<EmojiM
 /// Replace complete known `:shortcode:` tokens outside Markdown inline code.
 /// One that touches a word (`a:b:c`, `root:x:0`) is no shortcode, as in the
 /// autocomplete, and what `mentions` names (people, rooms, custom emoji) stays
-/// as it is: the message finds it again by its label.
-pub fn replace_shortcodes(text: &str, mentions: &[Mention]) -> String {
+/// as it is: the message finds it again by its label. An emoji that comes in
+/// skin tones gets `tone`; one that already stands in the text stays.
+pub fn replace_shortcodes(text: &str, mentions: &[Mention], tone: SkinTone) -> String {
     let mut out = String::with_capacity(text.len());
     let mut kept = diddy_core::mention_spans(text, mentions)
         .into_iter()
@@ -237,7 +284,7 @@ pub fn replace_shortcodes(text: &str, mentions: &[Mention]) -> String {
             let end = cursor + code.len() + 2;
             let named_next = kept.peek().is_some_and(|span| span.start == end);
             if named_next || may_follow_code(&text[end..]) {
-                out.push_str(emoji.as_str());
+                out.push_str(in_tone(emoji, tone).as_str());
                 cursor = end;
                 emoji_end = Some(end);
                 continue;
@@ -337,7 +384,7 @@ struct UsageEntry {
 }
 
 impl EmojiRecents {
-    pub const MAX_ENTRIES: usize = 30;
+    pub const MAX_ENTRIES: usize = 100;
 
     pub fn new(path: impl Into<PathBuf>) -> Self {
         let path = path.into();
@@ -361,11 +408,12 @@ impl EmojiRecents {
     }
 
     /// Updates the in-memory usage history without touching disk. Returns
-    /// whether `emoji` was recognized and recorded.
+    /// whether `emoji` was recognized and recorded: a standard emoji, counted
+    /// without its skin tone, or the `mxc://` address of a picture.
     pub fn record_in_memory(&mut self, emoji: &str) -> bool {
-        if emojis::get(emoji).is_none() {
+        let Some(emoji) = history_key(emoji) else {
             return false;
-        }
+        };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -396,32 +444,52 @@ impl EmojiRecents {
     /// finished, adopting the file path (or `None` when blocked).
     fn merge_loaded(&mut self, loaded: Self) {
         self.path = loaded.path;
-        for entry in loaded.entries {
-            if let Some(existing) = self
-                .entries
-                .iter_mut()
-                .find(|existing| existing.emoji == entry.emoji)
-            {
-                existing.count = existing.count.saturating_add(entry.count);
-                existing.last_used = existing.last_used.max(entry.last_used);
-            } else {
-                self.entries.push(entry);
-            }
-        }
+        self.entries.extend(loaded.entries);
         self.sort_and_cap();
     }
 
+    /// Every emoji and picture used, the most used first.
     pub fn ranked(&self) -> impl Iterator<Item = &str> {
         self.entries.iter().map(|entry| entry.emoji.as_str())
     }
 
+    /// The standard emoji of [`Self::ranked`], in `tone`.
+    pub fn standard_ranked(&self, tone: SkinTone) -> impl Iterator<Item = &'static str> {
+        self.ranked()
+            .filter_map(emojis::get)
+            .map(move |emoji| in_tone(emoji, tone).as_str())
+    }
+
+    /// One entry for each emoji, whatever tones it was stored with. Over the
+    /// limit the one used longest ago goes, so that a new one always gets in.
+    /// They are shown by how often, then how recently, they were used.
     fn sort_and_cap(&mut self) {
-        self.entries
-            .sort_by_key(|entry| (Reverse(entry.count), Reverse(entry.last_used)));
-        let mut seen = std::collections::HashSet::new();
-        self.entries
-            .retain(|entry| seen.insert(entry.emoji.clone()));
-        self.entries.truncate(Self::MAX_ENTRIES);
+        let mut seen = HashMap::<String, usize>::new();
+        let mut entries: Vec<UsageEntry> = Vec::new();
+        for mut entry in std::mem::take(&mut self.entries) {
+            if let Some(key) = history_key(&entry.emoji)
+                && key != entry.emoji
+            {
+                entry.emoji = key.to_owned();
+            }
+            match seen.entry(entry.emoji.clone()) {
+                Entry::Occupied(at) => {
+                    let kept: &mut UsageEntry = &mut entries[*at.get()];
+                    kept.count = kept.count.saturating_add(entry.count);
+                    kept.last_used = kept.last_used.max(entry.last_used);
+                }
+                Entry::Vacant(slot) => {
+                    slot.insert(entries.len());
+                    entries.push(entry);
+                }
+            }
+        }
+        if entries.len() > Self::MAX_ENTRIES {
+            entries.sort_by_key(|entry| Reverse(entry.last_used));
+            entries.truncate(Self::MAX_ENTRIES);
+        }
+        entries.sort_by_key(|entry| (Reverse(entry.count), Reverse(entry.last_used)));
+        self.entries = entries;
     }
 
     fn encode_persist(&self) -> io::Result<Option<(PathBuf, Vec<u8>)>> {
@@ -492,7 +560,7 @@ mod spec;
 /// Warms the cached recent emojis from `path` in the background.
 pub fn prepare_recents(path: PathBuf, cx: &mut gpui::App) {
     let store = cx.default_global::<RecentsStore>();
-    let std::collections::hash_map::Entry::Vacant(slot) = store.0.entry(path.clone()) else {
+    let Entry::Vacant(slot) = store.0.entry(path.clone()) else {
         return;
     };
     slot.insert(History::default());
@@ -537,12 +605,24 @@ fn flush(path: PathBuf, cx: &mut gpui::App) {
     .detach();
 }
 
-/// Returns the cached recent emojis without blocking on the first read.
-pub fn cached_recents(path: PathBuf, cx: &mut gpui::App) -> Vec<String> {
+/// The history of `path`, the most used first, once it is read. Never blocks.
+pub fn loaded_recents(path: PathBuf, cx: &mut gpui::App) -> Option<Vec<String>> {
+    prepare_recents(path.clone(), cx);
+    let history = history(&path, cx);
+    history
+        .writes
+        .loaded
+        .then(|| history.recents.ranked().map(str::to_owned).collect())
+}
+
+/// The standard emoji used most, in the chosen skin tone. Never blocks: empty
+/// until the history is read.
+pub fn standard_recents(path: PathBuf, cx: &mut gpui::App) -> Vec<String> {
+    let tone = tone(cx);
     prepare_recents(path.clone(), cx);
     history(&path, cx)
         .recents
-        .ranked()
+        .standard_ranked(tone)
         .map(str::to_owned)
         .collect()
 }
@@ -589,6 +669,85 @@ pub enum EmojiCategory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [`replace_shortcodes`] without a chosen skin tone.
+    fn replaced(text: &str, mentions: &[Mention]) -> String {
+        replace_shortcodes(text, mentions, SkinTone::Default)
+    }
+
+    fn used(emoji: &str, count: u32, last_used: u64) -> UsageEntry {
+        UsageEntry {
+            emoji: emoji.into(),
+            count,
+            last_used,
+        }
+    }
+
+    #[test]
+    fn a_typed_shortcode_gets_the_chosen_skin_tone() {
+        let sent = replace_shortcodes(":wave: :rocket: `:wave:` 👋", &[], SkinTone::Medium);
+        assert_eq!(sent, "👋🏽 🚀 `:wave:` 👋");
+    }
+
+    #[test]
+    fn a_new_emoji_gets_into_a_full_history() {
+        let others: Vec<_> = emojis::iter()
+            .take(EmojiRecents::MAX_ENTRIES)
+            .map(|emoji| emoji.as_str())
+            .collect();
+        let mut recents = EmojiRecents {
+            // The first one was used longest ago, and most often.
+            entries: others
+                .iter()
+                .enumerate()
+                .map(|(at, emoji)| used(emoji, if at == 0 { 9 } else { 2 }, at as u64 + 1))
+                .collect(),
+            path: None,
+        };
+        assert!(recents.record_in_memory("🚀"));
+        let kept: Vec<_> = recents.ranked().collect();
+        assert_eq!(kept.len(), EmojiRecents::MAX_ENTRIES);
+        assert!(kept.contains(&"🚀"));
+        assert!(!kept.contains(&others[0]));
+        assert!(kept.contains(&others[1]));
+    }
+
+    #[test]
+    fn skin_tones_are_counted_as_one_emoji() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let stored = vec![used("👋🏽", 2, 10), used("😄", 4, 30), used("👋", 3, 20)];
+        fs::write(&file, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let mut recents = EmojiRecents::new(&file);
+        assert_eq!(recents.ranked().collect::<Vec<_>>(), ["👋", "😄"]);
+        assert_eq!(
+            (recents.entries[0].count, recents.entries[0].last_used),
+            (5, 20)
+        );
+        assert!(recents.record_in_memory("👋🏿"));
+        assert_eq!(recents.entries[0].count, 6);
+        assert_eq!(recents.ranked().count(), 2);
+    }
+
+    #[test]
+    fn pictures_are_kept_and_are_no_standard_emoji() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recent.json");
+        let mut recents = EmojiRecents::new(&file);
+        for key in ["👋", "mxc://example.org/party", "mxc://example.org/party"] {
+            assert!(recents.record(key).is_ok());
+        }
+        assert!(!recents.record_in_memory("no emoji"));
+        let loaded = EmojiRecents::new(&file);
+        assert_eq!(
+            loaded.ranked().collect::<Vec<_>>(),
+            ["mxc://example.org/party", "👋"]
+        );
+        assert_eq!(
+            loaded.standard_ranked(SkinTone::Dark).collect::<Vec<_>>(),
+            ["👋🏿"]
+        );
+    }
 
     #[test]
     fn search_ranks_shortcode_matches_ahead_of_names() {
@@ -651,14 +810,11 @@ mod tests {
     #[test]
     fn shortcode_replacement_skips_code_and_keeps_unknown_codes() {
         assert_eq!(
-            replace_shortcodes("hi :rocket: `:smile:` :not_a_real_emoji:", &[]),
+            replaced("hi :rocket: `:smile:` :not_a_real_emoji:", &[]),
             "hi 🚀 `:smile:` :not_a_real_emoji:"
         );
-        assert_eq!(replace_shortcodes(":slight_smile: :no:", &[]), "🙂 :no:");
-        assert_eq!(
-            replace_shortcodes("```:rocket:``` :smile:", &[]),
-            "```:rocket:``` 😄"
-        );
+        assert_eq!(replaced(":slight_smile: :no:", &[]), "🙂 :no:");
+        assert_eq!(replaced("```:rocket:``` :smile:", &[]), "```:rocket:``` 😄");
     }
 
     #[test]
@@ -675,7 +831,7 @@ mod tests {
             ":x:y",
             "Größe:x:",
         ] {
-            assert_eq!(replace_shortcodes(text, &[]), text);
+            assert_eq!(replaced(text, &[]), text);
         }
     }
 
@@ -691,7 +847,7 @@ mod tests {
             (":) :cat: :D", ":) 🐱 :D"),
             ("yes: :cat:\n:dog:", "yes: 🐱\n🐶"),
         ] {
-            assert_eq!(replace_shortcodes(text, &[]), sent);
+            assert_eq!(replaced(text, &[]), sent);
         }
     }
 
@@ -712,10 +868,10 @@ mod tests {
             // In code nothing is named, and nothing is replaced either.
             ("`:fire:` :fire:", "`:fire:` :fire:"),
         ] {
-            assert_eq!(replace_shortcodes(text, &mentions), sent);
+            assert_eq!(replaced(text, &mentions), sent);
         }
         // Not chosen for this message: the standard emoji.
-        assert_eq!(replace_shortcodes(":fire:", &[]), "🔥");
+        assert_eq!(replaced(":fire:", &[]), "🔥");
     }
 
     #[test]
@@ -749,7 +905,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let file = dir.join("recent.json");
         let mut recents = EmojiRecents::new(&file);
-        for emoji in emojis::iter().take(35) {
+        for emoji in emojis::iter().take(EmojiRecents::MAX_ENTRIES + 5) {
             assert!(recents.record(emoji.as_str()).is_ok());
         }
         let first = recents.ranked().next().map(str::to_owned);

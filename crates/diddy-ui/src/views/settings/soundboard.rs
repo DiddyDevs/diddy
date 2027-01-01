@@ -18,7 +18,7 @@ use super::phone::Ask;
 use super::rows::switch_cell;
 use crate::audio::{Audio, CLIP_FORMATS, Clip, ClipId, Soundboard, import_clips};
 use crate::components::{IconButton, InputEvent, TextInput, h_flex, icon, v_flex};
-use crate::emoji::{EmojiPicker, EmojiPickerEvent};
+use crate::emoji::{EmojiPicker, EmojiPickerEvent, PickedEmoji};
 use crate::icons::Icon;
 use crate::native::FieldKind;
 use crate::settings as prefs;
@@ -250,13 +250,21 @@ impl SettingsView {
             .data_dir()
             .join("emoji-recents.json");
         let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
-        picker.update(cx, |picker, cx| picker.focus_search(window, cx));
+        picker.update(cx, |picker, cx| {
+            picker.set_single();
+            picker.focus_search(window, cx);
+        });
         cx.subscribe(&picker, move |this, _, event: &EmojiPickerEvent, cx| {
             match event {
-                EmojiPickerEvent::Picked(emoji) => {
+                // A clip has one emoji, and no room whose pictures it could use.
+                EmojiPickerEvent::Picked {
+                    emoji: PickedEmoji::Standard(emoji),
+                    ..
+                } => {
                     let emoji = emoji.clone();
                     this.change_clips(move |library| library.set_emoji(id, Some(emoji)), cx);
                 }
+                EmojiPickerEvent::Picked { .. } => {}
                 EmojiPickerEvent::Dismissed => this.soundboard.edit = None,
             }
             cx.notify();

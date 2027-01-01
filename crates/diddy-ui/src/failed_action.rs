@@ -25,6 +25,8 @@ pub(crate) enum FailedAction {
     CopyPicture,
     /// "Download" of a picture, whose message has no line for a save that failed.
     SaveFile,
+    /// Taking a reaction back.
+    React,
 }
 
 impl FailedAction {
@@ -52,6 +54,7 @@ impl FailedAction {
             Self::TurnDown => diddy_i18n::t!("Could not turn down the request"),
             Self::CopyPicture => diddy_i18n::t!("Could not copy the picture"),
             Self::SaveFile => diddy_i18n::t!("Could not save the file"),
+            Self::React => diddy_i18n::t!("Could not change your reaction"),
         }
     }
 

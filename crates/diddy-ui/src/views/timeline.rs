@@ -530,7 +530,14 @@ impl TimelineView {
                 .read(cx)
                 .core()
                 .toggle_reaction(room_id, None, event_id, key, shortcode);
-            detach_logged(cx, request, "toggling the reaction");
+            // Only taking one back fails here: a new one is queued, and a
+            // refusal of that is told when it comes.
+            cx.spawn(async move |_, cx| {
+                if let Err(err) = request.await {
+                    cx.update(|cx| FailedAction::React.tell(&err, cx));
+                }
+            })
+            .detach();
         }
     }
 
@@ -832,11 +839,13 @@ impl TimelineView {
                     room_id,
                     window,
                     cx,
-                    |this: &mut Self, event_id, picked, _, cx| {
+                    |this: &mut Self, event_id, picked, more, _, cx| {
                         if let Some(emoji) = picked {
                             this.toggle_reaction(event_id.to_owned(), emoji.reaction(), cx);
                         }
-                        this.picker = None;
+                        if !more {
+                            this.picker = None;
+                        }
                         cx.notify();
                     },
                 ));
@@ -1030,7 +1039,7 @@ impl TimelineView {
             None,
             event_id,
             edit_outgoing(
-                emoji::replace_shortcodes(&text, &mentions),
+                emoji::replace_shortcodes(&text, &mentions, emoji::tone(cx)),
                 mentions,
                 markdown,
             ),
@@ -1097,17 +1106,25 @@ impl TimelineView {
             room_id,
             window,
             cx,
-            |this: &mut Self, event_id, picked, window, cx| {
-                if let Some(emoji) = picked
-                    && let Some(edit) = this
-                        .editing
-                        .as_ref()
-                        .filter(|edit| edit.event_id == event_id)
+            |this: &mut Self, event_id, picked, more, window, cx| {
+                if let Some(edit) = this
+                    .editing
+                    .as_ref()
+                    .filter(|edit| edit.event_id == event_id)
                 {
-                    (edit.field.clone())
-                        .update(cx, |field, cx| field.insert_emoji(emoji, window, cx));
+                    (edit.field.clone()).update(cx, |field, cx| {
+                        if let Some(emoji) = picked {
+                            field.insert_emoji(emoji, window, cx);
+                        }
+                        // With more to come the picker keeps the keyboard.
+                        if !more {
+                            field.focus(window, cx);
+                        }
+                    });
                 }
-                this.picker = None;
+                if !more {
+                    this.picker = None;
+                }
                 cx.notify();
             },
         ));
@@ -1221,7 +1238,7 @@ impl TimelineView {
         };
         let quick = if available.react && reactions {
             let data_dir = self.state.read(cx).core().data_dir();
-            bar_reactions(&actions::recent_emojis(&data_dir, cx))
+            bar_reactions(&actions::recent_emojis(&data_dir, cx), emoji::tone(cx))
         } else {
             Vec::new()
         };
@@ -2819,6 +2836,7 @@ impl Render for TimelineView {
                     },
                     available,
                     &self.menu_recents,
+                    emoji::tone(cx),
                     &handler,
                     &theme,
                     dismiss,

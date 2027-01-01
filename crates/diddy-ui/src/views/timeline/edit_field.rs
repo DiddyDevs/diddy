@@ -191,7 +191,12 @@ impl EditField {
         (text, self.mentions.clone())
     }
 
-    /// Puts `emoji` where the cursor is, and goes on writing.
+    /// Goes on writing.
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.input.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Puts `emoji` where the cursor is.
     pub fn insert_emoji(
         &mut self,
         emoji: &PickedEmoji,
@@ -201,7 +206,6 @@ impl EditField {
         let text = emoji.write(&mut self.mentions);
         self.input
             .update(cx, |input, cx| input.insert(&text, window, cx));
-        self.input.focus_handle(cx).focus(window, cx);
     }
 
     /// The menu over the messages around, which would cut it off.

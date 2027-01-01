@@ -15,7 +15,7 @@ mod previous;
 pub const SETTINGS_SYNC_TYPE: &str = "app.diddy.settings";
 
 /// The shared settings, by their key in `settings.json`.
-pub const SYNCED_KEYS: [&str; 23] = [
+pub const SYNCED_KEYS: [&str; 24] = [
     // Theme
     "theme_mode",
     "theme",
@@ -33,6 +33,7 @@ pub const SYNCED_KEYS: [&str; 23] = [
     // Editor
     "enter_for_newline",
     "markdown_formatting",
+    "emoji_skin_tone",
     // Timeline
     "hide_membership_events",
     "hide_profile_events",

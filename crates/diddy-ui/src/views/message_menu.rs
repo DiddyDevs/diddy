@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use diddy_core::{EventContent, EventItem, TrustWarning};
+use emojis::SkinTone;
 use gpui::prelude::*;
 use gpui::{App, Pixels, Point, Window, div, px};
 
@@ -120,6 +121,7 @@ pub fn phone_message_menu(
     message: Lifted,
     available: Available,
     recent_emojis: &[String],
+    tone: SkinTone,
     handler: &ActionHandler,
     theme: &Theme,
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
@@ -129,9 +131,10 @@ pub fn phone_message_menu(
     let has_reactions = !message.event.relations.reactions.is_empty();
     let menu = ContextMenu::new(Point::default(), move |window, cx| dismiss(window, cx));
     let menu = add_groups(menu, phone_groups(available, has_reactions), handler);
-    let reactions = available
-        .react
-        .then(|| reaction_bar(phone_reactions(recent_emojis), handler, &on_dismiss, theme));
+    let reactions = available.react.then(|| {
+        let reactions = phone_reactions(recent_emojis, tone);
+        reaction_bar(reactions, handler, &on_dismiss, theme)
+    });
     menu.above_sheet(
         v_flex()
             .items_center()
