@@ -1,7 +1,7 @@
 {
   "id": "watch-together",
   "name": "Watch together",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "Diddy",
   "description": "Everybody in a call watches the same YouTube video in sync.",
   "permissions": ["call", "network", "page"],

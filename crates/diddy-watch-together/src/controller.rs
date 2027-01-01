@@ -36,7 +36,7 @@ pub struct TickResult {
 }
 
 /// Seek beyond this drift from the shared position, in seconds.
-const DRIFT_LIMIT: f64 = 1.5;
+pub(crate) const DRIFT_LIMIT: f64 = 1.5;
 /// Ignore player events briefly after a command.
 const SUPPRESS_MS: u64 = 1200;
 /// Limit repeated play commands when autoplay is blocked.

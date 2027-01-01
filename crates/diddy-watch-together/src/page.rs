@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::player::PlayerCommand;
+use crate::texts::Texts;
 use crate::youtube::{MAX_START, is_video_id};
 
 /// The page's document.
@@ -85,6 +86,12 @@ enum PageCommand {
         text: String,
     },
     ClearError,
+    Texts {
+        lang: &'static str,
+        title: &'static str,
+        gate: &'static str,
+        open: &'static str,
+    },
 }
 
 fn post(func: &str, args: &[Value]) -> PageCommand {
@@ -94,8 +101,9 @@ fn post(func: &str, args: &[Value]) -> PageCommand {
 }
 
 /// What the page is sent for `command`. `origin` is the page's (from `connected`), which the
-/// embedded player needs to answer; a video id that is none loads nothing.
-pub fn page_messages(command: &PlayerCommand, origin: &str) -> Vec<String> {
+/// embedded player needs to answer; a video id that is none loads nothing. `texts` words what
+/// the page shows.
+pub fn page_messages(command: &PlayerCommand, origin: &str, texts: &Texts) -> Vec<String> {
     let commands = match command {
         PlayerCommand::Load { video_id, start } => build_embed_url(video_id, origin, *start)
             .map(|embed_url| PageCommand::Load {
@@ -119,8 +127,16 @@ pub fn page_messages(command: &PlayerCommand, origin: &str) -> Vec<String> {
         PlayerCommand::SetQuality(quality) => {
             vec![post("setPlaybackQuality", &[json!(quality)])]
         }
-        PlayerCommand::ShowError(text) => vec![PageCommand::Error { text: text.clone() }],
+        PlayerCommand::ShowError(code) => vec![PageCommand::Error {
+            text: texts.player_error(*code),
+        }],
         PlayerCommand::ClearError => vec![PageCommand::ClearError],
+        PlayerCommand::Texts => vec![PageCommand::Texts {
+            lang: texts.tag,
+            title: texts.watch_together,
+            gate: texts.gate,
+            open: texts.open_on_youtube,
+        }],
     };
     commands
         .into_iter()
@@ -140,6 +156,7 @@ mod tests {
         assert!(PAGE.contains(LISTENING_MESSAGE));
         assert!(PAGE.contains(r#"<script src="diddy.js">"#));
         assert!(PAGE.contains("diddy.listen") && PAGE.contains("diddy.send"));
+        assert!(PAGE.contains(r#"case "texts":"#));
         assert!(PAGE.contains(&format!("https://{EMBED_HOST}")));
     }
 
@@ -164,7 +181,7 @@ mod tests {
     }
 
     fn sent(command: &PlayerCommand) -> Vec<Value> {
-        page_messages(command, "http://127.0.0.1:1")
+        page_messages(command, "http://127.0.0.1:1", crate::texts::texts("en"))
             .iter()
             .map(|text| serde_json::from_str(text).unwrap())
             .collect()
@@ -231,8 +248,18 @@ mod tests {
         );
         assert_eq!(sent(&PlayerCommand::Unload), [json!({"cmd":"unload"})]);
         assert_eq!(
-            sent(&PlayerCommand::ShowError("x".into())),
-            [json!({"cmd":"error","text":"x"})]
+            sent(&PlayerCommand::ShowError(100)),
+            [json!({"cmd":"error","text":"The video was removed or is private."})]
+        );
+        assert_eq!(
+            sent(&PlayerCommand::Texts),
+            [json!({
+                "cmd": "texts",
+                "lang": "en",
+                "title": "Watch together",
+                "gate": "Click to start watching together",
+                "open": "Open on YouTube",
+            })]
         );
         assert_eq!(
             sent(&PlayerCommand::ClearError),

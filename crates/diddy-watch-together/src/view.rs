@@ -1,8 +1,12 @@
+use std::collections::BTreeMap;
+
 use sha2::{Digest, Sha256};
 
-use crate::engine::WatchSnapshot;
+use crate::engine::{Notice, WatchSnapshot};
 use crate::page::watch_url;
+use crate::plugin::Inputs;
 use crate::prefs::{AUTO_QUALITY, WatchPrefs};
+use crate::texts::{Texts, texts};
 
 /// The ids of the plugin's settings the panel's controls are bound to (`plugin.json`).
 pub const VOLUME: &str = "volume";
@@ -16,10 +20,9 @@ pub const CLOSE: &str = "close";
 pub const STOP: &str = "stop";
 
 const ICON: &str = "play";
-const TITLE: &str = "Watch together";
 
-/// The text of the link dialog.
-pub const LINK_EXPLANATION: &str = "Paste a YouTube link. Everybody in the call gets the video; play, pause and seeking are shared, volume and quality stay yours.";
+/// So much of a name goes into a notice (characters).
+const NAME_CHARS: usize = 40;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CallView {
@@ -34,12 +37,14 @@ pub struct CallButton {
     pub label: &'static str,
     pub lit: bool,
     pub press: ButtonPress,
+    /// The words of the link dialog.
+    pub texts: &'static Texts,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ButtonPress {
     Action(&'static str),
-    /// The link dialog (its texts are constants).
+    /// The link dialog (its words are the button's `texts`).
     LinkDialog,
 }
 
@@ -55,6 +60,8 @@ pub struct CallPanel {
     /// "now 720p"
     pub now_playing: Option<String>,
     pub hint: String,
+    /// The words of the controls and the buttons.
+    pub texts: &'static Texts,
 }
 
 /// Something the user pressed, as the plugin acts on it.
@@ -77,21 +84,43 @@ pub fn press(id: &str, value: Option<String>) -> Option<Press> {
     })
 }
 
+/// How `user_id` is called in a notice: the name the host knows, else the ID, short and without
+/// control characters, which the host refuses.
+fn person(names: &BTreeMap<String, String>, user_id: &str) -> String {
+    let name = names.get(user_id).map_or(user_id, String::as_str);
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(NAME_CHARS)
+        .collect()
+}
+
+fn notice_text(texts: &Texts, names: &BTreeMap<String, String>, notice: &Notice) -> String {
+    match notice {
+        Notice::Did { user_id, change } => texts.did(&person(names, user_id), *change),
+        Notice::Skipped(category) => texts.skipped(*category),
+    }
+}
+
 /// The call view in a call (`None` outside of one: then there is nothing to show).
-pub fn call_view(snapshot: Option<&WatchSnapshot>, prefs: &WatchPrefs) -> CallView {
+pub fn call_view(
+    snapshot: Option<&WatchSnapshot>,
+    prefs: &WatchPrefs,
+    inputs: &Inputs,
+) -> CallView {
     let Some(snapshot) = snapshot else {
         return CallView::default();
     };
+    let texts = texts(&inputs.language);
     let running = snapshot.running();
     let hidden = snapshot.hidden();
     let button = CallButton {
         icon: ICON,
         label: if hidden {
-            "Show the video"
+            texts.show_video
         } else if running {
-            "Watch another video together"
+            texts.watch_another
         } else {
-            "Watch together"
+            texts.watch_together
         },
         lit: running,
         press: if hidden {
@@ -99,6 +128,7 @@ pub fn call_view(snapshot: Option<&WatchSnapshot>, prefs: &WatchPrefs) -> CallVi
         } else {
             ButtonPress::LinkDialog
         },
+        texts,
     };
     let reported = snapshot.quality.current.as_deref();
     let panel = snapshot
@@ -107,12 +137,21 @@ pub fn call_view(snapshot: Option<&WatchSnapshot>, prefs: &WatchPrefs) -> CallVi
         .filter(|_| snapshot.visible())
         .map(|shared| CallPanel {
             icon: ICON,
-            title: TITLE,
+            title: texts.watch_together,
             page: page_key(&shared.session),
             video_url: watch_url(&shared.video_id),
-            error: snapshot.error.as_ref().map(|error| error.text.clone()),
-            now_playing: now_playing(reported),
-            hint: hint_line(prefs.quality.as_deref(), reported, prefs.sponsorblock),
+            error: snapshot
+                .error
+                .as_ref()
+                .map(|error| texts.player_error(error.code)),
+            now_playing: texts.now_playing(reported),
+            hint: hint_line(
+                texts,
+                prefs.quality.as_deref(),
+                reported,
+                prefs.sponsorblock,
+            ),
+            texts,
         });
     CallView {
         button: Some(button),
@@ -120,7 +159,7 @@ pub fn call_view(snapshot: Option<&WatchSnapshot>, prefs: &WatchPrefs) -> CallVi
         toast: snapshot
             .toast
             .as_ref()
-            .map(|toast| (toast.id, toast.text.clone())),
+            .map(|toast| (toast.id, notice_text(texts, &inputs.names, &toast.notice))),
     }
 }
 
@@ -140,50 +179,34 @@ pub fn quality_ignored(choice: Option<&str>, reported: Option<&str>) -> bool {
 
 /// The line under the player: the volume is only yours, and when YouTube ignored the chosen
 /// quality or SponsorBlock is on, why the picture or the video behaves so.
-pub fn hint_line(choice: Option<&str>, reported: Option<&str>, sponsorblock: bool) -> String {
-    let mut hint = String::from(
-        "Volume and quality are yours only. Use headphones: the video plays on your device and speakers would leak into your microphone.",
-    );
+pub fn hint_line(
+    texts: &Texts,
+    choice: Option<&str>,
+    reported: Option<&str>,
+    sponsorblock: bool,
+) -> String {
+    let mut hint = String::from(texts.hint);
     if quality_ignored(choice, reported) {
-        hint.push_str(
-            " YouTube decides the quality itself and ignored your choice; the gear in the player changes it for you only.",
-        );
+        hint.push_str(texts.hint_ignored_quality);
     }
     if sponsorblock {
-        hint.push_str(" Sponsor segments are skipped with SponsorBlock.");
+        hint.push_str(texts.hint_sponsorblock);
     }
     hint
-}
-
-/// The label of a quality name YouTube reports.
-pub fn quality_label(name: &str) -> Option<&'static str> {
-    Some(match name {
-        "auto" => "Auto",
-        "tiny" => "144p",
-        "small" => "240p",
-        "medium" => "360p",
-        "large" => "480p",
-        "hd720" => "720p",
-        "hd1080" => "1080p",
-        "hd1440" => "1440p",
-        "hd2160" => "2160p",
-        "highres" => "Highest",
-        _ => return None,
-    })
-}
-
-/// "now 720p", when YouTube reported a quality it plays.
-pub fn now_playing(reported: Option<&str>) -> Option<String> {
-    let name = reported.filter(|name| *name != "unknown")?;
-    let label = quality_label(name).unwrap_or(name);
-    Some(format!("now {label}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{PlayerError, QualityReport, WatchToast};
+    use crate::engine::{Change, PlayerError, QualityReport, WatchToast};
     use crate::protocol::{Playback, SharedWatch};
+
+    fn in_language(language: &str) -> Inputs {
+        Inputs {
+            language: language.into(),
+            names: BTreeMap::from([("@al:x".into(), "Al".into())]),
+        }
+    }
 
     fn snapshot(running: bool, closed: bool) -> WatchSnapshot {
         let shared = SharedWatch {
@@ -214,20 +237,24 @@ mod tests {
 
     #[test]
     fn outside_a_call_there_is_nothing() {
-        assert_eq!(call_view(None, &WatchPrefs::default()), CallView::default());
+        assert_eq!(
+            call_view(None, &WatchPrefs::default(), &Inputs::default()),
+            CallView::default()
+        );
     }
 
     #[test]
     fn the_button_says_what_a_press_does() {
         let prefs = WatchPrefs::default();
-        let idle = call_view(Some(&snapshot(false, false)), &prefs);
+        let english = in_language("en");
+        let idle = call_view(Some(&snapshot(false, false)), &prefs, &english);
         let button = idle.button.unwrap();
         assert_eq!(button.label, "Watch together");
         assert!(!button.lit);
         assert_eq!(button.press, ButtonPress::LinkDialog);
         assert!(idle.panel.is_none());
 
-        let running = call_view(Some(&snapshot(true, false)), &prefs);
+        let running = call_view(Some(&snapshot(true, false)), &prefs, &english);
         assert_eq!(
             running.button.as_ref().unwrap().label,
             "Watch another video together"
@@ -240,7 +267,7 @@ mod tests {
         );
         assert_eq!(panel.page, page_key("Ab12"));
 
-        let hidden = call_view(Some(&snapshot(true, true)), &prefs);
+        let hidden = call_view(Some(&snapshot(true, true)), &prefs, &english);
         let button = hidden.button.unwrap();
         assert_eq!(button.label, "Show the video");
         assert_eq!(button.press, ButtonPress::Action(REOPEN));
@@ -250,30 +277,38 @@ mod tests {
     #[test]
     fn the_panel_carries_the_error_quality_and_toast() {
         let mut playing = snapshot(true, false);
-        playing.error = Some(PlayerError {
-            code: 150,
-            text: "The owner does not allow embedding.".into(),
-        });
+        playing.error = Some(PlayerError { code: 150 });
         playing.quality.current = Some("hd720".into());
         playing.toast = Some(WatchToast {
             id: 3,
-            text: "Al started a video".into(),
+            notice: Notice::Did {
+                user_id: "@al:x".into(),
+                change: Change::Started,
+            },
         });
         let prefs = WatchPrefs {
             quality: Some("hd1080".into()),
             sponsorblock: true,
             ..WatchPrefs::default()
         };
-        let view = call_view(Some(&playing), &prefs);
+        let view = call_view(Some(&playing), &prefs, &in_language("en"));
         let panel = view.panel.unwrap();
-        assert_eq!(
-            panel.error.as_deref(),
-            Some("The owner does not allow embedding.")
-        );
+        assert!(panel.error.unwrap().contains("outside YouTube"));
         assert_eq!(panel.now_playing.as_deref(), Some("now 720p"));
         assert!(panel.hint.contains("ignored your choice"));
         assert!(panel.hint.ends_with("SponsorBlock."));
         assert_eq!(view.toast, Some((3, "Al started a video".into())));
+
+        let german = call_view(Some(&playing), &prefs, &in_language("de-AT"));
+        assert_eq!(german.toast, Some((3, "Al hat ein Video gestartet".into())));
+        assert_eq!(german.panel.unwrap().title, "Zusammen schauen");
+    }
+
+    #[test]
+    fn a_name_is_short_and_plain_and_the_id_stands_in_for_none() {
+        let names = BTreeMap::from([("@a:x".into(), format!("A\u{7}{}", "l".repeat(50)))]);
+        assert_eq!(person(&names, "@a:x"), format!("A{}", "l".repeat(39)));
+        assert_eq!(person(&names, "@b:x"), "@b:x");
     }
 
     #[test]
@@ -302,26 +337,20 @@ mod tests {
 
     #[test]
     fn the_hint_adds_only_what_applies() {
-        let base = hint_line(None, None, false);
+        let english = texts("en");
+        let hint =
+            |choice, reported, sponsorblock| hint_line(english, choice, reported, sponsorblock);
+        let base = hint(None, None, false);
         assert!(base.starts_with("Volume and quality are yours only."));
         assert!(!base.contains("ignored") && !base.contains("SponsorBlock"));
         // Auto never counts as ignored; neither does a matching or unknown quality.
-        assert_eq!(hint_line(None, Some("tiny"), false), base);
-        assert_eq!(hint_line(Some(AUTO_QUALITY), Some("tiny"), false), base);
-        assert_eq!(hint_line(Some("hd720"), Some("hd720"), false), base);
-        assert_eq!(hint_line(Some("hd720"), None, false), base);
-        let ignored = hint_line(Some("hd1080"), Some("medium"), false);
+        assert_eq!(hint(None, Some("tiny"), false), base);
+        assert_eq!(hint(Some(AUTO_QUALITY), Some("tiny"), false), base);
+        assert_eq!(hint(Some("hd720"), Some("hd720"), false), base);
+        assert_eq!(hint(Some("hd720"), None, false), base);
+        let ignored = hint(Some("hd1080"), Some("medium"), false);
         assert!(ignored.starts_with(&base) && ignored.contains("ignored your choice"));
-        let both = hint_line(Some("hd1080"), Some("medium"), true);
+        let both = hint(Some("hd1080"), Some("medium"), true);
         assert!(both.ends_with(" Sponsor segments are skipped with SponsorBlock."));
-    }
-
-    #[test]
-    fn the_reported_quality_reads_as_a_label() {
-        assert_eq!(now_playing(Some("hd720")).as_deref(), Some("now 720p"));
-        assert_eq!(now_playing(Some("unknown")), None);
-        assert_eq!(now_playing(None), None);
-        assert_eq!(now_playing(Some("weird")).as_deref(), Some("now weird"));
-        assert_eq!(quality_label("nope"), None);
     }
 }

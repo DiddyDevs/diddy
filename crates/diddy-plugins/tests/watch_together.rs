@@ -167,6 +167,21 @@ fn a_call_with_a_video_runs_through_the_plugin() {
     let tick = manager.dispatch_to("watch-together", &PluginEvent::Tick);
     assert_eq!(tick.replies[0].1, Ok(()));
 
+    // The call view and the page follow the interface's language. Only this test reads texts,
+    // so switching it for the process disturbs no other.
+    diddy_i18n::select("de");
+    let german = manager.language_changed();
+    diddy_i18n::select("en");
+    let german = effects(&german);
+    assert!(german.iter().any(|e| matches!(e,
+        Effect::PagePost(message) if message.contains(r#""cmd":"texts""#)
+            && message.contains(r#""lang":"de""#))));
+    let view = view_of(&german).expect("a view in German");
+    assert_eq!(view.panel.expect("the panel").title, "Zusammen schauen");
+    let english = manager.language_changed();
+    let view = view_of(&effects(&english)).expect("a view in English");
+    assert_eq!(view.panel.expect("the panel").title, "Watch together");
+
     // Somebody asks for the state: answered to them.
     let request = manager.dispatch_event(&PluginEvent::CallMessage(CallMessage {
         event_type: EVENT.into(),

@@ -5,18 +5,19 @@
 // The generated exports take the flattened event.
 #![allow(clippy::too_many_arguments)]
 
+use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher as _;
 use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use diddy_watch_together::page::{PAGE, page_messages};
+use diddy_watch_together::texts::texts;
 use diddy_watch_together::view::{
-    ButtonPress, CLOSE, CallView, LINK_EXPLANATION, MUTED, Press, QUALITY, START, STOP, VOLUME,
-    press,
+    ButtonPress, CLOSE, CallView, MUTED, Press, QUALITY, START, STOP, VOLUME, press,
 };
 use diddy_watch_together::{
-    CallDevice, Event, Output, SettingValue, WATCH_EVENT, WatchPlugin, WatchPrefs,
+    CallDevice, Event, Inputs, Output, SettingValue, WATCH_EVENT, WatchPlugin, WatchPrefs,
 };
 
 wit_bindgen::generate!({
@@ -27,7 +28,15 @@ wit_bindgen::generate!({
 use diddy::plugin::host::{self, LogLevel};
 use diddy::plugin::types as wit;
 
-static STATE: Mutex<Option<WatchPlugin>> = Mutex::new(None);
+#[derive(Default)]
+struct State {
+    plugin: WatchPlugin,
+    /// What the host last said about the call and the interface. Kept, because a tick comes
+    /// twice a second; the host says when any of it changes.
+    inputs: Inputs,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
 
 struct Component;
 
@@ -68,16 +77,39 @@ fn prefs() -> WatchPrefs {
     WatchPrefs::from_settings(&settings)
 }
 
-fn event(event: wit::PluginEvent) -> Option<Event> {
+/// Asks the host for the names of the people in the call. Whoever it no longer names, having
+/// left, keeps the one they had.
+fn remember_names(inputs: &mut Inputs, devices: &[CallDevice]) {
+    let users: BTreeSet<&str> = devices.iter().map(|d| d.user_id.as_str()).collect();
+    for user in users {
+        if let Ok(Some(name)) = host::display_name(user) {
+            inputs.names.insert(user.to_owned(), name);
+        }
+    }
+}
+
+/// The event for `diddy-watch-together`, with `inputs` brought up to date where the host's event
+/// says something in them changed.
+fn event(event: wit::PluginEvent, inputs: &mut Inputs) -> Option<Event> {
     Some(match event {
-        wit::PluginEvent::CallStarted(call) => Event::CallStarted {
-            room: call.room_id,
-            own_user: call.own_user_id,
-            own_device: call.own_device_id,
-            devices: call.devices.into_iter().map(device).collect(),
-        },
+        wit::PluginEvent::CallStarted(call) => {
+            let devices: Vec<_> = call.devices.into_iter().map(device).collect();
+            *inputs = Inputs {
+                language: host::language(),
+                ..Inputs::default()
+            };
+            remember_names(inputs, &devices);
+            Event::CallStarted {
+                room: call.room_id,
+                own_user: call.own_user_id,
+                own_device: call.own_device_id,
+                devices,
+            }
+        }
         wit::PluginEvent::CallDevices(devices) => {
-            Event::CallDevices(devices.into_iter().map(device).collect())
+            let devices: Vec<_> = devices.into_iter().map(device).collect();
+            remember_names(inputs, &devices);
+            Event::CallDevices(devices)
         }
         wit::PluginEvent::CallEnded => Event::CallEnded,
         wit::PluginEvent::CallMessage(message) => Event::CallMessage {
@@ -92,7 +124,10 @@ fn event(event: wit::PluginEvent) -> Option<Event> {
         },
         wit::PluginEvent::Page(wit::PageReport::Connected(origin)) => Event::PageConnected(origin),
         wit::PluginEvent::Page(wit::PageReport::Message(data)) => Event::PlayerMessage(data),
-        wit::PluginEvent::SettingsChanged => Event::Prefs(prefs()),
+        wit::PluginEvent::SettingsChanged => {
+            inputs.language = host::language();
+            Event::Prefs(prefs())
+        }
         wit::PluginEvent::UiAction(action) => match press(&action.id, action.value)? {
             Press::Start(input) => Event::Start(input),
             Press::StopForEveryone => Event::StopForEveryone,
@@ -116,26 +151,27 @@ fn view(view: CallView) -> wit::CallView {
                 ButtonPress::Action(id) => wit::ButtonPress::Action(id.into()),
                 ButtonPress::LinkDialog => wit::ButtonPress::Dialog(wit::CallDialog {
                     id: START.into(),
-                    title: "Watch together".into(),
-                    description: LINK_EXPLANATION.into(),
+                    title: button.texts.watch_together.into(),
+                    description: button.texts.link_explanation.into(),
                     placeholder: "https://youtu.be/…".into(),
-                    submit: "Start for everyone".into(),
+                    submit: button.texts.start_for_everyone.into(),
                 }),
             },
         }),
         panel: view.panel.map(|panel| {
+            let texts = panel.texts;
             let mut controls = vec![
                 wit::PanelControl::Volume(wit::VolumeControl {
                     setting: VOLUME.into(),
                     mute_setting: Some(MUTED.into()),
-                    tooltip: "Your video volume".into(),
-                    mute_tooltip: "Mute video".into(),
-                    unmute_tooltip: "Unmute video".into(),
+                    tooltip: texts.video_volume.into(),
+                    mute_tooltip: texts.mute_video.into(),
+                    unmute_tooltip: texts.unmute_video.into(),
                 }),
                 wit::PanelControl::Choice(wit::ChoiceControl {
                     setting: QUALITY.into(),
-                    caption: "Quality".into(),
-                    tooltip: "Your video quality".into(),
+                    caption: texts.quality.into(),
+                    tooltip: texts.video_quality.into(),
                 }),
             ];
             controls.extend(panel.now_playing.map(wit::PanelControl::Text));
@@ -143,24 +179,24 @@ fn view(view: CallView) -> wit::CallView {
                 icon: panel.icon.into(),
                 title: panel.title.into(),
                 page: Some(panel.page),
-                browser_text: "The video plays in your browser".into(),
-                browser_button: "Open player".into(),
+                browser_text: texts.browser_text.into(),
+                browser_button: texts.browser_button.into(),
                 actions: vec![
                     wit::PanelAction::Link(youtube("YouTube", &panel.video_url)),
                     wit::PanelAction::Button(wit::PanelButton {
                         id: CLOSE.into(),
-                        label: "Close for me".into(),
+                        label: texts.close_for_me.into(),
                         danger: false,
                     }),
                     wit::PanelAction::Button(wit::PanelButton {
                         id: STOP.into(),
-                        label: "Stop for everyone".into(),
+                        label: texts.stop_for_everyone.into(),
                         danger: true,
                     }),
                 ],
                 error: panel.error.map(|text| wit::PanelError {
                     text,
-                    link: Some(youtube("Open on YouTube", &panel.video_url)),
+                    link: Some(youtube(texts.open_on_youtube, &panel.video_url)),
                 }),
                 controls,
                 hint: panel.hint,
@@ -172,7 +208,8 @@ fn view(view: CallView) -> wit::CallView {
 
 /// Asks the host for what the plugin decided. A refusal is logged, not fatal: a message that
 /// does not go out is answered by the next change.
-fn perform(plugin: &mut WatchPlugin, outputs: Vec<Output>) {
+fn perform(state: &mut State, outputs: Vec<Output>) {
+    let State { plugin, inputs } = state;
     for output in outputs {
         let result = match output {
             Output::Send { content, to } => host::send_call_message(
@@ -186,9 +223,11 @@ fn perform(plugin: &mut WatchPlugin, outputs: Vec<Output>) {
                     .collect::<Vec<_>>(),
             ),
             Output::SetPage => host::set_page(PAGE),
-            Output::Player(command) => page_messages(&command, plugin.origin())
-                .iter()
-                .try_for_each(|message| host::page_post(message)),
+            Output::Player(command) => {
+                page_messages(&command, plugin.origin(), texts(&inputs.language))
+                    .iter()
+                    .try_for_each(|message| host::page_post(message))
+            }
             Output::Fetch { url, request } => {
                 host::http_get(&url).map(|id| plugin.request_sent(id, request))
             }
@@ -213,18 +252,21 @@ impl Guest for Component {
     }
 
     fn on_event(event_in: PluginEvent) -> Result<(), String> {
-        let Some(event) = event(event_in) else {
+        let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = state.get_or_insert_with(State::default);
+        let Some(event) = event(event_in, &mut state.inputs) else {
             return Ok(());
         };
-        let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        let plugin = state.get_or_insert_with(WatchPlugin::default);
         if matches!(event, Event::CallStarted { .. }) {
             // The choices as they are now, before the engine starts with them.
-            let outputs = plugin.handle(Event::Prefs(prefs()), now_ms(), pick)?;
-            perform(plugin, outputs);
+            let outputs =
+                state
+                    .plugin
+                    .handle(Event::Prefs(prefs()), now_ms(), pick, &state.inputs)?;
+            perform(state, outputs);
         }
-        let outputs = plugin.handle(event, now_ms(), pick)?;
-        perform(plugin, outputs);
+        let outputs = state.plugin.handle(event, now_ms(), pick, &state.inputs)?;
+        perform(state, outputs);
         Ok(())
     }
 }

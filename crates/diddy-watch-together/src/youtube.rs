@@ -250,20 +250,6 @@ pub fn parse_player_message(data: &str) -> Option<PlayerMessage> {
     }
 }
 
-/// Human text for the player's error codes.
-pub fn player_error_text(code: i32) -> String {
-    match code {
-        2 => "This link does not point to a valid video.".into(),
-        5 => "The player cannot play this video here.".into(),
-        100 => "The video was removed or is private.".into(),
-        101 | 150 => "The owner of this video does not allow playing it outside YouTube.".into(),
-        152 | 153 => {
-            "YouTube refused to play the video inside the app (embed configuration).".into()
-        }
-        _ => format!("YouTube could not play the video (error {code})."),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -439,14 +425,5 @@ mod tests {
             panic!("not info");
         };
         assert_eq!(info.available_quality_levels.unwrap().len(), 16);
-    }
-
-    #[test]
-    fn every_error_has_a_text() {
-        assert!(player_error_text(100).contains("removed"));
-        assert!(player_error_text(150).contains("outside YouTube"));
-        assert_eq!(player_error_text(101), player_error_text(150));
-        assert!(player_error_text(153).contains("embed"));
-        assert!(player_error_text(7).contains("error 7"));
     }
 }
