@@ -22,12 +22,12 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
-use super::ClipboardPaste;
 use super::blink::{BlinkCursor, caret_shown, should_blink};
 use super::context_menu::ContextMenu;
 use super::focus::{self, FocusNext, FocusPrev};
 use super::keys_label;
 use super::undo::{EditKind, UndoStack};
+use super::{ClipboardPaste, too_long_to_paste};
 use crate::native::{self, FieldKind};
 use crate::rich_text::word_range;
 use crate::spelling;
@@ -179,7 +179,8 @@ pub enum InputEvent {
     PressTab,
     /// Escape, when no context menu was open to close. Still reaches parents.
     PressEscape,
-    /// Paste found pictures or files on the clipboard on an input that
+    /// Paste found pictures or files on the clipboard, or a text too long for a
+    /// message, on an input that
     /// [accepts attachments](TextInput::accepts_attachments). Nothing was
     /// inserted; the owner decides what to do and can insert the text itself.
     PasteAttachments(ClipboardPaste),
@@ -1236,9 +1237,18 @@ impl TextInput {
             return;
         }
         if let Some(text) = item.text() {
-            let range = self.selected_range.clone();
-            self.edit(range, &text, EditKind::Atomic, window, cx);
+            self.paste_text(text, window, cx);
         }
+    }
+
+    fn paste_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.accepts_attachments && too_long_to_paste(&text) {
+            cx.emit(InputEvent::PasteAttachments(ClipboardPaste::Text(Some(
+                text,
+            ))));
+            return;
+        }
+        self.insert(&text, window, cx);
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -1551,7 +1561,7 @@ impl TextInput {
         window.focus(&self.focus_handle, cx);
         let offset = self.index_for_position(event.position);
         self.move_to(offset, window, cx);
-        self.insert(&text, window, cx);
+        self.paste_text(text, window, cx);
         cx.stop_propagation();
     }
 

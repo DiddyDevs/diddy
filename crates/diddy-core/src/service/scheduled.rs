@@ -444,6 +444,7 @@ impl Core {
             let mut message = request.message.clone();
             core.link_rooms(&mut message.mentions).await;
             let content = message_content(message, request.reply.as_ref())?;
+            crate::outgoing::check_length(&content, 1, &room)?;
             let encrypted = room.encryption_state().is_encrypted();
             let delay_ms = request.send_at_ms - now;
             let support = core.server_support(&client).await;

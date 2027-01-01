@@ -6,12 +6,14 @@
 
 use std::ops::Range;
 
+use anyhow::{Result, bail};
 use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::room::message::{
     FormattedBody, RoomMessageEventContent, TextMessageEventContent,
 };
 use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
 use matrix_sdk::{Client, Room};
+use serde::Serialize;
 
 use crate::private_reply::{PrivateQuote, with_quote};
 use crate::service::{Core, CoreFuture, via_for};
@@ -436,6 +438,63 @@ pub(crate) fn text_content(message: Outgoing) -> RoomMessageEventContent {
     }
 }
 
+/// Most bytes the content of a message may have: an event takes 65,536, less
+/// what the server adds to it.
+pub const MAX_CONTENT_BYTES: usize = 61_440;
+
+/// What encryption puts around a content, which it also makes a third longer.
+const ENVELOPE_BYTES: usize = 512;
+
+/// What a reply or a thread adds to a message: the IDs of the messages and who
+/// wrote the one answered.
+const RELATION_BYTES: usize = 512;
+
+/// What the event of a file holds besides its caption: where the file and its
+/// thumbnail are, and their keys.
+const FILE_BYTES: usize = 2_048;
+
+/// Whether a content of `bytes` fits into one event.
+fn fits(bytes: usize, encrypted: bool) -> bool {
+    let sent = if encrypted {
+        (bytes + ENVELOPE_BYTES) * 4 / 3
+    } else {
+        bytes
+    };
+    sent <= MAX_CONTENT_BYTES
+}
+
+fn json_bytes(content: &impl Serialize) -> usize {
+    serde_json::to_vec(content).map_or(0, |json| json.len())
+}
+
+/// Whether `message`, or with `caption` the file it would be the caption of, is
+/// more than one event takes. At least as strict as [`check_length`], whatever
+/// it comes to answer.
+pub fn too_long(message: &Outgoing, encrypted: bool, caption: bool) -> bool {
+    // Nothing to render for what cannot fit anyway.
+    if message.body.len() > MAX_CONTENT_BYTES {
+        return true;
+    }
+    let around = if caption { FILE_BYTES } else { RELATION_BYTES };
+    !fits(
+        json_bytes(&text_content(message.clone())) + around,
+        encrypted,
+    )
+}
+
+/// Refuses, before it is queued, what no homeserver takes: the send queue stops
+/// at such a message, and every later one of the room waits behind it. `copies`:
+/// how often the event holds `content`, which is twice for an edit.
+pub(crate) fn check_length(content: &impl Serialize, copies: usize, room: &Room) -> Result<()> {
+    let encrypted = room.encryption_state().is_encrypted();
+    if !fits(json_bytes(content) * copies, encrypted) {
+        bail!(diddy_i18n::t!(
+            "The message is larger than your homeserver accepts."
+        ));
+    }
+    Ok(())
+}
+
 /// The caption of an attachment, with the people named in it. `plain` as in
 /// [`Outgoing::plain`].
 pub(crate) fn caption_content(
@@ -536,6 +595,46 @@ mod tests {
             label: label.into(),
             target: target.into(),
         }
+    }
+
+    #[test]
+    fn a_content_fits_up_to_the_limit_of_its_event() {
+        assert!(fits(MAX_CONTENT_BYTES, false));
+        assert!(!fits(MAX_CONTENT_BYTES + 1, false));
+        // Encrypted it grows by a third.
+        let most = MAX_CONTENT_BYTES * 3 / 4 - ENVELOPE_BYTES;
+        assert!(fits(most, true));
+        assert!(!fits(most + 1, true));
+    }
+
+    #[test]
+    fn a_message_is_measured_as_it_is_sent() {
+        let message = |body: String, plain| Outgoing {
+            body,
+            plain,
+            ..Outgoing::default()
+        };
+        let long = |body: &str, times, plain, encrypted| {
+            too_long(&message(body.repeat(times), plain), encrypted, false)
+        };
+        assert!(!long("hi", 1, false, true));
+        // Only encryption makes this too long.
+        assert!(!long("a", 50_000, true, false));
+        assert!(long("a", 50_000, true, true));
+        // Markdown sends the text twice, with its tags.
+        assert!(!long("**bold** ", 4_000, true, false));
+        assert!(long("**bold** ", 4_000, false, false));
+        // JSON writes a quotation mark and a line break as two bytes each.
+        assert!(!long("a", 32_000, true, false));
+        assert!(long("\"\n", 16_000, true, false));
+        // Bytes count, not letters.
+        assert!(!long("😀", 12_000, true, false));
+        assert!(long("😀", 12_000, true, true));
+        assert!(long("😀", 16_000, true, false));
+        // A file takes more room beside its caption than a reply beside a text.
+        let close = message("a".repeat(59_900), true);
+        assert!(!too_long(&close, false, false));
+        assert!(too_long(&close, false, true));
     }
 
     #[test]

@@ -269,6 +269,14 @@ fn parse_command(text: &str) -> Option<(&str, &str)> {
     validate_command_name(name).then_some((name, args.trim()))
 }
 
+/// Whether [`run_command`] would take `text`.
+pub(crate) fn has_command(text: &str, cx: &App) -> bool {
+    parse_command(text).is_some_and(|(name, _)| {
+        let plugins = Plugins::global(cx);
+        plugins.read(cx).manager.has_command(name)
+    })
+}
+
 /// Runs `text` as a slash command in `room_id` if a plugin registered it;
 /// `None` means it is an ordinary message. The task resolves to the message to
 /// show the user if the command failed.

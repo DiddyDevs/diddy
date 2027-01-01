@@ -1637,6 +1637,7 @@
     "Could not read {{name}}: {{error}}": "Could not read {{name}}: {{error}}",
     "Attach": "Attach",
     "Could not open the file dialog: {{error}}": "Could not open the file dialog: {{error}}",
+    "This message is too long, so it is attached as a file. Send it, or undo to get the text back.": "This message is too long, so it is attached as a file. Send it, or undo to get the text back.",
     "At most {{max}} files can be attached at once.": "At most {{max}} files can be attached at once.",
     "{{name}} is a folder; only files can be sent.": "{{name}} is a folder; only files can be sent.",
     "{{name}} is empty.": "{{name}} is empty.",

@@ -20,7 +20,7 @@ use gpui::{
 
 use crate::components::{
     Button, ClipboardPaste, IconButton, IconButtonSize, Spinner, Tooltip, focus, h_flex, icon,
-    v_flex,
+    too_long_to_paste, v_flex,
 };
 use crate::icons::Icon;
 use crate::media_cache;
@@ -32,6 +32,9 @@ use crate::unsent_model::{self, Place, Unsent, UnsentFile};
 
 /// Most files that can wait at once; pasting a whole folder should not stall the UI.
 const MAX_STAGED: usize = 10;
+
+/// The name of the file that a text too long for a message becomes.
+const TEXT_FILE: &str = "message.txt";
 
 enum Preview {
     Loading,
@@ -329,7 +332,11 @@ impl Attachments {
         cx: &mut Context<Self>,
     ) -> Option<&'a str> {
         match item {
-            ClipboardPaste::Text(text) => return text.as_deref(),
+            ClipboardPaste::Text(text) => {
+                let text = text.as_deref()?;
+                // The field takes it after all if it cannot become a file.
+                return (!too_long_to_paste(text) || !self.stage_text(text, cx)).then_some(text);
+            }
             ClipboardPaste::Files(paths) => self.stage_paths(paths, cx),
             ClipboardPaste::Images(images) => {
                 self.load_limit(cx);
@@ -351,6 +358,40 @@ impl Attachments {
             }
         }
         None
+    }
+
+    /// Stages `text`, too long to be a message, as a file. Returns whether it
+    /// did; if not, the notice says why.
+    fn stage_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.load_limit(cx);
+        self.notice = None;
+        let source = AttachmentSource::Bytes {
+            filename: TEXT_FILE.to_owned(),
+            bytes: Arc::new(text.as_bytes().to_vec()),
+        };
+        let staged = self
+            .stage(TEXT_FILE.to_owned(), text.len() as u64, source, None)
+            .is_some();
+        if staged {
+            cx.emit(AttachmentsEvent::Changed);
+        }
+        cx.notify();
+        staged
+    }
+
+    /// [`Self::stage_text`] in place of the Enter that would have sent `text`,
+    /// and says so.
+    pub fn attach_long_message(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        let staged = self.stage_text(text, cx);
+        if staged {
+            self.notice = Some(
+                diddy_i18n::t!(
+                    "This message is too long, so it is attached as a file. Send it, or undo to get the text back."
+                )
+                .to_owned(),
+            );
+        }
+        staged
     }
 
     fn stage(
@@ -411,7 +452,8 @@ impl Attachments {
     pub fn restore(&mut self, files: Vec<UnsentFile>, cx: &mut Context<Self>) {
         for file in files {
             let pasted = matches!(file.source, AttachmentSource::Bytes { .. });
-            let preview = (pasted || has_preview(&file.name)).then_some(Preview::Loading);
+            let picture = has_preview(&file.name) || (pasted && file.name != TEXT_FILE);
+            let preview = picture.then_some(Preview::Loading);
             let load = preview.is_some();
             let source = file.source.clone();
             let id = self.push_staged(file.name, file.size, file.source, preview);
@@ -506,6 +548,10 @@ impl Attachments {
     fn remove(&mut self, id: u64, cx: &mut Context<Self>) {
         if let Some(pos) = self.staged.iter().position(|s| s.id == id) {
             let removed = self.staged.remove(pos);
+            // The notice was about this file.
+            if removed.name == TEXT_FILE {
+                self.notice = None;
+            }
             if let Some(Preview::Ready(image)) = removed.preview {
                 cx.drop_image(image, None);
             }
