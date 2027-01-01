@@ -225,7 +225,7 @@ impl ProfileCard {
             .filter(|_| show.server_and_power)
             .map(|moderation| {
                 let (role, color) = moderation.role();
-                let creator = moderation.target_creator;
+                let creator = moderation.target_creator();
                 let busy = self.power_busy;
                 chip(
                     "profile-chip-power",
