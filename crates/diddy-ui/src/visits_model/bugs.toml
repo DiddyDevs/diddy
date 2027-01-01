@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "visits-forward-outlives-a-new-visit"
+file = "visits_model.rs"
+find = "self.forward.clear()"
+plant = "()"
+rule = "a new visit leaves nothing to go forward to"
+
+[[bug]]
+name = "visits-steps-to-what-is-gone"
+file = "visits_model.rs"
+find = "place != self.now && reachable(&place)"
+plant = "place != self.now"
+rule = "a step never opens a room that is gone"
+
+[[bug]]
+name = "visits-a-step-cannot-be-undone"
+file = "visits_model.rs"
+find = "keep(to, std::mem::replace(&mut self.now, place))"
+plant = "self.now = place"
+rule = "forward leads to where back came from"
+
+[[bug]]
+name = "visits-outlive-the-session"
+file = "visits_model.rs"
+find = "*self = Self::default()"
+plant = "()"
+rule = "nothing is left after signing out"

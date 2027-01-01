@@ -18,6 +18,7 @@ use crate::rail::RailSelection;
 use crate::state::Page;
 use crate::theme::ActiveTheme as _;
 use crate::views::{phone, sidebar, sync_banner};
+use crate::visits_model::Direction;
 
 impl Workspace {
     fn open_over_lists(&self, cx: &Context<Self>) -> Open {
@@ -372,6 +373,30 @@ impl Workspace {
             None => {}
         }
         cx.notify();
+    }
+
+    /// Back or forward through where the user has been, on a computer and a
+    /// tablet. What lies over the rooms to look at is closed first.
+    pub(crate) fn travel(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A phone has its own way back.
+        if self.state.read(cx).phone {
+            return;
+        }
+        match back(self.open_over_lists(cx)) {
+            Some(Back::Search | Back::Viewer | Back::Profile) => {
+                if direction == Direction::Back {
+                    self.go_back(window, cx);
+                }
+            }
+            _ => self
+                .state
+                .update(cx, |state, cx| state.travel(direction, cx)),
+        }
     }
 
     /// Closes what was opened to look at, for a room that opens by itself.

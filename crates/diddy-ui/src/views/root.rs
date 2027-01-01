@@ -4,7 +4,10 @@ use web_time::{Duration, Instant};
 
 use diddy_core::SessionState;
 use gpui::prelude::*;
-use gpui::{DismissEvent, Edges, Entity, FocusHandle, Focusable as _, Task, Window, div, px};
+use gpui::{
+    DismissEvent, DispatchPhase, Edges, Entity, FocusHandle, Focusable as _, MouseButton,
+    MouseDownEvent, NavigationDirection, Task, Window, canvas, div, px,
+};
 
 use super::backdrop::BackdropView;
 use super::connection_recovery::{self, Recovery};
@@ -31,6 +34,7 @@ use crate::settings as prefs;
 use crate::startup_stats;
 use crate::state::{AppState, StateChange};
 use crate::theme::{self, ActiveTheme as _};
+use crate::visits_model::Direction;
 
 /// How long the closed settings stay for when they are opened again.
 const KEEP_SETTINGS: Duration = Duration::from_secs(20);
@@ -624,6 +628,45 @@ impl DiddyRoot {
         self.workspace
             .update(cx, |workspace, cx| workspace.find_messages(window, cx));
     }
+
+    /// Back or forward through where the user has been.
+    pub(crate) fn travel(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.travel(direction, window, cx));
+    }
+}
+
+/// A mouse's back and forward buttons. Heard by the window, so that they also
+/// work over what keeps the mouse from the root. The browser uses them for its
+/// own history.
+fn history_buttons() -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        |_, (), window, _| {
+            if cfg!(target_family = "wasm") {
+                return;
+            }
+            window.on_mouse_event(|event: &MouseDownEvent, phase, _, cx| {
+                let MouseButton::Navigate(button) = event.button else {
+                    return;
+                };
+                if phase == DispatchPhase::Bubble {
+                    let direction = match button {
+                        NavigationDirection::Back => Direction::Back,
+                        NavigationDirection::Forward => Direction::Forward,
+                    };
+                    crate::travel(direction, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
 }
 
 impl Render for DiddyRoot {
@@ -790,6 +833,7 @@ impl Render for DiddyRoot {
             .child(press::follow_touches())
             // First, so its listeners run before any other can stop the event.
             .child(idle::mouse_activity(self.state.clone()))
+            .child(history_buttons())
             // Before everything that scrolls.
             .when(narrow, |app| app.child(phone::follow_pans()))
             .child(self.backdrop.clone())
