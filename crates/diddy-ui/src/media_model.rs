@@ -510,14 +510,67 @@ pub fn text_too_big(size: Option<u64>) -> bool {
 /// Zoom of the picture viewer is relative to the fitted picture: 1 is "fit".
 pub const ZOOM_STEP: f32 = 0.2;
 pub const ZOOM_MIN: f32 = 0.1;
+/// How far a viewer zooms at least. A computer's goes further for a picture that needs it, see
+/// [`zoom_limit`].
 pub const ZOOM_MAX: f32 = 5.;
 
 /// One step of "+" (`steps` > 0) or "−" (`steps` < 0) from `zoom`, kept in
-/// the viewer's range and rounded to whole percents so repeated steps do not
+/// the viewer's range up to `limit` and rounded to whole percents so repeated steps do not
 /// drift (0.2 + 0.2 + 0.2 is not 0.6 in `f32`).
-pub fn step_zoom(zoom: f32, steps: i32) -> f32 {
+pub fn step_zoom(zoom: f32, steps: i32, limit: f32) -> f32 {
     let next = zoom + ZOOM_STEP * steps as f32;
-    ((next.clamp(ZOOM_MIN, ZOOM_MAX)) * 100.).round() / 100.
+    // A window that grew can leave the zoom above the limit; "+" does not go back for that.
+    ((next.clamp(ZOOM_MIN, limit.max(zoom))) * 100.).round() / 100.
+}
+
+/// The most a viewer zooms a picture that is `fitted_width` wide at "fit" and `natural_width` wide
+/// at its own size, both in logical pixels: twice its own size, so that a long screenshot, which is
+/// fitted very small, can be read.
+pub fn zoom_limit(fitted_width: f32, natural_width: f32) -> f32 {
+    let limit = 2. * natural_width / fitted_width;
+    if limit.is_finite() && fitted_width > 0. && natural_width > 0. {
+        limit.clamp(ZOOM_MAX, 40.)
+    } else {
+        ZOOM_MAX
+    }
+}
+
+/// The zoom and pan after zooming by `factor` around `at`, the pointer relative to the middle of
+/// the area: what was under it stays there. The zoom stays between `lowest` and `limit`.
+pub fn zoom_at(
+    zoom: f32,
+    pan: (f32, f32),
+    factor: f32,
+    at: (f32, f32),
+    lowest: f32,
+    limit: f32,
+) -> (f32, (f32, f32)) {
+    if !factor.is_finite() || factor <= 0. {
+        return (zoom, pan);
+    }
+    let mut next = (zoom * factor).max(lowest).min(limit);
+    // Coming close to "fit" lands on it. Leaving it does not: a trackpad's slow steps are smaller
+    // than this.
+    if (next - 1.).abs() <= 0.01 && (next - 1.).abs() < (zoom - 1.).abs() {
+        next = 1.;
+    }
+    if is_fitted(next) {
+        return (next, (0., 0.));
+    }
+    let grown = next / zoom;
+    let moved = |at: f32, pan: f32| at - (at - pan) * grown;
+    (next, (moved(at.0, pan.0), moved(at.1, pan.1)))
+}
+
+/// What a double click on a fitted picture zooms to: its own size if that is more than twice the
+/// fitted one, else twice the fitted one. Widths as for [`zoom_limit`].
+pub fn double_click_zoom(fitted_width: f32, natural_width: f32) -> f32 {
+    let own_size = natural_width / fitted_width;
+    if own_size.is_finite() && own_size > 2. {
+        own_size
+    } else {
+        2.
+    }
 }
 
 /// The percentage chip: back to the fitted size, or twice that.
@@ -1077,15 +1130,107 @@ mod tests {
 
     #[test]
     fn zoom_steps_stay_in_range_and_do_not_drift() {
+        let step = |zoom, steps| step_zoom(zoom, steps, ZOOM_MAX);
         let mut zoom = 1.;
         for _ in 0..3 {
-            zoom = step_zoom(zoom, 1);
+            zoom = step(zoom, 1);
         }
         assert_eq!(zoom, 1.6);
-        assert_eq!(step_zoom(ZOOM_MAX, 1), ZOOM_MAX);
-        assert_eq!(step_zoom(0.2, -1), ZOOM_MIN);
-        assert_eq!(step_zoom(ZOOM_MIN, -1), ZOOM_MIN);
-        assert_eq!(step_zoom(4.9, 1), ZOOM_MAX);
+        assert_eq!(step(ZOOM_MAX, 1), ZOOM_MAX);
+        assert_eq!(step(0.2, -1), ZOOM_MIN);
+        assert_eq!(step(ZOOM_MIN, -1), ZOOM_MIN);
+        assert_eq!(step(4.9, 1), ZOOM_MAX);
+    }
+
+    #[test]
+    fn a_step_beyond_five_times_does_not_jump_back() {
+        assert_eq!(step_zoom(9., 1, 20.), 9.2);
+        assert_eq!(step_zoom(19.9, 1, 20.), 20.);
+        // The window grew, which lowered the limit: "+" stays, "−" goes down.
+        assert_eq!(step_zoom(9., 1, 5.), 9.);
+        assert_eq!(step_zoom(9., -1, 5.), 8.8);
+    }
+
+    #[test]
+    fn a_long_screenshot_zooms_further_than_a_small_picture() {
+        // 1000 x 8000 fitted into a height of 850.
+        let (width, _) = fit_within((1000., 8000.), (1200., 850.));
+        assert_eq!(zoom_limit(width, 1000.), 2000. / width);
+        assert!(zoom_limit(width, 1000.) > 18.);
+        assert_eq!(zoom_limit(400., 400.), ZOOM_MAX);
+        assert_eq!(zoom_limit(1., 100_000.), 40.);
+        for (fitted, natural) in [
+            (0., 100.),
+            (100., 0.),
+            (f32::NAN, 100.),
+            (100., f32::INFINITY),
+        ] {
+            assert_eq!(zoom_limit(fitted, natural), ZOOM_MAX);
+        }
+    }
+
+    #[test]
+    fn the_point_under_the_pointer_stays_under_it() {
+        // Which point of the fitted picture is at `at`.
+        let under = |zoom: f32, pan: (f32, f32), at: (f32, f32)| {
+            ((at.0 - pan.0) / zoom, (at.1 - pan.1) / zoom)
+        };
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01;
+        let at = (200., -80.);
+        let (zoom, pan) = zoom_at(1., (0., 0.), 2.5, at, 1., ZOOM_MAX);
+        assert_eq!(zoom, 2.5);
+        assert!(close(under(zoom, pan, at), under(1., (0., 0.), at)));
+        let (back, moved) = zoom_at(zoom, pan, 0.8, (-40., 10.), 1., ZOOM_MAX);
+        assert_eq!(back, 2.);
+        assert!(close(
+            under(back, moved, (-40., 10.)),
+            under(zoom, pan, (-40., 10.))
+        ));
+    }
+
+    #[test]
+    fn zooming_out_to_fit_centres_the_picture() {
+        assert_eq!(
+            zoom_at(2., (50., 60.), 0.1, (200., 100.), 1., ZOOM_MAX),
+            (1., (0., 0.))
+        );
+        // Nearly there is there.
+        assert_eq!(
+            zoom_at(1.05, (5., 5.), 0.958, (9., 9.), 1., ZOOM_MAX),
+            (1., (0., 0.))
+        );
+    }
+
+    #[test]
+    fn small_steps_leave_fit() {
+        let mut zoomed = (1., (0., 0.));
+        for _ in 0..10 {
+            zoomed = zoom_at(zoomed.0, zoomed.1, 1.004, (100., 0.), 1., ZOOM_MAX);
+        }
+        assert!(zoomed.0 > 1.03, "{zoomed:?}");
+    }
+
+    #[test]
+    fn zooming_keeps_its_limits() {
+        assert_eq!(zoom_at(4., (0., 0.), 3., (0., 0.), 1., 5.).0, 5.);
+        // "−" went below "fit": the wheel comes up from there and does not go further down.
+        assert_eq!(zoom_at(0.6, (0., 0.), 0.5, (0., 0.), 0.6, 5.).0, 0.6);
+        assert_eq!(zoom_at(0.6, (0., 0.), 1.25, (0., 0.), 0.6, 5.).0, 0.75);
+        for factor in [0., -1., f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                zoom_at(2., (3., 4.), factor, (9., 9.), 1., 5.),
+                (2., (3., 4.))
+            );
+        }
+    }
+
+    #[test]
+    fn a_double_click_shows_a_large_picture_at_its_own_size() {
+        assert_eq!(double_click_zoom(500., 4000.), 8.);
+        assert_eq!(double_click_zoom(500., 600.), 2.);
+        assert_eq!(double_click_zoom(0., 600.), 2.);
+        assert_eq!(double_click_zoom(0., 0.), 2.);
     }
 
     #[test]
@@ -1093,7 +1238,10 @@ mod tests {
         assert_eq!(toggle_zoom(1.), 2.);
         assert_eq!(toggle_zoom(2.), 1.);
         assert_eq!(toggle_zoom(0.6), 1.);
-        assert_eq!(toggle_zoom(step_zoom(step_zoom(1., 1), -1)), 2.);
+        assert_eq!(
+            toggle_zoom(step_zoom(step_zoom(1., 1, ZOOM_MAX), -1, ZOOM_MAX)),
+            2.
+        );
         assert_eq!(zoom_label(1.), "100%");
         assert_eq!(zoom_label(0.8), "80%");
         assert_eq!(zoom_label(1.6), "160%");

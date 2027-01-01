@@ -310,7 +310,7 @@ impl ImageViewer {
     }
 
     /// Loads a picture that failed once more.
-    fn try_again(&mut self, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn try_again(&mut self, window: &Window, cx: &mut Context<Self>) {
         // One that does not play may still have a first frame.
         self.media.animated = false;
         self.sharpened = false;
