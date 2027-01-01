@@ -222,6 +222,30 @@ fn switch_items<'a>(
         .collect()
 }
 
+/// Where the user has been, for what the switcher offers with nothing typed.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Visited<'a> {
+    /// The room on screen.
+    pub open: Option<&'a str>,
+    /// The rooms visited, the latest first.
+    pub recent: &'a [String],
+}
+
+impl Visited<'_> {
+    /// Neither the room one is in nor a closed chat is somewhere to go.
+    fn offers(&self, room: &RoomSummary) -> bool {
+        room.is_listed() && self.open != Some(room.id.as_str())
+    }
+
+    /// Visited rooms come first, the latest before the others.
+    fn rank(&self, room: &RoomSummary) -> usize {
+        self.recent
+            .iter()
+            .position(|id| *id == room.id)
+            .unwrap_or(self.recent.len())
+    }
+}
+
 /// Recent entries shown before anything is typed: at most this many.
 const RECENT_LIMIT: usize = 20;
 /// Recent entries of the switcher's first view, which also offers actions.
@@ -229,24 +253,30 @@ const RECENT_WITH_ACTIONS: usize = 8;
 /// Matches shown at most; a few letters match nearly everything.
 const RESULT_LIMIT: usize = 50;
 
-/// What the switcher lists for `query`: with no text the most recent rooms
-/// and chats (all spaces with `*`), else the matches, best first. Entries keep
-/// room order followed by space order when they score the same.
+/// What the switcher lists for `query`: with no text the rooms and chats
+/// `visits` left last, then the most recent ones (all spaces with `*`), else
+/// the matches, best first. Entries keep room order followed by space order
+/// when they score the same.
 pub fn switch_results(
     rooms: &[RoomSummary],
     spaces: &[SpaceSummary],
     query: &SwitchQuery,
+    visits: Visited<'_>,
 ) -> Vec<SwitchItem> {
     if query.text.is_empty() && query.kind == Some(SwitchKind::Space) {
         return switch_items(spaces.iter().map(Target::Space), spaces);
     }
     let wanted = |target: &Target<'_>| query.kind.is_none_or(|kind| target.kind() == kind);
+    if query.text.is_empty() {
+        let mut offered: Vec<_> = rooms.iter().filter(|room| visits.offers(room)).collect();
+        // Stable: what was not visited keeps the order of the room list.
+        offered.sort_by_cached_key(|room| visits.rank(room));
+        let offered = offered.into_iter().map(Target::Room).filter(wanted);
+        return switch_items(offered.take(RECENT_LIMIT), spaces);
+    }
     // The new room of one that was replaced has the same name.
     let rooms = rooms.iter().filter(|room| !room.is_replaced);
     let rooms = rooms.map(Target::Room).filter(wanted);
-    if query.text.is_empty() {
-        return switch_items(rooms.take(RECENT_LIMIT), spaces);
-    }
     let targets = rooms.chain(spaces.iter().map(Target::Space).filter(wanted));
     let mut scored: Vec<_> = targets
         .enumerate()
@@ -423,9 +453,10 @@ pub fn quick_list(
     spaces: &[SpaceSummary],
     input: &str,
     context: ActionContext,
+    visits: Visited<'_>,
 ) -> QuickList {
     let query = parse_switch_query(input);
-    let mut items = switch_results(rooms, spaces, &query);
+    let mut items = switch_results(rooms, spaces, &query, visits);
     let found = !items.is_empty();
     let mut entries = Vec::new();
     let mut headings = Vec::new();
@@ -470,6 +501,19 @@ pub fn quick_list(
         headings,
         found,
     }
+}
+
+/// Where the highlight goes when the list is searched again: on the same
+/// entry, so that Enter still opens what was highlighted.
+pub fn keep_selected(old: &[QuickEntry], new: &[QuickEntry], selected: usize) -> usize {
+    let same = |entry: &QuickEntry| match (old.get(selected), entry) {
+        (Some(QuickEntry::Open(old)), QuickEntry::Open(item)) => old.id == item.id,
+        (Some(QuickEntry::Do(old)), QuickEntry::Do(action)) => old == action,
+        _ => false,
+    };
+    new.iter()
+        .position(same)
+        .unwrap_or_else(|| selected.min(new.len().saturating_sub(1)))
 }
 
 /// Where the entry `index` sits among the rows, headings included.
@@ -1308,21 +1352,36 @@ mod tests {
         rooms.insert(1, dm("!d", "Alice", "@alice:x"));
         let spaces = [space("!s", "Space", &[])];
 
-        let recent = switch_results(&rooms, &spaces, &parse_switch_query(""));
+        let recent = switch_results(&rooms, &spaces, &parse_switch_query(""), Visited::default());
         assert_eq!(recent.len(), 20);
         assert_eq!(recent[0].name, "Room 0");
         assert_eq!(recent[1].name, "Alice");
         assert!(recent.iter().all(|item| item.kind != SwitchKind::Space));
 
         assert_eq!(
-            names(&switch_results(&rooms, &spaces, &parse_switch_query("@"))),
+            names(&switch_results(
+                &rooms,
+                &spaces,
+                &parse_switch_query("@"),
+                Visited::default()
+            )),
             ["Alice"]
         );
         assert_eq!(
-            names(&switch_results(&rooms, &spaces, &parse_switch_query("*"))),
+            names(&switch_results(
+                &rooms,
+                &spaces,
+                &parse_switch_query("*"),
+                Visited::default()
+            )),
             ["Space"]
         );
-        let rooms_only = switch_results(&rooms, &spaces, &parse_switch_query("#"));
+        let rooms_only = switch_results(
+            &rooms,
+            &spaces,
+            &parse_switch_query("#"),
+            Visited::default(),
+        );
         assert!(rooms_only.iter().all(|item| item.kind == SwitchKind::Room));
     }
 
@@ -1336,7 +1395,12 @@ mod tests {
             room("!5", "Python"),
         ];
         let spaces = [];
-        let results = switch_results(&rooms, &spaces, &parse_switch_query("RUST"));
+        let results = switch_results(
+            &rooms,
+            &spaces,
+            &parse_switch_query("RUST"),
+            Visited::default(),
+        );
         // Whole words first (shorter first), then word starts, then the rest.
         assert_eq!(
             names(&results),
@@ -1351,10 +1415,15 @@ mod tests {
         let rooms = [lounge, room("!2", "Kitchen")];
         let spaces = [space("!s", "House", &["!1"])];
         let subtitles = |typed: &str| -> Vec<Option<String>> {
-            switch_results(&rooms, &spaces, &parse_switch_query(typed))
-                .iter()
-                .map(switch_subtitle)
-                .collect()
+            switch_results(
+                &rooms,
+                &spaces,
+                &parse_switch_query(typed),
+                Visited::default(),
+            )
+            .iter()
+            .map(switch_subtitle)
+            .collect()
         };
         let address = Some("#lounge:example.org".to_owned());
         assert_eq!(subtitles("lounge"), std::slice::from_ref(&address));
@@ -1402,7 +1471,7 @@ mod tests {
             .map(|i| room(&format!("!{i}"), "Rustaceans"))
             .collect();
         rooms.push(room("!best", "Rust"));
-        let hits = switch_results(&rooms, &[], &parse_switch_query("rust"));
+        let hits = switch_results(&rooms, &[], &parse_switch_query("rust"), Visited::default());
         assert_eq!(hits.len(), RESULT_LIMIT);
         assert_eq!(hits[0].id, "!best");
         for (index, hit) in hits[1..].iter().enumerate() {
@@ -1415,7 +1484,7 @@ mod tests {
         let spaces: Vec<_> = (0..60)
             .map(|i| space(&format!("!{i}"), "Space", &[]))
             .collect();
-        let hits = switch_results(&[], &spaces, &parse_switch_query("*"));
+        let hits = switch_results(&[], &spaces, &parse_switch_query("*"), Visited::default());
         assert_eq!(hits.len(), spaces.len());
         assert_eq!(hits.last().unwrap().id, "!59");
     }
@@ -1428,7 +1497,8 @@ mod tests {
             names(&switch_results(
                 &rooms,
                 &spaces,
-                &parse_switch_query("build")
+                &parse_switch_query("build"),
+                Visited::default()
             )),
             ["Bob"]
         );
@@ -1437,11 +1507,20 @@ mod tests {
             names(&switch_results(
                 &rooms,
                 &spaces,
-                &parse_switch_query("#bob")
+                &parse_switch_query("#bob"),
+                Visited::default()
             )),
             ["Bobs"]
         );
-        assert!(switch_results(&rooms, &spaces, &parse_switch_query("*bob")).is_empty());
+        assert!(
+            switch_results(
+                &rooms,
+                &spaces,
+                &parse_switch_query("*bob"),
+                Visited::default()
+            )
+            .is_empty()
+        );
     }
 
     #[test]
@@ -1749,7 +1828,13 @@ mod tests {
         let rooms: Vec<RoomSummary> = (0..30)
             .map(|i| room(&format!("!{i}"), &format!("room {i}")))
             .collect();
-        let list = quick_list(&rooms, &[], "", ActionContext::default());
+        let list = quick_list(
+            &rooms,
+            &[],
+            "",
+            ActionContext::default(),
+            Visited::default(),
+        );
         assert_eq!(sections(&list), [Section::Recent, Section::Actions]);
         assert_eq!(list.headings[1].0, RECENT_WITH_ACTIONS);
         let actions = &shown(&list)[RECENT_WITH_ACTIONS..];
@@ -1761,7 +1846,7 @@ mod tests {
             invites: 2,
             has_unread_rooms: true,
         };
-        let actions = shown(&quick_list(&[], &[], "", context));
+        let actions = shown(&quick_list(&[], &[], "", context, Visited::default()));
         assert!(actions.contains(&"> Invites".to_owned()));
         assert!(actions.contains(&"> MarkAllRead".to_owned()));
     }
@@ -1771,14 +1856,26 @@ mod tests {
         let rooms: Vec<RoomSummary> = (0..12)
             .map(|i| room(&format!("!{i}"), &format!("room {i}")))
             .collect();
-        let list = quick_list(&rooms, &[], "#", ActionContext::default());
+        let list = quick_list(
+            &rooms,
+            &[],
+            "#",
+            ActionContext::default(),
+            Visited::default(),
+        );
         assert_eq!(sections(&list), [Section::Rooms, Section::Actions]);
         assert_eq!(list.headings[1].0, 12);
         assert_eq!(
             &shown(&list)[12..],
             ["> CreateRoom", "> JoinAddress", "> Explore"]
         );
-        let list = quick_list(&rooms, &[], "@", ActionContext::default());
+        let list = quick_list(
+            &rooms,
+            &[],
+            "@",
+            ActionContext::default(),
+            Visited::default(),
+        );
         assert_eq!(shown(&list), ["> NewMessage"]);
         assert!(!list.found);
     }
@@ -1791,7 +1888,13 @@ mod tests {
             room("!c", "team"),
         ];
         let spaces = vec![space("!s", "Teapots", &[])];
-        let list = quick_list(&rooms, &spaces, "tea", ActionContext::default());
+        let list = quick_list(
+            &rooms,
+            &spaces,
+            "tea",
+            ActionContext::default(),
+            Visited::default(),
+        );
         assert_eq!(
             sections(&list),
             [
@@ -1803,7 +1906,13 @@ mod tests {
         );
         // The message search keeps the text as typed.
         assert_eq!(
-            shown(&quick_list(&[], &[], " TeA ", ActionContext::default())),
+            shown(&quick_list(
+                &[],
+                &[],
+                " TeA ",
+                ActionContext::default(),
+                Visited::default()
+            )),
             ["> SearchMessages(\"TeA\")"]
         );
     }
@@ -1811,13 +1920,89 @@ mod tests {
     #[test]
     fn actions_are_found_by_the_start_of_their_words() {
         let context = ActionContext::default();
-        let found = shown(&quick_list(&[], &[], "sett", context));
+        let found = shown(&quick_list(&[], &[], "sett", context, Visited::default()));
         assert_eq!(found, ["> Settings", "> SearchMessages(\"sett\")"]);
         // Inside a word is not enough.
-        let found = shown(&quick_list(&[], &[], "ttin", context));
+        let found = shown(&quick_list(&[], &[], "ttin", context, Visited::default()));
         assert_eq!(found, ["> SearchMessages(\"ttin\")"]);
         // A prefix asks for rooms, chats or spaces only.
-        assert!(shown(&quick_list(&[], &[], "#sett", context)).is_empty());
+        assert!(shown(&quick_list(&[], &[], "#sett", context, Visited::default())).is_empty());
+    }
+
+    #[test]
+    fn with_nothing_typed_the_visited_rooms_come_first() {
+        let closed = |mut room: RoomSummary| {
+            room.is_closed = true;
+            room
+        };
+        let rooms = [
+            room("!a", "a"),
+            room("!b", "b"),
+            closed(dm("!c", "c", "@c:x.org")),
+            room("!d", "d"),
+            room("!e", "e"),
+        ];
+        let recent = ["!d", "!c", "!gone", "!b"].map(str::to_owned);
+        let visits = Visited {
+            open: Some("!d"),
+            recent: &recent,
+        };
+        let list = |typed: &str| {
+            names(&switch_results(
+                &rooms,
+                &[],
+                &parse_switch_query(typed),
+                visits,
+            ))
+        };
+        // Neither the open room nor the closed chat.
+        assert_eq!(list(""), ["b", "a", "e"]);
+        assert_eq!(list("#"), ["b", "a", "e"]);
+        // With a name typed both are found.
+        assert_eq!(list("c"), ["c"]);
+        assert_eq!(list("d"), ["d"]);
+    }
+
+    #[test]
+    fn a_visited_room_is_listed_however_far_down_it_is() {
+        let rooms: Vec<RoomSummary> = (0..30)
+            .map(|i| room(&format!("!{i}"), &format!("room {i}")))
+            .collect();
+        let recent = ["!29".to_owned()];
+        let visits = Visited {
+            open: None,
+            recent: &recent,
+        };
+        let list = quick_list(&rooms, &[], "", ActionContext::default(), visits);
+        assert_eq!(list.headings[1].0, RECENT_WITH_ACTIONS);
+        assert_eq!(shown(&list)[..2], ["room 29", "room 0"]);
+        let all = switch_results(&rooms, &[], &parse_switch_query("#"), visits);
+        assert_eq!(all.len(), RECENT_LIMIT);
+    }
+
+    #[test]
+    fn the_highlight_stays_on_its_entry_when_the_list_changes() {
+        let list = |ids: &[&str]| {
+            let rooms: Vec<RoomSummary> = ids.iter().map(|id| room(id, id)).collect();
+            quick_list(
+                &rooms,
+                &[],
+                "",
+                ActionContext::default(),
+                Visited::default(),
+            )
+            .entries
+        };
+        let old = list(&["!a", "!b", "!c"]);
+        // Reordered by a message.
+        assert_eq!(keep_selected(&old, &list(&["!c", "!a", "!b"]), 1), 2);
+        // An action.
+        assert_eq!(keep_selected(&old, &list(&["!a"]), 3), 1);
+        // Gone: the same place, or the last there is.
+        assert_eq!(keep_selected(&old, &list(&["!a", "!c"]), 1), 1);
+        let last = list(&[]).len() - 1;
+        assert_eq!(keep_selected(&old, &list(&[]), 40), last);
+        assert_eq!(keep_selected(&old, &[], 2), 0);
     }
 
     #[test]
@@ -1843,7 +2028,7 @@ mod tests {
             dm("!d", "Mia", "@mia:x.org"),
             room("!o", "orphan"),
         ];
-        let list = switch_results(&rooms, &spaces, &parse_switch_query(""));
+        let list = switch_results(&rooms, &spaces, &parse_switch_query(""), Visited::default());
         let texts: Vec<Option<String>> = list.iter().map(switch_subtitle).collect();
         assert_eq!(
             texts,

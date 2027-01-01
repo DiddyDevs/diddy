@@ -24,8 +24,8 @@ use crate::icons::Icon;
 use crate::native::FieldKind;
 use crate::search_model::{
     ActionContext, QuickAction, QuickEntry, QuickList, SearchScope, SwitchItem, SwitchKind,
-    entry_row, match_ranges, quick_list, shortcut_label, step_selection, switch_subtitle,
-    unread_room_ids,
+    Visited, entry_row, keep_selected, match_ranges, quick_list, shortcut_label, step_selection,
+    switch_subtitle, unread_room_ids,
 };
 use crate::state::{AppState, Page, StateChange};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
@@ -111,7 +111,11 @@ impl QuickSearch {
     fn rooms_changed(&mut self, cx: &mut Context<Self>) {
         let revision = self.state.read(cx).rooms_spaces_revision;
         if std::mem::replace(&mut self.rooms_spaces_revision, revision) != revision {
-            self.list.take();
+            if let Some(old) = self.list.take() {
+                // A new message can reorder the rooms under the highlight.
+                let new = self.list(cx);
+                self.selected = keep_selected(&old.entries, &new.entries, self.selected);
+            }
             cx.notify();
         }
     }
@@ -124,11 +128,20 @@ impl QuickSearch {
                     invites: state.invites.len(),
                     has_unread_rooms: unread_room_ids(&state.rooms).next().is_some(),
                 };
+                let visits = Visited {
+                    // Under a page it is not on screen.
+                    open: state
+                        .selected_room
+                        .as_deref()
+                        .filter(|_| state.page.is_none()),
+                    recent: state.recent_rooms(),
+                };
                 Rc::new(quick_list(
                     &state.rooms,
                     &state.spaces,
                     self.input.read(cx).value(),
                     context,
+                    visits,
                 ))
             })
             .clone()

@@ -31,6 +31,7 @@ use crate::search_model::SearchScope;
 use crate::toast_model::{self, Toast};
 use crate::unsent_model::{Place, Unsent};
 use crate::update_model::Updates;
+use crate::visits_model::{Direction, Place as Visit, Visits};
 use crate::waiting_room_model::{Ticket, WaitingRoom};
 use crate::withdraw_model::{self, About, Notified};
 
@@ -138,6 +139,8 @@ pub struct AppState {
     last_space: Option<String>,
     /// Counts the user's moves, see [`Self::user_moved`].
     moves: u64,
+    /// Where the user has been.
+    visits: Visits,
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
@@ -477,6 +480,7 @@ impl AppState {
             you_tab: false,
             last_space: None,
             moves: 0,
+            visits: Visits::default(),
             page: None,
             explore: Default::default(),
             encryption: EncryptionStatus::default(),
@@ -1306,12 +1310,14 @@ impl AppState {
         self.reveal_room(room_id, cx);
     }
 
-    pub fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
+    /// Moves to a rail entry on the way to a room that is opened there. With
+    /// what it showed until then it is no place to go back to.
+    fn select_rail(&mut self, selection: RailSelection, cx: &mut Context<Self>) {
         self.move_rail(selection);
         self.you_tab = false;
         self.page = None;
         self.uncover_lists();
-        self.user_moved(cx);
+        self.moved(cx);
     }
 
     /// Opens a rail entry the way its tile does: it shows again the room or
@@ -1524,11 +1530,60 @@ impl AppState {
     /// Where every move of the user's to a room, space or page ends, and with it any wait for
     /// another one. What the app moves by itself writes the fields and leaves the wait alone.
     fn user_moved(&mut self, cx: &mut Context<Self>) {
+        self.note_visit();
+        self.moved(cx);
+    }
+
+    /// [`Self::user_moved`] without a place to go back to.
+    fn moved(&mut self, cx: &mut Context<Self>) {
         self.moves += 1;
         self.waiting_room.left();
         self.calls.close_screen();
         self.update_focused_room();
         cx.notify();
+    }
+
+    /// What the window shows.
+    fn place(&self) -> Visit {
+        Visit {
+            rail: self.rail.clone(),
+            room: self.selected_room.clone(),
+            page: self.page.clone(),
+        }
+    }
+
+    fn note_visit(&mut self) {
+        let place = self.place();
+        self.visits.visited(place);
+    }
+
+    /// Goes to where the user was before, or forward again from there.
+    pub(crate) fn travel(&mut self, direction: Direction, cx: &mut Context<Self>) {
+        let here = self.place();
+        let (rooms, spaces) = (&self.rooms, &self.spaces);
+        let Some(place) = self
+            .visits
+            .step(direction, &here, |place| place.is_reachable(rooms, spaces))
+        else {
+            return;
+        };
+        self.remember_rail_view();
+        if let RailSelection::Space(space) = &place.rail {
+            self.last_space = Some(space.clone());
+        }
+        if let Some(room_id) = &place.room {
+            self.reopen_if_closed(room_id, cx);
+        }
+        self.rail = place.rail;
+        self.selected_room = place.room;
+        self.page = place.page;
+        self.you_tab = false;
+        self.user_moved(cx);
+    }
+
+    /// The rooms the user went to, the latest first.
+    pub(crate) fn recent_rooms(&self) -> &[String] {
+        self.visits.recent_rooms()
     }
 
     /// Whether the user is in the room or space.
@@ -2042,6 +2097,7 @@ impl AppState {
                     self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                     self.rail = RailSelection::default();
                     self.rail_views.clear();
+                    self.visits.clear();
                     if crate::tapped_model::cancel_on_reset(&self.session) {
                         self.waiting_room.left();
                     }
@@ -2115,6 +2171,7 @@ impl AppState {
                 {
                     // As `reveal_room` opens one that is listed.
                     self.show_rail(RailSelection::Space(id));
+                    self.note_visit();
                     self.update_focused_room();
                 }
             }
@@ -2172,6 +2229,7 @@ impl AppState {
                     }
                     self.selected_room = Some(wanted.id);
                     self.page = None;
+                    self.note_visit();
                     self.update_focused_room();
                     moved = true;
                 }

@@ -170,6 +170,7 @@ mod video_model;
 mod video_player;
 mod viewer_gallery_model;
 pub mod views;
+mod visits_model;
 mod waiting;
 mod waiting_room_model;
 mod wake;
@@ -185,11 +186,22 @@ use gpui::prelude::*;
 use gpui::{App, WindowOptions};
 
 use room_list_rows::Step;
+use visits_model::Direction;
 
 pub use assets::DiddyAssets;
 pub use state::AppState;
 pub use views::{OpenConnections, OpenSettings};
 pub use window_bounds::close_window;
+
+gpui::actions!(
+    diddy,
+    [
+        /// Goes to where the user was before.
+        GoBack,
+        /// Undoes [`GoBack`].
+        GoForward
+    ]
+);
 
 /// Wayland `app_id`, desktop file name and bundle identifier.
 pub const APP_ID: &str = "app.diddy.Diddy";
@@ -238,6 +250,8 @@ pub fn init(
     cx.on_action(|_: &views::PreviousRoom, cx| step_room(Step::Previous, cx));
     cx.on_action(|_: &views::NextUnreadRoom, cx| step_room(Step::NextUnread, cx));
     cx.on_action(|_: &views::PreviousUnreadRoom, cx| step_room(Step::PreviousUnread, cx));
+    cx.on_action(|_: &GoBack, cx| travel(Direction::Back, cx));
+    cx.on_action(|_: &GoForward, cx| travel(Direction::Forward, cx));
     apply_settings_to_core(&core, &settings::current(cx), true);
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::hour24(cx));
@@ -303,14 +317,42 @@ fn key_bindings() -> Vec<gpui::KeyBinding> {
     } else {
         ("ctrl-k", "ctrl-f")
     };
-    vec![
+    let mut bindings = vec![
         gpui::KeyBinding::new(quick_search, views::ToggleQuickSearch, None),
         gpui::KeyBinding::new(find, views::FindMessages, None),
         gpui::KeyBinding::new("alt-down", views::NextRoom, None),
         gpui::KeyBinding::new("alt-up", views::PreviousRoom, None),
         gpui::KeyBinding::new("alt-shift-down", views::NextUnreadRoom, None),
         gpui::KeyBinding::new("alt-shift-up", views::PreviousUnreadRoom, None),
-    ]
+    ];
+    bindings.extend(history_keys());
+    bindings
+}
+
+/// The keys for back and forward.
+#[cfg(not(target_family = "wasm"))]
+fn history_keys() -> Vec<gpui::KeyBinding> {
+    let (back, forward): (&[&str], &[&str]) = if cfg!(target_os = "macos") {
+        // In the message field ⌘[ is inline code, so there is a second pair that no field uses.
+        (&["cmd-[", "cmd-alt-left"], &["cmd-]", "cmd-alt-right"])
+    } else if cfg!(target_os = "ios") {
+        (&["cmd-["], &["cmd-]"])
+    } else {
+        (&["alt-left"], &["alt-right"])
+    };
+    let back = back
+        .iter()
+        .map(|&keys| gpui::KeyBinding::new(keys, GoBack, None));
+    let forward = forward
+        .iter()
+        .map(|&keys| gpui::KeyBinding::new(keys, GoForward, None));
+    back.chain(forward).collect()
+}
+
+/// The browser uses them for its own history.
+#[cfg(target_family = "wasm")]
+fn history_keys() -> Vec<gpui::KeyBinding> {
+    Vec::new()
 }
 
 /// The window a shortcut is for.
@@ -337,6 +379,14 @@ pub(crate) fn uncover_rooms(cx: &mut App) {
 /// over it.
 fn step_room(step: Step, cx: &mut App) {
     in_rooms(cx, move |_, _, cx| views::step_room(step, cx));
+}
+
+/// Back or forward through where the user has been, unless the settings or a
+/// dialog are over the rooms.
+pub(crate) fn travel(direction: Direction, cx: &mut App) {
+    in_rooms(cx, move |root, window, cx| {
+        root.travel(direction, window, cx)
+    });
 }
 
 /// Does what a shortcut for the rooms asks for, unless the settings or a
@@ -638,7 +688,7 @@ mod tests {
     fn key_bindings_parse() {
         // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
         let bindings = key_bindings();
-        assert_eq!(bindings.len(), 6);
+        assert_eq!(bindings.len(), 6 + history_keys().len());
         for (binding, key) in bindings.iter().zip(["k", "f"]) {
             let keystroke = &binding.keystrokes()[0];
             assert_eq!(keystroke.key(), key);
