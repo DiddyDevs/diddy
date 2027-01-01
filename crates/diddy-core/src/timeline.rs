@@ -317,6 +317,9 @@ pub enum TimelineUpdate {
     Snapshot {
         items: Vec<TimelineItem>,
         around: bool,
+        /// The newest event read, or the closest one the timeline shows before it. It may not
+        /// be among `items`.
+        read_up_to: Option<String>,
     },
     /// Changes in the order they must be applied.
     Diffs(Vec<TimelineDiff>),

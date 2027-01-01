@@ -47,7 +47,7 @@ use crate::message_model::{
 use crate::messenger_model::{self, BarPlace};
 use crate::phone_model::swipe::Swipe;
 
-use crate::unread_jump_model::{Step, UnreadJump};
+use crate::unread_line_model::{self, Goal, UnreadLine};
 use crate::unseen_model::{Unseen, latest_label};
 
 use super::message_body::{
@@ -64,7 +64,7 @@ use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
-    apply_group, diff_groups, is_group_start, neighbours, unread_chips_visible, wants_newer_page,
+    apply_group, diff_groups, is_group_start, neighbours, wants_newer_page,
 };
 
 mod cover;
@@ -127,7 +127,7 @@ pub struct TimelineView {
     /// Shared handles to event items, populated lazily per rendered row so
     /// frames clone an `Rc` instead of deep-cloning `EventItem`.
     event_rcs: Vec<Option<Rc<EventItem>>>,
-    /// O(1) lookups for events, sender names and the unread marker.
+    /// O(1) lookups for events and sender names.
     index: TimelineIndex,
     /// Formatted header and day labels cached for the active date/clock format.
     time_labels: TimeLabelCache<SharedString>,
@@ -148,8 +148,10 @@ pub struct TimelineView {
     /// What [`Self::follow_core`] has seen last.
     rooms_revision: Option<u64>,
     online: bool,
-    /// Whether the room had unread messages when it was drawn last, for [`unread_chips_visible`].
-    drawn_unread: bool,
+    /// Where the "New Messages" line is.
+    unread_line: UnreadLine,
+    /// Whether the server counted unread messages in the room when last looked.
+    had_unread: bool,
     /// How long the room took to show, for the log.
     opening: Opening,
     /// The event to scroll to once the core has sent the messages with it, or to
@@ -172,8 +174,6 @@ pub struct TimelineView {
     reads: ReadRequests,
     /// Who is typing, drawn over the messages by the workspace.
     typing: Entity<TypingPill>,
-    /// The first visible row, for the unread chips.
-    first_visible: usize,
     /// The message whose action bar shows.
     hover: MessageHover,
     /// The message a finger drags aside to reply.
@@ -186,8 +186,6 @@ pub struct TimelineView {
     columns: model::Columns,
     /// How wide the rows are.
     width: f32,
-    /// "Jump to Unread" is loading older messages to find the marker.
-    unread_jump: UnreadJump,
     /// Parsed message bodies by item id, with the source they were parsed
     /// from so edits are re-parsed. Also keeps revealed spoilers across frames.
     rich: Bodies,
@@ -284,15 +282,14 @@ impl TimelineView {
             cx.notify();
         })
         .detach();
-        redraw_on(&state, cx, |this: &Self, change, cx| match change {
+        redraw_on(&state, cx, |this: &Self, change, _| match change {
             StateChange::Profile(id) => this.index.shows_sender(id) || this.rich.mention(id),
-            // Messages in other rooms change nothing here.
-            StateChange::RoomActivity => this.has_unread(cx) != this.drawn_unread,
             _ => false,
         });
         cx.subscribe(&state, |this, _, change: &StateChange, cx| {
             if *change == StateChange::RoomActivity {
                 this.warm_soon(cx);
+                this.follow_unread(cx);
             }
         })
         .detach();
@@ -356,7 +353,8 @@ impl TimelineView {
             warm_timer: None,
             rooms_revision: None,
             online: false,
-            drawn_unread: false,
+            unread_line: UnreadLine::default(),
+            had_unread: false,
             opening: Opening::default(),
             jump_target: None,
             from_around: false,
@@ -368,14 +366,12 @@ impl TimelineView {
             reads: ReadRequests::default(),
             typing: cx.new(|_| TypingPill::default()),
             under: Default::default(),
-            first_visible: 0,
             hover: MessageHover::default(),
             swipe: Swipe::default(),
             read_only: None,
             unseen: Unseen::default(),
             columns: model::columns(1., false),
             width: 0.,
-            unread_jump: UnreadJump::default(),
             rich: Bodies::default(),
             permissions: RoomPermissions::default(),
             senders: RoomSenders::default(),
@@ -576,7 +572,7 @@ impl TimelineView {
     /// Scrolls to `event_id` and highlights it. If it is not loaded, shows
     /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
-        self.unread_jump.give_up();
+        self.unread_line.elsewhere();
         if self.load.is_kept() {
             self.start_at_event(event_id, cx);
         } else if let Some(ix) = self.index.event_at(event_id) {
@@ -714,6 +710,7 @@ impl TimelineView {
                 let again = this.load.around_failed(visit, jump);
                 if again == Again::Open || this.load.is_open() {
                     this.jump_target = None;
+                    this.unread_line.elsewhere();
                 }
                 if this.load.is_open() && !this.load.is_around() {
                     // New messages are read again as they come.
@@ -746,6 +743,8 @@ impl TimelineView {
             return;
         };
         hold_at_end(&self.list, self.under.1);
+        // All of it was read through, whatever shows of it once the live rows are there.
+        self.unread_line.saw(model::latest_event_id(&self.items));
         self.jump_target = None;
         self.from_around = true;
         self.open_live(room_id, true, cx);
@@ -1260,7 +1259,7 @@ impl TimelineView {
     /// Scrolls to the newest message and follows new ones again, e.g. after the
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
-        self.unread_jump.give_up();
+        self.unread_line.elsewhere();
         self.load.dismiss_missed();
         self.jump_target = None;
         self.from_around = false;
@@ -1288,25 +1287,20 @@ impl TimelineView {
         self.unseen.look(&self.items, self.at_bottom, &self.filter);
     }
 
-    /// Scrolls to the "New Messages" marker, loading older messages until it
-    /// is there.
+    /// Scrolls to the "New Messages" line, loading the messages around it if
+    /// it is not there.
     fn jump_to_unread(&mut self, cx: &mut Context<Self>) {
-        self.unread_jump.ask();
-        if !self.load.is_around() {
-            self.jump_target = None;
-        }
-        self.continue_jump_to_unread(cx);
-    }
-
-    fn continue_jump_to_unread(&mut self, cx: &mut Context<Self>) {
-        let marker = self.index.marker_index();
-        match self.unread_jump.step(marker, self.load.has_older()) {
-            Step::Reveal(ix) => {
+        match (self.unread_line).jump(&self.items, &self.index, &self.filter) {
+            Some(Goal::Row(ix)) => {
+                if !self.load.is_around() {
+                    self.jump_target = None;
+                }
+                self.open_run_at(ix);
                 self.reveal(ix);
                 cx.notify();
             }
-            Step::Load => self.paginate(cx),
-            Step::Rest => {}
+            Some(Goal::Load(event_id)) => self.load_around(event_id, cx),
+            None => {}
         }
     }
 
@@ -1315,12 +1309,53 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
-        // The marker goes: looking for it would load the room to its start.
-        self.unread_jump.give_up();
         let ticket = self.reads.ask(model::latest_event_id(&self.items));
         let request = self.state.read(cx).core().mark_room_read(room_id);
         self.track_read(ticket, request, cx);
+        self.forget_unread_line();
         cx.notify();
+    }
+
+    fn line_row(&self) -> Option<usize> {
+        (self.unread_line).row(&self.items, &self.index, &self.filter)
+    }
+
+    /// Everything is read: the line goes.
+    fn forget_unread_line(&mut self) {
+        let line = self.unread_line.line().map(str::to_owned);
+        if (self.unread_line).read_all(model::latest_event_id(&self.items)) {
+            self.remeasure_event(line.as_deref());
+            self.refresh_runs();
+        }
+    }
+
+    /// Finds out where the line is after the messages changed. Whether it moved.
+    fn look_for_unread(&mut self, window_active: bool, cx: &App) -> bool {
+        let watching = self.is_watching(window_active, cx);
+        let before = self.unread_line.line().map(str::to_owned);
+        let moved = (self.unread_line).look(&self.items, &self.index, &self.filter, watching);
+        if moved {
+            // The row with the line is higher than without it.
+            self.remeasure_event(before.as_deref());
+            self.remeasure_event(self.unread_line.line());
+        }
+        moved
+    }
+
+    /// The count of unread messages is gone: by our own read receipt, or
+    /// because the room was read elsewhere or with Escape.
+    fn follow_unread(&mut self, cx: &mut Context<Self>) {
+        let unread = self.has_unread(cx);
+        if !std::mem::replace(&mut self.had_unread, unread) || unread {
+            return;
+        }
+        let line = self.unread_line.line().map(str::to_owned);
+        let latest = model::latest_event_id(&self.items);
+        if self.unread_line.none_unread(&self.index, latest) {
+            self.remeasure_event(line.as_deref());
+            self.refresh_runs();
+            cx.notify();
+        }
     }
 
     fn has_unread(&self, cx: &App) -> bool {
@@ -1374,10 +1409,10 @@ impl TimelineView {
         self.at_bottom = true;
         self.reads.forget();
         self.typing.update(cx, |typing, cx| typing.clear(cx));
-        self.first_visible = 0;
         self.hover.clear();
         self.unseen.clear();
-        self.unread_jump.give_up();
+        self.unread_line.leave();
+        self.had_unread = false;
         self.menu = None;
         self.menu_selection = None;
         self.viewer = None;
@@ -1438,6 +1473,7 @@ impl TimelineView {
         if self.rooms_revision.replace(rooms) != Some(rooms) {
             self.warm_soon(cx);
         }
+        self.follow_unread(cx);
         if online && !std::mem::replace(&mut self.online, online) && self.room_id.is_some() {
             self.retry_load(cx);
             self.mark_read(window_active, cx);
@@ -1448,7 +1484,7 @@ impl TimelineView {
     fn on_core_event(&mut self, event: &CoreEvent, window: &Window, cx: &mut Context<Self>) {
         match event {
             CoreEvent::Timeline { room_id, update } if self.is_current(room_id) => {
-                self.apply_update(update, cx);
+                self.apply_update(update, window.is_window_active(), cx);
                 self.mark_read(window.is_window_active(), cx);
             }
             CoreEvent::RoomSenders { room_id, senders } if self.is_current(room_id) => {
@@ -1471,7 +1507,12 @@ impl TimelineView {
         self.room_id.as_deref() == Some(room_id)
     }
 
-    fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
+    fn apply_update(
+        &mut self,
+        update: &TimelineUpdate,
+        window_active: bool,
+        cx: &mut Context<Self>,
+    ) {
         let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot { .. });
         match update {
             TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
@@ -1482,7 +1523,7 @@ impl TimelineView {
             TimelineUpdate::Snapshot { items, .. } if self.load.is_kept() => {
                 self.take_over(items, cx)
             }
-            TimelineUpdate::Snapshot { items, around } => {
+            TimelineUpdate::Snapshot { items, around, .. } => {
                 self.items = items.clone();
                 self.event_rcs = vec![None; self.items.len()];
                 self.index.rebuild(&self.items);
@@ -1492,21 +1533,29 @@ impl TimelineView {
                 self.load.snapshot(*around);
                 self.from_around = false;
                 let target = self.jump_target.take();
-                if self.load.is_around() {
+                let around = self.load.is_around();
+                if around {
                     self.list.set_follow_mode(FollowMode::Normal);
                     self.at_bottom = false;
-                    if let Some(target) = target
-                        && let Some(ix) = self.index.event_at(&target)
-                    {
-                        self.open_run_at(ix);
-                        start_at_row(&self.list, ix);
-                        self.highlight(target, cx);
-                    }
                 } else {
                     self.list.set_follow_mode(FollowMode::Tail);
                     self.at_bottom = true;
-                    if let Some(target) = target {
+                }
+                // "Jump to Unread" had the last message read loaded, for the line below it.
+                let line = self.unread_line.arrived().then(|| {
+                    self.look_for_unread(false, cx);
+                    self.line_row()
+                });
+                if let Some(ix) = line.flatten() {
+                    self.open_run_at(ix);
+                    self.start_at(ix);
+                } else if let Some(target) = target {
+                    if !around {
                         self.start_at_event(&target, cx);
+                    } else if let Some(ix) = self.index.event_at(&target) {
+                        self.open_run_at(ix);
+                        start_at_row(&self.list, ix);
+                        self.highlight(target, cx);
                     }
                 }
             }
@@ -1523,12 +1572,12 @@ impl TimelineView {
                 let near = self.state.read(cx).phone
                     && !self.at_bottom
                     && self.jump_target.is_none()
-                    && self.unread_jump.lets_follow()
                     && !self.is_far_from_latest();
                 // Newer messages do not take a reader of the ones around an event along.
                 let held = self.load.shows_around() && hold_at_end(&self.list, self.under.1);
                 let mut appended = false;
                 let mut moved = false;
+                let mut answered = false;
                 let mut batch = IndexBatch::default();
                 // Looked up in the index, so remeasured once it is up to date.
                 let mut thread_roots = HashSet::new();
@@ -1547,6 +1596,10 @@ impl TimelineView {
                         let at_end = model::adds_at_end(&change, self.items.len());
                         appended |= at_end;
                         moved |= at_end || model::replaces_rows(&change);
+                        if at_end && let RowChange::Splice { range, count } = &change {
+                            let new = &self.items[range.start..range.start + count];
+                            answered |= unread_line_model::answers(new);
+                        }
                         self.invalidate_readers();
                         self.update_rows(&change, &mut thread_roots);
                     }
@@ -1559,17 +1612,34 @@ impl TimelineView {
                 for root in &thread_roots {
                     self.remeasure_event(Some(root));
                 }
+                if answered {
+                    self.forget_unread_line();
+                }
                 if near && appended {
                     self.jump_to_latest(cx);
                 }
                 self.stay_at_target(moved, cx);
             }
         }
+        self.expire(cx);
+        if let TimelineUpdate::Snapshot { read_up_to, .. } = update
+            && self.load.is_open()
+        {
+            // Nothing is marked read before this, so the count is still the one from before.
+            self.had_unread = self.has_unread(cx);
+            (self.unread_line).open(
+                read_up_to.as_deref(),
+                self.had_unread,
+                &self.items,
+                &self.index,
+                &self.filter,
+            );
+        }
+        refresh_runs |= self.look_for_unread(window_active, cx);
         if refresh_runs {
             self.refresh_runs();
         }
         self.look_below();
-        self.expire(cx);
         if matches!(
             self.items.first().map(|item| &item.kind),
             Some(ItemKind::TimelineStart)
@@ -1577,7 +1647,6 @@ impl TimelineView {
             self.load.saw_start();
         }
         self.fill(cx);
-        self.continue_jump_to_unread(cx);
         cx.notify();
     }
 
@@ -1612,7 +1681,6 @@ impl TimelineView {
         // A focused timeline's last row is not the newest message.
         self.at_bottom = !self.load.is_around() && (!event.is_scrolled || event.is_following_tail);
         self.look_below();
-        self.first_visible = event.visible_range.start;
         self.load.scrolled();
         if !self.load.is_around() {
             // The user goes on from the message the room was opened for.
@@ -1743,22 +1811,26 @@ impl TimelineView {
             self.load_intro(room_id, cx);
         }
         self.fill(cx);
-        self.continue_jump_to_unread(cx);
         cx.notify();
+    }
+
+    /// See [`model::is_watching`].
+    fn is_watching(&self, engaged: bool, cx: &App) -> bool {
+        let state = self.state.read(cx);
+        let covered = state.page.is_some() || state.calls.screen().is_some();
+        let at_live_end = self.load.is_open() && self.at_bottom && !self.load.is_around();
+        model::is_watching(at_live_end, covered, engaged)
     }
 
     /// A click on the messages also counts as engagement: some window
     /// managers deliver clicks without reporting keyboard focus to GPUI.
     fn mark_read(&mut self, engaged: bool, cx: &mut Context<Self>) {
-        let state = self.state.read(cx);
-        let covered = state.page.is_some() || state.calls.screen().is_some();
-        let Some(latest) = model::read_target(
-            &self.items,
-            self.reads.target(),
-            self.load.is_open() && self.at_bottom && !self.load.is_around(),
-            covered,
-            engaged,
-        ) else {
+        if !self.is_watching(engaged, cx) {
+            return;
+        }
+        // Also where no request is due.
+        self.unread_line.saw(model::latest_event_id(&self.items));
+        let Some(latest) = model::read_target(&self.items, self.reads.target()) else {
             return;
         };
         let Some(room_id) = self.room_id.clone() else {
@@ -1820,7 +1892,9 @@ impl TimelineView {
         let theme = cx.theme().clone();
         match &item.kind {
             ItemKind::Event(event) => {
-                let group_start = is_group_start(&self.items, ix, &self.filter);
+                // A message below the line introduces itself again.
+                let group_start =
+                    is_group_start(&self.items, ix, &self.filter) || self.line_row() == Some(ix);
                 let event = event_rc(event, self.event_rcs.get_mut(ix));
                 let body = self.rich.get_cached(&self.items[ix].id, &event);
                 self.render_event(ix, event, group_start, body, cx)
@@ -1833,7 +1907,7 @@ impl TimelineView {
                     dividers::day_divider(label, &theme)
                 }
             }
-            ItemKind::ReadMarker => dividers::new_messages_divider(&theme),
+            ItemKind::ReadMarker => div().into_any_element(),
             ItemKind::TimelineStart => self.render_intro(cx),
         }
     }
@@ -2686,13 +2760,11 @@ impl Render for TimelineView {
                 )
             })
             .or(missed);
-        self.drawn_unread = self.has_unread(cx);
+        // At the end that is the number of rows.
+        let top = self.list.logical_scroll_top().item_ix;
         let unread_chips = visible
-            && unread_chips_visible(
-                self.drawn_unread,
-                || self.index.marker_index(),
-                self.first_visible,
-            );
+            && self.load.is_open()
+            && (self.unread_line).chip(&self.items, &self.index, &self.filter, top);
         let latest_chip = visible && !self.at_bottom && (!phone || self.is_far_from_latest());
         let new_below = if self.load.is_around() {
             0
