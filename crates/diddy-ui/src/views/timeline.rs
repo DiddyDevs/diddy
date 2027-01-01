@@ -47,6 +47,7 @@ use crate::message_model::{
 use crate::messenger_model::{self, BarPlace};
 use crate::phone_model::swipe::Swipe;
 
+use crate::unread_jump_model::{Step, UnreadJump};
 use crate::unseen_model::{Unseen, latest_label};
 
 use super::message_body::{
@@ -178,7 +179,7 @@ pub struct TimelineView {
     /// How wide the rows are.
     width: f32,
     /// "Jump to Unread" is loading older messages to find the marker.
-    jumping_to_unread: bool,
+    unread_jump: UnreadJump,
     /// Parsed message bodies by item id, with the source they were parsed
     /// from so edits are re-parsed. Also keeps revealed spoilers across frames.
     rich: Bodies,
@@ -365,7 +366,7 @@ impl TimelineView {
             unseen: Unseen::default(),
             columns: model::columns(1., false),
             width: 0.,
-            jumping_to_unread: false,
+            unread_jump: UnreadJump::default(),
             rich: Bodies::default(),
             permissions: RoomPermissions::default(),
             senders: RoomSenders::default(),
@@ -566,6 +567,7 @@ impl TimelineView {
     /// Scrolls to `event_id` and highlights it. If it is not loaded, shows
     /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
+        self.unread_jump.give_up();
         if self.load.is_kept() {
             self.start_at_event(event_id, cx);
         } else if let Some(ix) = self.index.event_at(event_id) {
@@ -1220,6 +1222,7 @@ impl TimelineView {
     /// Scrolls to the newest message and follows new ones again, e.g. after the
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.unread_jump.give_up();
         self.load.dismiss_missed();
         self.jump_target = None;
         if self.load.is_around() {
@@ -1249,7 +1252,7 @@ impl TimelineView {
     /// Scrolls to the "New Messages" marker, loading older messages until it
     /// is there.
     fn jump_to_unread(&mut self, cx: &mut Context<Self>) {
-        self.jumping_to_unread = true;
+        self.unread_jump.ask();
         if !self.load.is_around() {
             self.jump_target = None;
         }
@@ -1257,17 +1260,14 @@ impl TimelineView {
     }
 
     fn continue_jump_to_unread(&mut self, cx: &mut Context<Self>) {
-        if !self.jumping_to_unread {
-            return;
-        }
-        if let Some(ix) = self.index.marker_index() {
-            self.jumping_to_unread = false;
-            self.reveal(ix);
-            cx.notify();
-        } else if !self.load.has_older() {
-            self.jumping_to_unread = false;
-        } else {
-            self.paginate(cx);
+        let marker = self.index.marker_index();
+        match self.unread_jump.step(marker, self.load.has_older()) {
+            Step::Reveal(ix) => {
+                self.reveal(ix);
+                cx.notify();
+            }
+            Step::Load => self.paginate(cx),
+            Step::Rest => {}
         }
     }
 
@@ -1276,6 +1276,8 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
+        // The marker goes: looking for it would load the room to its start.
+        self.unread_jump.give_up();
         self.last_read_event = model::latest_event_id(&self.items).map(str::to_owned);
         let request = self.state.read(cx).core().mark_room_read(room_id.clone());
         self.track_read(room_id, request, cx);
@@ -1335,7 +1337,7 @@ impl TimelineView {
         self.first_visible = 0;
         self.hover.clear();
         self.unseen.clear();
-        self.jumping_to_unread = false;
+        self.unread_jump.give_up();
         self.menu = None;
         self.menu_selection = None;
         self.viewer = None;
@@ -1480,6 +1482,7 @@ impl TimelineView {
                 let near = self.state.read(cx).phone
                     && !self.at_bottom
                     && self.jump_target.is_none()
+                    && self.unread_jump.lets_follow()
                     && !self.is_far_from_latest();
                 let mut appended = false;
                 let mut moved = false;

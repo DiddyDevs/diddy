@@ -157,6 +157,7 @@ mod thread_composer_model;
 pub mod timeline_model;
 mod toast_model;
 mod track_player;
+mod unread_jump_model;
 mod unseen_model;
 mod unsent_model;
 mod unwatched;
