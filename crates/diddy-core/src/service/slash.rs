@@ -28,7 +28,7 @@ use crate::direct::{self, DIRECT_EVENT, DirectMap, MemberFacts};
 use crate::encryption_service::with_backed_up_keys;
 use crate::moderation::{
     MAX_REDACT_PAGES, ModerationAction, ModerationReport, PastEvent, REDACT_PAGE_SIZE,
-    RedactFilter, redaction_summary, select_for_redaction,
+    RedactFilter, next_page, redaction_summary, select_for_redaction, sender_filter,
 };
 use crate::profile::ImageUpload;
 use crate::room_settings::server_content;
@@ -283,50 +283,7 @@ impl Core {
                 event_types,
             };
             let reason = reason.filter(|reason| !reason.trim().is_empty());
-            let mut report = RedactReport {
-                deleted: 0,
-                failed: 0,
-                incomplete: true,
-            };
-            let mut from: Option<String> = None;
-            let mut asked = HashSet::new();
-            for _ in 0..MAX_REDACT_PAGES {
-                let mut options = MessagesOptions::backward();
-                options.from = from.clone();
-                options.limit = UInt::from(REDACT_PAGE_SIZE);
-                let page = room
-                    .messages(options)
-                    .await
-                    .map_err(crate::tasks::error)
-                    .context(diddy_i18n::t!("Could not read the history of the room."))?;
-                let is_last = page.chunk.is_empty() || page.end.is_none();
-                // A locked message does not say what kind it is.
-                let chunk = if filter.event_types.is_empty() {
-                    page.chunk
-                } else {
-                    with_backed_up_keys(&room, page.chunk, &mut asked).await
-                };
-                let events: Vec<PastEvent> = chunk.iter().filter_map(past_event).collect();
-                let selection = select_for_redaction(&events, &filter);
-                for id in &selection.event_ids {
-                    let Ok(id) = EventId::parse(id) else {
-                        continue;
-                    };
-                    match with_retry(|| room.redact(&id, reason.as_deref(), None)).await {
-                        Ok(_) => report.deleted += 1,
-                        Err(err) => {
-                            warn!("deleting {id} failed: {err:#}");
-                            report.failed += 1;
-                        }
-                    }
-                }
-                if selection.reached_start || is_last {
-                    report.incomplete = false;
-                    break;
-                }
-                from = page.end;
-            }
-            Ok(report)
+            redact_recent(&room, &filter, reason.as_deref()).await
         })
     }
 
@@ -374,6 +331,65 @@ impl Core {
 use super::membership::find_room;
 
 use crate::retention::now_ms;
+
+/// Walks back through the history of `room` and deletes what `filter` picks.
+async fn redact_recent(
+    room: &Room,
+    filter: &RedactFilter,
+    reason: Option<&str>,
+) -> Result<RedactReport> {
+    let mut report = RedactReport {
+        deleted: 0,
+        failed: 0,
+        incomplete: true,
+    };
+    let senders = sender_filter(&filter.users);
+    let mut from: Option<String> = None;
+    let mut asked = HashSet::new();
+    for _ in 0..MAX_REDACT_PAGES {
+        let mut options = MessagesOptions::backward();
+        options.from = from.clone();
+        options.limit = UInt::from(REDACT_PAGE_SIZE);
+        options.filter.senders = senders.clone();
+        let page = room
+            .messages(options)
+            .await
+            .map_err(crate::tasks::error)
+            .context(diddy_i18n::t!("Could not read the history of the room."))?;
+        let next = next_page(
+            from.as_deref(),
+            page.end,
+            page.chunk.is_empty(),
+            senders.is_some(),
+        );
+        // A locked message does not say what kind it is.
+        let chunk = if filter.event_types.is_empty() {
+            page.chunk
+        } else {
+            with_backed_up_keys(room, page.chunk, &mut asked).await
+        };
+        let events: Vec<PastEvent> = chunk.iter().filter_map(past_event).collect();
+        let selection = select_for_redaction(&events, filter);
+        for id in &selection.event_ids {
+            let Ok(id) = EventId::parse(id) else {
+                continue;
+            };
+            match with_retry(|| room.redact(&id, reason, None)).await {
+                Ok(_) => report.deleted += 1,
+                Err(err) => {
+                    warn!("deleting {id} failed: {err:#}");
+                    report.failed += 1;
+                }
+            }
+        }
+        if selection.reached_start || next.is_none() {
+            report.incomplete = false;
+            break;
+        }
+        from = next;
+    }
+    Ok(report)
+}
 
 /// One request of a moderation run.
 pub(super) async fn apply(
@@ -568,7 +584,7 @@ fn failure_text(err: &matrix_sdk::Error) -> String {
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::room_id;
+    use matrix_sdk::ruma::{event_id, room_id};
     use matrix_sdk::test_utils::mocks::MatrixMockServer;
     use serde_json::json;
 
@@ -613,6 +629,72 @@ mod tests {
             .mount_as_scoped()
             .await;
         assert!(read_acl(&room).await.is_err());
+    }
+
+    /// A homeserver that is asked for one sender's events may answer with an
+    /// empty page although older ones exist. The first older event ends the
+    /// walk.
+    #[tokio::test]
+    async fn deleting_asks_the_server_for_the_sender_and_reads_past_empty_pages() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = server
+            .sync_joined_room(&client, room_id!("!r:example.org"))
+            .await;
+        let message = |id: &str, sent: u64| {
+            json!({
+                "type": "m.room.message",
+                "event_id": id,
+                "room_id": "!r:example.org",
+                "sender": "@spam:example.org",
+                "origin_server_ts": sent,
+                "content": { "msgtype": "m.text", "body": "spam" },
+            })
+        };
+        server
+            .mock_room_messages()
+            .match_from("second")
+            .ok_json(json!({
+                "start": "second",
+                "end": "third",
+                "chunk": [message("$new:example.org", 2000), message("$old:example.org", 500)],
+            }))
+            .mount()
+            .await;
+        server
+            .mock_room_messages()
+            .ok_json(json!({ "start": "first", "end": "second", "chunk": [] }))
+            .mount()
+            .await;
+        server
+            .mock_room_redact()
+            .ok(event_id!("$redaction:example.org"))
+            .expect(1)
+            .mount()
+            .await;
+        let filter = RedactFilter {
+            users: vec!["@spam:example.org".into()],
+            since: 1000,
+            event_types: Vec::new(),
+        };
+
+        let report = redact_recent(&room, &filter, None).await.unwrap();
+
+        assert_eq!((report.deleted, report.failed), (1, 0));
+        assert!(!report.incomplete);
+        let requests = server.server().received_requests().await.unwrap();
+        let asked: Vec<_> = requests
+            .iter()
+            .filter(|request| request.url.path().ends_with("/messages"))
+            .map(|request| {
+                let filter = request.url.query_pairs().find(|(key, _)| key == "filter");
+                serde_json::from_str::<serde_json::Value>(&filter.unwrap().1).unwrap()
+            })
+            .collect();
+        assert_eq!(asked.len(), 2);
+        for filter in asked {
+            assert_eq!(filter["senders"], json!(["@spam:example.org"]));
+        }
     }
 
     /// A direct chat started on the phone a moment ago is not in the store.

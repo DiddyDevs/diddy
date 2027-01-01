@@ -8,16 +8,19 @@ use diddy_core::moderation::ModerationAction;
 use diddy_core::slash_commands::Targets;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Entity, Focusable, FontWeight, Pixels, SharedString, Size, Window, anchored,
+    AnyElement, App, Entity, Focusable, FontWeight, Pixels, SharedString, Size, Window, anchored,
     deferred, div, point, px,
 };
 
 use super::ProfileCard;
 use crate::components::{
-    Avatar, Button, InputEvent, Modal, Spinner, TextInput, focus, h_flex, v_flex,
+    Avatar, Button, InputEvent, Modal, SegmentedControl, Spinner, TextInput, focus, h_flex, v_flex,
 };
 use crate::native::FieldKind;
-use crate::profile_card_model::{AwaitedChange, RoomEntry, invite_candidates};
+use crate::profile_card_model::{
+    AwaitedChange, DeletePast, RoomEntry, deletion_title, invite_candidates,
+};
+use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::{local_clock_label, local_day_label};
 
@@ -26,6 +29,8 @@ pub(super) enum CardDialog {
     Moderate {
         action: ModerationAction,
         reason: Entity<TextInput>,
+        /// What a ban also deletes.
+        delete: DeletePast,
         busy: bool,
         error: Option<SharedString>,
     },
@@ -74,6 +79,7 @@ impl ProfileCard {
         self.dialog = Some(CardDialog::Moderate {
             action,
             reason,
+            delete: DeletePast::default(),
             busy: false,
             error: None,
         });
@@ -84,6 +90,7 @@ impl ProfileCard {
         let Some(CardDialog::Moderate {
             action,
             reason,
+            delete,
             busy,
             error,
         }) = &mut self.dialog
@@ -96,13 +103,24 @@ impl ProfileCard {
         *busy = true;
         *error = None;
         let action = *action;
+        let past_ms = delete.past_ms().filter(|_| action == ModerationAction::Ban);
         let reason = reason_of(reason.read(cx).value());
-        let task = self.moderate(action, reason, cx);
+        let task = self.moderate(action, reason.clone(), cx);
+        let deletion = past_ms.zip(self.room_id.clone());
+        let user_id = self.user.id.clone();
+        let name = self.display_name(cx);
         cx.spawn(async move |this, cx| {
             let result = match task {
                 Some(task) => task.await,
                 None => Ok(()),
             };
+            // Only after the ban, so that nothing new arrives, and only if it
+            // worked. The card may be closed by now.
+            if result.is_ok()
+                && let Some((past_ms, room_id)) = deletion
+            {
+                cx.update(|cx| delete_messages(room_id, user_id, name, past_ms, reason, cx));
+            }
             this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
@@ -371,10 +389,19 @@ impl ProfileCard {
             CardDialog::Moderate {
                 action,
                 reason,
+                delete,
                 busy,
                 error,
             } => {
                 let action = *action;
+                // A space has no messages to delete.
+                let deleting = (action == ModerationAction::Ban
+                    && !space
+                    && self
+                        .moderation
+                        .as_ref()
+                        .is_some_and(|m| m.may_delete_messages))
+                .then(|| delete_choice(*delete, *busy, &theme, cx));
                 let confirm = Button::new("profile-dialog-confirm", button_label(action))
                     .map(|button| match action {
                         ModerationAction::Kick | ModerationAction::Ban => button.danger(),
@@ -386,6 +413,7 @@ impl ProfileCard {
                     .width(px(400.))
                     .child(div().child(confirm_text(action, &name, space)))
                     .child(reason.clone())
+                    .children(deleting)
                     .error(error.clone())
                     .footer(cancel(cx))
                     .footer(confirm)
@@ -492,6 +520,88 @@ impl ProfileCard {
             .into_any_element(),
         )
     }
+}
+
+/// "Delete their messages" in the dialog of a ban.
+fn delete_choice(
+    delete: DeletePast,
+    busy: bool,
+    theme: &Theme,
+    cx: &mut Context<ProfileCard>,
+) -> gpui::Div {
+    let view = cx.weak_entity();
+    let labels = DeletePast::ALL.map(|past| SharedString::from(past.label()));
+    let selected = DeletePast::ALL.iter().position(|past| *past == delete);
+    let choice = SegmentedControl::new(
+        "profile-delete-past",
+        labels.to_vec(),
+        selected.unwrap_or_default(),
+    )
+    .disabled(busy)
+    .on_select(move |index, _, cx| {
+        view.update(cx, |this, cx| {
+            if let Some(CardDialog::Moderate { delete, .. }) = &mut this.dialog {
+                *delete = DeletePast::ALL[index];
+                cx.notify();
+            }
+        })
+        .ok();
+    });
+    v_flex()
+        .gap_1()
+        .child(div().child(diddy_i18n::t!("Delete their messages")))
+        .child(choice)
+        .children((delete != DeletePast::Nothing).then(|| {
+            div()
+                .text_size(fs(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .child(diddy_i18n::t!(
+                    "This is for everyone in the room and cannot be undone."
+                ))
+        }))
+}
+
+/// Deletes what somebody wrote in the last `past_ms`, once they are banned.
+/// That can take minutes, so it has nothing to do with the card and tells of
+/// itself in notices, each in the place of the one before.
+fn delete_messages(
+    room_id: String,
+    user_id: String,
+    name: String,
+    past_ms: u64,
+    reason: Option<String>,
+    cx: &mut App,
+) {
+    let state = AppState::global(cx);
+    let key = format!("delete-messages:{room_id}:{user_id}");
+    state.update(cx, |state, cx| {
+        let title = diddy_i18n::t!("Deleting messages…").to_owned();
+        state.show_notice(&key, title, name, cx);
+    });
+    let targets = Targets {
+        users: vec![user_id],
+        servers: Vec::new(),
+    };
+    let run =
+        state
+            .read(cx)
+            .core()
+            .redact_user_messages(room_id, targets, past_ms, Vec::new(), reason);
+    cx.spawn(async move |cx| {
+        let (title, body) = match run.await {
+            Ok(report) => (deletion_title(&report), report.summary()),
+            Err(err) => {
+                tracing::warn!("deleting after a ban failed: {err:#}");
+                let why =
+                    diddy_core::server_words(&err).unwrap_or_else(|| err.root_cause().to_string());
+                (diddy_i18n::t!("Could not delete the messages"), why)
+            }
+        };
+        state.update(cx, |state, cx| {
+            state.show_notice(&key, title.to_owned(), body, cx)
+        });
+    })
+    .detach();
 }
 
 /// The tinted box of a notice: green for invites, red for the rest.

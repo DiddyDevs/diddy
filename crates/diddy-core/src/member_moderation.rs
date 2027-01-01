@@ -194,6 +194,8 @@ pub struct MemberModeration {
     pub own_power: i64,
     pub target_power: i64,
     pub levels: ActionLevels,
+    /// Whether the user may delete what others wrote.
+    pub may_delete_messages: bool,
     pub standing: MemberStanding,
     /// The member event that put the member where they stand.
     pub change: Option<MembershipChange>,
@@ -427,6 +429,7 @@ mod tests {
             own_power,
             target_power,
             levels: ActionLevels::default(),
+            may_delete_messages: false,
             standing,
             change: None,
             senders: RoomSenders::default(),

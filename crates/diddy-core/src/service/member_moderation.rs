@@ -119,6 +119,7 @@ async fn moderation_of(room: &Room, user_id: &UserId, bots: &RoomBots) -> Member
             invite: levels.invite.into(),
             change_power: levels.for_state(StateEventType::RoomPowerLevels).into(),
         },
+        may_delete_messages: levels.user_can_redact_event_of_other(own),
         standing,
         change,
         senders,

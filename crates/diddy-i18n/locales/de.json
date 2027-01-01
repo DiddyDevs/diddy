@@ -453,6 +453,8 @@
     "1 Mutual Room": "1 gemeinsamer Raum",
     "{{count}} Mutual Rooms": "{{count}} gemeinsame Räume",
     "Direct Messages": "Direktnachrichten",
+    "Could not delete the messages": "Die Nachrichten konnten nicht gelöscht werden",
+    "Messages deleted": "Nachrichten gelöscht",
     "Identity": "Identität",
     "Card": "Karte",
     "Avatar": "Bild",
@@ -1007,6 +1009,8 @@
     "Reason:": "Grund:",
     "No Reason Provided.": "Kein Grund angegeben.",
     "Invite {{name}}": "{{name}} einladen",
+    "Delete their messages": "Nachrichten dieser Person löschen",
+    "This is for everyone in the room and cannot be undone.": "Das gilt für alle im Raum und lässt sich nicht rückgängig machen.",
     "About me": "Über mich",
     "Interests": "Interessen",
     "Shared rooms": "Gemeinsame Räume",
@@ -2670,7 +2674,7 @@
       "one": "{{count}} konnte nicht gelöscht werden.",
       "other": "{{count}} konnten nicht gelöscht werden."
     },
-    "The room is too long to look through everything; run it again.": "Der Raum ist zu lang, um alles zu durchsuchen; führe den Befehl erneut aus.",
+    "The room is too long to look through everything; older messages may be left.": "Der Raum ist zu lang, um alles zu durchsuchen; ältere Nachrichten können übrig sein.",
     "Only https://myinstants.com links are read.": "Es werden nur Links zu https://myinstants.com gelesen.",
     "Could not reach MyInstants": "MyInstants ist nicht erreichbar",
     "The file on MyInstants is too large.": "Die Datei auf MyInstants ist zu groß.",
@@ -3459,6 +3463,9 @@
     "poll results": {
       "Open": "Offen",
       "Hidden": "Verborgen"
+    },
+    "delete past messages": {
+      "None": "Keine"
     },
     "search order": {
       "Recent": "Neueste zuerst"

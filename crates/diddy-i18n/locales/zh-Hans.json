@@ -315,7 +315,7 @@
       "one": "{{count}} 条消息无法删除。",
       "other": "{{count}} 条消息无法删除。"
     },
-    "The room is too long to look through everything; run it again.": "房间内容过长，无法完整检查；请再运行一次。",
+    "The room is too long to look through everything; older messages may be left.": "房间内容过长，无法完整检查；可能还有更早的消息。",
     "Only https://myinstants.com links are read.": "仅读取 https://myinstants.com 链接。",
     "Could not reach MyInstants": "无法访问 MyInstants",
     "The file on MyInstants is too large.": "MyInstants 上的文件过大。",
@@ -1328,6 +1328,8 @@
     "1 Mutual Room": "1 个共同房间",
     "{{count}} Mutual Rooms": "{{count}} 个共同房间",
     "Direct Messages": "私信",
+    "Could not delete the messages": "无法删除消息",
+    "Messages deleted": "消息已删除",
     "Name style": "名称样式",
     "Profile effects": "资料效果",
     "Details": "详情",
@@ -2052,6 +2054,8 @@
     "Reason:": "原因：",
     "No Reason Provided.": "未提供原因。",
     "Invite {{name}}": "邀请 {{name}}",
+    "Delete their messages": "删除此人的消息",
+    "This is for everyone in the room and cannot be undone.": "此操作对房间内所有人生效，且无法撤销。",
     "Shared rooms": "共同房间",
     "Diddy {{version}}": "Diddy {{version}}",
     "Role": "角色",
@@ -3513,6 +3517,9 @@
       "Small": "小",
       "Normal": "正常",
       "Large": "大"
+    },
+    "delete past messages": {
+      "None": "不删除"
     },
     "search order": {
       "Recent": "最近"
