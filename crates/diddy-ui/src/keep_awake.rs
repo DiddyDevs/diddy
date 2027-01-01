@@ -154,8 +154,9 @@ mod tests {
             CallStatus::Reconnecting,
         ] {
             // Voice only, and video that is not on screen.
-            assert_eq!(awake(&in_call(status), false), held(true, false));
-            assert_eq!(awake(&in_call(status), true), held(true, true));
+            let calls = in_call(status);
+            assert_eq!(awake(&calls, false), held(true, false));
+            assert_eq!(awake(&calls, true), held(true, true));
         }
         let mut sharing = in_call(CallStatus::Connected);
         if let Some(session) = &mut sharing.session {
