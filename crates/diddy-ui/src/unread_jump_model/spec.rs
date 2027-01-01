@@ -120,8 +120,9 @@ impl Model for Reading {
                 s.wanted = s.view;
                 s.jump.give_up();
             }
+            // It only follows from the end.
             Action::NewMessage => {
-                if s.jump.lets_follow() {
+                if s.view == Place::Newest && s.jump.lets_follow() {
                     s.go(Place::Newest);
                 }
             }
