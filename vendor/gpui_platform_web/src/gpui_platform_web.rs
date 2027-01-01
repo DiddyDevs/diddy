@@ -4,6 +4,8 @@
 //! reopening one after it closes, returns `WebWindowError`.
 
 pub mod canvas_fallback;
+// Diddy patch: the order of the tasks.
+pub mod task_queue;
 
 pub use canvas_fallback::CanvasFontFallback;
 

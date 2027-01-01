@@ -1,3 +1,4 @@
+use crate::task_queue::{Level, TaskQueue};
 use gpui::{
     PlatformDispatcher, Priority, PriorityQueueReceiver, PriorityQueueSender, RunnableVariant,
 };
@@ -406,20 +407,76 @@ fn idle_callback_supported(window: &web_sys::Window) -> bool {
 }
 
 fn schedule_runnable(window: &web_sys::Window, runnable: RunnableVariant, priority: Priority) {
-    let callback = Closure::once_into_js(move || {
-        runnable.run();
-    });
-    let callback: &js_sys::Function = callback.unchecked_ref();
-
-    match priority {
+    // Diddy patch: a queue with priorities instead of one timer per task.
+    let level = match priority {
         Priority::RealtimeAudio => {
-            window.queue_microtask(callback);
+            let callback = Closure::once_into_js(move || {
+                runnable.run();
+            });
+            window.queue_microtask(callback.unchecked_ref());
+            return;
         }
-        _ => {
-            // TODO-Wasm: this ought to enqueue so we can dequeue with proper priority
+        Priority::High => Level::High,
+        Priority::Medium => Level::Medium,
+        Priority::Low => Level::Low,
+    };
+    WAKER.with(|waker| match waker {
+        Some(waker) => {
+            TASKS.with(|tasks| tasks.borrow_mut().push(level, runnable));
+            waker.wake();
+        }
+        None => {
+            let callback = Closure::once_into_js(move || {
+                runnable.run();
+            });
             window
-                .set_timeout_with_callback_and_timeout_and_arguments_0(callback, 0)
+                .set_timeout_with_callback_and_timeout_and_arguments_0(callback.unchecked_ref(), 0)
                 .ok();
         }
+    });
+}
+
+// Diddy patch: the tasks that wait, and what wakes them. A browser waits at least 4 ms for a timer
+// set from a chain of timers, and in a hidden tab whole seconds or minutes. Messages of a channel
+// are not held back, and the page draws and takes input between two of them.
+thread_local! {
+    static TASKS: RefCell<TaskQueue<RunnableVariant>> = const { RefCell::new(TaskQueue::new()) };
+    static WAKER: Option<Waker> = Waker::new();
+}
+
+/// A channel of the page to itself: one message for each waiting task, one task for each message.
+struct Waker {
+    sender: web_sys::MessagePort,
+    // Both live as long as the thread, which holds the messages' way to `run_next_task`.
+    _receiver: web_sys::MessagePort,
+    _on_message: Closure<dyn FnMut()>,
+}
+
+impl Waker {
+    /// `None` where there is no `MessageChannel`.
+    fn new() -> Option<Self> {
+        let channel = web_sys::MessageChannel::new().ok()?;
+        let on_message = Closure::<dyn FnMut()>::new(run_next_task);
+        let receiver = channel.port1();
+        receiver.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+        Some(Self {
+            sender: channel.port2(),
+            _receiver: receiver,
+            _on_message: on_message,
+        })
+    }
+
+    fn wake(&self) {
+        if let Err(error) = self.sender.post_message(&JsValue::NULL) {
+            log::error!("MessagePort.postMessage failed: {error:?}");
+        }
+    }
+}
+
+fn run_next_task() {
+    // Taken out before it runs, as it may schedule others.
+    let next = TASKS.with(|tasks| tasks.borrow_mut().pop());
+    if let Some(runnable) = next {
+        runnable.run();
     }
 }
