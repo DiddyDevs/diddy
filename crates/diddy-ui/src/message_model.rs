@@ -4,12 +4,14 @@
 use std::rc::Rc;
 
 use diddy_core::{
-    EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, PrivateQuote,
+    EventContent, EventItem, ItemKind, MediaKind, Mention, MessageStyle, Outgoing, PrivateQuote,
     ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem,
     TrustWarning, UserRef, can_delete_message, link_mentions, media_summary, parse_matrix_link,
     strip_reply_fallback, warning_at,
 };
 
+use crate::copy_picture::COPIES_PICTURES;
+use crate::media_model::SaveState;
 use crate::rich_text::{self, Block, InlineRun, LinkTarget};
 
 /// Names listed in a reaction tooltip before "and n others".
@@ -132,6 +134,12 @@ pub struct Available {
     /// Part of the message's text is selected: "Copy" copies just that. Set by
     /// the view, which knows what the user selected.
     pub selection: bool,
+    /// "Copy Picture", for a picture or sticker.
+    pub copy_picture: bool,
+    /// "Download", for a message with a file.
+    pub download: bool,
+    /// "Show in Folder", for a file that was saved. Set by [`Available::saving`].
+    pub show_in_folder: bool,
 }
 
 impl Available {
@@ -146,6 +154,10 @@ impl Available {
                 event.content,
                 EventContent::Redacted { .. } | EventContent::State(_)
             );
+        let file = match &event.content {
+            EventContent::Media(media) if present => Some(media.kind),
+            _ => None,
+        };
         let replyable = present && event.relations.can_reply;
         let reply = replyable && permissions.can_send_message;
         Self {
@@ -173,7 +185,19 @@ impl Available {
             save: present.then_some(false),
             receipts: settled,
             selection: false,
+            copy_picture: COPIES_PICTURES
+                && matches!(file, Some(MediaKind::Image | MediaKind::Sticker)),
+            download: file.is_some(),
+            show_in_folder: false,
         }
+    }
+
+    /// Where the save of the message's file is: one that runs is not started again, and a saved
+    /// file can be shown where the system opens it for us.
+    pub fn saving(&mut self, state: Option<&SaveState>, opens_other_apps: bool) {
+        self.download &= SaveState::may_start(state);
+        self.show_in_folder =
+            self.download && opens_other_apps && matches!(state, Some(SaveState::Saved(_)));
     }
 
     /// Nothing is more private than a direct chat.
@@ -196,6 +220,8 @@ impl Available {
             || self.link
             || self.save.is_some()
             || self.receipts
+            || self.copy_picture
+            || self.download
     }
 }
 
@@ -1014,6 +1040,45 @@ pub(crate) mod tests {
         assert_eq!(snippet, "report.pdf");
         // There is no text to copy or to edit.
         assert_eq!(message_text(&file), None);
+    }
+
+    #[test]
+    fn pictures_can_be_copied_and_every_file_downloaded_once_it_is_sent() {
+        let mut message = event_of(event("$file", true, false));
+        let offered = |event: &EventItem| {
+            let available = Available::for_event(event, RoomPermissions::default(), false);
+            (available.copy_picture, available.download)
+        };
+        assert_eq!(offered(&message), (false, false));
+        for (kind, copies) in [
+            (MediaKind::Image, true),
+            (MediaKind::Sticker, true),
+            (MediaKind::Video, false),
+            (MediaKind::Audio, false),
+            (MediaKind::File, false),
+        ] {
+            message.content = EventContent::Media(Box::new(diddy_core::MediaContent {
+                kind,
+                filename: "cat.png".into(),
+                caption: None,
+                mimetype: None,
+                size: None,
+                width: None,
+                height: None,
+                blurhash: None,
+                duration_ms: None,
+                source: diddy_core::MediaSourceRef::Plain("mxc://a/b".into()),
+                preview: None,
+                animated: false,
+                upload: None,
+                spoiler: None,
+                voice: None,
+            }));
+            assert_eq!(offered(&message), (copies, true), "{kind:?}");
+        }
+        // What is still uploading has nothing to download yet.
+        message.send_state = SendState::Sending;
+        assert_eq!(offered(&message), (false, false));
     }
 
     #[test]

@@ -10,13 +10,12 @@ use strum::IntoEnumIterator;
 use wayland_client::{Connection, protocol::wl_data_offer::WlDataOffer};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_offer_v1::ZwpPrimarySelectionOfferV1;
 
+// Diddy patch: pictures on the clipboard.
+pub(crate) use crate::linux::clipboard_offer::TEXT_MIME_TYPES;
 use crate::linux::file_list::files_of_uri_list;
 use crate::linux::platform::{PIPE_READ_TIMEOUT, files_item, read_fd_with_timeout};
 use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 
-/// Text mime types that we'll offer to other programs.
-pub(crate) const TEXT_MIME_TYPES: [&str; 3] =
-    ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"];
 pub(crate) const FILE_LIST_MIME_TYPE: &str = "text/uri-list";
 
 /// Text mime types that we'll accept from other programs.
@@ -172,6 +171,17 @@ impl Clipboard {
 
     pub fn set_offer(&mut self, data_offer: Option<DataOffer<WlDataOffer>>) {
         self.cached_read = None;
+        // Diddy patch: another program's copy ends ours. A picture is too large to keep.
+        let ours = data_offer
+            .as_ref()
+            .is_some_and(|offer| offer.has_mime_type(&self.self_mime));
+        let holds_picture = self
+            .contents
+            .as_ref()
+            .is_some_and(|contents| picture_mime_type(contents).is_some());
+        if !ours && holds_picture {
+            self.contents = None;
+        }
         self.current_offer = data_offer;
     }
 
@@ -184,9 +194,24 @@ impl Clipboard {
         self.self_mime.clone()
     }
 
-    pub fn send(&self, _mime_type: String, fd: OwnedFd) {
-        if let Some(text) = self.contents.as_ref().and_then(|contents| contents.text()) {
-            self.send_bytes(fd, text.as_bytes().to_owned());
+    /// Diddy patch: a picture's type gets the picture of that format, a text type the text,
+    /// anything else nothing. Upstream sends the text whatever was asked for.
+    pub fn send(&self, mime_type: String, fd: OwnedFd) {
+        let Some(contents) = self.contents.as_ref() else {
+            return;
+        };
+        let picture = contents.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) if image.format.mime_type() == mime_type => {
+                Some(&image.bytes)
+            }
+            _ => None,
+        });
+        if let Some(bytes) = picture {
+            self.send_bytes(fd, bytes.clone());
+        } else if TEXT_MIME_TYPES.contains(&mime_type.as_str())
+            && let Some(text) = contents.text()
+        {
+            self.send_bytes(fd, text.into_bytes());
         }
     }
 
@@ -238,6 +263,12 @@ impl Clipboard {
     }
 
     pub fn send_bytes(&self, fd: OwnedFd, bytes: Vec<u8>) {
+        // Diddy patch: a picture is larger than the pipe's buffer. A blocking write would stop
+        // the thread that draws until the other program has read it all.
+        if let Err(error) = set_nonblocking(&fd) {
+            log::error!("could not send the clipboard: {error}");
+            return;
+        }
         let mut written = 0;
         self.loop_handle
             .insert_source(
@@ -265,4 +296,24 @@ impl Clipboard {
             )
             .unwrap();
     }
+}
+
+/// Diddy patch: the type of the picture a copy holds.
+pub(crate) fn picture_mime_type(item: &ClipboardItem) -> Option<&'static str> {
+    item.entries().iter().find_map(|entry| match entry {
+        ClipboardEntry::Image(image) => Some(image.format.mime_type()),
+        _ => None,
+    })
+}
+
+/// Diddy patch: makes writes to `fd` return instead of waiting for room.
+fn set_nonblocking(fd: &OwnedFd) -> std::io::Result<()> {
+    let fd = fd.as_raw_fd();
+    // SAFETY: `fd` is open, as its owner is borrowed, and these calls only read and set its flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    // SAFETY: as above.
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
 }

@@ -34,7 +34,7 @@ use std::{
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use x11rb::{
     COPY_DEPTH_FROM_PARENT, COPY_FROM_PARENT, NONE,
-    connection::Connection,
+    connection::{Connection, RequestConnection as _},
     protocol::{
         Event,
         xproto::{
@@ -47,9 +47,10 @@ use x11rb::{
     wrapper::ConnectionExt as _,
 };
 
+use crate::linux::clipboard_offer::chunks;
 use crate::linux::file_list::files_of_uri_list;
 use crate::linux::platform::files_item;
-use gpui::{ClipboardItem, Image, ImageFormat, hash};
+use gpui::{ClipboardEntry, ClipboardItem, Image, ImageFormat, hash};
 use gpui_util::collections::FxHashMap;
 use strum::IntoEnumIterator;
 
@@ -724,16 +725,24 @@ impl Inner {
             if let Some(data_list) = &*data {
                 success = match data_list.iter().find(|d| d.format == event.target) {
                     Some(data) => {
-                        self.server
-                            .conn
-                            .change_property8(
-                                PropMode::REPLACE,
-                                event.requestor,
-                                event.property,
-                                event.target,
-                                &data.bytes,
-                            )
-                            .map_err(into_unknown)?;
+                        // Diddy patch: a picture can be larger than the server's largest
+                        // request, so it is written in pieces. 64 bytes are room for the
+                        // request around a piece.
+                        let most = self.server.conn.maximum_request_bytes().saturating_sub(64);
+                        let mut mode = PropMode::REPLACE;
+                        for piece in chunks(data.bytes.len(), most) {
+                            self.server
+                                .conn
+                                .change_property8(
+                                    mode,
+                                    event.requestor,
+                                    event.property,
+                                    event.target,
+                                    &data.bytes[piece],
+                                )
+                                .map_err(into_unknown)?;
+                            mode = PropMode::APPEND;
+                        }
                         self.server.conn.flush().map_err(into_unknown)?;
                         true
                     }
@@ -892,9 +901,12 @@ fn serve_requests(context: Arc<Inner>) -> Result<(), Box<dyn std::error::Error>>
                     context.atom_name(event.target),
                 );
                 // Someone is requesting the clipboard content from us.
-                context
-                    .handle_selection_request(event)
-                    .map_err(into_unknown)?;
+                // Diddy patch: one request that fails must not end the thread, as nothing
+                // could be copied any more until the restart.
+                if let Err(error) = context.handle_selection_request(event) {
+                    log::warn!("could not answer a request for the clipboard: {error}");
+                    continue;
+                }
 
                 // if we are in the progress of saving to the clipboard manager
                 // make sure we save that we have finished writing
@@ -1012,18 +1024,32 @@ impl Clipboard {
         }
     }
 
-    #[allow(unused)]
-    pub(crate) fn set_image(
+    /// Diddy patch: the text of `item` and its pictures, each as its own format. Upstream
+    /// copies the text only.
+    pub(crate) fn set_item(
         &self,
-        image: Image,
+        item: ClipboardItem,
         selection: ClipboardKind,
         wait: WaitConfig,
     ) -> Result<()> {
-        let format = self.image_format_atom(image.format);
-        let data = vec![ClipboardData {
-            bytes: image.bytes,
-            format: self.inner.atoms.PNG__MIME,
-        }];
+        let text = item.text();
+        let mut data: Vec<ClipboardData> = item
+            .into_entries()
+            .filter_map(|entry| match entry {
+                ClipboardEntry::Image(image) => Some(ClipboardData {
+                    format: self.image_format_atom(image.format),
+                    bytes: image.bytes,
+                }),
+                _ => None,
+            })
+            .collect();
+        // Without a picture the text is copied, also when it is empty.
+        if text.is_some() || data.is_empty() {
+            data.push(ClipboardData {
+                bytes: text.unwrap_or_default().into_bytes(),
+                format: self.inner.atoms.UTF8_STRING,
+            });
+        }
         self.inner.write(data, selection, wait)
     }
 

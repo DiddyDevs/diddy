@@ -53,6 +53,10 @@ pub enum Keys {
     /// Send and new line, which follow "Enter Starts a New Line".
     Send,
     NewLine,
+    /// The picture viewer's copy and save, with ⌘ on a Mac and Ctrl elsewhere. Copying is not
+    /// offered in a browser.
+    CopyPicture,
+    SavePicture,
 }
 
 pub struct Shortcut {
@@ -108,6 +112,8 @@ pub const SHORTCUTS: &[Shortcut] = {
         shortcut(Messages, t_mark!("Mark as Read"), Keys::Fixed("escape")),
         shortcut(Messages, t_mark!("Send"), Keys::Send),
         shortcut(Messages, t_mark!("New line"), Keys::NewLine),
+        shortcut(Messages, t_mark!("Copy Picture"), Keys::CopyPicture),
+        shortcut(Messages, t_mark!("Download"), Keys::SavePicture),
         bound(Formatting, t_mark!("Bold"), || Box::new(FormatBold)),
         bound(Formatting, t_mark!("Italic"), || Box::new(FormatItalic)),
         bound(Formatting, t_mark!("Underline"), || {
@@ -161,6 +167,15 @@ fn send_and_new_line(plain_sends: bool, mac: bool) -> (&'static str, &'static st
     }
 }
 
+/// `mac` on a Mac, `other` elsewhere: what `Modifiers::secondary` goes by.
+fn secondary(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        other
+    }
+}
+
 /// How the keys read, or `None` where this system has none. Of several bindings the first is
 /// shown.
 pub fn label(keymap: &Keymap, keys: Keys, plain_sends: bool) -> Option<String> {
@@ -186,6 +201,10 @@ pub fn label(keymap: &Keymap, keys: Keys, plain_sends: bool) -> Option<String> {
         Keys::Fixed(keystroke) => written(keystroke),
         Keys::Send => written(send),
         Keys::NewLine => written(new_line),
+        Keys::CopyPicture => {
+            written(secondary("cmd-c", "ctrl-c")).filter(|_| crate::copy_picture::COPIES_PICTURES)
+        }
+        Keys::SavePicture => written(secondary("cmd-s", "ctrl-s")),
     }
 }
 

@@ -5,6 +5,7 @@ mod on_phone;
 pub(crate) mod thumbnails;
 
 use std::collections::HashSet;
+use std::time::Duration;
 
 use crate::theme::img;
 use diddy_core::{
@@ -25,6 +26,8 @@ use crate::animations::{self, Moving, Reel};
 use crate::audio_model::audio_time;
 use crate::call_state::wheel_zoom_factor;
 use crate::components::{Spinner, Tooltip, focus, h_flex, icon, v_flex};
+use crate::copy_picture;
+use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::media_cache::{self, SaveState};
 use crate::media_model::{
@@ -260,6 +263,37 @@ pub(super) fn top_bar(
         })
 }
 
+/// How long the bar says how a copy went.
+const COPY_NOTE_STAYS: Duration = Duration::from_millis(2500);
+
+/// Where "Copy Picture" in the viewer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CopyNote {
+    Copying,
+    Copied,
+    Failed,
+}
+
+impl CopyNote {
+    fn after(result: &anyhow::Result<()>) -> Self {
+        if result.is_ok() {
+            Self::Copied
+        } else {
+            Self::Failed
+        }
+    }
+
+    /// The line for the bar and its colour.
+    fn status(self, theme: &Theme) -> (String, Hsla) {
+        let (text, color) = match self {
+            Self::Copying => (diddy_i18n::t!("Copying…"), ON_DARK_SOFT),
+            Self::Copied => (diddy_i18n::t!("Picture copied"), theme.success),
+            Self::Failed => (diddy_i18n::t!("Could not copy the picture"), theme.danger),
+        };
+        (text.to_owned(), color)
+    }
+}
+
 /// What a save of the file says, for the bar.
 pub(super) fn save_status(state: &Option<SaveState>, theme: &Theme) -> Option<(String, Hsla)> {
     super::media_message::download_status(state, theme, ON_DARK_SOFT)
@@ -341,6 +375,10 @@ pub struct ImageViewer {
     credit: Option<Credit>,
     /// The pictures the arrows step through.
     gallery: Gallery,
+    /// What the bar says about "Copy Picture", of the shown picture.
+    copy_note: Option<CopyNote>,
+    /// Counts copies and steps, so that only the latest copy's news is shown.
+    copy_round: u64,
     /// What a phone has instead of the zoom, the arrows and the mouse.
     phone: OnPhone,
 }
@@ -381,6 +419,8 @@ impl ImageViewer {
             fetched_ahead: HashSet::new(),
             credit: None,
             gallery: Gallery::default(),
+            copy_note: None,
+            copy_round: 0,
             phone: OnPhone::default(),
         }
     }
@@ -508,8 +548,53 @@ impl ImageViewer {
         self.clicked = false;
         self.stage = None;
         self.forward = forward;
+        self.copy_note = None;
+        self.copy_round += 1;
         self.fetch_ahead(cx);
         cx.notify();
+    }
+
+    /// Copies the shown picture. The copy goes on if one steps away or closes the viewer, and a
+    /// failure that the bar can no longer show is told in a notice.
+    fn copy_picture(&mut self, cx: &mut Context<Self>) {
+        self.copy_round += 1;
+        let round = self.copy_round;
+        self.copy_note = Some(CopyNote::Copying);
+        cx.notify();
+        let copying = copy_picture::copy(&self.media, cx);
+        cx.spawn(async move |this, cx| {
+            // `None`: another copy took its place.
+            let Some(result) = copying.await else {
+                return;
+            };
+            let shown = this
+                .update(cx, |this, cx| {
+                    if this.copy_round != round {
+                        return false;
+                    }
+                    this.copy_note = Some(CopyNote::after(&result));
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if !shown {
+                if let Err(error) = result {
+                    cx.update(|cx| FailedAction::CopyPicture.tell(&error, cx));
+                }
+                return;
+            }
+            if let Err(error) = result {
+                tracing::warn!("copying a picture failed: {error:#}");
+            }
+            cx.background_executor().timer(COPY_NOTE_STAYS).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.copy_round == round {
+                    this.copy_note = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Zooms from the buttons and keys, which keep the middle of the picture where it is.
@@ -619,6 +704,23 @@ impl ImageViewer {
         // Space on a button reached with Tab presses that button.
         if event.keystroke.key == "space" && !self.focus.is_focused(window) {
             return;
+        }
+        if event.keystroke.modifiers.secondary(cx) {
+            match event.keystroke.key.as_str() {
+                // A phone's bar has no room to say that it worked; its menu has "Copy Picture".
+                "c" if copy_picture::COPIES_PICTURES
+                    && !self.is_video()
+                    && !crate::state::on_phone(cx) =>
+                {
+                    self.copy_picture(cx);
+                    return;
+                }
+                "s" => {
+                    media_cache::save(&self.media, cx);
+                    return;
+                }
+                _ => {}
+            }
         }
         if self.is_video() {
             match event.keystroke.key.as_str() {
@@ -796,9 +898,13 @@ impl Render for ImageViewer {
         let fitted_zoom = is_fitted(self.zoom);
 
         let state = media_cache::save_state(&self.media.source, cx);
-        let status = save_status(&state, &theme);
-        let media = self.media.clone();
         let saving = state.as_ref().is_some_and(SaveState::is_saving);
+        // A save that runs says so first.
+        let status = match self.copy_note {
+            Some(note) if !saving => Some(note.status(&theme)),
+            _ => save_status(&state, &theme),
+        };
+        let media = self.media.clone();
         let dragging = self.drag.is_some();
 
         let frame = video.as_ref().and_then(|v| v.frame.clone());
@@ -954,16 +1060,25 @@ impl Render for ImageViewer {
                 let close =
                     bar_button("viewer-close", Icon::Cross, diddy_i18n::t!("Close"), &theme)
                         .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
-                top_bar(
-                    self.media.filename.clone(),
-                    line,
-                    status,
-                    vec![save.into_any_element(), close.into_any_element()],
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
+                let copy = (copy_picture::COPIES_PICTURES && !self.is_video()).then(|| {
+                    bar_button(
+                        "viewer-copy",
+                        Icon::Photo,
+                        diddy_i18n::t!("Copy Picture"),
+                        &theme,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_picture(cx)))
+                    .into_any_element()
+                });
+                let actions = copy
+                    .into_iter()
+                    .chain([save.into_any_element(), close.into_any_element()])
+                    .collect();
+                top_bar(self.media.filename.clone(), line, status, actions)
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
             })
             .when(
                 self.gallery.can_step(false) || self.gallery.can_step(true),

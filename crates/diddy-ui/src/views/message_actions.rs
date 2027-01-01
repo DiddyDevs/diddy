@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use crate::theme::img;
 use diddy_core::{
-    Core, EventItem, ReplyPreview, ReplyState, RoomLink, RoomSenders, ThreadUnread, TrustWarning,
-    UserRef,
+    Core, EventContent, EventItem, ReplyPreview, ReplyState, RoomLink, RoomSenders, ThreadUnread,
+    TrustWarning, UserRef,
 };
 use gpui::Action as _;
 use gpui::prelude::*;
@@ -24,12 +24,15 @@ use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, IconButton, IconButtonSize, Tooltip, focus, h_flex, icon, unread_badge, v_flex,
 };
+use crate::copy_picture;
 use crate::emoji::{
     BoardTab, CustomEmojiPicked, EmojiBoard, EmojiBoardEvent, EmojiPicker, EmojiPickerEvent,
     PickedEmoji,
 };
+use crate::failed_action::FailedAction;
 use crate::icons::Icon;
 use crate::images;
+use crate::media_cache;
 use crate::message_model::{
     Available, ReactionChip, is_custom_reaction, not_sent_stacks, reaction_shortcode,
     reaction_tooltip, thread_reply_count_label, thread_unread_count_label,
@@ -59,6 +62,12 @@ pub enum MessageAction {
     Copy,
     /// Copy the part of the text that is selected.
     CopySelection,
+    /// Copy the picture of the message.
+    CopyPicture,
+    /// Save the message's file.
+    Download,
+    /// Show the saved file in its folder.
+    ShowInFolder,
     /// Pin the message (`true`) or unpin it (`false`).
     Pin(bool),
     /// Scroll to the replied-to message with this event id, if it is loaded.
@@ -155,6 +164,27 @@ pub fn recent_emojis(data_dir: &std::path::Path, cx: &mut App) -> Vec<String> {
 
 pub fn copy_text(text: String, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text));
+}
+
+/// "Copy Picture", "Download" and "Show in Folder" of a message's file.
+pub fn file_action(event: &EventItem, action: &MessageAction, cx: &mut App) {
+    let EventContent::Media(media) = &event.content else {
+        return;
+    };
+    match action {
+        MessageAction::CopyPicture => {
+            let copying = copy_picture::copy(media, cx);
+            cx.spawn(async move |cx| {
+                if let Some(Err(error)) = copying.await {
+                    cx.update(|cx| FailedAction::CopyPicture.tell(&error, cx));
+                }
+            })
+            .detach();
+        }
+        MessageAction::Download => media_cache::save_from_menu(media, cx),
+        MessageAction::ShowInFolder => media_cache::show_saved(&media.source, cx),
+        _ => {}
+    }
 }
 
 fn bar_button(

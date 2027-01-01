@@ -8,7 +8,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use image::{Frame, RgbaImage};
+use image::{DynamicImage, Frame, RgbaImage};
 
 /// The longest side of an inline picture on the sharpest screen a window was
 /// on, in its pixels. Until a window says so, for a 2× screen.
@@ -44,12 +44,18 @@ pub fn decode(bytes: &[u8], side: u32) -> Option<Frame> {
 }
 
 pub fn decode_with_size(bytes: &[u8], side: u32) -> Option<(Frame, (u32, u32))> {
+    let (picture, natural) = picture(bytes, side)?;
+    Some((bgra(picture.into_rgba8()), natural))
+}
+
+/// The picture, upright and at most `side` pixels long, and the size it has in the file.
+pub fn picture(bytes: &[u8], side: u32) -> Option<(DynamicImage, (u32, u32))> {
     let (_, mut picture) = diddy_core::image_limits::decode(bytes)?;
     let natural = (picture.width(), picture.height());
     if natural.0.max(natural.1) > side {
         picture = picture.thumbnail(side, side);
     }
-    Some((bgra(picture.into_rgba8()), natural))
+    Some((picture, natural))
 }
 
 /// Decoded pixels as GPUI paints them.
@@ -63,7 +69,6 @@ pub fn bgra(mut buffer: RgbaImage) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use image::DynamicImage;
     use std::io::Cursor;
 
     fn jpeg(width: u32, height: u32) -> Vec<u8> {

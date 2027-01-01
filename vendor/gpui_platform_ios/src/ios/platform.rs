@@ -17,10 +17,11 @@ use futures::{
     channel::{mpsc, oneshot},
 };
 use gpui::{
-    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardItem, CursorStyle,
-    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Platform,
-    PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance, WindowParams,
+    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, ClipboardEntry, ClipboardItem,
+    CursorStyle, DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem,
+    PathPromptOptions, Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper,
+    PlatformTextSystem, PlatformWindow, PowerMode, Result, Task, ThermalState, WindowAppearance,
+    WindowParams,
 };
 use gpui_platform_apple::{
     AppleDispatcher, keychain, main_thread_marker,
@@ -28,7 +29,8 @@ use gpui_platform_apple::{
 };
 use objc2::{MainThreadOnly, rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::{
-    NSBundle, NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol, NSString, NSURL,
+    NSBundle, NSData, NSDictionary, NSNotification, NSNotificationCenter, NSObjectProtocol,
+    NSString, NSURL,
 };
 use objc2_ui_kit::{
     UIApplication, UIPasteboard, UIScreenModeDidChangeNotification, UITraitEnvironment,
@@ -452,6 +454,18 @@ impl Platform for IosPlatform {
         let pasteboard = UIPasteboard::generalPasteboard();
         if let Some(text) = item.text() {
             unsafe { pasteboard.setString(Some(&NSString::from_str(&text))) };
+            return;
+        }
+        // Diddy patch: a picture. Diddy copies PNG only.
+        let png = item.entries().iter().find_map(|entry| match entry {
+            ClipboardEntry::Image(image) if image.format == gpui::ImageFormat::Png => {
+                Some(&image.bytes)
+            }
+            _ => None,
+        });
+        if let Some(png) = png {
+            let data = NSData::with_bytes(png);
+            pasteboard.setData_forPasteboardType(&data, &NSString::from_str("public.png"));
         }
     }
 
