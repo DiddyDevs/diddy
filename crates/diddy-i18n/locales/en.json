@@ -315,7 +315,7 @@
       "one": "{{count}} could not be deleted.",
       "other": "{{count}} could not be deleted."
     },
-    "The room is too long to look through everything; run it again.": "The room is too long to look through everything; run it again.",
+    "The room is too long to look through everything; older messages may be left.": "The room is too long to look through everything; older messages may be left.",
     "Only https://myinstants.com links are read.": "Only https://myinstants.com links are read.",
     "Could not reach MyInstants": "Could not reach MyInstants",
     "The file on MyInstants is too large.": "The file on MyInstants is too large.",
@@ -721,9 +721,9 @@
     "{{user}} is not a valid Matrix ID.": "{{user}} is not a valid Matrix ID.",
     "You cannot start a chat with yourself.": "You cannot start a chat with yourself.",
     "You are not allowed to delete other people's messages in this room.": "You are not allowed to delete other people's messages in this room.",
-    "Could not read the history of the room.": "Could not read the history of the room.",
     "You are not allowed to change the server list of this room.": "You are not allowed to change the server list of this room.",
     "Could not change the server list": "Could not change the server list",
+    "Could not read the history of the room.": "Could not read the history of the room.",
     "Your membership of this room is not known yet.": "Your membership of this room is not known yet.",
     "Could not load the server list of the room.": "Could not load the server list of the room.",
     "Could not load the list of direct chats.": "Could not load the list of direct chats.",
@@ -1321,6 +1321,8 @@
     "1 Mutual Room": "1 Mutual Room",
     "{{count}} Mutual Rooms": "{{count}} Mutual Rooms",
     "Direct Messages": "Direct Messages",
+    "Could not delete the messages": "Could not delete the messages",
+    "Messages deleted": "Messages deleted",
     "Name style": "Name style",
     "Profile effects": "Profile effects",
     "Details": "Details",
@@ -2044,6 +2046,9 @@
     "Reason:": "Reason:",
     "No Reason Provided.": "No Reason Provided.",
     "Invite {{name}}": "Invite {{name}}",
+    "Delete their messages": "Delete their messages",
+    "This is for everyone in the room and cannot be undone.": "This is for everyone in the room and cannot be undone.",
+    "Deleting messages…": "Deleting messages…",
     "Shared rooms": "Shared rooms",
     "Diddy {{version}}": "Diddy {{version}}",
     "Role": "Role",
@@ -3251,7 +3256,6 @@
     "This room is now a direct chat.": "This room is now a direct chat.",
     "This direct chat is now a room.": "This direct chat is now a room.",
     "The server list was changed. {{summary}}": "The server list was changed. {{summary}}",
-    "Deleting messages…": "Deleting messages…",
     "Delete messages?": "Delete messages?",
     "Only: {{types}}": "Only: {{types}}",
     "Send a message...": "Send a message...",
@@ -3505,6 +3509,9 @@
       "Small": "Small",
       "Normal": "Normal",
       "Large": "Large"
+    },
+    "delete past messages": {
+      "None": "None"
     },
     "search order": {
       "Recent": "Recent"

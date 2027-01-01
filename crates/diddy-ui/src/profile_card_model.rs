@@ -2,7 +2,7 @@
 //! chips say and list, and which rooms somebody can be invited to.
 
 use diddy_core::moderation::ModerationAction;
-use diddy_core::{MemberStanding, RoomSummary, SpaceSummary};
+use diddy_core::{MemberStanding, RedactReport, RoomSummary, SpaceSummary};
 
 pub const CARD_WIDTH: f32 = 340.;
 /// Width of the large profile window.
@@ -220,6 +220,51 @@ pub fn dark_text_on(red: f32, green: f32, blue: f32) -> bool {
     (red * 299. + green * 587. + blue * 114.) / 1000. * 255. > 150.
 }
 
+/// How far back a ban also deletes what the person wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DeletePast {
+    /// Deleting cannot be undone, so nothing is deleted unless asked for.
+    #[default]
+    Nothing,
+    Hour,
+    Day,
+    Week,
+}
+
+impl DeletePast {
+    pub const ALL: [Self; 4] = [Self::Nothing, Self::Hour, Self::Day, Self::Week];
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Nothing => diddy_i18n::tc!("delete past messages", "None").to_owned(),
+            Self::Hour => diddy_i18n::tn!("{{count}} hour", "{{count}} hours", 1),
+            Self::Day => diddy_i18n::tn!("{{count}} hour", "{{count}} hours", 24),
+            Self::Week => diddy_i18n::tn!("{{count}} day", "{{count}} days", 7),
+        }
+    }
+
+    /// `None`: nothing is deleted.
+    pub fn past_ms(self) -> Option<u64> {
+        const HOUR: u64 = 3_600_000;
+        match self {
+            Self::Nothing => None,
+            Self::Hour => Some(HOUR),
+            Self::Day => Some(24 * HOUR),
+            Self::Week => Some(7 * 24 * HOUR),
+        }
+    }
+}
+
+/// The title of the notice once the messages of a banned person were gone
+/// through.
+pub fn deletion_title(report: &RedactReport) -> &'static str {
+    if report.deleted == 0 && report.failed > 0 {
+        diddy_i18n::t!("Could not delete the messages")
+    } else {
+        diddy_i18n::t!("Messages deleted")
+    }
+}
+
 /// What the card waits to see after it changed a member. The server takes
 /// the change at once, but the member's standing and power level are read
 /// from the local state, which only follows once sync brings the event back.
@@ -254,6 +299,33 @@ impl AwaitedChange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ban_deletes_nothing_unless_asked_to() {
+        assert_eq!(DeletePast::default(), DeletePast::Nothing);
+        assert_eq!(
+            DeletePast::ALL.map(DeletePast::label),
+            ["None", "1 hour", "24 hours", "7 days"]
+        );
+        assert_eq!(
+            DeletePast::ALL.map(DeletePast::past_ms),
+            [None, Some(3_600_000), Some(86_400_000), Some(604_800_000)]
+        );
+    }
+
+    #[test]
+    fn the_notice_says_when_nothing_could_be_deleted() {
+        let title = |deleted, failed| {
+            deletion_title(&RedactReport {
+                deleted,
+                failed,
+                incomplete: false,
+            })
+        };
+        assert_eq!(title(0, 2), "Could not delete the messages");
+        assert_eq!(title(3, 2), "Messages deleted");
+        assert_eq!(title(0, 0), "Messages deleted");
+    }
 
     fn room(id: &str, name: &str, direct: bool) -> RoomSummary {
         RoomSummary {

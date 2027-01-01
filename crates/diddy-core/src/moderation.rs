@@ -3,6 +3,7 @@
 //! requests are in `service/moderation.rs`.
 
 use diddy_i18n::{t, tn};
+use matrix_sdk::ruma::{OwnedUserId, UserId};
 
 /// What is done to each person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +191,33 @@ pub fn select_for_redaction(events: &[PastEvent], filter: &RedactFilter) -> Sele
 pub const MAX_REDACT_PAGES: usize = 200;
 pub const REDACT_PAGE_SIZE: u32 = 100;
 
+/// How many people at most the homeserver is asked to pick the messages of:
+/// they are part of the address of the request, which has a limit.
+const MAX_FILTERED_SENDERS: usize = 20;
+
+/// The senders whose events the homeserver is to pick from the history, so
+/// that a busy room is not read as a whole. `None` for many people, as with
+/// whole servers, and for an ID the filter cannot take: then all is read.
+pub fn sender_filter(users: &[String]) -> Option<Vec<OwnedUserId>> {
+    if users.is_empty() || users.len() > MAX_FILTERED_SENDERS {
+        return None;
+    }
+    users.iter().map(|user| UserId::parse(user).ok()).collect()
+}
+
+/// Where a walk back through the history goes on after the page that was
+/// asked for with `from`; `None` at the start of the room. Asked for some
+/// senders only, a server may answer with an empty page although it has older
+/// events.
+pub fn next_page(
+    from: Option<&str>,
+    end: Option<String>,
+    empty: bool,
+    filtered: bool,
+) -> Option<String> {
+    end.filter(|end| Some(end.as_str()) != from && (filtered || !empty))
+}
+
 /// The line to show once a bulk delete is over.
 pub fn redaction_summary(deleted: usize, failed: usize, incomplete: bool) -> String {
     let mut text = match deleted {
@@ -211,7 +239,7 @@ pub fn redaction_summary(deleted: usize, failed: usize, incomplete: bool) -> Str
     if incomplete {
         text.push(' ');
         text.push_str(t!(
-            "The room is too long to look through everything; run it again."
+            "The room is too long to look through everything; older messages may be left."
         ));
     }
     text
@@ -317,7 +345,31 @@ mod tests {
         assert_eq!(redaction_summary(1, 0, false), "Deleted 1 message.");
         assert_eq!(
             redaction_summary(5, 2, true),
-            "Deleted 5 messages. 2 could not be deleted. The room is too long to look through everything; run it again."
+            "Deleted 5 messages. 2 could not be deleted. The room is too long to look through everything; older messages may be left."
         );
+    }
+
+    #[test]
+    fn the_server_picks_the_messages_of_a_few_people() {
+        let users = |count| -> Vec<String> { (0..count).map(|n| format!("@u{n}:x.org")).collect() };
+        assert_eq!(sender_filter(&users(1)).unwrap(), ["@u0:x.org"]);
+        assert_eq!(sender_filter(&users(20)).unwrap().len(), 20);
+        assert_eq!(sender_filter(&users(21)), None);
+        assert_eq!(sender_filter(&[]), None);
+        // Leaving somebody out would leave their messages.
+        assert_eq!(sender_filter(&["@a:x.org".into(), "bob".into()]), None);
+    }
+
+    #[test]
+    fn the_walk_goes_on_while_there_is_more() {
+        let next = |from, end: Option<&str>, empty, filtered| {
+            next_page(from, end.map(str::to_owned), empty, filtered)
+        };
+        assert_eq!(next(Some("a"), Some("b"), false, false), Some("b".into()));
+        assert_eq!(next(Some("a"), None, false, true), None);
+        assert_eq!(next(Some("a"), Some("a"), false, true), None);
+        assert_eq!(next(Some("a"), Some("b"), true, false), None);
+        assert_eq!(next(Some("a"), Some("b"), true, true), Some("b".into()));
+        assert_eq!(next(None, Some("a"), false, true), Some("a".into()));
     }
 }
