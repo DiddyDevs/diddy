@@ -4,21 +4,23 @@
 
 use crate::verification_requests::{Requests, VerificationId};
 use std::collections::HashSet;
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use crate::tasks::task::JoinHandle;
+use crate::tasks::time::Instant;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{Stream, StreamExt as _, stream};
 use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
-use matrix_sdk::encryption::CrossSigningResetAuthType;
 use matrix_sdk::encryption::identities::Device;
-use matrix_sdk::encryption::recovery::{RecoveryError, RecoveryState};
+use matrix_sdk::encryption::recovery::{IdentityResetHandle, RecoveryError, RecoveryState};
 use matrix_sdk::encryption::secret_storage::SecretStorageError;
 use matrix_sdk::encryption::verification::{
     QrVerificationState, SasState, SasVerification, Verification, VerificationRequest,
     VerificationRequestState,
 };
+use matrix_sdk::encryption::{CrossSigningResetAuthType, OAuthCrossSigningResetInfo};
 use matrix_sdk::ruma::DeviceId;
 use matrix_sdk::ruma::api::client::uiaa::{
     AuthData, MatrixUserIdentifier, Password, UiaaInfo, UserIdentifier,
@@ -32,11 +34,12 @@ use tracing::{debug, info, warn};
 
 use crate::encryption::{
     CrossSigningStatus, DeviceVerification, EncryptionStatus, LogoutCheck, QrImage, RecoveryStatus,
-    VerificationFlow, VerificationStage, can_receive_request, cancelled_stage,
+    ResetEnd, ResetStep, VerificationFlow, VerificationStage, can_receive_request, cancelled_stage,
     compact_recovery_key, describe_device, emoji_entries, format_recovery_key, is_request_fresh,
     recovery_input, withdrawn_if_unanswered,
 };
 use crate::events::CoreEvent;
+use crate::oauth::web_url;
 use crate::service::{Core, CoreFuture, challenge_password};
 
 /// How often the status is re-read even without a change notification:
@@ -46,6 +49,10 @@ const STATUS_POLL: Duration = Duration::from_secs(30);
 
 /// Keys that a page of messages fetches from the backup at the same time.
 const KEY_DOWNLOADS: usize = 6;
+
+/// How long an identity reset waits for its approval on the account's page.
+/// The SDK itself gives up after two minutes, and is then asked to go on.
+const APPROVAL_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// Methods we advertise. Scanning is left out on purpose: a desktop client
 /// has no camera path, so the other device must scan *our* code instead.
@@ -63,6 +70,37 @@ fn our_methods() -> Vec<VerificationMethod> {
 pub(crate) struct EncryptionRuntime {
     flows: Mutex<Requests<TrackedFlow>>,
     refresh: Notify,
+    reset: ResetSlot,
+}
+
+/// The identity reset that waits for its approval, if there is one.
+type ResetSlot = Mutex<Option<Arc<PendingReset>>>;
+
+struct PendingReset {
+    handle: IdentityResetHandle,
+    approval: OAuthCrossSigningResetInfo,
+    /// The account's master key before the reset.
+    before: Option<String>,
+    cancelled: AtomicBool,
+}
+
+impl PendingReset {
+    async fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.handle.cancel().await;
+    }
+}
+
+fn pending_reset(slot: &ResetSlot) -> MutexGuard<'_, Option<Arc<PendingReset>>> {
+    slot.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Drops `pending`, unless a newer reset has taken its place.
+fn forget_reset(slot: &ResetSlot, pending: &Arc<PendingReset>) {
+    let mut slot = pending_reset(slot);
+    if slot.as_ref().is_some_and(|kept| Arc::ptr_eq(kept, pending)) {
+        *slot = None;
+    }
 }
 
 struct TrackedFlow {
@@ -102,10 +140,15 @@ impl Core {
         self.encryption_runtime().refresh.notify_one();
     }
 
-    /// Forgets every verification flow; called on logout.
+    /// Forgets every verification flow and a waiting identity reset; called on
+    /// logout.
     pub(crate) fn reset_encryption(&self) {
         for flow in self.encryption_runtime().flows().drain() {
             flow.task.abort();
+        }
+        let reset = pending_reset(&self.encryption_runtime().reset).take();
+        if let Some(reset) = reset {
+            self.spawn(async move { reset.cancel().await });
         }
         self.emit(CoreEvent::Encryption(EncryptionStatus::default()));
     }
@@ -761,43 +804,173 @@ impl Core {
     }
 
     /// For a lost recovery key: creates a new cross-signing identity, which
-    /// leaves every other session unverified, and deletes the old backup.
-    pub fn reset_identity(&self, password: Option<String>) -> CoreFuture<()> {
+    /// leaves every other session unverified, and deletes the old backup. An
+    /// account that signs in through an OAuth issuer has to approve it there
+    /// first, which [`Core::finish_identity_reset`] then waits for.
+    pub fn begin_identity_reset(&self, password: Option<String>) -> CoreFuture<ResetStep> {
         let core = self.clone();
         self.run(async move {
             let client = core.client().await?;
-            let handle = client
-                .encryption()
-                .recovery()
-                .reset_identity()
-                .await
-                .map_err(recovery_error)?;
-            if let Some(handle) = handle {
-                match handle.auth_type() {
-                    CrossSigningResetAuthType::Uiaa(info) => {
-                        let password = match challenge_password(info.auth_info(), password) {
-                            Ok(password) => password,
-                            Err(err) => {
-                                handle.cancel().await;
-                                return Err(err);
-                            }
-                        };
-                        let auth = password_auth(&client, info.session().to_owned(), password)?;
-                        handle.reset(auth).await.map_err(uiaa_failure)?;
-                    }
-                    CrossSigningResetAuthType::OAuth(info) => {
-                        handle.cancel().await;
-                        bail!(diddy_i18n::t!(
-                            "Your account is managed by an OAuth provider. Approve the reset at {{url}} and try again.",
-                            url = info.approval_url
-                        ));
-                    }
-                }
-            }
+            let step = begin_reset(&client, password, &core.encryption_runtime().reset).await?;
             core.refresh_encryption();
+            Ok(step)
+        })
+    }
+
+    /// Waits for the approval of the reset that
+    /// [`Core::begin_identity_reset`] started, and resets then.
+    pub fn finish_identity_reset(&self) -> CoreFuture<ResetEnd> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let slot = &core.encryption_runtime().reset;
+            let end = finish_reset(&client, slot, APPROVAL_TIME).await;
+            core.refresh_encryption();
+            end
+        })
+    }
+
+    /// Takes back a reset that waits for its approval. What became of it is
+    /// for [`Core::finish_identity_reset`] to say: the server may have
+    /// accepted it in the meantime.
+    pub fn cancel_identity_reset(&self) -> CoreFuture<()> {
+        let core = self.clone();
+        self.run(async move {
+            let pending = pending_reset(&core.encryption_runtime().reset).clone();
+            if let Some(pending) = pending {
+                pending.cancel().await;
+            }
             Ok(())
         })
     }
+}
+
+/// [`Core::begin_identity_reset`]. A reset that waited before is cancelled.
+async fn begin_reset(
+    client: &Client,
+    password: Option<String>,
+    slot: &ResetSlot,
+) -> Result<ResetStep> {
+    let previous = pending_reset(slot).take();
+    if let Some(previous) = previous {
+        previous.cancel().await;
+    }
+    let before = own_master_key(client).await?;
+    let Some(handle) = client
+        .encryption()
+        .recovery()
+        .reset_identity()
+        .await
+        .map_err(recovery_error)?
+    else {
+        return Ok(ResetStep::Done);
+    };
+    match handle.auth_type().clone() {
+        CrossSigningResetAuthType::Uiaa(info) => {
+            let password = match challenge_password(info.auth_info(), password) {
+                Ok(password) => password,
+                Err(err) => {
+                    handle.cancel().await;
+                    return Err(err);
+                }
+            };
+            let auth = password_auth(client, info.session().to_owned(), password)?;
+            handle.reset(auth).await.map_err(uiaa_failure)?;
+            Ok(ResetStep::Done)
+        }
+        CrossSigningResetAuthType::OAuth(approval) => {
+            let Some(url) = web_url(&approval.approval_url) else {
+                handle.cancel().await;
+                bail!(diddy_i18n::t!(
+                    "Your server sent an address for the approval that is not a web page."
+                ));
+            };
+            *pending_reset(slot) = Some(Arc::new(PendingReset {
+                handle,
+                approval,
+                before,
+                cancelled: AtomicBool::new(false),
+            }));
+            Ok(ResetStep::Approve { url })
+        }
+    }
+}
+
+/// [`Core::finish_identity_reset`], giving up after `limit`. The pending reset
+/// stays only where asking again can still go through with it.
+async fn finish_reset(client: &Client, slot: &ResetSlot, limit: Duration) -> Result<ResetEnd> {
+    let pending = pending_reset(slot).clone().context(diddy_i18n::t!(
+        "This reset is no longer under way. Start it again."
+    ))?;
+    let deadline = Instant::now() + limit;
+    let result = loop {
+        match pending.handle.reset(pending.approval.as_auth_data()).await {
+            Err(RecoveryError::Sdk(matrix_sdk::Error::Timeout))
+                if Instant::now() < deadline && !pending.cancelled.load(Ordering::Relaxed) => {}
+            result => break result,
+        }
+    };
+    // The SDK answers a cancelled reset like a finished one, and a cancel can
+    // come while the server accepts the upload: only the key says what
+    // happened.
+    let new = has_new_identity(client, pending.before.as_deref()).await?;
+    let err = match result {
+        Ok(()) => {
+            forget_reset(slot, &pending);
+            return Ok(if new {
+                ResetEnd::Reset
+            } else {
+                ResetEnd::Cancelled
+            });
+        }
+        Err(err) => err,
+    };
+    if new {
+        // The upload went through and what follows it did not. This handle is
+        // used up; asked again it would call the reset done and leave the old
+        // backup in place.
+        forget_reset(slot, &pending);
+        bail!(diddy_i18n::t!(
+            "The reset did not finish: {{error}}. Reset your identity again.",
+            error = format!("{:#}", recovery_error(err))
+        ));
+    }
+    if pending.cancelled.load(Ordering::Relaxed) {
+        forget_reset(slot, &pending);
+        return Ok(ResetEnd::Cancelled);
+    }
+    if matches!(err, RecoveryError::Sdk(matrix_sdk::Error::Timeout)) {
+        forget_reset(slot, &pending);
+        bail!(diddy_i18n::t!("Nobody approved the reset in time."));
+    }
+    Ok(ResetEnd::Interrupted(format!("{:#}", recovery_error(err))))
+}
+
+/// The account's own master key, which is public, as this session knows it.
+async fn own_master_key(client: &Client) -> Result<Option<String>> {
+    let user = client.user_id().context("not logged in")?;
+    let identity = client
+        .encryption()
+        .get_user_identity(user)
+        .await
+        .map_err(crate::tasks::error)?;
+    Ok(identity
+        .and_then(|identity| identity.master_key().get_first_key())
+        .map(|key| key.to_base64()))
+}
+
+/// Whether the account has an identity that this session made since its
+/// master key was `before`: the key is another one and the private keys are
+/// here, which they are not if another session reset it meanwhile.
+async fn has_new_identity(client: &Client, before: Option<&str>) -> Result<bool> {
+    if own_master_key(client).await?.as_deref() == before {
+        return Ok(false);
+    }
+    Ok(client
+        .encryption()
+        .cross_signing_status()
+        .await
+        .is_some_and(|keys| keys.has_master && keys.has_self_signing && keys.has_user_signing))
 }
 
 /// The session whose key a locked event needs.
@@ -1142,6 +1315,9 @@ mod tests {
 
     use matrix_sdk::ruma::{DeviceId, device_id, user_id};
     use matrix_sdk::test_utils::mocks::{MatrixMockServer, encryption::PendingToDeviceMessages};
+    use matrix_sdk::test_utils::wiremock::matchers::{method, path_regex};
+    use matrix_sdk::test_utils::wiremock::{Mock, ResponseTemplate};
+    use serde_json::json;
 
     use super::*;
     use crate::encryption::PasswordRequired;
@@ -1295,6 +1471,162 @@ mod tests {
         .expect("the keys were never exchanged");
         assert_eq!(emojis.len(), 7);
         follower.abort();
+    }
+
+    /// An account that signs in through an OAuth issuer and has an identity to
+    /// lose, with everything but the upload of the next one answered.
+    async fn account_to_reset(server: &MatrixMockServer) -> Client {
+        let client = server.client_builder().logged_in_with_oauth().build().await;
+        server.mock_upload_keys().ok().mount().await;
+        server
+            .mock_upload_cross_signing_signatures()
+            .ok()
+            .mount()
+            .await;
+        {
+            let _accepted = server
+                .mock_upload_cross_signing_keys()
+                .ok()
+                .mount_as_scoped()
+                .await;
+            client
+                .encryption()
+                .bootstrap_cross_signing(None)
+                .await
+                .unwrap();
+        }
+        // No backup and no secret storage.
+        let not_found = ResponseTemplate::new(404)
+            .set_body_json(json!({ "errcode": "M_NOT_FOUND", "error": "Not found" }));
+        Mock::given(method("GET"))
+            .and(path_regex(r"/room_keys/version$"))
+            .respond_with(not_found.clone())
+            .mount(server.server())
+            .await;
+        Mock::given(method("GET"))
+            .and(path_regex(r"/account_data/"))
+            .respond_with(not_found)
+            .mount(server.server())
+            .await;
+        Mock::given(method("PUT"))
+            .and(path_regex(r"/account_data/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .mount(server.server())
+            .await;
+        client
+    }
+
+    const SOON: Duration = Duration::from_secs(60);
+
+    #[tokio::test]
+    async fn an_approved_reset_ends_at_a_new_identity() {
+        let server = MatrixMockServer::new().await;
+        let client = account_to_reset(&server).await;
+        let before = own_master_key(&client).await.unwrap();
+        assert!(before.is_some());
+        // Not approved yet when asked twice.
+        server
+            .mock_upload_cross_signing_keys()
+            .uiaa_stable_oauth("oauth_session", None)
+            .up_to_n_times(2)
+            .expect(2)
+            .mount()
+            .await;
+        server
+            .mock_upload_cross_signing_keys()
+            .ok()
+            .expect(1)
+            .mount()
+            .await;
+
+        let slot = ResetSlot::default();
+        let step = begin_reset(&client, None, &slot).await.unwrap();
+        assert!(
+            matches!(&step, ResetStep::Approve { url } if url.starts_with(&server.uri())),
+            "not asked for an approval"
+        );
+        assert_eq!(
+            finish_reset(&client, &slot, SOON).await.unwrap(),
+            ResetEnd::Reset
+        );
+        assert_ne!(own_master_key(&client).await.unwrap(), before);
+        assert!(pending_reset(&slot).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_reset_keeps_the_identity_and_the_backup() {
+        let server = MatrixMockServer::new().await;
+        let client = account_to_reset(&server).await;
+        let before = own_master_key(&client).await.unwrap();
+        server
+            .mock_upload_cross_signing_keys()
+            .uiaa_unstable_oauth()
+            .mount()
+            .await;
+        Mock::given(method("DELETE"))
+            .and(path_regex(r"/room_keys/version/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(0)
+            .mount(server.server())
+            .await;
+
+        let slot = ResetSlot::default();
+        begin_reset(&client, None, &slot).await.unwrap();
+        let cancel = async {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let pending = pending_reset(&slot).clone().unwrap();
+            pending.cancel().await;
+        };
+        let (end, ()) = tokio::join!(finish_reset(&client, &slot, SOON), cancel);
+        assert_eq!(end.unwrap(), ResetEnd::Cancelled);
+        assert_eq!(own_master_key(&client).await.unwrap(), before);
+        assert!(pending_reset(&slot).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_approval_address_that_is_no_web_page_is_refused() {
+        let server = MatrixMockServer::new().await;
+        let client = account_to_reset(&server).await;
+        Mock::given(method("POST"))
+            .and(path_regex(r"/keys/device_signing/upload$"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+                "session": "secret_session",
+                "flows": [{ "stages": ["m.oauth"] }],
+                "params": { "m.oauth": { "url": "file:///etc/hosts" } },
+            })))
+            .mount(server.server())
+            .await;
+
+        let slot = ResetSlot::default();
+        let err = begin_reset(&client, None, &slot).await.err().unwrap();
+        let text = format!("{err:#}");
+        assert!(text.contains("not a web page"), "{text}");
+        assert!(!text.contains("hosts") && !text.contains("secret_session"));
+        assert!(pending_reset(&slot).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_password_server_is_reset_at_once() {
+        let server = MatrixMockServer::new().await;
+        let client = account_to_reset(&server).await;
+        let before = own_master_key(&client).await.unwrap();
+        server
+            .mock_upload_cross_signing_keys()
+            .error_uiaa_password()
+            .up_to_n_times(2)
+            .mount()
+            .await;
+        server.mock_upload_cross_signing_keys().ok().mount().await;
+
+        let slot = ResetSlot::default();
+        let err = begin_reset(&client, None, &slot).await.err().unwrap();
+        assert!(err.is::<PasswordRequired>());
+        assert_eq!(own_master_key(&client).await.unwrap(), before);
+        let step = begin_reset(&client, Some("secret".into()), &slot)
+            .await
+            .unwrap();
+        assert!(step == ResetStep::Done);
+        assert_ne!(own_master_key(&client).await.unwrap(), before);
     }
 
     #[test]

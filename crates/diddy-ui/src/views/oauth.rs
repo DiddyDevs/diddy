@@ -10,8 +10,8 @@ use std::time::Duration;
 use diddy_core::{LoginOptions, OAuthLoginRequest, SsoLoginRequest};
 use gpui::prelude::*;
 use gpui::{
-    App, Context, Div, ElementId, FontWeight, Hsla, SharedString, Subscription, Task, Window, div,
-    px,
+    App, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, SharedString, Subscription, Task,
+    Window, div, px,
 };
 
 use crate::components::{Button, Spinner, h_flex, v_flex};
@@ -65,7 +65,7 @@ impl BrowserWait {
     }
 
     /// The browser is being opened at `url`.
-    fn opened(&mut self, url: String) {
+    pub(super) fn opened(&mut self, url: String) {
         if let Some(attempt) = &mut self.attempt {
             attempt.url = Some(url);
             attempt.left = self.inactive;
@@ -294,14 +294,45 @@ pub(super) fn cancel(cx: &mut App) {
     .detach();
 }
 
-/// What a view shows while the browser is open: what happens, the page once
-/// more and a way out. The page is always offered, because on some desktops
-/// the focus never leaves Diddy.
+/// The words of [`waiting_for`] that say what the page is for.
+pub(super) struct WaitingTexts {
+    pub hint: &'static str,
+    /// The button that opens the page.
+    pub open: &'static str,
+}
+
+/// [`waiting_for`] a browser sign-in.
 pub(super) fn waiting<V: BrowserView>(
     wait: &BrowserWait,
     reopen_id: impl Into<ElementId>,
     cancel_id: impl Into<ElementId>,
     hint_color: Hsla,
+    cx: &Context<V>,
+) -> Div {
+    waiting_for(
+        wait,
+        reopen_id,
+        cancel_id,
+        hint_color,
+        WaitingTexts {
+            hint: diddy_i18n::text(WAITING_HINT),
+            open: diddy_i18n::t!("Open the browser again"),
+        },
+        |_, _, cx| cancel(cx),
+        cx,
+    )
+}
+
+/// What a view shows while the browser is open: what happens, the page once
+/// more and a way out. The page is always offered, because on some desktops
+/// the focus never leaves Diddy.
+pub(super) fn waiting_for<V: BrowserView>(
+    wait: &BrowserWait,
+    reopen_id: impl Into<ElementId>,
+    cancel_id: impl Into<ElementId>,
+    hint_color: Hsla,
+    texts: WaitingTexts,
+    on_cancel: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &Context<V>,
 ) -> Div {
     let came_back = wait.came_back();
@@ -313,13 +344,10 @@ pub(super) fn waiting<V: BrowserView>(
             ),
         )
     } else {
-        (
-            diddy_i18n::t!("Waiting for your browser"),
-            diddy_i18n::text(WAITING_HINT),
-        )
+        (diddy_i18n::t!("Waiting for your browser"), texts.hint)
     };
     let reopen = wait.url().is_some().then(|| {
-        let button = Button::new(reopen_id, diddy_i18n::t!("Open the browser again"))
+        let button = Button::new(reopen_id, texts.open)
             .tall()
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(url) = this.browser_wait().reopen() {
@@ -363,7 +391,7 @@ pub(super) fn waiting<V: BrowserView>(
                     Button::new(cancel_id, diddy_i18n::t!("Cancel"))
                         .secondary()
                         .tall()
-                        .on_click(|_, _, cx| cancel(cx)),
+                        .on_click(on_cancel),
                 ),
         )
 }

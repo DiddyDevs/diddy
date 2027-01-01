@@ -38,6 +38,7 @@ mod film_model;
 mod hidden_window;
 pub mod home_model;
 pub mod icons;
+mod identity_reset_model;
 mod idle;
 mod image_pos_model;
 mod images;
