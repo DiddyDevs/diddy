@@ -27,8 +27,9 @@ The changes, each marked "Diddy patch":
   the app is active and GPUI has asked for another frame. An idle screen or the app in the
   background does not wake it at the display refresh rate. `active_window` tells the window while the
   user is in the app; upstream always answers that there is none.
-- `src/ios/platform.rs`: pictures come from the pasteboard as well; links to X go through the
-  system, where Universal Links open the X app instead of the Safari view's web page.
+- `src/ios/platform.rs`: pictures come from the pasteboard as well, and a copied PNG goes to it;
+  links to X go through the system, where Universal Links open the X app instead of the Safari
+  view's web page.
 - `src/ios/feedback.rs`: `ios::haptic` lets the phone tick, knock or refuse.
 - `src/ios/native_views.rs`, `src/ios/split.rs`: `gpui::NativeView` shows views of UIKit, which
   upstream only does on macOS and beneath all it draws. Here they lie between what is drawn before

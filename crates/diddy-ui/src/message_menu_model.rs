@@ -20,6 +20,9 @@ pub enum MenuItem {
     ViewSource,
     CopySelection,
     CopyText,
+    CopyPicture,
+    Download,
+    ShowInFolder,
     CopyLink,
     Save,
     Unsave,
@@ -43,6 +46,9 @@ impl MenuItem {
             Self::ViewSource => diddy_i18n::t!("View Source"),
             Self::CopySelection => diddy_i18n::t!("Copy"),
             Self::CopyText => diddy_i18n::t!("Copy Text"),
+            Self::CopyPicture => diddy_i18n::t!("Copy Picture"),
+            Self::Download => diddy_i18n::t!("Download"),
+            Self::ShowInFolder => diddy_i18n::t!("Show in Folder"),
             Self::CopyLink => diddy_i18n::t!("Copy Link"),
             Self::Save => diddy_i18n::t!("Save message"),
             Self::Unsave => diddy_i18n::t!("Remove from saved"),
@@ -65,6 +71,10 @@ impl MenuItem {
             Self::ReadReceipts => Icon::CheckTwice,
             Self::ViewSource => Icon::BlockCode,
             Self::CopySelection | Self::CopyText => Icon::Alphabet,
+            // There is no icon for copying.
+            Self::CopyPicture => Icon::Photo,
+            Self::Download => Icon::Download,
+            Self::ShowInFolder => Icon::External,
             Self::CopyLink => Icon::Link,
             Self::Save | Self::Unsave => Icon::Bookmark,
             Self::Pin | Self::Unpin => Icon::Pin,
@@ -93,6 +103,9 @@ pub fn menu_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIte
         (available.source, MenuItem::ViewSource),
         (available.selection, MenuItem::CopySelection),
         (available.copy, MenuItem::CopyText),
+        (available.copy_picture, MenuItem::CopyPicture),
+        (available.download, MenuItem::Download),
+        (available.show_in_folder, MenuItem::ShowInFolder),
         (available.link, MenuItem::CopyLink),
         (available.save == Some(false), MenuItem::Save),
         (available.save == Some(true), MenuItem::Unsave),
@@ -129,6 +142,9 @@ pub fn phone_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIt
             CopyText,
             Edit,
             EndPoll,
+            CopyPicture,
+            Download,
+            ShowInFolder,
         ][..],
         &[
             Pin,
@@ -273,7 +289,63 @@ mod tests {
             save: Some(false),
             receipts: true,
             selection: false,
+            copy_picture: false,
+            download: false,
+            show_in_folder: false,
         }
+    }
+
+    #[test]
+    fn a_file_can_be_saved_and_once_saved_shown_in_its_folder() {
+        use std::path::PathBuf;
+
+        use MenuItem::*;
+
+        use crate::media_model::SaveState;
+
+        let picture = Available {
+            copy_picture: true,
+            download: true,
+            link: true,
+            ..Available::default()
+        };
+        let rows = |available| menu_groups(available, false).concat();
+        assert_eq!(rows(picture), [CopyPicture, Download, CopyLink]);
+
+        let after = |state: &SaveState, opens_other_apps| {
+            let mut available = picture;
+            available.saving(Some(state), opens_other_apps);
+            rows(available)
+        };
+        assert_eq!(
+            after(&SaveState::Saving(Some(40)), true),
+            [CopyPicture, CopyLink]
+        );
+        let saved = SaveState::Saved(PathBuf::from("cat.png"));
+        assert_eq!(
+            after(&saved, true),
+            [CopyPicture, Download, ShowInFolder, CopyLink]
+        );
+        assert_eq!(after(&saved, false), [CopyPicture, Download, CopyLink]);
+        let failed = SaveState::Failed("no room".into());
+        assert_eq!(after(&failed, true), [CopyPicture, Download, CopyLink]);
+
+        // A phone has them with what one does with the message.
+        let text_too = Available {
+            reply: true,
+            ..picture
+        };
+        assert_eq!(
+            phone_groups(text_too, false),
+            [vec![Reply, CopyPicture, Download], vec![CopyLink]]
+        );
+        // A message without a file has none of it, whatever was saved before.
+        let mut text = Available {
+            copy: true,
+            ..Available::default()
+        };
+        text.saving(Some(&saved), true);
+        assert_eq!(rows(text), [CopyText]);
     }
 
     #[test]

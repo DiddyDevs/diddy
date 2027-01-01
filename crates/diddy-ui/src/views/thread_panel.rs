@@ -1550,6 +1550,9 @@ impl ThreadPanel {
                     cx.notify();
                 }
             }
+            action @ (MessageAction::CopyPicture
+            | MessageAction::Download
+            | MessageAction::ShowInFolder) => actions::file_action(event, &action, cx),
             MessageAction::CopyLink => {
                 let link = event_permalink(&self.room_id, &event_id, &self.senders.via);
                 actions::copy_text(link, cx);
@@ -2136,6 +2139,7 @@ impl ThreadPanel {
                 event.event_id.as_deref(),
                 cx,
             );
+            crate::media_cache::fill_in(&mut available, &event, cx);
             let handler = self.action_handler(event.clone(), cx);
             let view = cx.weak_entity();
             let dismiss = move |window: &mut Window, cx: &mut App| {

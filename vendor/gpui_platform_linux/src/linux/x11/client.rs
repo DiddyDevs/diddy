@@ -1848,16 +1848,23 @@ impl X11Client {
 
     pub(crate) fn write_to_clipboard(&self, item: gpui::ClipboardItem) {
         let mut state = self.0.borrow_mut();
+        // Diddy patch: a picture is held once, by the clipboard, which drops it when another
+        // program copies something. Reading it back asks the clipboard for it.
+        let holds_picture = item
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry, gpui::ClipboardEntry::Image(_)));
+        let kept = (!holds_picture).then(|| item.clone());
         state
             .clipboard
-            .set_text(
-                std::borrow::Cow::Owned(item.text().unwrap_or_default()),
+            .set_item(
+                item,
                 clipboard::ClipboardKind::Clipboard,
                 clipboard::WaitConfig::None,
             )
             .context("X11: Failed to write to clipboard (clipboard)")
             .log_with_level(log::Level::Debug);
-        state.clipboard_item.replace(item);
+        state.clipboard_item = kept;
     }
 
     pub(crate) fn read_from_primary(&self) -> Option<gpui::ClipboardItem> {
@@ -1873,11 +1880,13 @@ impl X11Client {
         let state = self.0.borrow_mut();
         // if the last copy was from this app, return our cached item
         // which has metadata attached.
+        // Diddy patch: none is cached for a picture, which is read like another program's.
         if state
             .clipboard
             .is_owner(clipboard::ClipboardKind::Clipboard)
+            && let Some(item) = &state.clipboard_item
         {
-            return state.clipboard_item.clone();
+            return Some(item.clone());
         }
         state
             .clipboard

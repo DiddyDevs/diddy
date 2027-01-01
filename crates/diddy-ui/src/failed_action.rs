@@ -22,6 +22,9 @@ pub(crate) enum FailedAction {
     /// The buttons in the row of somebody who asks to join.
     LetIn,
     TurnDown,
+    CopyPicture,
+    /// "Download" of a picture, whose message has no line for a save that failed.
+    SaveFile,
 }
 
 impl FailedAction {
@@ -47,6 +50,8 @@ impl FailedAction {
             Self::CardCommand => diddy_i18n::t!("Could not send the command"),
             Self::LetIn => diddy_i18n::t!("Could not let them in"),
             Self::TurnDown => diddy_i18n::t!("Could not turn down the request"),
+            Self::CopyPicture => diddy_i18n::t!("Could not copy the picture"),
+            Self::SaveFile => diddy_i18n::t!("Could not save the file"),
         }
     }
 

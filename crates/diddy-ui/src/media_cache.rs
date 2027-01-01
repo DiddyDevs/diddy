@@ -14,18 +14,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use diddy_core::media_stream::{MediaStream, video_playback_dir};
-use diddy_core::{Core, CoreFuture, FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
+use diddy_core::{
+    Core, CoreFuture, EventContent, EventItem, FetchFormat, MediaContent, MediaKind, MediaPreview,
+    MediaSourceRef,
+};
 use gpui::{App, AppContext as _, AsyncApp, EntityId, Global, IntoElement, RenderImage};
 use image::{Frame, RgbaImage};
 
 use crate::animations::Reel;
 use crate::download_mark::mark_from_internet;
+use crate::failed_action::FailedAction;
 use crate::media_budget::{self, Key, Source};
 #[cfg(not(target_family = "wasm"))]
 use crate::media_model::save_percent;
 use crate::media_model::{
     VIDEO_EXTENSIONS, VIDEO_HEAD_BYTES, blurhash_rgba, safe_file_name, video_container,
 };
+use crate::message_model::Available;
 use crate::picture_retry;
 use crate::picture_retry_model::Outcome;
 use crate::picture_turn;
@@ -418,6 +423,41 @@ pub fn watch_save(state: &Option<SaveState>) -> Option<impl IntoElement + use<>>
 /// Asks where to save the file, downloads it (decrypting if needed) and
 /// writes it there. Progress and errors show up on the file's card.
 pub fn save(media: &MediaContent, cx: &mut App) {
+    start_save(media, false, cx);
+}
+
+/// [`save`] from a message's menu. A picture or sticker has no card, so a save of one that fails
+/// is told in a notice.
+pub fn save_from_menu(media: &MediaContent, cx: &mut App) {
+    let no_card = matches!(media.kind, MediaKind::Image | MediaKind::Sticker);
+    start_save(media, no_card, cx);
+}
+
+/// Takes what the menu of a file's message offers from where its save is.
+pub fn fill_in(available: &mut Available, event: &EventItem, cx: &App) {
+    let EventContent::Media(media) = &event.content else {
+        return;
+    };
+    let state = cx
+        .try_global::<MediaUi>()
+        .and_then(|ui| ui.saves.get(&media.source));
+    available.saving(state, OPENS_OTHER_APPS);
+}
+
+/// [`end_save`], with the notice for a failure that nothing else shows.
+fn finish_save(
+    source: &MediaSourceRef,
+    result: Result<PathBuf, String>,
+    tells: bool,
+    cx: &mut App,
+) {
+    end_save(source, result, cx);
+    if tells && let Some(SaveState::Failed(error)) = save_state(source, cx) {
+        FailedAction::SaveFile.tell(&anyhow::Error::msg(error), cx);
+    }
+}
+
+fn start_save(media: &MediaContent, tells: bool, cx: &mut App) {
     let source = media.source.clone();
     if !SaveState::may_start(cx.default_global::<MediaUi>().saves.get(&source)) {
         return;
@@ -432,7 +472,8 @@ pub fn save(media: &MediaContent, cx: &mut App) {
         let path = match prompt.await {
             Ok(Ok(Some(path))) => path,
             Ok(Err(err)) => {
-                cx.update(|cx| end_save(&source, Err(format!("{err:#}")), cx));
+                let error = format!("{err:#}");
+                cx.update(|cx| finish_save(&source, Err(error), tells, cx));
                 return;
             }
             // The dialog was closed: forget the attempt.
@@ -453,7 +494,7 @@ pub fn save(media: &MediaContent, cx: &mut App) {
                 Err(format!("{err:#}"))
             }
         };
-        cx.update(|cx| end_save(&source, result, cx));
+        cx.update(|cx| finish_save(&source, result, tells, cx));
     })
     .detach();
 }

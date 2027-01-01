@@ -1,5 +1,8 @@
 mod dispatcher;
 mod display_connection;
+// Diddy patch: pictures on the clipboard.
+#[cfg(any(feature = "wayland", feature = "x11"))]
+mod clipboard_offer;
 // Diddy patch: files on the clipboard.
 #[cfg(any(feature = "wayland", feature = "x11"))]
 mod file_list;

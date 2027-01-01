@@ -29,6 +29,7 @@ mod call_volume_model;
 mod companion;
 mod companion_model;
 pub mod components;
+mod copy_picture;
 pub mod create_model;
 mod custom_theme_model;
 mod decor_picker_model;
