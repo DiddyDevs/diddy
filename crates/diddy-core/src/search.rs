@@ -216,7 +216,8 @@ fn history_hits(
                     replace: Some(Box::new((*edit).clone())),
                 });
             }
-            let text = visible_text::clean(&event.current_text()?);
+            let text = event.current_text()?;
+            let text = visible_text::clean(&text);
             position_of(&text, &needle)?;
             Some(RawHit {
                 event,
