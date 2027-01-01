@@ -68,7 +68,7 @@ its base language, else English.
 ## Adding a language to Diddy
 
 1. Save your file as `crates/diddy-i18n/locales/<code>.json` and add it to
-   `BUNDLED_JSON` in `crates/diddy-i18n/src/lib.rs`.
+   `BUNDLED` in `crates/diddy-i18n/src/lib.rs`.
 2. Run `cargo test -p diddy-i18n`: it fails on placeholder mistakes and on
    texts English no longer has.
 
