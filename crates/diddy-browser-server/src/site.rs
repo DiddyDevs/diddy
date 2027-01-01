@@ -13,7 +13,7 @@ use tokio::sync::Semaphore;
 
 use crate::body::{Body, Unpacked};
 use crate::files;
-use crate::rules;
+use crate::rules::{self, Encoding};
 
 /// How many files are unpacked at once. Each takes up to 6 MB for as long as its client reads, so
 /// without a limit a few hundred slow ones would use up the memory.
@@ -78,7 +78,11 @@ impl Site {
                 .insert(header::ALLOW, HeaderValue::from_static("GET, HEAD"));
             response
         } else if request.uri().path() == "/healthz" {
-            plain(StatusCode::OK, "ok\n")
+            if rules::pick_encoding(preferences(request.headers()), false).is_some() {
+                plain(StatusCode::OK, "ok\n")
+            } else {
+                not_acceptable()
+            }
         } else {
             match key.as_ref().and_then(|key| self.files.get(key)) {
                 Some(file) => serve(file, request.headers(), head, &self.unpacking),
@@ -117,25 +121,43 @@ fn plain(status: StatusCode, text: &'static str) -> Response<Body> {
     response
 }
 
+/// The fields of `Accept-Encoding`, of which there can be several.
+fn preferences(request: &HeaderMap) -> impl Iterator<Item = &str> {
+    request
+        .get_all(header::ACCEPT_ENCODING)
+        .into_iter()
+        .filter_map(|value| value.to_str().ok())
+}
+
+fn not_acceptable() -> Response<Body> {
+    let mut response = plain(StatusCode::NOT_ACCEPTABLE, "");
+    response
+        .headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    response
+}
+
 fn serve(
     file: &File,
     request: &HeaderMap,
     head: bool,
     unpacking: &Arc<Semaphore>,
 ) -> Response<Body> {
-    let values = |name| {
-        request
-            .get_all(name)
-            .into_iter()
-            .filter_map(|value| value.to_str().ok())
+    let encoding = rules::pick_encoding(preferences(request), file.brotli_etag.is_some());
+    let Some(encoding) = encoding else {
+        return not_acceptable();
     };
     let brotli_etag = file
         .brotli_etag
         .as_ref()
-        .filter(|_| rules::accepts_brotli(values(header::ACCEPT_ENCODING)));
+        .filter(|_| encoding == Encoding::Brotli);
     let etag = brotli_etag.unwrap_or(&file.etag);
     let unchanged = etag.to_str().is_ok_and(|etag| {
-        values(header::IF_NONE_MATCH).any(|tags| rules::etag_matches(tags, etag))
+        request
+            .get_all(header::IF_NONE_MATCH)
+            .into_iter()
+            .filter_map(|value| value.to_str().ok())
+            .any(|tags| rules::etag_matches(tags, etag))
     });
     let mut response = Response::new(Either::Left(Full::default()));
     let headers = response.headers_mut();
@@ -203,6 +225,66 @@ mod tests {
             assert_eq!(encoded(&[&combined]), expected, "{combined}");
             assert_eq!(encoded(&[first, second]), expected, "{combined}");
         }
+    }
+
+    #[tokio::test]
+    async fn get_and_head_reject_unacceptable_bodies() {
+        use http_body_util::BodyExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("index.html"), "x".repeat(4096)).unwrap();
+        std::fs::write(directory.path().join("plain.png"), "png").unwrap();
+        files::compress(directory.path()).unwrap();
+        let site = Site::load(directory.path(), None).unwrap();
+
+        let neither = "identity;q=0, br;q=0";
+        let no_identity = "identity;q=0, br";
+        for (path, accept, status) in [
+            ("/", neither, StatusCode::NOT_ACCEPTABLE),
+            ("/", no_identity, StatusCode::OK),
+            ("/plain.png", neither, StatusCode::NOT_ACCEPTABLE),
+            ("/plain.png", no_identity, StatusCode::NOT_ACCEPTABLE),
+            ("/config.json", no_identity, StatusCode::NOT_ACCEPTABLE),
+            ("/healthz", no_identity, StatusCode::NOT_ACCEPTABLE),
+            ("/healthz", "br", StatusCode::OK),
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                let request = Request::builder()
+                    .method(method.clone())
+                    .uri(path)
+                    .header(header::ACCEPT_ENCODING, accept)
+                    // A tag that matches must not turn a refusal into a 304.
+                    .header(header::IF_NONE_MATCH, "*")
+                    .body(())
+                    .unwrap();
+                let response = site.respond(&request);
+                let what = format!("{method} {path} {accept}");
+                if status == StatusCode::OK {
+                    assert_ne!(response.status(), StatusCode::NOT_ACCEPTABLE, "{what}");
+                    continue;
+                }
+                assert_eq!(response.status(), status, "{what}");
+                let headers = response.headers();
+                assert_eq!(headers[header::CONTENT_LENGTH], "0", "{what}");
+                assert_eq!(headers[header::VARY], "Accept-Encoding", "{what}");
+                assert!(!headers.contains_key(header::CONTENT_ENCODING), "{what}");
+                let body = response.into_body().collect().await.unwrap();
+                assert!(body.to_bytes().is_empty(), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_preferred_identity_unpacks_the_copy() {
+        let file = File::new("/index.html", vec![], true).unwrap();
+        let mut headers = HeaderMap::new();
+        headers.append(header::ACCEPT_ENCODING, "br;q=0.2".parse().unwrap());
+        headers.append(header::ACCEPT_ENCODING, "identity".parse().unwrap());
+        let response = serve(&file, &headers, false, &Arc::new(Semaphore::new(1)));
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::ETAG], file.etag);
+        assert!(!response.headers().contains_key(header::CONTENT_ENCODING));
+        assert!(matches!(response.body(), Either::Right(_)));
     }
 
     #[test]

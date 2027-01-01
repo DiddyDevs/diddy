@@ -31,6 +31,7 @@ Files are read once at startup: restart after changing them.
 
 `--compress` replaces every file worth it with a `.br`. The server holds only that one and unpacks
 it for clients that do not take Brotli. Browsers do over HTTPS, so this is for `curl` and the like.
+A request whose `Accept-Encoding` allows neither that nor the plain file gets a 406.
 
 ## Plugins
 
