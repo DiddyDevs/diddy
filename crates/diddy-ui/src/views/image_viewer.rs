@@ -4,29 +4,37 @@ mod hand_over;
 mod on_phone;
 pub(crate) mod thumbnails;
 
+use std::collections::HashSet;
+
 use crate::theme::img;
 use diddy_core::{
-    EventContent, ItemKind, MediaContent, MediaKind, RoomPermissions, TimelineFilter, TimelineItem,
+    EventContent, FetchFormat, ItemKind, MediaContent, MediaKind, MediaSourceRef, RoomPermissions,
+    TimelineFilter, TimelineItem,
 };
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, CursorStyle, Div, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, ImageSource, KeyDownEvent, MouseButton, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Point, SharedString, Stateful, Window, div, hsla, px,
+    Focusable, FontWeight, Hsla, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, ScrollEvent, ScrollSource,
+    SharedString, Stateful, Window, div, hsla, px,
 };
 
 use super::media_message::play_failure;
 use super::video_message::{self, Shown, big_play_button, failure_cover, paint_hook, position_bar};
 use crate::animations::{self, Moving, Reel};
 use crate::audio_model::audio_time;
+use crate::call_state::wheel_zoom_factor;
 use crate::components::{Spinner, Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, SaveState};
 use crate::media_model::{
-    fit_within, is_fitted, pan_by, picture_origin, step_zoom, toggle_zoom, zoom_label,
+    ZOOM_MAX, double_click_zoom, fit_within, is_fitted, pan_by, picture_origin, step_zoom,
+    toggle_zoom, within_edges, worth_preparing, zoom_at, zoom_label, zoom_limit,
 };
 use crate::message_model::Available;
 use crate::originals::{self, Original};
+use crate::settings as prefs;
+use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs};
 use crate::timeline_model::{is_shown, local_header_time_label};
 use crate::video_model::{play_label, skip_fraction};
@@ -282,6 +290,31 @@ fn load_original(
     (original, task)
 }
 
+/// The last frame of a computer's viewer, for what the pointer does over it.
+#[derive(Clone, Copy)]
+struct Stage {
+    /// The picture's size at "fit".
+    fitted: (f32, f32),
+    /// Its own size in logical pixels, zero while nobody knows it.
+    natural: (f32, f32),
+    /// The room it has.
+    area: (f32, f32),
+}
+
+impl Stage {
+    fn limit(&self) -> f32 {
+        zoom_limit(self.fitted.0, self.natural.0)
+    }
+
+    /// `at`, a place in the window, relative to the middle of the area.
+    fn off_middle(&self, at: Point<Pixels>) -> (f32, f32) {
+        (
+            f32::from(at.x) - SIDE - self.area.0 / 2.,
+            f32::from(at.y) - TOP - self.area.1 / 2.,
+        )
+    }
+}
+
 pub struct ImageViewer {
     media: MediaContent,
     /// Decoded; belongs to this overlay, not the session cache.
@@ -297,6 +330,14 @@ pub struct ImageViewer {
     pan: (f32, f32),
     /// Where the mouse was while the picture is being dragged.
     drag: Option<Point<Pixels>>,
+    /// The picture was clicked once, so that a second click on it is a double click. The first
+    /// click of a double click on a message only opens the viewer.
+    clicked: bool,
+    stage: Option<Stage>,
+    /// The side the last step went to. Older pictures at first.
+    forward: bool,
+    /// The originals beside the shown picture that were asked for already.
+    fetched_ahead: HashSet<MediaSourceRef>,
     credit: Option<Credit>,
     /// The pictures the arrows step through.
     gallery: Gallery,
@@ -334,6 +375,10 @@ impl ImageViewer {
             zoom: 1.,
             pan: (0., 0.),
             drag: None,
+            clicked: false,
+            stage: None,
+            forward: false,
+            fetched_ahead: HashSet::new(),
             credit: None,
             gallery: Gallery::default(),
             phone: OnPhone::default(),
@@ -365,6 +410,7 @@ impl ImageViewer {
                 .detach();
             }
         }
+        self.fetch_ahead(cx);
         self
     }
 
@@ -385,7 +431,34 @@ impl ImageViewer {
         if let Some(Ok(old)) = self.original.replace(original) {
             cx.drop_image(old.image, None);
         }
+        self.fetch_ahead(cx);
         cx.notify();
+    }
+
+    /// Downloads the originals beside the shown one once that is there, so that a step only has
+    /// to decode. Not on a phone, which may be on mobile data.
+    fn fetch_ahead(&mut self, cx: &mut Context<Self>) {
+        if !matches!(self.original, Some(Ok(_))) || crate::state::on_phone(cx) {
+            return;
+        }
+        let auto_load = prefs::get(cx).media_auto_load;
+        let next = if self.forward { 1 } else { -1 };
+        let core = AppState::global(cx).read(cx).core();
+        for by in [next, -next] {
+            let Some(entry) = self.gallery.beside(by) else {
+                continue;
+            };
+            let media = &entry.media;
+            if media.animated
+                || !worth_preparing(media, auto_load)
+                || !self.fetched_ahead.insert(media.source.clone())
+            {
+                continue;
+            }
+            // The bytes land in the store; `originals` keeps only one picture decoded.
+            let request = core.fetch_media_source(media.source.clone(), FetchFormat::File);
+            crate::spawn_request(cx, request).detach();
+        }
     }
 
     /// Loads the original with all its pixels once it is drawn `width`
@@ -432,15 +505,95 @@ impl ImageViewer {
         self.zoom = 1.;
         self.pan = (0., 0.);
         self.drag = None;
+        self.clicked = false;
+        self.stage = None;
+        self.forward = forward;
+        self.fetch_ahead(cx);
         cx.notify();
     }
 
+    /// Zooms from the buttons and keys, which keep the middle of the picture where it is.
     fn set_zoom(&mut self, zoom: f32, cx: &mut Context<Self>) {
-        self.zoom = zoom;
-        if is_fitted(zoom) {
-            self.pan = (0., 0.);
-        }
+        (self.zoom, self.pan) =
+            zoom_at(self.zoom, self.pan, zoom / self.zoom, (0., 0.), zoom, zoom);
         cx.notify();
+    }
+
+    fn limit(&self) -> f32 {
+        self.stage.map_or(ZOOM_MAX, |stage| stage.limit())
+    }
+
+    /// Zooms by `factor` keeping what is under the pointer there. Stops at "fit", and comes up
+    /// from below it if the buttons went there.
+    fn zoom_by(&mut self, factor: f32, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(stage) = self.stage else {
+            return;
+        };
+        (self.zoom, self.pan) = zoom_at(
+            self.zoom,
+            self.pan,
+            factor,
+            stage.off_middle(pointer),
+            self.zoom.min(1.),
+            stage.limit().max(self.zoom),
+        );
+        cx.notify();
+    }
+
+    fn double_click(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(stage) = self.stage else {
+            return;
+        };
+        if is_fitted(self.zoom) {
+            let zoom = double_click_zoom(stage.fitted.0, stage.natural.0);
+            self.zoom_by(zoom / self.zoom, pointer, cx);
+        } else {
+            self.set_zoom(1., cx);
+        }
+    }
+
+    /// The wheel zooms; a finger on a touch screen moves the picture.
+    fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_video() {
+            return;
+        }
+        cx.stop_propagation();
+        let delta = event.delta.pixel_delta(px(32.));
+        if event.source == ScrollSource::Touch {
+            let delta = (f32::from(delta.x), f32::from(delta.y));
+            self.pan = pan_by(self.pan, delta, self.zoom);
+            cx.notify();
+        } else {
+            let factor = wheel_zoom_factor(f32::from(delta.y), event.modifiers.control);
+            self.zoom_by(factor, event.position, cx);
+        }
+    }
+
+    fn on_pinched(&mut self, event: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_video() {
+            return;
+        }
+        cx.stop_propagation();
+        self.zoom_by(1. + event.delta, event.position, cx);
+    }
+
+    /// A press on the picture itself.
+    fn on_picture(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        // It must not close the viewer.
+        cx.stop_propagation();
+        if self.is_video() {
+            self.press_video(cx);
+            return;
+        }
+        let double = event.click_count == 2 && self.clicked;
+        self.clicked = event.click_count == 1;
+        if double {
+            self.drag = None;
+            self.double_click(event.position, cx);
+        } else if !is_fitted(self.zoom) {
+            self.drag = Some(event.position);
+            cx.notify();
+        }
     }
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
@@ -497,8 +650,8 @@ impl ImageViewer {
             "escape" => self.close(cx),
             "1" | "space" => self.set_zoom(toggle_zoom(self.zoom), cx),
             "0" => self.set_zoom(1., cx),
-            "+" | "=" => self.set_zoom(step_zoom(self.zoom, 1), cx),
-            "-" => self.set_zoom(step_zoom(self.zoom, -1), cx),
+            "+" | "=" => self.set_zoom(step_zoom(self.zoom, 1, self.limit()), cx),
+            "-" => self.set_zoom(step_zoom(self.zoom, -1, self.limit()), cx),
             "left" => self.step(false, window, cx),
             "right" => self.step(true, window, cx),
             _ => {}
@@ -599,6 +752,15 @@ impl Render for ImageViewer {
                 media_cache::preview(preview, view, cx)
             })
             .flatten();
+        // The previews beside it are decoded before one steps to them.
+        if prefs::get(cx).media_auto_load {
+            for by in [-1, 1] {
+                let entry = self.gallery.beside(by);
+                if let Some(preview) = entry.and_then(|entry| entry.media.preview.as_ref()) {
+                    media_cache::preview(preview, view, cx);
+                }
+            }
+        }
         let failed = matches!(self.original, Some(Err(()))) || matches!(film, Some(Moving::Failed));
         let loading = video
             .as_ref()
@@ -621,7 +783,14 @@ impl Render for ImageViewer {
             f32::from(viewport.height) - TOP - BOTTOM,
         );
         let fitted = natural.map_or(area, |natural| fit_within(natural, area));
+        self.stage = Some(Stage {
+            fitted,
+            natural: natural.unwrap_or_default(),
+            area,
+        });
         let size = (fitted.0 * self.zoom, fitted.1 * self.zoom);
+        // No gap at an edge that the picture could fill, also after the window changed.
+        self.pan = within_edges(self.pan, size, area);
         self.sharpen(size.0 * scale, cx);
         let (left, top) = picture_origin((SIDE, TOP), area, size, self.pan);
         let fitted_zoom = is_fitted(self.zoom);
@@ -652,6 +821,8 @@ impl Render for ImageViewer {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_scroll(cx.listener(Self::on_wheel))
+            .on_pinch(cx.listener(Self::on_pinched))
             .absolute()
             .top_0()
             .left_0()
@@ -694,19 +865,7 @@ impl Render for ImageViewer {
                                 CursorStyle::OpenHand
                             })
                         })
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                                // Clicking the picture itself must not close the viewer.
-                                cx.stop_propagation();
-                                if this.is_video() {
-                                    this.press_video(cx);
-                                } else if !is_fitted(this.zoom) {
-                                    this.drag = Some(event.position);
-                                    cx.notify();
-                                }
-                            }),
-                        )
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::on_picture))
                         .children(picture)
                         .when_some(video.as_ref(), |el, state| {
                             el.cursor_pointer()
@@ -750,6 +909,16 @@ impl Render for ImageViewer {
                     .child(line)
             }))
             .when(failed, |el| {
+                let again = focus::control(div().id("viewer-again"), &theme)
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .bg(hsla(0., 0., 1., 0.14))
+                    .hover(|el| el.bg(hsla(0., 0., 1., 0.24)))
+                    .cursor_pointer()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(diddy_i18n::t!("Try again"))
+                    .on_click(cx.listener(|this, _, window, cx| this.try_again(window, cx)));
                 el.child(
                     div()
                         .absolute()
@@ -757,7 +926,14 @@ impl Render for ImageViewer {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(diddy_i18n::t!("Could not load the full picture.")),
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                // Not the dark area, which closes the viewer.
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(diddy_i18n::t!("Could not load the full picture."))
+                                .child(again),
+                        ),
                 )
             })
             .child({
@@ -874,9 +1050,16 @@ impl Render for ImageViewer {
 impl ImageViewer {
     /// Zoom out, the zoom chip and zoom in.
     fn zoom_controls(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let hint = if is_fitted(self.zoom) {
+            diddy_i18n::t!("Scroll or pinch to zoom")
+        } else {
+            diddy_i18n::t!("Reset zoom")
+        };
         vec![
             control("viewer-zoom-out", Icon::Minus, self.zoom < 1.)
-                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(step_zoom(this.zoom, -1), cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_zoom(step_zoom(this.zoom, -1, this.limit()), cx)
+                }))
                 .into_any_element(),
             div()
                 .id("viewer-zoom-label")
@@ -893,10 +1076,13 @@ impl ImageViewer {
                 .cursor_pointer()
                 .hover(|el| el.bg(hsla(0., 0., 1., 0.14)))
                 .child(zoom_label(self.zoom))
+                .tooltip(move |_, cx| Tooltip::text(hint, cx))
                 .on_click(cx.listener(|this, _, _, cx| this.set_zoom(toggle_zoom(this.zoom), cx)))
                 .into_any_element(),
             control("viewer-zoom-in", Icon::Plus, self.zoom > 1.)
-                .on_click(cx.listener(|this, _, _, cx| this.set_zoom(step_zoom(this.zoom, 1), cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.set_zoom(step_zoom(this.zoom, 1, this.limit()), cx)
+                }))
                 .into_any_element(),
         ]
     }
