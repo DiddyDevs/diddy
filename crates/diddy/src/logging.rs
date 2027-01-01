@@ -1,4 +1,4 @@
-//! Log setup: stderr and the log file, the default filter, panics, and the one event the SDK logs that is not an error.
+//! Log setup: stderr and the log file, the default filter, panics, and what the SDK logs as an error that is none.
 //!
 //! matrix-sdk logs every failed request at ERROR from `matrix_sdk::http_client`
 //! (`Error while sending request: …`), including requests whose failure it
@@ -9,10 +9,13 @@
 //! the enclosing `send` span. Silencing the whole target would also hide
 //! timeouts, connection failures, 5xx and unexpected 4xx, so [`ExpectedNotFound`]
 //! drops just the events of requests that [`is_expected_not_found`] accepts.
+//! Challenges of user-interactive authentication are dropped as well, by
+//! [`HideAuthChallenges`], as they must not be written down.
 
 use std::sync::Mutex;
 
 use diddy_core::log_file::RotatingLog;
+use diddy_core::log_filter::HideAuthChallenges;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Record};
 use tracing::{Event, Id, Metadata, Subscriber};
@@ -169,7 +172,7 @@ where
 
 /// The filter of one output. `DIDDY_LOG` replaces the default filter
 /// entirely, including the 404 filtering: whoever sets it asked to see
-/// everything it lets through.
+/// everything it lets through, except what no log may hold.
 fn filter<S>() -> impl Filter<S>
 where
     S: Subscriber + for<'a> LookupSpan<'a>,
@@ -178,7 +181,8 @@ where
         Ok(env) => (env, true),
         Err(_) => (EnvFilter::new(DEFAULT_LOG_FILTER), false),
     };
-    env.and((!custom).then_some(ExpectedNotFound))
+    env.and(HideAuthChallenges)
+        .and((!custom).then_some(ExpectedNotFound))
 }
 
 /// Installs the global subscriber: stderr, and the log file of
@@ -446,6 +450,24 @@ mod tests {
             );
             assert!(log.contains(path), "the failed URI is logged: {log}");
         }
+    }
+
+    #[test]
+    fn the_apps_outputs_leave_out_authentication_challenges() {
+        let buffer = Buffer::default();
+        let subscriber =
+            tracing_subscriber::registry().with(file_layer(buffer.clone()).with_filter(filter()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(
+                target: "matrix_sdk::http_client",
+                "Error while sending request: {}",
+                r#"Api(Server(AuthResponse(UiaaInfo { session: Some("abc") })))"#
+            );
+            tracing::error!(target: "matrix_sdk::http_client", "Error while sending request: boom");
+        });
+        let log = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(!log.contains("UiaaInfo"), "{log}");
+        assert!(log.contains("boom"), "{log}");
     }
 
     #[test]

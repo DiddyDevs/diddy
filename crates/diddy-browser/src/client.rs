@@ -12,6 +12,8 @@ use wasm_bindgen_futures::JsFuture;
 
 #[wasm_bindgen]
 pub fn start(homeserver: Option<String>) -> Result<(), JsError> {
+    // Before `web_init`, whose own logger then does not take its place.
+    log::set_logger(&Console).ok();
     gpui_platform::web_init();
     gpui_platform_web::set_file_paste_handler(diddy_core::chosen_files::hold);
     diddy_core::set_device_display_name("Diddy Web");
@@ -44,6 +46,34 @@ pub fn start(homeserver: Option<String>) -> Result<(), JsError> {
             diddy_ui::open_main_window(cx);
         });
     Ok(())
+}
+
+/// The browser console, written as GPUI writes it, without what no log may
+/// hold. There is no tracing subscriber here, so the SDK's events come this way
+/// too.
+struct Console;
+
+impl log::Log for Console {
+    fn enabled(&self, _: &log::Metadata) -> bool {
+        true
+    }
+
+    fn log(&self, record: &log::Record) {
+        let message = record.args().to_string();
+        if diddy_core::log_filter::is_auth_challenge(record.target(), &message) {
+            return;
+        }
+        let line = format!("[{}] {}: {message}", record.level(), record.target());
+        let line = JsValue::from_str(&line);
+        match record.level() {
+            log::Level::Error => web_sys::console::error_1(&line),
+            log::Level::Warn => web_sys::console::warn_1(&line),
+            log::Level::Info => web_sys::console::info_1(&line),
+            log::Level::Debug | log::Level::Trace => web_sys::console::log_1(&line),
+        }
+    }
+
+    fn flush(&self) {}
 }
 
 /// Loads the font of a script when a text first needs it, and draws again.

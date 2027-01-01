@@ -51,6 +51,7 @@ pub mod languages;
 pub mod latest_message;
 pub mod link_preview;
 pub mod log_file;
+pub mod log_filter;
 pub mod log_redact;
 pub mod matrix_id;
 pub mod matrix_link;

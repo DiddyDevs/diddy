@@ -20,6 +20,7 @@
 //! | E-mail addresses                       | `email1`                          |
 //! | IP addresses                           | `ip1`                             |
 //! | Access tokens, passwords, secrets      | `token1`                          |
+//! | Session of an authentication challenge | `token1`                          |
 //! | The user name in a path of the profile | `user`                            |
 //!
 //! Message texts are not in the logs to begin with. This is a filter for what
@@ -62,6 +63,10 @@ static DETAILS: LazyLock<Regex> = LazyLock::new(|| {
         // `Authorization: Bearer …`, `access_token=…`, `password: "…"`.
         r#"(?P<header>(?i:authorization)["']?[ \t]*[=:][ \t]*["']?(?:(?i:bearer|basic)[ \t]+)?)(?P<headervalue>[^\s"'&,;)}\]]+)"#.to_owned(),
         r#"(?P<bearer>\b(?i:bearer)[ \t]+)(?P<bearervalue>[A-Za-z0-9._~+/\-]{8,}=*)"#.to_owned(),
+        // `session: Some("…")` and `"session":"…"`, as a challenge of
+        // user-interactive authentication has it, also escaped in a string.
+        // Only a quoted value: "session: expired" is prose.
+        r#"(?P<challenge>\bsession(?:\\?["'])?[ \t]*[=:][ \t]*(?:Some\()?\\?["'])(?P<challengevalue>[^"'\\\s]+)"#.to_owned(),
         // A quoted secret can contain separators and escaped quotes. Keep
         // the fallback for unquoted values and truncated log lines.
         concat!(
@@ -197,6 +202,9 @@ impl Redactor {
         }
         if let (Some(bearer), Some(value)) = (text_of("bearer"), text_of("bearervalue")) {
             return Some((format!("{bearer}{}", self.token(value)), None));
+        }
+        if let (Some(challenge), Some(value)) = (text_of("challenge"), text_of("challengevalue")) {
+            return Some((format!("{challenge}{}", self.token(value)), None));
         }
         if let Some(value) = c
             .name("double")
@@ -675,6 +683,23 @@ mod tests {
         for leaked in ["example.org", "alice", "AbCdEf", "t1"] {
             assert!(!out.contains(leaked), "{leaked}");
         }
+    }
+
+    /// As the SDK wrote it into logs that may still be around.
+    #[test]
+    fn a_challenge_loses_its_session_and_the_address_that_approves_it() {
+        let line = r#"AuthResponse(UiaaInfo { params: Some(RawValue({"m.oauth": {"url": "https://account.example.org/account/?action=org.matrix.cross_signing_reset"}})), session: Some("oFIJVvtEOCKmRUTYKTYIIPHL"), auth_error: None })"#;
+        let out = redact(line);
+        assert_eq!(
+            out,
+            r#"AuthResponse(UiaaInfo { params: Some(RawValue({"m.oauth": {"url": "https://server1/…"}})), session: Some("token1"), auth_error: None })"#
+        );
+        assert_eq!(redact(&out), out);
+        assert_eq!(
+            redact(r#"{"session":"dummy"} {\"session\":\"dummy\"} session="other""#),
+            r#"{"session":"token1"} {\"session\":\"token1\"} session="token2""#
+        );
+        assert_eq!(redact("the session: expired"), "the session: expired");
     }
 
     #[test]

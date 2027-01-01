@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use clap::{Arg, ArgAction, ArgMatches, Command as Clap};
 use diddy_core::AppPaths;
+use diddy_core::log_filter::HideAuthChallenges;
 use serde_json::{Value, json};
 
 use crate::agents::{self, AGENTS, Agent, Entry};
@@ -240,13 +241,18 @@ fn print(text: &str) -> ExitCode {
 }
 
 fn log(default: &str) {
+    use tracing_subscriber::filter::FilterExt as _;
+    use tracing_subscriber::layer::{Layer as _, SubscriberExt as _};
+    use tracing_subscriber::util::SubscriberInitExt as _;
+
     let filter = std::env::var("DIDDY_LOG").unwrap_or_else(|_| default.to_owned());
+    let filter = tracing_subscriber::EnvFilter::new(filter).and(HideAuthChallenges);
     // The standard output belongs to the results, and in `diddy mcp` to the protocol.
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+    let output = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_writer(std::io::stderr)
-        .try_init();
+        .with_filter(filter);
+    let _ = tracing_subscriber::registry().with(output).try_init();
 }
 
 fn read_stdin() -> std::io::Result<String> {
