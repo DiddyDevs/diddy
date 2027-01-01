@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "let-go-the-lift-does-not-end-the-drag"
+file = "phone_model/let_go.rs"
+find = "matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)"
+plant = "false"
+rule = "never after the lift"
+
+[[bug]]
+name = "let-go-a-swipe-to-the-side-counts"
+file = "phone_model/let_go.rs"
+find = "x.abs() > y.abs()"
+plant = "false"
+rule = "a swipe to the side leaves the keyboard"
+
+[[bug]]
+name = "let-go-answers-again-and-again"
+file = "phone_model/let_go.rs"
+find = "self.drag.filter(|_| !far)"
+plant = "self.drag"
+rule = "once in a drag"
+
+[[bug]]
+name = "let-go-without-a-keyboard"
+file = "phone_model/let_go.rs"
+find = "on_it.filter(|_| keyboard)"
+plant = "on_it"
+rule = "only a finger that began on it with the keyboard up puts it away"

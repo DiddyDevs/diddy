@@ -5,6 +5,7 @@
 pub mod bounce;
 pub mod flick;
 pub mod glide;
+pub mod let_go;
 pub mod nav;
 pub mod pan;
 pub mod pull;
