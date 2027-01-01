@@ -40,7 +40,10 @@ const SOURCE_JSON: &str = include_str!("../locales/en.json");
 /// The translations that ship with Diddy, `locales/<code>.json` by code. A new
 /// one is added here and to the test below. The codes are named so that the
 /// language can be picked at start without reading any of the files.
-static BUNDLED: [Bundled; 1] = [Bundled::new("de", include_str!("../locales/de.json"))];
+static BUNDLED: [Bundled; 2] = [
+    Bundled::new("de", include_str!("../locales/de.json")),
+    Bundled::new("zh-Hans", include_str!("../locales/zh-Hans.json")),
+];
 
 struct Bundled {
     code: &'static str,
@@ -363,6 +366,12 @@ mod tests {
         assert!(file::completion(&file, source()) >= 95);
     }
 
+    #[test]
+    fn zh_hans_covers_every_text_of_english() {
+        let file = file::load(include_str!("../locales/zh-Hans.json"), source()).unwrap();
+        assert_eq!(file::completion(&file, source()), 100);
+    }
+
     // One test, as it changes the language of the whole process.
     #[test]
     fn selecting_a_language_translates_the_macros() {
@@ -397,6 +406,34 @@ mod tests {
         let first = active().map(|c| c as *const Catalog);
         select("de");
         assert_eq!(active().map(|c| c as *const Catalog), first, "built once");
+
+        // Chinese ships with Diddy; the usual zh-CN locale picks it.
+        assert_eq!(select("zh-CN"), "zh-Hans");
+        assert_eq!(active_language(), "zh-Hans");
+        assert_eq!(t!("Language"), "语言");
+        assert_eq!(
+            tn!("{{count}} member", "{{count}} members", 1usize),
+            "1 位成员"
+        );
+        assert_eq!(tc!("month", "December"), "12月");
+        assert_eq!(
+            t!(
+                "{{day}} {{month}} {{year}}",
+                day = 22,
+                month = tc!("month", "December"),
+                year = 2026
+            ),
+            "2026年12月22日"
+        );
+        assert_eq!(
+            t!(
+                "{{weekday}} {{day}} {{month}}",
+                weekday = tc!("short weekday", "Tue"),
+                day = 22,
+                month = tc!("short month", "Dec")
+            ),
+            "周二，12月22日"
+        );
 
         // German ships with Diddy, so removing this device's file shows it again.
         assert!(remove_language("de"));
