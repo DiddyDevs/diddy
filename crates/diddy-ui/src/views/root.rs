@@ -167,7 +167,7 @@ impl DiddyRoot {
         .detach();
         crate::hidden_window::follow(window, cx);
         #[cfg(target_family = "wasm")]
-        crate::wake::follow_page(window, cx);
+        crate::wake::follow_page(window);
         cx.observe_window_activation(window, |this, window, cx| {
             let focused = window.is_window_active();
             let changed = this

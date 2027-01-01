@@ -59,7 +59,7 @@ impl Hidden {
 
 /// Follows whether the tab of `window` is hidden.
 #[cfg(target_family = "wasm")]
-pub(crate) fn follow_page(window: &mut Window, cx: &mut App) {
+pub(crate) fn follow_page(window: &mut Window) {
     let mut hidden = Hidden::default();
     window
         .observe_window_visibility(move |visibility, _, cx| {
