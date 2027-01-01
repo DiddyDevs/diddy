@@ -10,6 +10,8 @@ pub enum About {
         /// The thread it is in; `None` for the main timeline.
         thread_root: Option<String>,
         sent_ts_ms: u64,
+        /// A mention or keyword.
+        highlight: bool,
     },
     /// Someone is calling.
     Call,
@@ -22,6 +24,7 @@ pub fn seen(about: &About, mark: &ReadMark) -> bool {
         event_id,
         thread_root,
         sent_ts_ms,
+        ..
     } = about
     else {
         return false;
@@ -84,6 +87,7 @@ impl Notified {
         event_id: String,
         thread_root: Option<String>,
         sent_ts_ms: u64,
+        highlight: bool,
     ) {
         if event_id.is_empty() {
             self.0.remove(&tag);
@@ -94,8 +98,22 @@ impl Notified {
                     event_id,
                     thread_root,
                     sent_ts_ms,
+                    highlight,
                 },
             );
+        }
+    }
+
+    /// The message a click on the notification of `tag` leads to: that of a mention or keyword.
+    /// Every other notification leads to the end of its room, where its newest message is.
+    pub fn target(&self, tag: &str) -> Option<&str> {
+        match self.0.get(tag)? {
+            About::Message {
+                event_id,
+                highlight: true,
+                ..
+            } => Some(event_id),
+            _ => None,
         }
     }
 
@@ -141,6 +159,7 @@ mod tests {
             event_id: "$new".into(),
             thread_root: thread.map(str::to_owned),
             sent_ts_ms: 100,
+            highlight: false,
         }
     }
 
@@ -161,6 +180,19 @@ mod tests {
 
     fn thread(root: &str) -> ReadThread {
         ReadThread::Thread(root.into())
+    }
+
+    #[test]
+    fn a_click_leads_to_the_message_of_a_mention_only() {
+        let mut notified = Notified::default();
+        assert_eq!(notified.target("a"), None);
+        notified.note_message("a".into(), "$mention".into(), None, 100, true);
+        assert_eq!(notified.target("a"), Some("$mention"));
+        // Replaced by a plain message, as its notification was.
+        notified.note_message("a".into(), "$plain".into(), None, 200, false);
+        assert_eq!(notified.target("a"), None);
+        notified.note("a".into(), About::Call);
+        assert_eq!(notified.target("a"), None);
     }
 
     #[test]
@@ -275,11 +307,11 @@ mod tests {
         let mut notified = Notified::default();
         notified.note("a".into(), About::Call);
         // A message arrives during the call: the call ending leaves it.
-        notified.note_message("a".into(), "$new".into(), None, 100);
+        notified.note_message("a".into(), "$new".into(), None, 100, false);
         assert!(!notified.take_ended_call("a"));
         // A notice of Diddy's own replaces it, and reading does not take
         // that back.
-        notified.note_message("a".into(), String::new(), None, 0);
+        notified.note_message("a".into(), String::new(), None, 0, false);
         assert!(!notified.take_read("a"));
     }
 }

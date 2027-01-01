@@ -38,6 +38,8 @@ pub struct Toast {
     pub key: String,
     /// The room a click opens; `None` for the invitations.
     pub room_id: Option<String>,
+    /// The message a click leads to, for a mention or keyword.
+    pub event_id: Option<String>,
     pub title: String,
     pub body: String,
     /// A mention: the avatar gets the accent ring.
@@ -117,6 +119,7 @@ mod tests {
         Toast {
             key: key.into(),
             room_id: Some(key.into()),
+            event_id: None,
             title: key.into(),
             body: "hi".into(),
             highlight: false,

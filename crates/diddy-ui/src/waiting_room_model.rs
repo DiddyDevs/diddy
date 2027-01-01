@@ -14,13 +14,21 @@ pub struct Wanted {
     pub reveal: bool,
 }
 
+/// Where a clicked notification leads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub room: String,
+    /// The message to show there; `None` for the end of the room.
+    pub event: Option<String>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WaitingRoom {
     /// Counts what makes an earlier request moot.
     turn: u64,
     wanted: Option<Wanted>,
     /// A notification may precede both login and the first room list.
-    notification: Option<String>,
+    notification: Option<Notice>,
 }
 
 impl WaitingRoom {
@@ -44,17 +52,17 @@ impl WaitingRoom {
         available && self.is_current(ticket)
     }
 
-    pub fn notify_room(&mut self, id: String) {
+    pub fn notify_room(&mut self, room: String, event: Option<String>) {
         self.left();
-        self.notification = Some(id);
+        self.notification = Some(Notice { room, event });
     }
 
     /// Consume the click only when its destination can be resolved.
     pub fn take_notification<T>(
         &mut self,
         resolve: impl FnOnce(&str) -> Option<T>,
-    ) -> Option<(String, T)> {
-        let destination = resolve(self.notification.as_deref()?)?;
+    ) -> Option<(Notice, T)> {
+        let destination = resolve(&self.notification.as_ref()?.room)?;
         Some((self.notification.take()?, destination))
     }
 
@@ -108,7 +116,7 @@ mod tests {
     #[test]
     fn a_new_click_cancels_the_room_wait_and_a_move_cancels_the_switch() {
         let mut waiting = WaitingRoom::default();
-        waiting.notify_room("!old".into());
+        waiting.notify_room("!old".into(), None);
         let background = waiting.ask();
         assert_eq!(waiting.take_notification(|_| Some(())), None);
         assert!(waiting.can_promote(background, true));
@@ -117,6 +125,17 @@ mod tests {
         assert!(!waiting.can_promote(background, true));
         waiting.left();
         assert!(!waiting.can_promote(newer, true));
+    }
+
+    #[test]
+    fn a_click_hands_over_its_message_once_the_room_is_there() {
+        let mut waiting = WaitingRoom::default();
+        waiting.notify_room("!a".into(), Some("$mention".into()));
+        assert_eq!(waiting.take_notification(|_| None::<()>), None);
+        let (notice, ()) = waiting.take_notification(|_| Some(())).unwrap();
+        assert_eq!(notice.room, "!a");
+        assert_eq!(notice.event.as_deref(), Some("$mention"));
+        assert_eq!(waiting.take_notification(|_| Some(())), None);
     }
 
     #[test]

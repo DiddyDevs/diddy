@@ -310,7 +310,7 @@ impl TimelineView {
         })
         .detach();
 
-        let handled_target = state.read(cx).event_target.as_ref().map_or(0, |t| t.seq);
+        let handled_target = state.read(cx).shown_target;
         cx.observe(&crate::settings::store(cx), |this, _, cx| {
             let filter = TimelineFilter {
                 expired_before_ms: this.filter.expired_before_ms,
@@ -660,8 +660,14 @@ impl TimelineView {
         if target.seq <= self.handled_target || !self.is_current(&target.room_id) {
             return;
         }
-        self.handled_target = target.seq;
+        self.mark_target_shown(target.seq, cx);
         self.scroll_to_event(&target.event_id, cx);
+    }
+
+    /// No timeline has to follow the request `seq` any more.
+    fn mark_target_shown(&mut self, seq: u64, cx: &mut Context<Self>) {
+        self.handled_target = seq;
+        self.state.update(cx, |state, _| state.shown_target = seq);
     }
 
     fn highlight(&mut self, event_id: String, cx: &mut Context<Self>) {
@@ -1407,7 +1413,7 @@ impl TimelineView {
                 .filter(|target| target.seq > self.handled_target && target.room_id == new);
             match target {
                 Some(target) => {
-                    self.handled_target = target.seq;
+                    self.mark_target_shown(target.seq, cx);
                     if self.left_room_has(&new, &target.event_id) {
                         let kept = self.show_left_room(&new);
                         self.open_live(new.clone(), kept, cx);

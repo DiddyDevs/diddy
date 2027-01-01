@@ -105,6 +105,10 @@ pub struct AppState {
     /// The latest request to show an event (search results, notifications,
     /// pins…); the timeline opens its room at it. See [`AppState::open_event`].
     pub event_target: Option<EventTarget>,
+    /// The [`EventTarget::seq`] a timeline showed last. A timeline that is made afresh (a new
+    /// window, another account) starts from it, not from the newest request: that one may have
+    /// come just before it, from a click on a notification.
+    pub(crate) shown_target: u64,
     /// A space opened as a room by its "Event Timeline" (developer tools).
     /// Spaces are not in [`Self::rooms`], so it keeps its own summary.
     space_room: Option<RoomSummary>,
@@ -471,6 +475,7 @@ impl AppState {
             waiting_room: WaitingRoom::default(),
             outside_link: OutsideLink::default(),
             event_target: None,
+            shown_target: 0,
             invites: Vec::new(),
             typing_rooms: HashSet::new(),
             invites_loaded: false,
@@ -749,12 +754,14 @@ impl AppState {
     }
 
     /// Opens the account `id` and then, as a click on one of its
-    /// notifications asks, the room `room_id` or (`None`) its invitations.
+    /// notifications asks, the room `room_id` or (`None`) its invitations. In the room,
+    /// `event_id` is the message to show.
     pub fn open_account_at(
         &mut self,
         ticket: Ticket,
         id: &str,
         room_id: Option<String>,
+        event_id: Option<String>,
         cx: &mut Context<Self>,
     ) {
         let Some(account) = self.background.iter().find(|a| a.account_id() == id) else {
@@ -784,7 +791,7 @@ impl AppState {
                 };
                 state.switch_account(switched, cx);
                 match room_id {
-                    Some(room_id) => state.open_notified_room(room_id, cx),
+                    Some(room_id) => state.open_notified_room(room_id, event_id, cx),
                     None if !state.invites.is_empty() => state.open_inbox(Page::Invites, cx),
                     None => {}
                 }
@@ -1035,8 +1042,13 @@ impl AppState {
                 if !account.session_expired && account.core.notifications_allowed_in(&room_id) {
                     let account_id = account.account_id();
                     let tag = desktop::notification_tag(&account_id, &room_id);
-                    self.notified
-                        .note_message(tag, event_id, thread_root, sent_ts_ms);
+                    self.notified.note_message(
+                        tag,
+                        event_id,
+                        thread_root,
+                        sent_ts_ms,
+                        is_highlight,
+                    );
                     let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
                     let sound = message_sound(is_highlight);
@@ -1300,14 +1312,24 @@ impl AppState {
     /// Selects `room_id` and has the timeline scroll to `event_id` and
     /// highlight it, loading the messages around it if they are not loaded.
     pub fn open_event(&mut self, room_id: String, event_id: String, cx: &mut Context<Self>) {
+        self.aim_at(room_id.clone(), event_id);
+        // Moves the rail to where the room is listed, as for the switcher.
+        self.reveal_room(room_id, cx);
+    }
+
+    /// Has the timeline of `room_id` scroll to `event_id` once it shows that room.
+    fn aim_at(&mut self, room_id: String, event_id: String) {
         let seq = self.event_target.as_ref().map_or(0, |target| target.seq) + 1;
         self.event_target = Some(EventTarget {
-            room_id: room_id.clone(),
+            room_id,
             event_id,
             seq,
         });
-        // Moves the rail to where the room is listed, as for the switcher.
-        self.reveal_room(room_id, cx);
+    }
+
+    /// The message a click on the notification of `tag` leads to.
+    pub(crate) fn notified_event(&self, tag: &str) -> Option<String> {
+        self.notified.target(tag).map(str::to_owned)
     }
 
     /// Moves to a rail entry on the way to a room that is opened there. With
@@ -1682,24 +1704,32 @@ impl AppState {
     }
 
     /// Notifications can arrive before the restored account's first room list.
-    /// A phone keeps the tab it will return to.
-    pub(crate) fn open_notified_room(&mut self, room_id: String, cx: &mut Context<Self>) {
+    /// A phone keeps the tab it will return to. `event_id` is the message to show there.
+    pub(crate) fn open_notified_room(
+        &mut self,
+        room_id: String,
+        event_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         if self.session_expired || !matches!(self.session, SessionState::LoggedIn { .. }) {
             return;
         }
-        self.waiting_room.notify_room(room_id);
+        self.waiting_room.notify_room(room_id, event_id);
         self.follow_notification(cx);
     }
 
     fn follow_notification(&mut self, cx: &mut Context<Self>) {
         // The core reports spaces before their matching room list.
-        let Some((id, selection)) = self.waiting_room.take_notification(|id| {
+        let Some((notice, selection)) = self.waiting_room.take_notification(|id| {
             rail::notification_selection(id, &self.rooms, &self.rail, &self.spaces, self.phone)
         }) else {
             return;
         };
         self.move_rail(selection);
-        self.select_room(id, cx);
+        if let Some(event_id) = notice.event {
+            self.aim_at(notice.room.clone(), event_id);
+        }
+        self.select_room(notice.room, cx);
     }
 
     /// Selects `room_id`, or as soon as the core reports it if it is new.
@@ -1856,6 +1886,7 @@ impl AppState {
             Toast {
                 key: key.to_owned(),
                 room_id: None,
+                event_id: None,
                 title,
                 body,
                 highlight: false,
@@ -1881,6 +1912,7 @@ impl AppState {
             Toast {
                 key: toast_model::CALL_OVER_KEY.to_owned(),
                 room_id: Some(over.room_id),
+                event_id: None,
                 title,
                 body: text.to_owned(),
                 highlight: false,
@@ -1911,6 +1943,7 @@ impl AppState {
             Toast {
                 key: format!("{}{}", toast_model::NOT_SENT_KEY, place.room_id),
                 room_id: room.map(|room| room.id.clone()),
+                event_id: None,
                 title,
                 body: message.error_text(),
                 highlight: false,
@@ -1980,7 +2013,7 @@ impl AppState {
         };
         match toast.room_id {
             Some(room_id) => {
-                self.open_notified_room(room_id, cx);
+                self.open_notified_room(room_id, toast.event_id, cx);
                 crate::uncover_rooms(cx);
             }
             None if key == toast_model::INVITES_KEY && !self.invites.is_empty() => {
@@ -2336,14 +2369,20 @@ impl AppState {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
                     let sound = message_sound(is_highlight);
                     let tag = desktop::notification_tag(&self.core.account_id(), &room_id);
-                    self.notified
-                        .note_message(tag, event_id, thread_root, sent_ts_ms);
+                    self.notified.note_message(
+                        tag.clone(),
+                        event_id,
+                        thread_root,
+                        sent_ts_ms,
+                        is_highlight,
+                    );
                     if self.window_focused {
                         // Looking at the app: a card inside it, not the system's.
                         self.push_toast(
                             Toast {
                                 key: room_id.clone(),
                                 room_id: Some(room_id),
+                                event_id: self.notified_event(&tag),
                                 title,
                                 body,
                                 highlight: is_highlight,

@@ -48,3 +48,13 @@ file = "waiting_room_model.rs"
 find = "available && self.is_current(ticket)"
 plant = "available"
 rule = "a room or space is only opened while the user still waits for it"
+
+[[bug]]
+name = "notification-keeps-the-message-of-an-earlier-click"
+file = "waiting_room_model.rs"
+find = """self.left();
+        self.notification = Some(Notice { room, event })"""
+plant = """let earlier = self.notification.take().and_then(|notice| notice.event);
+        self.left();
+        self.notification = Some(Notice { room, event: earlier.or(event) })"""
+rule = "a click leads to its own message"

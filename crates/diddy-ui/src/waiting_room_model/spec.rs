@@ -55,6 +55,10 @@ struct State {
     opened: bool,
     /// Something was opened that was not expected, or before it was listed.
     astray: bool,
+    /// The message of the last notification clicked.
+    clicked: Option<String>,
+    /// A click led to another message than its own.
+    wrong_message: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -83,17 +87,25 @@ fn open(s: &mut State, id: &str) {
     s.waiting.left();
 }
 
+/// A notification about the room `id` is clicked, each with a message of its own.
+fn click(s: &mut State, id: &str) {
+    let event = Some(format!("${}", s.asked));
+    s.clicked.clone_from(&event);
+    s.waiting.notify_room(id.to_owned(), event);
+}
+
 /// The room list and the space list changed: whatever is waited for may be there.
 fn look(s: &mut State) {
     let listed = |spaces: bool| {
         let listed = &s.listed;
         move |id: &str| listed.iter().any(|t| t.id == id && t.space == spaces)
     };
-    if let Some((id, ())) = s
+    if let Some((notice, ())) = s
         .waiting
         .take_notification(|id| listed(false)(id).then_some(()))
     {
-        open(s, &id);
+        s.wrong_message |= notice.event != s.clicked;
+        open(s, &notice.room);
     } else if let Some(space) = s.waiting.take_space(listed(true)) {
         open(s, &space);
     } else if let Some(wanted) = s.waiting.take_room(listed(false)) {
@@ -118,6 +130,8 @@ impl Model for Waiting {
             signed_out: false,
             opened: false,
             astray: false,
+            clicked: None,
+            wrong_message: false,
         }
     }
 
@@ -177,7 +191,7 @@ impl Model for Waiting {
                 if s.waiting.can_promote(ticket, available) {
                     s.astray |= !current || !available;
                     let target = TARGETS[2];
-                    s.waiting.notify_room(target.id.to_owned());
+                    click(s, target.id);
                     if !s.listed.contains(&target) {
                         s.coming.insert(target);
                     }
@@ -189,7 +203,7 @@ impl Model for Waiting {
             Action::Notification(target) => {
                 s.asked += 1;
                 s.expected = Some((s.asked, target));
-                s.waiting.notify_room(target.id.to_owned());
+                click(s, target.id);
                 if !s.listed.contains(&target) {
                     s.coming.insert(target);
                 }
@@ -249,6 +263,11 @@ impl Model for Waiting {
                 "a room or space is only opened while the user still waits for it",
                 "□ ¬astray",
                 |_, s: &State| !s.astray,
+            ),
+            Rule::always(
+                "a click leads to its own message",
+                "□ (take = (room, event) ⇒ event = event of the last click)",
+                |_, s: &State| !s.wrong_message,
             ),
             Rule::settled(
                 "what was asked for last is opened once it is there",
