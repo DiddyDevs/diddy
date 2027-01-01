@@ -290,6 +290,17 @@ impl SecurityCenter {
         self.open(Dialog::Panel, window, cx);
     }
 
+    /// The "Create a recovery key" of the "Welcome to Diddy" guide.
+    pub fn open_setup_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.inline_recovery {
+            return;
+        }
+        self.from_panel = false;
+        self.from_choice = false;
+        self.prompted = false;
+        self.open(Dialog::SetupRecovery { after_reset: false }, window, cx);
+    }
+
     /// Opens the choice of how to verify this session.
     pub fn open_verify(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.inline_recovery {

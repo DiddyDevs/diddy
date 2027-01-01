@@ -1,6 +1,6 @@
-//! When to ask "Verify this session" by itself, and what its two ways of
-//! verifying say. Pure, so the rules are tested without a homeserver;
-//! `views/security.rs` only draws them.
+//! When to ask "Verify this session" by itself, what its two ways of
+//! verifying say, and when to ask for a recovery key. Pure, so the rules are
+//! tested without a homeserver; the views only draw them.
 
 use diddy_core::{DeviceVerification, EncryptionStatus, RecoveryStatus};
 
@@ -28,6 +28,47 @@ pub fn should_prompt(
 pub fn choice_is_over(status: &EncryptionStatus, prompted: bool) -> bool {
     status.device == DeviceVerification::Verified
         && (prompted || status.cross_signing.is_complete())
+}
+
+/// Whether the account keeps its message keys in a backup that nobody holds
+/// the key to, as a new account does: recovery was never set up. Turning
+/// recovery off on purpose turns the backup off too, which respects that
+/// choice without anything to remember.
+pub fn recovery_missing(status: &EncryptionStatus, expired: bool) -> bool {
+    !expired && status.can_set_up_recovery() && status.backup.is_on()
+}
+
+/// What the "Welcome to Diddy" guide's step about the recovery key offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryOffer {
+    Create,
+    /// The account has one by now, made here or on another device. Creating
+    /// one here would replace it.
+    AlreadySetUp,
+    /// Nothing can be said or done right now.
+    Nothing,
+}
+
+pub fn recovery_offer(status: &EncryptionStatus, expired: bool) -> RecoveryOffer {
+    if recovery_missing(status, expired) {
+        return RecoveryOffer::Create;
+    }
+    match status.recovery {
+        RecoveryStatus::Enabled | RecoveryStatus::Incomplete => RecoveryOffer::AlreadySetUp,
+        RecoveryStatus::Unknown | RecoveryStatus::Disabled => RecoveryOffer::Nothing,
+    }
+}
+
+/// What the phone's list of settings says beside "Encryption".
+pub fn encryption_value(status: &EncryptionStatus, expired: bool) -> Option<&'static str> {
+    match status.device {
+        DeviceVerification::Verified if recovery_missing(status, expired) => {
+            Some(diddy_i18n::t!("No recovery key"))
+        }
+        DeviceVerification::Verified => Some(diddy_i18n::t!("Verified")),
+        DeviceVerification::Unverified => Some(diddy_i18n::t!("Not verified")),
+        DeviceVerification::Unknown => None,
+    }
 }
 
 /// One of the ways to verify, as the choice sheet offers it.
@@ -142,6 +183,7 @@ pub fn dismiss_label(prompted: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diddy_core::BackupStatus;
 
     fn unverified() -> EncryptionStatus {
         EncryptionStatus {
@@ -258,6 +300,71 @@ mod tests {
                 .hint
                 .contains("not set up")
         );
+    }
+
+    /// A new account: verified, with a backup and no recovery key.
+    fn fresh() -> EncryptionStatus {
+        EncryptionStatus {
+            device: DeviceVerification::Verified,
+            has_identity: true,
+            recovery: RecoveryStatus::Disabled,
+            backup: BackupStatus::Enabled,
+            cross_signing: diddy_core::CrossSigningStatus {
+                has_master: true,
+                has_self_signing: true,
+                has_user_signing: true,
+            },
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_new_account_lacks_a_recovery_key() {
+        assert!(recovery_missing(&fresh(), false));
+        let mut status = fresh();
+        status.backup = BackupStatus::Downloading;
+        assert!(recovery_missing(&status, false));
+        assert!(!recovery_missing(&fresh(), true));
+    }
+
+    #[test]
+    fn no_recovery_key_is_asked_for_where_one_is_set_up_or_not_wanted() {
+        let mut status = fresh();
+        status.recovery = RecoveryStatus::Enabled;
+        assert!(!recovery_missing(&status, false));
+        // Turned off on purpose, which takes the backup with it.
+        let mut status = fresh();
+        status.backup = BackupStatus::Inactive;
+        assert!(!recovery_missing(&status, false));
+        // This session could not upload the keys of the identity.
+        let mut status = fresh();
+        status.device = DeviceVerification::Unverified;
+        status.cross_signing = Default::default();
+        assert!(!recovery_missing(&status, false));
+        assert!(!recovery_missing(&EncryptionStatus::default(), false));
+    }
+
+    #[test]
+    fn the_guide_never_offers_a_second_key() {
+        assert_eq!(recovery_offer(&fresh(), false), RecoveryOffer::Create);
+        let mut status = fresh();
+        for recovery in [RecoveryStatus::Enabled, RecoveryStatus::Incomplete] {
+            status.recovery = recovery;
+            assert_eq!(recovery_offer(&status, false), RecoveryOffer::AlreadySetUp);
+        }
+        status.recovery = RecoveryStatus::Unknown;
+        assert_eq!(recovery_offer(&status, false), RecoveryOffer::Nothing);
+        assert_eq!(recovery_offer(&fresh(), true), RecoveryOffer::Nothing);
+    }
+
+    #[test]
+    fn the_settings_list_says_what_is_missing() {
+        assert_eq!(encryption_value(&fresh(), false), Some("No recovery key"));
+        let mut status = fresh();
+        status.recovery = RecoveryStatus::Enabled;
+        assert_eq!(encryption_value(&status, false), Some("Verified"));
+        assert_eq!(encryption_value(&unverified(), false), Some("Not verified"));
+        assert_eq!(encryption_value(&EncryptionStatus::default(), false), None);
     }
 
     #[test]
