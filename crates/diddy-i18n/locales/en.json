@@ -1103,6 +1103,10 @@
       "one": "{{count}} unread conversation",
       "other": "{{count}} unread conversations"
     },
+    "{{count}} new notifications": {
+      "one": "{{count}} new notification",
+      "other": "{{count}} new notifications"
+    },
     "You're all caught up": "You're all caught up",
     "New notifications will show up here.": "New notifications will show up here.",
     "{{sender}} in {{room}}": "{{sender}} in {{room}}",

@@ -21,7 +21,7 @@ use gpui::{
 };
 
 pub(super) mod dividers;
-mod floats;
+pub(super) mod floats;
 pub(super) mod sender;
 
 use super::link_cards;

@@ -1105,6 +1105,10 @@
     },
     "You're all caught up": "你已全部看完",
     "New notifications will show up here.": "新通知会显示在这里。",
+    "{{count}} new notifications": {
+      "one": "{{count}} 条新通知",
+      "other": "{{count}} 条新通知"
+    },
     "{{sender}} in {{room}}": "{{room}} 中的 {{sender}}",
     "This message is gone (deleted, or no longer available to you).": "此消息已不存在（已删除或不再可供你查看）。",
     "This message is past the room's retention time.": "此消息已超出房间的保留时间。",

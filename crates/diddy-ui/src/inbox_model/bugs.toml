@@ -20,3 +20,31 @@ file = "inbox_model.rs"
 find = "!self.is_for(rooms)"
 plant = "rooms.is_empty()"
 rule = "an answer for other rooms changes nothing"
+
+[[bug]]
+name = "notifications-read-turns-unread-again"
+file = "inbox_model.rs"
+find = "item.is_read |= read.contains(item.event_id.as_str())"
+plant = "item.is_read = read.contains(item.event_id.as_str())"
+rule = "read never becomes unread"
+
+[[bug]]
+name = "notifications-late-page-taken-over"
+file = "inbox_model.rs"
+find = "generation != self.generation || self.status != FeedStatus::Loading"
+plant = "self.status != FeedStatus::Loading"
+rule = "an answer for another filter changes nothing"
+
+[[bug]]
+name = "notifications-refreshed-twice-listed"
+file = "inbox_model.rs"
+find = "self.seen.insert(new.event_id.clone())"
+plant = "true"
+rule = "no notification twice"
+
+[[bug]]
+name = "notifications-old-page-loads-behind-the-new-list"
+file = "inbox_model.rs"
+find = "self.generation = self.generation.wrapping_add(1)"
+plant = "()"
+rule = "the list has no gaps"
