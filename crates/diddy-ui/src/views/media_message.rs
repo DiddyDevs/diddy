@@ -28,8 +28,8 @@ use crate::components::{IconButton, Spinner, Tooltip, h_flex, v_flex};
 use crate::icons::Icon;
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
-    PICTURE_RADIUS, detail_line, file_badge, file_viewer, fit_within, inline_box, upload_fraction,
-    upload_label, view_key, waits_for_view,
+    PICTURE_RADIUS, detail_line, file_badge, file_viewer, fit_within, inline_box, save_label,
+    upload_fraction, upload_label, view_key, waits_for_view,
 };
 use crate::originals;
 use crate::rich_text::{EndRoom, MentionContext, RichText, rich_text_element};
@@ -479,23 +479,51 @@ fn file_content(
         .into_any_element()
 }
 
-/// Downloads the file: turns into a spinner meanwhile and offers another try
-/// after a failure.
+/// Downloads the file: cancels while it does, offers another try after a failure, and shows where
+/// it went.
 pub(super) fn save_button(
     key: &str,
     media: &MediaContent,
     state: &Option<SaveState>,
 ) -> AnyElement {
-    if matches!(state, Some(SaveState::Saving)) {
-        return div()
-            .size(px(32.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(Spinner::new().size(px(16.)))
-            .into_any_element();
+    match state {
+        Some(SaveState::Choosing | SaveState::Cancelling) => {
+            return div()
+                .size(px(32.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Spinner::new().size(px(16.)))
+                .into_any_element();
+        }
+        Some(SaveState::Saving(_)) => {
+            let source = media.source.clone();
+            return h_flex()
+                .flex_none()
+                .children(media_cache::watch_save(state))
+                .child(
+                    IconButton::new(
+                        ElementId::Name(SharedString::from(format!("cancel-download-{key}"))),
+                        Icon::Cross,
+                        diddy_i18n::t!("Cancel"),
+                    )
+                    .on_click(move |_, _, cx| media_cache::cancel_save(&source, cx)),
+                )
+                .into_any_element();
+        }
+        Some(SaveState::Saved(_) | SaveState::Failed(_)) | None => {}
     }
+    let show =
+        (matches!(state, Some(SaveState::Saved(_))) && media_cache::OPENS_OTHER_APPS).then(|| {
+            let source = media.source.clone();
+            IconButton::new(
+                ElementId::Name(SharedString::from(format!("show-download-{key}"))),
+                Icon::External,
+                diddy_i18n::t!("Show in Folder"),
+            )
+            .on_click(move |_, _, cx| media_cache::show_saved(&source, cx))
+        });
     let failed = matches!(state, Some(SaveState::Failed(_)));
     let (glyph, label) = if failed {
         (Icon::Reload, diddy_i18n::t!("Retry Download"))
@@ -503,14 +531,19 @@ pub(super) fn save_button(
         (Icon::Download, diddy_i18n::t!("Download"))
     };
     let media = media.clone();
-    IconButton::new(
+    let download = IconButton::new(
         ElementId::Name(SharedString::from(format!("download-{key}"))),
         glyph,
         label,
     )
     .disabled(media.upload.is_some())
-    .on_click(move |_, _, cx| media_cache::save(&media, cx))
-    .into_any_element()
+    .on_click(move |_, _, cx| media_cache::save(&media, cx));
+    h_flex()
+        .flex_none()
+        .gap(px(4.))
+        .children(show)
+        .child(download)
+        .into_any_element()
 }
 
 /// How far the upload of a local echo is.
@@ -550,7 +583,8 @@ pub(super) fn download_status(
     quiet: gpui::Hsla,
 ) -> Option<(String, gpui::Hsla)> {
     match state {
-        Some(SaveState::Saving) => Some((diddy_i18n::t!("Saving…").to_owned(), quiet)),
+        Some(SaveState::Saving(percent)) => Some((save_label(*percent), quiet)),
+        Some(SaveState::Choosing | SaveState::Cancelling) => Some((save_label(None), quiet)),
         Some(SaveState::Saved(path)) => Some((
             diddy_i18n::t!("Saved to {{path}}", path = path.display()),
             theme.success,

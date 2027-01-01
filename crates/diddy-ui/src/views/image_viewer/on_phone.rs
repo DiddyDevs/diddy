@@ -536,7 +536,7 @@ impl ImageViewer {
         } else {
             // A narrow window of a computer.
             let state = media_cache::save_state(&self.media.source, cx);
-            let saving = matches!(state, Some(SaveState::Saving));
+            let saving = state.as_ref().is_some_and(SaveState::is_saving);
             let media = self.media.clone();
             round("viewer-save", Icon::Download, !saving)
                 .on_click(move |_, _, cx| media_cache::save(&media, cx))
@@ -571,9 +571,10 @@ impl ImageViewer {
                 .map(|(at, count)| {
                     diddy_i18n::t!("{{index}} of {{count}}", index = at + 1, count = count)
                 });
-        let status = save_status(&media_cache::save_state(&self.media.source, cx), &theme)
-            .filter(|_| !shares);
+        let state = media_cache::save_state(&self.media.source, cx);
+        let status = save_status(&state, &theme).filter(|_| !shares);
         v_flex()
+            .children(media_cache::watch_save(&state))
             .absolute()
             .bottom_0()
             .left_0()

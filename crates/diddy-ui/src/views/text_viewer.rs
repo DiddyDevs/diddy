@@ -150,7 +150,7 @@ impl Render for TextViewer {
         let viewport = window.viewport_size();
         let width = (f32::from(viewport.width) - 48.).clamp(280., 960.);
         let state = media_cache::save_state(&self.media.source, cx);
-        let saving = matches!(state, Some(SaveState::Saving));
+        let saving = state.as_ref().is_some_and(SaveState::is_saving);
         let status = save_status(&state, &theme);
         let media = self.media.clone();
         let ready = matches!(self.load, Load::Ready(_));
@@ -273,6 +273,7 @@ impl Render for TextViewer {
             .left_0()
             .size_full()
             .items_center()
+            .children(media_cache::watch_save(&state))
             .child(phone::dim(STAGE))
             .occlude()
             // A click on the dark area around the text closes the viewer.

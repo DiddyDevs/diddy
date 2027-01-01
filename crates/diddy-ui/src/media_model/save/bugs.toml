@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "second-save-beside-the-first"
+file = "media_model/save.rs"
+find = "!state.is_some_and(Self::is_saving)"
+plant = "true"
+rule = "a file is saved once at a time"
+
+[[bug]]
+name = "cancelled-save-is-failed"
+file = "media_model/save.rs"
+find = "*self == Self::Cancelling"
+plant = "false"
+rule = "a cancelled save never shows as failed"
+
+[[bug]]
+name = "progress-forgets-the-cancel"
+file = "media_model/save.rs"
+find = "self.can_cancel() && *self != next"
+plant = "*self != next"
+rule = "a cancelled save never shows as failed"
+
+[[bug]]
+name = "file-written-after-cancel-is-forgotten"
+file = "media_model/save.rs"
+find = "Some(Self::Saved(path))"
+plant = "(*self != Self::Cancelling).then_some(Self::Saved(path))"
+rule = "a written file shows as saved"

@@ -532,7 +532,7 @@ impl Render for PdfViewer {
         );
 
         let state = media_cache::save_state(&self.media.source, cx);
-        let saving = matches!(state, Some(SaveState::Saving));
+        let saving = state.as_ref().is_some_and(SaveState::is_saving);
         let status = save_status(&state, &theme);
         let media = self.media.clone();
         let ready = matches!(self.load, Load::Ready { .. });
@@ -636,6 +636,7 @@ impl Render for PdfViewer {
             })
             .pt(phone::insets().top)
             .pb(phone::insets().bottom)
+            .children(media_cache::watch_save(&state))
             .child(bar)
             .child(body)
             .children(ready.then(|| self.controls(&theme, cx)));
