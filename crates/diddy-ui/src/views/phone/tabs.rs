@@ -58,9 +58,11 @@ impl Tab {
     }
 
     fn open(self, window: &mut Window, cx: &mut App) {
-        on_root(window, cx, move |_, _, cx| {
+        on_root(window, cx, move |root, _, cx| {
             let state = AppState::global(cx);
+            // The tab on screen takes its list back to the start.
             if Self::shown(state.read(cx)) == self {
+                root.lists_to_top(cx);
                 return;
             }
             haptic(Haptic::Selection, cx);

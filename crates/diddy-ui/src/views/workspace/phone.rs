@@ -147,6 +147,15 @@ impl Workspace {
             )))
     }
 
+    /// Takes the list of the tab on screen back to its start.
+    pub(crate) fn lists_to_top(&mut self, cx: &mut Context<Self>) {
+        if self.state.read(cx).you_tab {
+            self.you.update(cx, |you, cx| you.to_top(cx));
+        } else {
+            self.sidebar.update(cx, |sidebar, cx| sidebar.to_top(cx));
+        }
+    }
+
     /// The first screens of the tabs, with the bar under them.
     fn phone_lists(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let system_bar = phone::system_bar(window, cx);

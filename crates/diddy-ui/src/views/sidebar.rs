@@ -11,12 +11,15 @@ mod resize;
 mod reveal;
 mod rows;
 mod space_rail;
+mod top;
 
 pub(crate) use self::account::own_display_name;
 pub use self::keyboard::{NextRoom, NextUnreadRoom, PreviousRoom, PreviousUnreadRoom, step_room};
 pub use self::live::SidebarEvent;
 pub use self::resize::{cached, extra_width};
 pub use self::space_rail::{SpaceRail, cached_rail};
+
+use std::collections::HashMap;
 
 use diddy_core::RoomSummary;
 use diddy_core::settings::CallDeviceKind;
@@ -36,8 +39,9 @@ use crate::components::bounce::{Scrolls, bounce};
 use crate::components::{Button, EmptyState, StatusMenu, Tooltip, h_flex, icon, skeleton, v_flex};
 use crate::home_model::HomeState;
 use crate::icons::Icon;
+use crate::phone_model::glide::Glide;
 use crate::rail::{self, ListEntry, RailSelection, Unread};
-use crate::room_list_rows::{self, Add, Entry, Header, OutOfView, Parts, Row, Section};
+use crate::room_list_rows::{self, Add, Entry, Header, Hold, OutOfView, Parts, Row, Section};
 use crate::room_preview::RowClock;
 use crate::space_auto_join::SpaceAutoJoin;
 use crate::space_model::changed_rows;
@@ -90,6 +94,11 @@ pub struct Sidebar {
     list_keys: Vec<String>,
     /// The rail entry the rows were built for.
     list_selection: Option<RailSelection>,
+    /// A phone: the keys and the place of the list of each rail entry, as it
+    /// was left.
+    left_at: HashMap<RailSelection, (Vec<String>, ListOffset)>,
+    /// The list on its way back to the start, and how far down that began.
+    to_top: Option<(Glide, Pixels)>,
     /// The rows of the room list as of the last draw.
     list_rows: Vec<Row>,
     /// What stands in the place of the rows, if there are none to show.
@@ -180,6 +189,8 @@ impl Sidebar {
             list: ListState::new(0, ListAlignment::Top, LIST_OVERDRAW),
             list_keys: Vec::new(),
             list_selection: None,
+            left_at: HashMap::new(),
+            to_top: None,
             list_rows: Vec::new(),
             list_empty: false,
             list_stale: true,
@@ -381,7 +392,8 @@ impl Sidebar {
         } else if state.phone && in_inbox {
             rows = room_list_rows::activity(state.rooms.as_slice(), state.invites.len());
         }
-        self.sync_list(rows, &selection);
+        let phone = self.state.read(cx).phone;
+        self.sync_list(rows, &selection, phone);
         self.list_empty = empty_state;
         if self.revealed != selected {
             self.reveal = selected.is_some();
@@ -389,37 +401,74 @@ impl Sidebar {
         }
     }
 
-    /// Tells the list which rows changed since it was last drawn, keeping
-    /// the row at the top of the view where it is.
-    fn sync_list(&mut self, rows: Vec<Row>, selection: &RailSelection) {
+    /// Tells the list which rows changed since it was last drawn, and puts
+    /// its view where it belongs (see [`room_list_rows::hold`]).
+    fn sync_list(&mut self, rows: Vec<Row>, selection: &RailSelection, phone: bool) {
         let keys: Vec<String> = rows.iter().map(Row::key).collect();
-        let same_list = self.list_selection.as_ref() == Some(selection);
-        self.list_selection = Some(selection.clone());
+        let left = self.list_selection.replace(selection.clone());
+        let same_list = left.as_ref() == Some(selection);
         if !same_list {
-            // It counted the rows of another list.
+            // They belonged to another list.
             self.out_of_view = OutOfView::default();
+            self.to_top = None;
         }
         self.cursor = self
             .cursor
             .and_then(|ix| room_list_rows::keep_stop(&self.list_rows, &rows, ix));
-        if let Some((range, count)) = changed_rows(&self.list_keys, &keys) {
-            let top = self.list.logical_scroll_top();
-            let pixels = -self.list.scroll_px_offset_for_scrollbar().y;
-            let anchor = room_list_rows::anchor(&self.list_keys, &keys, top.item_ix, same_list);
-            self.list.splice(range, count);
-            // Without a row to hold on to, keep the pixel offset: the list
-            // clamps it to the new rows' height while laying them out.
-            self.list.scroll_to(match anchor {
-                Some(item_ix) => ListOffset {
-                    item_ix,
-                    offset_in_item: top.offset_in_item,
-                },
-                None => ListOffset {
-                    item_ix: 0,
-                    offset_in_item: pixels,
-                },
+        let changed = changed_rows(&self.list_keys, &keys);
+        let top = self.list.logical_scroll_top();
+        let pixels = -self.list.scroll_px_offset_for_scrollbar().y;
+        let at_pixels = ListOffset {
+            item_ix: 0,
+            offset_in_item: pixels,
+        };
+        let place = if same_list {
+            changed.as_ref().map(|_| {
+                // On its way to the start: that is by pixels, whatever the rows are.
+                if let Some((glide, from)) = &self.to_top {
+                    return ListOffset {
+                        item_ix: 0,
+                        offset_in_item: *from * glide.at(),
+                    };
+                }
+                match room_list_rows::hold(&self.list_keys, &keys, top.item_ix, at_start(top)) {
+                    Hold::Start => ListOffset::default(),
+                    Hold::Row(item_ix) => ListOffset {
+                        item_ix,
+                        offset_in_item: top.offset_in_item,
+                    },
+                    // Without a row to hold on to, keep the pixel offset: the
+                    // list clamps it to the new rows' height while laying
+                    // them out.
+                    Hold::Pixels => at_pixels,
+                }
+            })
+        } else if phone {
+            // Each rail entry has its own place, also if its rows are the same.
+            if let Some(left) = left {
+                self.left_at.insert(left, (self.list_keys.clone(), top));
+            }
+            let before = self.left_at.get(selection).map(|(then, top)| {
+                let held = room_list_rows::hold(then, &keys, top.item_ix, at_start(*top));
+                match held {
+                    Hold::Row(item_ix) => ListOffset {
+                        item_ix,
+                        offset_in_item: top.offset_in_item,
+                    },
+                    Hold::Start | Hold::Pixels => ListOffset::default(),
+                }
             });
+            Some(before.unwrap_or_default())
+        } else {
+            // A computer stays as far down in the next list.
+            changed.as_ref().map(|_| at_pixels)
+        };
+        if let Some((range, count)) = changed {
+            self.list.splice(range, count);
             self.list_keys = keys;
+        }
+        if let Some(place) = place {
+            self.list.scroll_to(place);
         }
         self.list_rows = rows;
     }
@@ -432,6 +481,7 @@ impl Sidebar {
         if std::mem::take(&mut self.list_stale) {
             self.build_list(cx);
         }
+        self.glide_to_top(window);
         let phone = self.state.read(cx).phone;
         self.clock = RowClock::now(crate::settings::hour24(cx));
         // The rows out of view keep the height they were measured with.
@@ -607,6 +657,11 @@ impl Sidebar {
         self.state
             .update(cx, |state, cx| state.toggle_category(category, cx));
     }
+}
+
+/// Whether the view is at the start of the list, where it stays.
+fn at_start(top: ListOffset) -> bool {
+    top.item_ix == 0 && top.offset_in_item <= px(1.)
 }
 
 impl Render for Sidebar {

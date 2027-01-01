@@ -44,6 +44,12 @@ impl YouView {
         }
     }
 
+    /// Back to the start, at once: the tab is hardly longer than the screen.
+    pub(crate) fn to_top(&mut self, cx: &mut Context<Self>) {
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
+    }
+
     fn set_status(&mut self, presence: Presence, message: Option<String>, cx: &mut Context<Self>) {
         let request = self.state.read(cx).core().set_presence(presence, message);
         crate::spawn_request(cx, async move {

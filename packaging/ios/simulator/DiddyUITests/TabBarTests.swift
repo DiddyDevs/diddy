@@ -13,6 +13,12 @@ final class TabBarTests: DiddyTest {
         try waitFor("all rooms are there") { (try self.status()["rooms"] as? [Any])?.count ?? 0 >= 16 }
         pause(4)
         shot("1-dark")
+        let width = app.frame.width, height = app.frame.height
+        // Further down, then the tab on screen goes back to the top.
+        drag(from: 600, to: 300)
+        tap(width / 8 + 10, height - 50)
+        pause(2)
+        shot("2-back-at-the-top")
         // Other letters and pictures under its edges.
         drag(from: 600, to: 555)
         shot("2-scrolled")
@@ -22,7 +28,6 @@ final class TabBarTests: DiddyTest {
         shot("3-light")
         try Control.send("change_settings", ["values": ["theme_mode": "dark"]])
         pause(2)
-        let width = app.frame.width, height = app.frame.height
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: width / 2, dy: 420))
             .press(forDuration: 1.2)
         pause(2)
