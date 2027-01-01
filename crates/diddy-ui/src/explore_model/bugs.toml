@@ -27,3 +27,24 @@ file = "explore_model.rs"
 find = "Some((key.to_owned(), None))"
 plant = "(!self.running.contains(key)).then(|| (key.to_owned(), None))"
 rule = "the room asked for is shown once it is there"
+
+[[bug]]
+name = "join-refusal-survives-leaving"
+file = "explore_model.rs"
+find = "self.prompt = None"
+plant = ""
+rule = "only a current refusal prompts"
+
+[[bug]]
+name = "join-any-refusal-prompts"
+file = "explore_model.rs"
+find = "origin.is_some_and(|(_, start)| start == visit) && room_id.is_none()"
+plant = "room_id.is_none()"
+rule = "only a current refusal prompts"
+
+[[bug]]
+name = "join-refusal-ignores-the-visit"
+file = "explore_model.rs"
+find = "origin.is_some_and(|(_, start)| start == visit) && room_id.is_none()"
+plant = "origin.is_some() && room_id.is_none()"
+rule = "only a current refusal prompts"

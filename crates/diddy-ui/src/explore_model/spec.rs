@@ -15,12 +15,15 @@ struct Joining;
 struct State {
     joins: Joins,
     on_explore: bool,
+    visit: u64,
     in_flight: BTreeSet<&'static str>,
     /// Joined, but the room list does not have it yet.
     coming: BTreeSet<&'static str>,
     listed: BTreeSet<&'static str>,
     /// The join the user still expects to be taken to.
     expected: Option<&'static str>,
+    latest: Option<&'static str>,
+    wrong_prompt: bool,
     asked: u8,
     opened: bool,
     /// A room was shown that was not expected there, or before it was listed.
@@ -32,6 +35,7 @@ enum Action {
     Ask { key: &'static str, open: bool },
     Leave,
     Return,
+    RevisitBeforeObserver,
     Answer { key: &'static str, ok: bool },
     Arrive(&'static str),
 }
@@ -48,6 +52,7 @@ fn look(s: &mut State) {
     s.opened = true;
     // Showing the room leaves Explore.
     s.on_explore = false;
+    s.latest = None;
     s.joins.left();
 }
 
@@ -59,10 +64,13 @@ impl Model for Joining {
         State {
             joins: Joins::default(),
             on_explore: true,
+            visit: 0,
             in_flight: BTreeSet::new(),
             coming: BTreeSet::new(),
             listed: BTreeSet::new(),
             expected: None,
+            latest: None,
+            wrong_prompt: false,
             asked: 0,
             opened: false,
             astray: false,
@@ -73,6 +81,9 @@ impl Model for Joining {
         let mut actions = Vec::new();
         if s.on_explore {
             actions.push(Action::Leave);
+            if s.visit == 0 && s.latest.is_some() && s.expected.is_none() {
+                actions.push(Action::RevisitBeforeObserver);
+            }
             if s.asked < 3 {
                 for key in KEYS {
                     actions.extend([true, false].map(|open| Action::Ask { key, open }));
@@ -96,8 +107,9 @@ impl Model for Joining {
         match *action {
             Action::Ask { key, open } => {
                 s.asked += 1;
-                if s.joins.ask(key, open) {
+                if s.joins.ask(key, open, s.visit) {
                     s.in_flight.insert(key);
+                    s.latest = Some(key);
                 }
                 if open {
                     s.expected = Some(key);
@@ -107,13 +119,22 @@ impl Model for Joining {
             Action::Leave => {
                 s.on_explore = false;
                 s.expected = None;
+                s.latest = None;
                 s.joins.left();
             }
             Action::Return => s.on_explore = true,
+            Action::RevisitBeforeObserver => {
+                s.visit += 1;
+                s.latest = None;
+            }
             Action::Answer { key, ok } => {
                 s.in_flight.remove(key);
                 // The room's ID stands for its key here.
-                s.joins.answered(key, ok.then(|| key.to_owned()));
+                let prompt = s.joins.answered(key, ok.then(|| key.to_owned()), s.visit);
+                s.wrong_prompt |= prompt != (!ok && s.on_explore && s.latest == Some(key));
+                if s.latest == Some(key) {
+                    s.latest = None;
+                }
                 if !ok && s.expected == Some(key) {
                     s.expected = None;
                 } else if ok && !s.listed.contains(key) {
@@ -131,6 +152,11 @@ impl Model for Joining {
 
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
+            Rule::always(
+                "only a current refusal prompts",
+                "□ ¬wrong_prompt",
+                |_, s: &State| !s.wrong_prompt,
+            ),
             Rule::always(
                 "a joined room is only shown where it was asked for",
                 "□ ¬astray",
