@@ -40,6 +40,8 @@ pub enum CallFailure {
     PublishMicrophone,
     PublishScreenShare,
     ScreenCaptureUnavailable,
+    /// The screen or window that was chosen is not there to be shared.
+    ShareSourceGone,
     SoundboardDeafened,
     ClipEmpty,
     ClipPlaying,
@@ -116,6 +118,7 @@ impl fmt::Display for CallFailure {
             Self::ScreenCaptureUnavailable => {
                 "Screen capture is not available here (missing permission or display server support)."
             }
+            Self::ShareSourceGone => "that screen or window is not there any more",
             Self::SoundboardDeafened => "Undeafen to use the soundboard.",
             Self::ClipEmpty => "The clip has no audio.",
             Self::ClipPlaying => "A soundboard clip is already playing.",

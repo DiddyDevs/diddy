@@ -873,6 +873,7 @@
     "could not publish the microphone": "could not publish the microphone",
     "could not publish the screen share": "could not publish the screen share",
     "Screen capture is not available here (missing permission or display server support).": "Screen capture is not available here (missing permission or display server support).",
+    "That screen or window is not there any more. Choose another one.": "That screen or window is not there any more. Choose another one.",
     "Undeafen to use the soundboard.": "Undeafen to use the soundboard.",
     "The clip has no audio.": "The clip has no audio.",
     "A soundboard clip is already playing.": "A soundboard clip is already playing.",
@@ -908,6 +909,8 @@
     "The call server refused the connection.": "The call server refused the connection.",
     "Could not connect to the call server.": "Could not connect to the call server.",
     "This homeserver does not support calls (no LiveKit token endpoint).": "This homeserver does not support calls (no LiveKit token endpoint).",
+    "Screen {{number}}": "Screen {{number}}",
+    "Screen {{number}} ({{name}})": "Screen {{number}} ({{name}})",
     "Diddy cannot record the screen: it was installed without its extension for that. Install Diddy again and keep its extensions.": "Diddy cannot record the screen: it was installed without its extension for that. Install Diddy again and keep its extensions.",
     "Cancel": "Cancel",
     "Leave": "Leave",
@@ -1706,6 +1709,7 @@
     "Join call": "Join call",
     "Back to the messages": "Back to the messages",
     "You're in another call. Joining this one ends it.": "You're in another call. Joining this one ends it.",
+    "Choose what to share": "Choose what to share",
     "Search sounds": "Search sounds",
     "Stop {{name}}": "Stop {{name}}",
     "No sounds yet": "No sounds yet",
@@ -3515,6 +3519,9 @@
     },
     "noun": {
       "Call": "Call"
+    },
+    "share picker": {
+      "Windows": "Windows"
     },
     "message": {
       "Sending": "Sending",

@@ -36,6 +36,7 @@ mod phone;
 mod plugin_dialog;
 mod plugin_panel;
 mod prescreen;
+mod share_picker;
 mod soundboard;
 mod stage;
 mod stream_view;
@@ -47,6 +48,7 @@ mod words;
 
 pub use header::CallHeaderButton;
 pub use panel::call_panel;
+pub(in crate::views) use share_picker::share_picker;
 pub use strip::{chat_call_strip, phone_call_bar};
 
 actions!(call, [ToggleMicrophone, ToggleSound]);
@@ -174,7 +176,11 @@ fn toggle_share(state: &Entity<AppState>, sharing: bool, cx: &mut App) {
     let ask = cx.try_global::<crate::AskForScreen>().map(|ask| ask.0);
     match call_state::press_share(sharing, ask) {
         SharePress::Stop => run_command(state, cx, |core| core.stop_call_screen_share()),
-        SharePress::Start => run_command(state, cx, |core| core.start_call_screen_share(None)),
+        // The browser has a picker of its own, and a phone records nothing but its screen.
+        SharePress::Start if ask.is_some() || cfg!(target_family = "wasm") => {
+            run_command(state, cx, |core| core.start_call_screen_share(None));
+        }
+        SharePress::Start => share_picker::choose(state, cx),
         SharePress::NoRecorder => state.update(cx, |state, cx| {
             let room_id = command_room(state);
             let message = call_state::no_recorder_text().to_owned();
