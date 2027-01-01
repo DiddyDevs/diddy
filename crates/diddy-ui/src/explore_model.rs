@@ -286,6 +286,10 @@ impl ServerPage {
         &self.rooms
     }
 
+    pub fn show_paging(&self) -> bool {
+        self.status == PageStatus::Loaded && (self.has_prev() || self.has_next())
+    }
+
     pub fn has_next(&self) -> bool {
         self.next.is_some()
     }
@@ -435,6 +439,41 @@ mod tests {
         assert!(page_state.apply(second.generation, page(&["!b"], None, Some("p1"))));
         let back = page_state.prev_page().unwrap();
         assert_eq!(back.query.since.as_deref(), Some("p1"));
+    }
+
+    #[test]
+    fn empty_pages_show_navigation_for_either_cursor_and_keep_the_query() {
+        for (prev, next, visible) in [
+            (Some("p"), None, true),
+            (None, Some("n"), true),
+            (Some("p"), Some("n"), true),
+            (None, None, false),
+        ] {
+            for forward in [false, true] {
+                let mut state = ServerPage::default();
+                state.open("example.org");
+                state.search("rust").unwrap();
+                state.set_room_type(DirectoryRoomType::Spaces);
+                let request = state.set_limit(96);
+                assert!(state.apply(request.generation, page(&[], next, prev)));
+                assert_eq!(state.show_paging(), visible);
+                assert_eq!(state.has_prev(), prev.is_some());
+                assert_eq!(state.has_next(), next.is_some());
+
+                let (result, cursor) = if forward {
+                    (state.next_page(), next)
+                } else {
+                    (state.prev_page(), prev)
+                };
+                assert_eq!(
+                    result.map(|r| r.query),
+                    cursor.map(|token| DirectoryQuery {
+                        since: Some(token.to_owned()),
+                        ..request.query
+                    })
+                );
+            }
+        }
     }
 
     #[test]
