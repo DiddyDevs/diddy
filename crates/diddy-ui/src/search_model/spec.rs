@@ -1,7 +1,9 @@
 //! A term handed from the quick switcher to message search, in every order in
 //! which its page is created, told about it, left or in the middle of picking
-//! rooms. Filter changes also race with edits and search responses.
+//! rooms. Filter changes also race with edits, search responses and loading
+//! older pages of an encrypted room's history.
 
+use diddy_core::HistoryPage;
 use diddy_spec::{Model, Rule, check};
 
 use super::*;
@@ -215,16 +217,34 @@ struct Broadening;
 struct PrivateSearch {
     list: SearchList,
     filter: SearchFilter,
-    pending: Option<u64>,
+    pending: Option<SearchRequest>,
     sent: bool,
     submitted: bool,
     edited: bool,
     sent_dog: bool,
+    /// A search of the encrypted room alone was sent as one for the server.
+    told_server: bool,
+}
+
+/// The encrypted room of [`Broadening`].
+fn private_rooms() -> [RoomSummary; 1] {
+    let mut room = tests::room("!dm", "Room");
+    room.is_encrypted = true;
+    [room]
+}
+
+/// Sends `request`, if there is one.
+fn send(s: &mut PrivateSearch, request: Option<SearchRequest>) {
+    if let Some(request) = request {
+        s.told_server |= request.query.rooms == ["!dm"] && !request.private;
+        s.pending = Some(request);
+    }
 }
 
 #[derive(Clone, Debug)]
 enum SearchAction {
     Answer,
+    Older,
     Edit,
     Sort,
     SearchAll,
@@ -244,18 +264,24 @@ impl Model for Broadening {
             order: SearchOrder::Recent,
         };
         let mut list = SearchList::default();
-        let request = list
-            .search("cat", Some(filter.rooms.clone()), filter.order)
-            .unwrap();
-        PrivateSearch {
+        let request = list.search(
+            "cat",
+            Some(filter.rooms.clone()),
+            filter.order,
+            &private_rooms(),
+        );
+        let mut s = PrivateSearch {
             list,
             filter,
-            pending: Some(request.generation),
+            pending: None,
             sent: false,
             submitted: false,
             edited: false,
             sent_dog: false,
-        }
+            told_server: false,
+        };
+        send(&mut s, request);
+        s
     }
 
     fn actions(&self, s: &PrivateSearch) -> Vec<SearchAction> {
@@ -264,6 +290,9 @@ impl Model for Broadening {
             actions.push(SearchAction::Answer);
         }
         if !s.filter.global {
+            if *s.list.status() == SearchStatus::More {
+                actions.push(SearchAction::Older);
+            }
             if !s.edited {
                 actions.push(SearchAction::Edit);
             }
@@ -282,9 +311,7 @@ impl Model for Broadening {
     }
 
     fn apply(&self, s: &mut PrivateSearch, action: &SearchAction) {
-        let mut room = tests::room("!dm", "Room");
-        room.is_encrypted = true;
-        let rooms = [room];
+        let rooms = private_rooms();
         let term = if s.edited { "dog" } else { "cat" };
         let request = match action {
             SearchAction::Edit => {
@@ -296,8 +323,23 @@ impl Model for Broadening {
                 s.list.refresh(&s.filter, term, &rooms, &[])
             }
             SearchAction::Answer => {
-                s.list
-                    .apply(s.pending.take().unwrap(), tests::page(&[], None));
+                let request = s.pending.take().unwrap();
+                // The first page says there is an older one.
+                let next = request.query.next_batch.is_none().then_some("older");
+                if request.private {
+                    let page = HistoryPage {
+                        next: next.map(str::to_owned),
+                        ..HistoryPage::default()
+                    };
+                    s.list.apply_history(request.generation, Ok(page));
+                } else {
+                    s.list.apply(request.generation, tests::page(&[], next));
+                }
+                return;
+            }
+            SearchAction::Older => {
+                let request = s.list.load_more();
+                send(s, request);
                 return;
             }
             SearchAction::SearchAll => s.list.change_scope(&mut s.filter, true, term, &rooms, &[]),
@@ -305,15 +347,21 @@ impl Model for Broadening {
             SearchAction::Enter => {
                 s.submitted = true;
                 let scope = rooms_to_search(&s.filter, &rooms, &[]);
-                s.list.search(term, scope, s.filter.order)
+                s.list.search(term, scope, s.filter.order, &rooms)
             }
         };
         s.sent_dog = request.as_ref().is_some_and(|r| r.query.term == "dog");
         s.sent = request.is_some();
+        send(s, request);
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
+            Rule::always(
+                "a private term is only ever sent in a private request",
+                "□ (request ∧ rooms = {encrypted} ⇒ private)",
+                |_, s: &PrivateSearch| !s.told_server,
+            ),
             Rule::always(
                 "filter changes never submit a draft",
                 "□ (¬submitted ⇒ ¬sent_dog)",

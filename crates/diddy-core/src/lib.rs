@@ -226,7 +226,7 @@ pub use saved_messages::SavedMessage;
 pub use scheduled::{
     Delivery, Route, RouteChoice, RouteReason, ScheduledDraft, ScheduledReply, ScheduledRow,
 };
-pub use search::{MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
+pub use search::{HistoryPage, MessageSearchQuery, SearchHit, SearchOrder, SearchResults};
 pub use send_refused::Refused;
 pub use senders::{PowerTag, RoomSenders};
 pub use server_words::server_words;

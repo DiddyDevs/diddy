@@ -144,14 +144,14 @@ pub fn media_of_kind(items: &[RoomMediaItem], kind: RoomMediaKind) -> Vec<&RoomM
 
 /// Where to continue after a request that started at `from` and ended at
 /// `end`. A server that hands out the same place again has nothing more.
-fn next_token(from: Option<&str>, end: Option<String>) -> Option<String> {
+pub(crate) fn next_token(from: Option<&str>, end: Option<String>) -> Option<String> {
     end.filter(|end| from != Some(end.as_str()))
 }
 
 /// The filter of the history request. In a room without encryption the
 /// server can leave out everything that has no file; encryption cannot be
 /// turned off again, so such a room has no encrypted events to miss.
-fn history_filter(encrypted: bool) -> RoomEventFilter {
+pub(crate) fn history_filter(encrypted: bool) -> RoomEventFilter {
     let mut filter = RoomEventFilter::default();
     let mut types = vec!["m.room.message".to_owned()];
     if encrypted {
