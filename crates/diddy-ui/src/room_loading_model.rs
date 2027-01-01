@@ -86,6 +86,8 @@ pub struct Loading {
     older: Page,
     newer: Page,
     reached_start: bool,
+    /// The messages around an event go on to the newest one of the room.
+    reached_end: bool,
     /// Pages that [`Self::fill`] asked for since the user scrolled.
     filled: u8,
 }
@@ -141,6 +143,7 @@ impl Loading {
         self.around = around;
         // The core may have built the timeline again since, with only the newest messages.
         self.reached_start = false;
+        self.reached_end = false;
         kept
     }
 
@@ -220,9 +223,13 @@ impl Loading {
         true
     }
 
-    /// Asks for newer messages, which only a timeline around an event lacks.
+    /// Asks for newer messages, which only a timeline around an event lacks, until it has the
+    /// newest one.
     pub fn start_newer(&mut self) -> Option<Visit> {
-        let ask = self.stage == Stage::Open && self.around && self.newer == Page::Idle;
+        let ask = self.stage == Stage::Open
+            && self.around
+            && self.newer == Page::Idle
+            && !self.reached_end;
         ask.then(|| {
             self.newer = Page::Loading;
             self.visit
@@ -237,7 +244,15 @@ impl Loading {
             Ok(_) => Page::Idle,
             Err(()) => Page::Failed,
         };
+        self.reached_end |= result == Ok(true);
         true
+    }
+
+    /// Whether the live timeline takes the place of the one around an event: the user, who is
+    /// `at_end` of what shows, has read on to the newest message of the room. Not before: what
+    /// is still below would be skipped.
+    pub fn goes_live(&self, at_end: bool) -> bool {
+        self.is_open() && self.around && self.reached_end && at_end
     }
 
     /// The first item is the start of the room.
@@ -292,6 +307,16 @@ impl Loading {
 
     pub fn is_around(&self) -> bool {
         self.around
+    }
+
+    /// Whether the messages on screen are those around an event, also while those around another
+    /// one are asked for. Unlike [`Self::is_around`], which is about what was asked for last.
+    pub fn shows_around(&self) -> bool {
+        match self.stage {
+            Stage::Open => self.around,
+            Stage::Opening { .. } => self.before == Some(true),
+            Stage::Closed | Stage::Failed(_) => false,
+        }
     }
 
     pub fn reached_start(&self) -> bool {
@@ -410,6 +435,45 @@ mod tests {
         assert_eq!(loading.again(), Again::Newer);
         assert_eq!(loading.failure(), None);
         assert!(loading.start_newer().is_some());
+    }
+
+    #[test]
+    fn the_live_timeline_takes_over_at_the_end_of_the_messages_around_an_event() {
+        let mut loading = Loading::default();
+        loading.open_around();
+        loading.snapshot(true);
+        assert!(!loading.goes_live(true));
+        let visit = loading.start_newer().unwrap();
+        loading.newer_done(visit, Ok(false));
+        assert!(!loading.goes_live(true));
+        let visit = loading.start_newer().unwrap();
+        loading.newer_done(visit, Ok(true));
+        // Only once the user is there, and there is no page left to ask for.
+        assert!(!loading.goes_live(false));
+        assert!(loading.goes_live(true));
+        assert_eq!(loading.start_newer(), None);
+        // The live timeline is nothing that takes over from itself.
+        loading.open(true);
+        assert!(!loading.goes_live(true));
+        loading.snapshot(false);
+        assert!(!loading.goes_live(true));
+    }
+
+    #[test]
+    fn the_rows_around_an_event_show_until_others_replace_them() {
+        let mut loading = opened();
+        assert!(!loading.shows_around());
+        loading.open_around();
+        // Still the live ones.
+        assert!(!loading.shows_around());
+        loading.snapshot(true);
+        assert!(loading.shows_around());
+        let visit = loading.open_around();
+        assert!(loading.shows_around());
+        loading.around_failed(visit, missed("$a"));
+        assert!(loading.shows_around());
+        loading.open(true);
+        assert!(!loading.shows_around());
     }
 
     #[test]

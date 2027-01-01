@@ -7,9 +7,10 @@ use std::collections::VecDeque;
 use diddy_core::{
     ItemKind, RoomIntroInfo, RoomMessages, RoomPermissions, RoomSenders, TimelineItem,
 };
-use gpui::{Context, ListOffset};
+use gpui::{Context, FollowMode, ListOffset};
 
 use super::TimelineView;
+use super::reveal::hold_at_end;
 use crate::views::message_body::Bodies;
 use crate::warm_rooms_model::WARM_ROOMS;
 
@@ -165,7 +166,11 @@ impl TimelineView {
     /// Keeps what is shown of the open room, which is about to be left. Only
     /// the live timeline: one opened at an event is no place to come back to.
     pub(super) fn keep_left_room(&mut self, room_id: String) {
-        if !(self.load.is_open() || self.load.is_kept()) || self.load.is_around() {
+        // Rows that the live timeline has yet to replace are from around an event as well.
+        if !(self.load.is_open() || self.load.is_kept())
+            || self.load.is_around()
+            || self.from_around
+        {
             return;
         }
         let first = first_kept(self.items.len(), |ix| {
@@ -218,7 +223,8 @@ impl TimelineView {
 
     /// Replaces what was kept with the core's `items`. The message the room was
     /// opened at stays on screen, however many came after it. If the reader has
-    /// scrolled up meanwhile, the row at the top of the view stays there.
+    /// scrolled up meanwhile, the row at the top of the view stays there, and so
+    /// it does after reading on from an event to the newest message.
     pub(super) fn take_over(&mut self, items: &[TimelineItem], cx: &mut Context<Self>) {
         let target = self.jump_target.take();
         if let Some(target) = &target
@@ -230,13 +236,27 @@ impl TimelineView {
             return;
         }
         self.load.snapshot(false);
+        let from_around = std::mem::take(&mut self.from_around);
+        if from_around {
+            // Also if the reader has scrolled back to the end since.
+            hold_at_end(&self.list, self.under.1);
+        }
+        let top = self.list.logical_scroll_top();
+        if from_around {
+            // The list followed nothing around the event. The scroll below stops it again,
+            // and it goes on by itself if its end shows there.
+            self.list.set_follow_mode(FollowMode::Tail);
+            self.at_bottom = false;
+            self.revealed = true;
+        }
         if self.items == items {
             if let Some(target) = target {
                 self.start_at_event(&target, cx);
+            } else if from_around {
+                self.list.scroll_to(top);
             }
             return;
         }
-        let top = self.list.logical_scroll_top();
         let anchor = (!self.at_bottom)
             .then(|| row_in(items, &self.items, top.item_ix))
             .flatten();
@@ -253,6 +273,10 @@ impl TimelineView {
                 item_ix,
                 offset_in_item: top.offset_in_item,
             });
+        } else if from_around {
+            // None of the rows on screen are among the live ones. Their first one is the
+            // closest to where the reader was, and older messages load from there.
+            self.list.scroll_to(ListOffset::default());
         }
         cx.notify();
     }
