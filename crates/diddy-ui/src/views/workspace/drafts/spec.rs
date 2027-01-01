@@ -1,10 +1,11 @@
 //! Nothing that was typed is lost and nothing ends up in another room, in every
 //! order in which the user changes rooms and the answers to sending and
-//! scheduling arrive.
+//! scheduling arrive. The same for threads, which are closed and opened.
 
 use diddy_spec::{Model, Rule, check};
 
 use super::*;
+use crate::thread_composer_model::ThreadComposer;
 use crate::unsent_model::{UnsentFile, UnsentMessages};
 
 const ROOMS: [&str; 2] = ["!a:x", "!b:x"];
@@ -639,4 +640,263 @@ impl Model for Persistence {
 #[test]
 fn draft_eviction_order_survives_restarts() {
     check(&Persistence);
+}
+
+/// Two threads of one room.
+const ROOTS: [&str; 2] = ["$1", "$2"];
+/// The new text of a message that is edited.
+const EDITED: &str = "edited";
+
+struct Threads;
+
+/// What a `ThreadPanel` holds, as far as it matters here.
+#[derive(Clone, Debug)]
+struct Panel {
+    thread: usize,
+    /// Which of all opened panels it is.
+    opening: u8,
+    writing: ThreadComposer,
+    typed: String,
+}
+
+impl Panel {
+    /// As `ThreadPanel::draft`.
+    fn draft(&self) -> Draft {
+        let (mode, text) = self.writing.draft(&self.typed);
+        Unsent {
+            text: text.to_owned(),
+            mode: mode.clone(),
+            ..Unsent::default()
+        }
+        .into()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ThreadState {
+    panel: Option<Panel>,
+    drafts: Drafts,
+    waiting: UnsentMessages,
+    /// The thread and the panel that sent, and what.
+    requests: Vec<(usize, u8, Unsent)>,
+    /// The thread each of [`WORDS`] was typed in.
+    typed: Vec<usize>,
+    sent: Vec<&'static str>,
+    openings: u8,
+    sends: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ThreadAction {
+    Open(usize),
+    Close,
+    Type,
+    Edit,
+    CancelEdit,
+    Send,
+    Answer(usize, bool),
+}
+
+fn thread_place(thread: usize) -> Place {
+    Place {
+        thread_root: Some(ROOTS[thread].into()),
+        ..place(0)
+    }
+}
+
+impl ThreadState {
+    /// As `Workspace::keep_thread_draft`.
+    fn keep_draft(&mut self) {
+        if let Some(panel) = &self.panel {
+            self.drafts
+                .set_thread(ROOMS[0], ROOTS[panel.thread], panel.draft());
+        }
+    }
+
+    fn holds(&self, thread: usize, word: &str) -> bool {
+        let kept = match &self.panel {
+            Some(panel) if panel.thread == thread => Some(panel.draft().text),
+            _ => (self.drafts.thread(ROOMS[0], ROOTS[thread])).map(|draft| draft.text.clone()),
+        };
+        kept.is_some_and(|text| text.contains(word))
+            || (self.waiting.at(&thread_place(thread)))
+                .any(|(_, message)| message.text.contains(word))
+            || (self.requests.iter())
+                .any(|(of, _, message)| *of == thread && message.text.contains(word))
+    }
+}
+
+impl Model for Threads {
+    type State = ThreadState;
+    type Action = ThreadAction;
+
+    fn start(&self) -> ThreadState {
+        ThreadState {
+            panel: None,
+            drafts: Drafts::default(),
+            waiting: UnsentMessages::default(),
+            requests: Vec::new(),
+            typed: Vec::new(),
+            sent: Vec::new(),
+            openings: 0,
+            sends: 0,
+        }
+    }
+
+    fn actions(&self, s: &ThreadState) -> Vec<ThreadAction> {
+        let mut actions: Vec<_> = (0..s.requests.len())
+            .flat_map(|at| {
+                [
+                    ThreadAction::Answer(at, true),
+                    ThreadAction::Answer(at, false),
+                ]
+            })
+            .collect();
+        if s.openings < 3 {
+            let open = s.panel.as_ref().map(|panel| panel.thread);
+            let others = (0..2).filter(|&thread| Some(thread) != open);
+            actions.extend(others.map(ThreadAction::Open));
+        }
+        let Some(panel) = &s.panel else {
+            return actions;
+        };
+        actions.push(ThreadAction::Close);
+        if panel.writing.is_editing() {
+            actions.push(ThreadAction::CancelEdit);
+            return actions;
+        }
+        actions.push(ThreadAction::Edit);
+        if s.typed.len() < WORDS.len() {
+            actions.push(ThreadAction::Type);
+        }
+        if s.sends < 2 && !panel.typed.is_empty() {
+            actions.push(ThreadAction::Send);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &ThreadAction) -> bool {
+        matches!(action, ThreadAction::Answer(..))
+    }
+
+    fn apply(&self, s: &mut ThreadState, action: &ThreadAction) {
+        match *action {
+            // As `Workspace::open_thread`.
+            ThreadAction::Open(thread) => {
+                s.keep_draft();
+                s.openings += 1;
+                let left = s.drafts.thread(ROOMS[0], ROOTS[thread]).cloned();
+                let mut writing = ThreadComposer::default();
+                let typed = writing.put_back(left.map(Unsent::from).unwrap_or_default(), "");
+                s.panel = Some(Panel {
+                    thread,
+                    opening: s.openings,
+                    writing,
+                    typed,
+                });
+            }
+            ThreadAction::Close => {
+                s.keep_draft();
+                s.panel = None;
+            }
+            ThreadAction::Type => {
+                let panel = s.panel.as_mut().unwrap();
+                panel.typed += WORDS[s.typed.len()];
+                s.typed.push(panel.thread);
+            }
+            ThreadAction::Edit => {
+                let panel = s.panel.as_mut().unwrap();
+                let mode = ComposerMode::Edit {
+                    event_id: "$edit".into(),
+                    original: "original".into(),
+                    named: Vec::new(),
+                };
+                panel.writing.begin_edit(mode, Vec::new(), &panel.typed);
+                panel.typed = EDITED.into();
+            }
+            ThreadAction::CancelEdit => {
+                let panel = s.panel.as_mut().unwrap();
+                if let Some(text) = panel.writing.cancel() {
+                    panel.typed = text;
+                }
+            }
+            ThreadAction::Send => {
+                s.sends += 1;
+                let panel = s.panel.as_mut().unwrap();
+                let written = Unsent {
+                    text: std::mem::take(&mut panel.typed),
+                    mode: panel.writing.mode().clone(),
+                    ..Unsent::default()
+                };
+                panel.typed = panel.writing.sent();
+                s.requests.push((panel.thread, panel.opening, written));
+            }
+            // As `ThreadPanel::not_sent`; a panel that is gone takes nothing.
+            ThreadAction::Answer(at, sent) => {
+                let (thread, opening, message) = s.requests.remove(at);
+                if sent {
+                    let words = WORDS.into_iter();
+                    s.sent
+                        .extend(words.filter(|word| message.text.contains(word)));
+                } else if let Some(panel) = &mut s.panel
+                    && panel.opening == opening
+                    && panel.writing.takes(&message, &panel.typed, false)
+                {
+                    panel.typed = panel.writing.put_back(message, &panel.typed);
+                } else {
+                    s.waiting.keep(thread_place(thread), message);
+                }
+            }
+        }
+        // `ThreadPanelEvent::DraftChanged`.
+        s.keep_draft();
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::always(
+                "nothing typed in a thread is lost",
+                "□ (typed(w, t) ⇒ sent(w) ∨ holds(t, w))",
+                |_, s: &ThreadState| {
+                    (s.typed.iter().zip(WORDS))
+                        .all(|(&thread, word)| s.sent.contains(&word) || s.holds(thread, word))
+                },
+            ),
+            Rule::always(
+                "nothing lands in another thread or in the room",
+                "□ (holds(t, w) ⇒ typed(w, t)) ∧ draft(room) = ∅",
+                |_, s: &ThreadState| {
+                    s.drafts.get(ROOMS[0]).is_none()
+                        && (s.typed.iter().zip(WORDS))
+                            .all(|(&thread, word)| !s.holds(1 - thread, word))
+                },
+            ),
+            Rule::always(
+                "the text of an edit is no draft",
+                "□ edited ∉ drafts",
+                |_, s: &ThreadState| {
+                    ROOTS.iter().all(|root| {
+                        (s.drafts.thread(ROOMS[0], root))
+                            .is_none_or(|draft| !draft.text.contains(EDITED))
+                    })
+                },
+            ),
+            Rule::possible(
+                "what was typed is there again in a thread that was left",
+                "∃◇ (panel(t).typed = w ∧ openings > 1)",
+                |_, s: &ThreadState| {
+                    s.openings > 1
+                        && s.requests.is_empty()
+                        && s.panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.typed == WORDS[0])
+                },
+            ),
+        ]
+    }
+}
+
+#[test]
+fn nothing_typed_in_a_thread_is_lost() {
+    check(&Threads);
 }

@@ -34,11 +34,12 @@ use crate::message_model::ComposerMode;
 use crate::native::FieldKind;
 use crate::phone_model;
 use crate::plugins;
+use crate::room_files_model::RoomFiles;
 use crate::settings as prefs;
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
-use crate::unsent_model::{self, Unsent};
+use crate::unsent_model::{self, Unsent, UnsentFile};
 
 mod actions;
 pub(super) mod autocomplete;
@@ -102,6 +103,9 @@ pub struct Workspace {
     call_button: Entity<CallHeaderButton>,
     /// Reply/edit mode, the thread panel and the delete dialog.
     message_ui: actions::MessageUi,
+    /// The files waiting in threads that are closed, by room and first message.
+    /// What was typed there is in `drafts`.
+    thread_files: RoomFiles<UnsentFile>,
     /// Files waiting to be sent, shown above the composer.
     attachments: Entity<Attachments>,
     /// The composer's add menu (file or poll), open at this position.
@@ -544,6 +548,7 @@ impl Workspace {
             call_view,
             call_button,
             message_ui: Default::default(),
+            thread_files: Default::default(),
             attachments,
             add_menu: None,
             poll_dialog: cx.new(PollDialog::new),

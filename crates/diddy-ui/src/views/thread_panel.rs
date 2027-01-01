@@ -66,7 +66,7 @@ use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
     apply_group, diff_groups, is_group_start, is_shown, neighbours,
 };
-use crate::unsent_model::{self, Place, Unsent};
+use crate::unsent_model::{self, Place, Unsent, UnsentFile};
 
 const OVERDRAW: Pixels = px(400.);
 const AVATAR_SIZE: Pixels = px(28.);
@@ -79,6 +79,8 @@ const BATCH: u16 = 30;
 /// What the panel asks of the workspace besides [`MessageIntent`].
 pub enum ThreadPanelEvent {
     Close,
+    /// What the composer holds for later changed, see [`ThreadPanel::draft`].
+    DraftChanged,
 }
 
 /// The state of the panel, and as a view its messages. Everything around them
@@ -366,6 +368,7 @@ impl ThreadPanel {
             this.follow_cursor(window, cx);
             if before.0 != seen.0 {
                 this.sync_pills(cx);
+                cx.emit(ThreadPanelEvent::DraftChanged);
             }
         })
         .detach();
@@ -856,7 +859,7 @@ impl ThreadPanel {
         self.error = None;
         match event {
             VoiceEvent::Recorded { clip, .. } => {
-                let mode = self.take_reply();
+                let mode = self.take_reply(cx);
                 self.send_voice(clip.clone(), mode, window, cx);
             }
             VoiceEvent::Started | VoiceEvent::Discarded => {}
@@ -967,6 +970,33 @@ impl ThreadPanel {
         }
     }
 
+    /// What there is to keep when the panel closes: what is typed and what it
+    /// answers, but nothing of an edit. The files are [`Self::take_files`].
+    pub fn draft(&self, cx: &App) -> Unsent {
+        let (mode, text) = self.writing.draft(self.composer.read(cx).value());
+        // The panel keeps every mention ever picked.
+        let mentions = self
+            .mentions
+            .iter()
+            .filter(|mention| {
+                !diddy_core::mention_spans(text, std::slice::from_ref(*mention)).is_empty()
+            })
+            .cloned()
+            .collect();
+        Unsent {
+            text: text.to_owned(),
+            mentions,
+            mode: mode.clone(),
+            ..Unsent::default()
+        }
+    }
+
+    /// Takes the files that wait to be sent, for when the panel closes.
+    pub fn take_files(&self, cx: &mut Context<Self>) -> Vec<UnsentFile> {
+        self.attachments
+            .update(cx, |attachments, cx| attachments.take_files(cx))
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.writing.is_editing() && self.attachments.read(cx).has_staged() {
             self.send_files(window, cx);
@@ -1057,7 +1087,7 @@ impl ThreadPanel {
     /// Sends a sticker, as a reply if one is being written.
     fn send_sticker(&mut self, sticker: StickerRef, cx: &mut Context<Self>) {
         self.error = None;
-        let reply_to = self.take_reply().reply_id();
+        let reply_to = self.take_reply(cx).reply_id();
         let request = self.core.send_sticker(
             self.room_id.clone(),
             Some(self.root_event_id.clone()),
@@ -1078,12 +1108,13 @@ impl ThreadPanel {
     }
 
     /// Ends a reply for something that is not text. What is typed stays.
-    fn take_reply(&mut self) -> ComposerMode {
+    fn take_reply(&mut self, cx: &mut Context<Self>) -> ComposerMode {
         let mode = self.writing.mode().clone();
         if !matches!(mode, ComposerMode::Reply { .. }) {
             return ComposerMode::Send;
         }
         self.writing.cancel();
+        cx.emit(ThreadPanelEvent::DraftChanged);
         mode
     }
 
@@ -1279,6 +1310,20 @@ impl ThreadPanel {
         cx.notify();
     }
 
+    /// Fills the composer of a panel that just opened with what the last one of
+    /// this thread was closed with.
+    pub(super) fn restore(
+        &mut self,
+        mut left: Unsent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let files = std::mem::take(&mut left.files);
+        self.attachments
+            .update(cx, |attachments, cx| attachments.restore(files, cx));
+        self.put_back(left, window, cx);
+    }
+
     fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(mode), Some(text)) = (ComposerMode::edit(event), message_text(event)) else {
             return;
@@ -1300,6 +1345,8 @@ impl ThreadPanel {
                     .update(cx, |input, cx| input.set_value(text, window, cx));
             }
             self.composer.focus_handle(cx).focus(window, cx);
+            // The field may hold the same text as before.
+            cx.emit(ThreadPanelEvent::DraftChanged);
             cx.notify();
         }
     }
@@ -1326,6 +1373,7 @@ impl ThreadPanel {
                 .update(cx, |input, cx| input.set_value(text, window, cx));
         }
         self.error = None;
+        cx.emit(ThreadPanelEvent::DraftChanged);
         cx.notify();
     }
 

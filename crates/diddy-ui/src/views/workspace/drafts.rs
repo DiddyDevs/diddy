@@ -4,18 +4,20 @@ use std::path::Path;
 use diddy_core::private_file::{self, Stored};
 use diddy_core::{CoreFuture, PrivateQuote, ScheduledDraft, VoiceClip};
 use gpui::prelude::*;
-use gpui::{Context, KeyDownEvent, Keystroke, Window};
+use gpui::{Context, Entity, KeyDownEvent, Keystroke, Window};
 use serde::{Deserialize, Serialize};
 
 use super::Workspace;
 use crate::components::InputEvent;
 use crate::message_model::ComposerMode;
 use crate::unsent_model::{self, Place, Unsent};
+use crate::views::thread_panel::ThreadPanel;
 
 #[cfg(test)]
 mod spec;
 
-/// The most rooms that keep a draft; the oldest are forgotten beyond that.
+/// The most rooms that keep a draft, and the most threads; the oldest are
+/// forgotten beyond that.
 const MAX_DRAFTS: usize = 200;
 
 /// The message being answered when the draft was left.
@@ -53,7 +55,7 @@ impl From<PrivateQuote> for DraftReply {
     }
 }
 
-/// What a room's composer held: text, the people and rooms chosen from the
+/// What the composer of a room or a thread held: text, the people and rooms chosen from the
 /// autocomplete menu (label and target), and the reply being written.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Draft {
@@ -143,6 +145,24 @@ impl From<Unsent> for Draft {
     }
 }
 
+/// For the composer it was left in, which takes it like a message that comes
+/// back.
+impl From<Draft> for Unsent {
+    fn from(draft: Draft) -> Self {
+        let mode = draft.mode();
+        Self {
+            text: draft.text,
+            mentions: draft
+                .mentions
+                .into_iter()
+                .map(|(label, target)| diddy_core::Mention { label, target })
+                .collect(),
+            mode,
+            ..Self::default()
+        }
+    }
+}
+
 impl From<ScheduledDraft> for Draft {
     fn from(draft: ScheduledDraft) -> Self {
         Self {
@@ -163,10 +183,13 @@ impl From<ScheduledDraft> for Draft {
     }
 }
 
-/// Drafts by room ID, in the order they were last changed.
+/// Drafts by room ID, and those of threads, in the order they were last
+/// changed.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Drafts {
     map: BTreeMap<String, (u64, Draft)>,
+    /// By room ID and the ID of the thread's first message.
+    threads: BTreeMap<(String, String), (u64, Draft)>,
     clock: u64,
     /// Changed since the last write.
     dirty: bool,
@@ -177,6 +200,17 @@ pub(super) struct Drafts {
 #[derive(Serialize, Deserialize)]
 struct File {
     drafts: BTreeMap<String, StoredDraft>,
+    /// Missing in files of older versions, which drop it when they write.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    threads: Vec<StoredThreadDraft>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredThreadDraft {
+    room: String,
+    root: String,
+    #[serde(flatten)]
+    draft: StoredDraft,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -196,19 +230,25 @@ impl Drafts {
     /// Keeps `draft` for the room, or forgets the room's draft if it is
     /// empty. Returns whether anything changed.
     pub fn set(&mut self, room_id: &str, draft: Draft) -> bool {
-        if draft.is_empty() {
-            let removed = self.map.remove(room_id).is_some();
-            self.dirty |= removed;
-            return removed;
-        }
-        if self.get(room_id) == Some(&draft) {
-            return false;
-        }
-        self.clock += 1;
-        self.map.insert(room_id.to_owned(), (self.clock, draft));
-        self.dirty = true;
-        self.trim();
-        true
+        let changed = keep(&mut self.map, &mut self.clock, room_id.to_owned(), draft);
+        self.dirty |= changed;
+        changed
+    }
+
+    /// The draft of the thread that `root` began in `room_id`.
+    pub fn thread(&self, room_id: &str, root: &str) -> Option<&Draft> {
+        self.threads
+            .iter()
+            .find(|((room, first), _)| room == room_id && first == root)
+            .map(|(_, (_, draft))| draft)
+    }
+
+    /// [`Drafts::set`] for a thread.
+    pub fn set_thread(&mut self, room_id: &str, root: &str, draft: Draft) -> bool {
+        let thread = (room_id.to_owned(), root.to_owned());
+        let changed = keep(&mut self.threads, &mut self.clock, thread, draft);
+        self.dirty |= changed;
+        changed
     }
 
     /// `sent` went out from the composer of `room_id`, maybe a while ago:
@@ -251,20 +291,6 @@ impl Drafts {
         self.set(room_id, draft);
     }
 
-    fn trim(&mut self) {
-        while self.map.len() > MAX_DRAFTS {
-            let oldest = self
-                .map
-                .iter()
-                .min_by_key(|(_, (age, _))| *age)
-                .map(|(room, _)| room.clone());
-            match oldest {
-                Some(room) => self.map.remove(&room),
-                None => break,
-            };
-        }
-    }
-
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -283,6 +309,18 @@ impl Drafts {
         }
         self.dirty = false;
         let file = File {
+            threads: self
+                .threads
+                .iter()
+                .map(|((room, root), (age, draft))| StoredThreadDraft {
+                    room: room.clone(),
+                    root: root.clone(),
+                    draft: StoredDraft {
+                        age: *age,
+                        draft: draft.clone(),
+                    },
+                })
+                .collect(),
             drafts: self
                 .map
                 .iter()
@@ -308,6 +346,12 @@ impl Drafts {
         for (room, StoredDraft { draft, .. }) in ordered {
             drafts.set(&room, draft);
         }
+        // Only threads are compared with threads for their age.
+        let mut threads = file.threads;
+        threads.sort_by_key(|thread| thread.draft.age);
+        for StoredThreadDraft { room, root, draft } in threads {
+            drafts.set_thread(&room, &root, draft.draft);
+        }
         drafts.dirty = false;
         drafts
     }
@@ -326,6 +370,35 @@ impl Drafts {
     }
 }
 
+/// Puts `draft` at `key`, or forgets what is there if it is empty. The oldest
+/// go once there are more than [`MAX_DRAFTS`]. Returns whether anything changed.
+fn keep<K: Ord + Clone>(
+    map: &mut BTreeMap<K, (u64, Draft)>,
+    clock: &mut u64,
+    key: K,
+    draft: Draft,
+) -> bool {
+    if draft.is_empty() {
+        return map.remove(&key).is_some();
+    }
+    if map.get(&key).is_some_and(|(_, kept)| *kept == draft) {
+        return false;
+    }
+    *clock += 1;
+    map.insert(key, (*clock, draft));
+    while map.len() > MAX_DRAFTS {
+        let oldest = map
+            .iter()
+            .min_by_key(|(_, (age, _))| *age)
+            .map(|(key, _)| key.clone());
+        match oldest {
+            Some(key) => map.remove(&key),
+            None => break,
+        };
+    }
+    true
+}
+
 /// How long the drafts rest before they are written: typing does not hit the disk.
 const WRITE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -341,6 +414,19 @@ impl Workspace {
             return;
         };
         if self.drafts.set(&room_id, self.composer_draft(cx)) {
+            self.write_drafts_soon(cx);
+        }
+    }
+
+    /// Keeps what the composer of `panel` holds as the draft of its thread.
+    pub(super) fn keep_thread_draft(
+        &mut self,
+        panel: &Entity<ThreadPanel>,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = panel.read(cx);
+        let (room, root) = (panel.room_id(), panel.root_event_id());
+        if self.drafts.set_thread(room, root, panel.draft(cx).into()) {
             self.write_drafts_soon(cx);
         }
     }
@@ -994,6 +1080,80 @@ mod tests {
         assert_eq!(drafts.get("!0:x"), None);
         assert_eq!(drafts.get("!2:x"), None);
         assert!(drafts.get("!3:x").is_some());
+    }
+
+    #[test]
+    fn a_thread_and_its_room_keep_their_own_drafts() {
+        let mut drafts = Drafts::default();
+        assert!(drafts.set("!a:x", draft("room")));
+        assert!(drafts.set_thread("!a:x", "$1", draft("first")));
+        assert!(drafts.set_thread("!a:x", "$2", draft("second")));
+        assert!(drafts.set_thread("!b:x", "$1", draft("elsewhere")));
+        let text = |draft: Option<&Draft>| draft.map(|draft| draft.text.clone());
+        assert_eq!(text(drafts.get("!a:x")).as_deref(), Some("room"));
+        assert_eq!(text(drafts.thread("!a:x", "$1")).as_deref(), Some("first"));
+        assert_eq!(text(drafts.thread("!a:x", "$2")).as_deref(), Some("second"));
+        assert_eq!(
+            text(drafts.thread("!b:x", "$1")).as_deref(),
+            Some("elsewhere")
+        );
+
+        drafts.take_json();
+        assert!(!drafts.set_thread("!a:x", "$1", draft("first")));
+        assert!(!drafts.is_dirty());
+        assert!(drafts.set_thread("!a:x", "$1", draft(" ")));
+        assert!(drafts.is_dirty());
+        assert_eq!(drafts.thread("!a:x", "$1"), None);
+        assert_eq!(text(drafts.get("!a:x")).as_deref(), Some("room"));
+        assert_eq!(text(drafts.thread("!a:x", "$2")).as_deref(), Some("second"));
+    }
+
+    #[test]
+    fn a_thread_draft_survives_the_file() {
+        let mut drafts = Drafts::default();
+        let answer = Draft {
+            text: "ask @Al".into(),
+            mentions: vec![("@Al".into(), "@al:x".into())],
+            reply: Some(DraftReply {
+                event_id: "$e".into(),
+                sender: "Al".into(),
+                sender_id: "@al:x".into(),
+                snippet: "hey".into(),
+                elsewhere: None,
+            }),
+        };
+        drafts.set_thread("!a:x", "$1", answer.clone());
+        let json = drafts.take_json().unwrap();
+        let read = Drafts::from_file(serde_json::from_str(&json).unwrap());
+        assert_eq!(read.thread("!a:x", "$1"), Some(&answer));
+        assert_eq!(read.get("!a:x"), None);
+        assert!(!read.is_dirty());
+
+        // Back into the composer of the thread, and from there a draft again.
+        assert_eq!(Draft::from(Unsent::from(answer.clone())), answer);
+
+        let old = r#"{"drafts":{"!a:x":{"text":"hi"}}}"#;
+        let read = Drafts::from_file(serde_json::from_str(old).unwrap());
+        assert_eq!(read.get("!a:x"), Some(&draft("hi")));
+        assert_eq!(read.thread("!a:x", "$1"), None);
+    }
+
+    #[test]
+    fn too_many_threads_drop_the_oldest_thread_and_no_room() {
+        let mut drafts = Drafts::default();
+        drafts.set("!a:x", draft("room"));
+        for n in 0..MAX_DRAFTS {
+            drafts.set_thread("!a:x", &format!("${n:03}"), draft("text"));
+        }
+        drafts.set_thread("!a:x", "$000", draft("updated"));
+        let json = drafts.take_json().unwrap();
+        let mut again = Drafts::from_file(serde_json::from_str(&json).unwrap());
+        again.set_thread("!a:x", "$new", draft("new"));
+
+        assert_eq!(again.threads.len(), MAX_DRAFTS);
+        assert_eq!(again.thread("!a:x", "$001"), None);
+        assert_eq!(again.thread("!a:x", "$000"), Some(&draft("updated")));
+        assert_eq!(again.get("!a:x"), Some(&draft("room")));
     }
 
     #[test]

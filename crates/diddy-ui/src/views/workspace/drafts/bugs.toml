@@ -51,3 +51,17 @@ file = "views/workspace/drafts.rs"
 find = "ordered.sort_by_key(|(_, stored)| stored.age)"
 plant = "ordered.sort_by_key(|_| 0)"
 rule = "a restart preserves draft eviction order"
+
+[[bug]]
+name = "drafts-thread-keeps-the-text-of-an-edit"
+file = "thread_composer_model.rs"
+find = "(&self.before_edit.0, self.before_edit.1.as_str())"
+plant = "(&self.mode, typed)"
+rule = "the text of an edit is no draft"
+
+[[bug]]
+name = "drafts-thread-found-by-its-room-alone"
+file = "views/workspace/drafts.rs"
+find = "room == room_id && first == root"
+plant = "room == room_id"
+rule = "nothing lands in another thread or in the room"
