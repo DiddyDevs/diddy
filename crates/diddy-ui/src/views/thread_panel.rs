@@ -972,13 +972,16 @@ impl ThreadPanel {
             self.send_files(window, cx);
             return;
         }
+        let written = self.written(cx);
         let original = match self.writing.mode() {
-            ComposerMode::Edit { original, .. } => Some(original.clone()),
+            ComposerMode::Edit {
+                original, named, ..
+            } => Some((original.as_str(), named.as_slice())),
             _ => None,
         };
-        let written = self.written(cx);
-        let Some(text) = outgoing_text(&written.text, original.as_deref()) else {
-            if original.is_some() && !written.text.trim().is_empty() {
+        let editing = original.is_some();
+        let Some(text) = outgoing_text(&written.text, &written.mentions, original) else {
+            if editing && !written.text.trim().is_empty() {
                 // Nothing changed: leave edit mode without sending.
                 self.cancel_mode(window, cx);
             }

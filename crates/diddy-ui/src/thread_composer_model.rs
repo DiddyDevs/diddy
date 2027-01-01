@@ -112,6 +112,7 @@ mod tests {
         ComposerMode::Edit {
             event_id: id.into(),
             original: "old".into(),
+            named: Vec::new(),
         }
     }
 

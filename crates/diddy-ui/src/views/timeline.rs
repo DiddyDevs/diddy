@@ -41,12 +41,13 @@ use crate::failed_action::FailedAction;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::{bar_reactions, event_permalink};
 use crate::message_model::{
-    Available, ComposerMode, edit_failed_text, edit_mentions, edit_outgoing, is_for_me,
-    last_editable, message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
+    Available, ComposerMode, edit_failed_text, edit_outgoing, is_for_me, last_editable,
+    message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
 use crate::messenger_model::{self, BarPlace};
 use crate::phone_model::swipe::Swipe;
 
+use crate::unread_jump_model::{Step, UnreadJump};
 use crate::unseen_model::{Unseen, latest_label};
 
 use super::message_body::{
@@ -97,8 +98,10 @@ const OVERDRAW: Pixels = px(600.);
 
 struct InlineEdit {
     event_id: String,
-    /// What the message said, to skip sending an unchanged edit.
+    /// What the message said and whom it linked to, to skip sending an
+    /// unchanged edit.
     original: String,
+    named: Vec<diddy_core::Mention>,
     field: Entity<EditField>,
     /// Only one save can be in flight per field.
     saving: bool,
@@ -177,7 +180,7 @@ pub struct TimelineView {
     /// How wide the rows are.
     width: f32,
     /// "Jump to Unread" is loading older messages to find the marker.
-    jumping_to_unread: bool,
+    unread_jump: UnreadJump,
     /// Parsed message bodies by item id, with the source they were parsed
     /// from so edits are re-parsed. Also keeps revealed spoilers across frames.
     rich: Bodies,
@@ -364,7 +367,7 @@ impl TimelineView {
             unseen: Unseen::default(),
             columns: model::columns(1., false),
             width: 0.,
-            jumping_to_unread: false,
+            unread_jump: UnreadJump::default(),
             rich: Bodies::default(),
             permissions: RoomPermissions::default(),
             senders: RoomSenders::default(),
@@ -565,6 +568,7 @@ impl TimelineView {
     /// Scrolls to `event_id` and highlights it. If it is not loaded, shows
     /// the messages around it instead of the live timeline.
     fn scroll_to_event(&mut self, event_id: &str, cx: &mut Context<Self>) {
+        self.unread_jump.give_up();
         if self.load.is_kept() {
             self.start_at_event(event_id, cx);
         } else if let Some(ix) = self.index.event_at(event_id) {
@@ -866,7 +870,12 @@ impl TimelineView {
     /// Turns `event` into an editor in place. Does nothing for a message that
     /// cannot be edited.
     pub fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ComposerMode::Edit { event_id, original }) = ComposerMode::edit(event) else {
+        let Some(ComposerMode::Edit {
+            event_id,
+            original,
+            named,
+        }) = ComposerMode::edit(event)
+        else {
             return;
         };
         if self
@@ -883,7 +892,7 @@ impl TimelineView {
             return;
         };
         let previous = self.editing.take().map(|edit| edit.event_id);
-        let mentions = edit_mentions(event);
+        let mentions = named.clone();
         let field = cx.new(|cx| EditField::new(room_id, &original, mentions, window, cx));
         let subscription = cx.subscribe_in(
             &field,
@@ -903,6 +912,7 @@ impl TimelineView {
         self.editing = Some(InlineEdit {
             event_id: event_id.clone(),
             original,
+            named,
             field,
             saving: false,
             error: None,
@@ -938,7 +948,8 @@ impl TimelineView {
         }
         let (value, mentions) = edit.field.read(cx).written(cx);
         let event_id = edit.event_id.clone();
-        let Some(text) = outgoing_text(&value, Some(&edit.original)) else {
+        let started = Some((edit.original.as_str(), edit.named.as_slice()));
+        let Some(text) = outgoing_text(&value, &mentions, started) else {
             if value.trim().is_empty() {
                 let event =
                     self.index
@@ -967,6 +978,7 @@ impl TimelineView {
         edit.saving = true;
         edit.error = None;
         let markdown = crate::settings::get(cx).markdown_formatting;
+        let sent = mentions.clone();
         let request = self.state.read(cx).core().edit_message(
             room_id,
             None,
@@ -994,6 +1006,7 @@ impl TimelineView {
                         // A later save may now revert to the pre-save text.
                         if result.is_ok() {
                             edit.original = text;
+                            edit.named = sent;
                         }
                     }
                     Completion::ShowError => {
@@ -1210,6 +1223,7 @@ impl TimelineView {
     /// Scrolls to the newest message and follows new ones again, e.g. after the
     /// user sent something while reading history.
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
+        self.unread_jump.give_up();
         self.load.dismiss_missed();
         self.jump_target = None;
         if self.load.is_around() {
@@ -1239,7 +1253,7 @@ impl TimelineView {
     /// Scrolls to the "New Messages" marker, loading older messages until it
     /// is there.
     fn jump_to_unread(&mut self, cx: &mut Context<Self>) {
-        self.jumping_to_unread = true;
+        self.unread_jump.ask();
         if !self.load.is_around() {
             self.jump_target = None;
         }
@@ -1247,17 +1261,14 @@ impl TimelineView {
     }
 
     fn continue_jump_to_unread(&mut self, cx: &mut Context<Self>) {
-        if !self.jumping_to_unread {
-            return;
-        }
-        if let Some(ix) = self.index.marker_index() {
-            self.jumping_to_unread = false;
-            self.reveal(ix);
-            cx.notify();
-        } else if !self.load.has_older() {
-            self.jumping_to_unread = false;
-        } else {
-            self.paginate(cx);
+        let marker = self.index.marker_index();
+        match self.unread_jump.step(marker, self.load.has_older()) {
+            Step::Reveal(ix) => {
+                self.reveal(ix);
+                cx.notify();
+            }
+            Step::Load => self.paginate(cx),
+            Step::Rest => {}
         }
     }
 
@@ -1266,6 +1277,8 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
+        // The marker goes: looking for it would load the room to its start.
+        self.unread_jump.give_up();
         let ticket = self.reads.ask(model::latest_event_id(&self.items));
         let request = self.state.read(cx).core().mark_room_read(room_id);
         self.track_read(ticket, request, cx);
@@ -1325,7 +1338,7 @@ impl TimelineView {
         self.first_visible = 0;
         self.hover.clear();
         self.unseen.clear();
-        self.jumping_to_unread = false;
+        self.unread_jump.give_up();
         self.menu = None;
         self.menu_selection = None;
         self.viewer = None;
@@ -1470,6 +1483,7 @@ impl TimelineView {
                 let near = self.state.read(cx).phone
                     && !self.at_bottom
                     && self.jump_target.is_none()
+                    && self.unread_jump.lets_follow()
                     && !self.is_far_from_latest();
                 let mut appended = false;
                 let mut moved = false;

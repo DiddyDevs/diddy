@@ -6,7 +6,7 @@ use std::rc::Rc;
 use diddy_core::{
     EventContent, EventItem, ItemKind, Mention, MessageStyle, Outgoing, PrivateQuote,
     ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem,
-    TrustWarning, UserRef, can_delete_message, media_summary, parse_matrix_link,
+    TrustWarning, UserRef, can_delete_message, link_mentions, media_summary, parse_matrix_link,
     strip_reply_fallback, warning_at,
 };
 
@@ -28,9 +28,13 @@ pub enum ComposerMode {
         sender_id: String,
         snippet: String,
     },
-    /// Replace the text of `event_id`; `original` is what it said before, to
-    /// skip sending an unchanged edit.
-    Edit { event_id: String, original: String },
+    /// Replace the text of `event_id`; `original` is what it said before and
+    /// `named` whom it linked to, to skip sending an unchanged edit.
+    Edit {
+        event_id: String,
+        original: String,
+        named: Vec<Mention>,
+    },
     /// Answer a message of another room, the group, in the direct chat with its
     /// sender ("Reply Privately").
     ReplyPrivately(PrivateQuote),
@@ -76,6 +80,7 @@ impl ComposerMode {
         Some(Self::Edit {
             event_id: event.event_id.clone()?,
             original: message_text(event)?,
+            named: edit_mentions(event),
         })
     }
 
@@ -549,10 +554,20 @@ pub fn thread_unread_count_label(count: u64) -> Option<String> {
 }
 
 /// The trimmed text to send, or `None` if there is nothing to send. An edit
-/// that changes nothing is not sent either.
-pub fn outgoing_text(input: &str, original: Option<&str>) -> Option<String> {
+/// that changes nothing is not sent either: `original` is the text and the
+/// mentions it started from.
+pub fn outgoing_text(
+    input: &str,
+    mentions: &[Mention],
+    original: Option<(&str, &[Mention])>,
+) -> Option<String> {
     let text = input.trim();
-    if text.is_empty() || original.is_some_and(|original| original.trim() == text) {
+    // Somebody else of the same name reads the same but links elsewhere.
+    let unchanged = |(original, named): (&str, &[Mention])| {
+        let original = original.trim();
+        original == text && link_mentions(original, named) == link_mentions(text, mentions)
+    };
+    if text.is_empty() || original.is_some_and(unchanged) {
         return None;
     }
     Some(text.to_owned())
@@ -1130,6 +1145,7 @@ pub(crate) mod tests {
             Some(ComposerMode::Edit {
                 event_id: "$a".into(),
                 original: "a".into(),
+                named: Vec::new(),
             })
         );
         assert_eq!(ComposerMode::edit(readonly), None);
@@ -1507,10 +1523,35 @@ pub(crate) mod tests {
 
     #[test]
     fn outgoing_text_skips_empty_and_unchanged() {
-        assert_eq!(outgoing_text("  hi ", None), Some("hi".into()));
-        assert_eq!(outgoing_text("   ", None), None);
-        assert_eq!(outgoing_text("same", Some("same")), None);
-        assert_eq!(outgoing_text("new", Some("old")), Some("new".into()));
+        let edit = |text, original| outgoing_text(text, &[], Some((original, &[])));
+        assert_eq!(outgoing_text("  hi ", &[], None), Some("hi".into()));
+        assert_eq!(outgoing_text("   ", &[], None), None);
+        assert_eq!(edit("same", "same"), None);
+        assert_eq!(edit("new", "old"), Some("new".into()));
+    }
+
+    #[test]
+    fn an_edit_that_names_somebody_else_is_sent() {
+        let to = |label: &str, target: &str| Mention {
+            label: label.into(),
+            target: target.into(),
+        };
+        let al = to("@Alex", "@alex:one.org");
+        let other = to("@Alex", "@alex:two.org");
+        let bo = to("@Bo", "@bo:one.org");
+        let text = "hi @Alex";
+        let edit = |mentions: &[Mention], named: &[Mention]| {
+            outgoing_text(text, mentions, Some((text, named)))
+        };
+        let (al, other) = (std::slice::from_ref(&al), std::slice::from_ref(&other));
+        assert_eq!(edit(other, al), Some(text.into()));
+        // The name gains a link, or loses it.
+        assert_eq!(edit(al, &[]), Some(text.into()));
+        assert_eq!(edit(&[], al), Some(text.into()));
+        assert_eq!(edit(al, al), None);
+        // Somebody picked and deleted again is not in the message.
+        assert_eq!(edit(&[al[0].clone(), bo.clone()], al), None);
+        assert_eq!(edit(&[bo, al[0].clone()], al), None);
     }
 
     #[test]
