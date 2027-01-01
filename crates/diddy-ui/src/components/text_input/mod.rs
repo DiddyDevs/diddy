@@ -13,12 +13,12 @@ use std::rc::Rc;
 
 use gpui::{
     Action, App, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
-    ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
-    Focusable, GlobalElementId, KeyBinding, LayoutId, LongPressEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
-    SharedString, Style, Subscription, TextInputAction, TextInputConfiguration, TextRun,
-    TouchPhase, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div, fill,
-    point, prelude::*, px, relative, size,
+    DispatchPhase, Div, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, LongPressEvent, Modifiers,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
+    ShapedLine, SharedString, Style, Subscription, TextInputAction, TextInputConfiguration,
+    TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div,
+    fill, point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -28,6 +28,7 @@ use super::context_menu::ContextMenu;
 use super::focus::{self, FocusNext, FocusPrev};
 use super::undo::{EditKind, UndoStack};
 use crate::native::{self, FieldKind};
+use crate::rich_text::word_range;
 use crate::spelling;
 use crate::theme::{ActiveTheme, fs};
 use diddy_i18n::t;
@@ -56,6 +57,11 @@ actions!(
         End,
         SelectToHome,
         SelectToEnd,
+        TextStart,
+        TextEnd,
+        SelectToTextStart,
+        SelectToTextEnd,
+        DeleteToLineStart,
         Paste,
         Cut,
         Copy,
@@ -117,6 +123,11 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-right", End, c),
         KeyBinding::new("cmd-shift-left", SelectToHome, c),
         KeyBinding::new("cmd-shift-right", SelectToEnd, c),
+        KeyBinding::new("cmd-up", TextStart, c),
+        KeyBinding::new("cmd-down", TextEnd, c),
+        KeyBinding::new("cmd-shift-up", SelectToTextStart, c),
+        KeyBinding::new("cmd-shift-down", SelectToTextEnd, c),
+        KeyBinding::new("cmd-backspace", DeleteToLineStart, c),
         KeyBinding::new("ctrl-a", Home, c),
         KeyBinding::new("ctrl-e", End, c),
         KeyBinding::new("ctrl-cmd-space", ShowCharacterPalette, c),
@@ -141,6 +152,10 @@ pub(super) fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-right", SelectWordRight, c),
         KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
         KeyBinding::new("ctrl-delete", DeleteWordRight, c),
+        KeyBinding::new("ctrl-home", TextStart, c),
+        KeyBinding::new("ctrl-end", TextEnd, c),
+        KeyBinding::new("ctrl-shift-home", SelectToTextStart, c),
+        KeyBinding::new("ctrl-shift-end", SelectToTextEnd, c),
     ]);
 }
 
@@ -154,8 +169,9 @@ pub enum InputEvent {
         /// makes a new line (Settings → Chat → "Enter Starts a New Line").
         secondary: bool,
     },
-    /// Up arrow in a single-line field, or on the first row of a multi-line
-    /// one. Owners can use it, e.g. to edit the last message. Still reaches parents.
+    /// Up arrow in a single-line field, or at the start of the text of a
+    /// multi-line one. Owners can use it, e.g. to edit the last message. Still
+    /// reaches parents.
     PressUp,
     /// Down arrow, Tab: only while [intercepting](TextInput::set_intercept).
     PressDown,
@@ -178,6 +194,67 @@ fn holds_attachments(item: &ClipboardItem) -> bool {
     })
 }
 
+/// What a press of the left button takes, and a drag then extends by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unit {
+    Char,
+    Word,
+    /// Between two line breaks, however often it wraps.
+    Line,
+    /// The whole text, of a field that has one line or shows only bullets.
+    All,
+}
+
+/// The left button is held down since a press in the field.
+#[derive(Clone, Debug)]
+struct Drag {
+    unit: Unit,
+    /// What the press took: it stays selected.
+    anchor: Range<usize>,
+    /// The text `anchor` is in.
+    content_version: u64,
+}
+
+fn unit_of_click(clicks: usize, masked: bool, multiline: bool) -> Unit {
+    match clicks {
+        0 | 1 => Unit::Char,
+        // A masked field doesn't reveal where its words are.
+        2 if !masked => Unit::Word,
+        2 => Unit::All,
+        _ if multiline => Unit::Line,
+        _ => Unit::All,
+    }
+}
+
+fn unit_at(text: &str, unit: Unit, offset: usize) -> Range<usize> {
+    match unit {
+        Unit::Char => offset..offset,
+        Unit::Word => word_range(text, offset),
+        Unit::Line => {
+            let start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+            let end = text[offset..].find('\n').map_or(text.len(), |i| offset + i);
+            start..end
+        }
+        Unit::All => 0..text.len(),
+    }
+}
+
+/// The selection of a drag to `offset`: what the press took and the unit there,
+/// both whole. Also whether the cursor is at its start.
+fn dragged(text: &str, unit: Unit, anchor: &Range<usize>, offset: usize) -> (Range<usize>, bool) {
+    let at = unit_at(text, unit, offset);
+    (
+        anchor.start.min(at.start)..anchor.end.max(at.end),
+        at.start < anchor.start,
+    )
+}
+
+/// Whether Up with no row above goes to the start of the text. Only from there
+/// is the key the owner's. Without a layout nobody knows where the rows are.
+fn up_goes_to_start(laid_out: bool, cursor: usize) -> bool {
+    laid_out && cursor > 0
+}
+
 pub struct TextInput {
     focus_handle: FocusHandle,
     content: SharedString,
@@ -196,7 +273,7 @@ pub struct TextInput {
     selection_reversed: bool,
     /// IME composition, byte offsets into `content`.
     marked_range: Option<Range<usize>>,
-    is_selecting: bool,
+    drag: Option<Drag>,
     /// From the last paint, for mouse and IME hit testing.
     last_layout: Option<Painted<ShapedLine>>,
     last_bounds: Option<Bounds<Pixels>>,
@@ -412,7 +489,7 @@ impl TextInput {
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
-            is_selecting: false,
+            drag: None,
             last_layout: None,
             last_bounds: None,
             scroll_x: px(0.),
@@ -971,9 +1048,19 @@ impl TextInput {
         self.select_to(self.content.len(), window, cx);
     }
 
-    /// Start of the line the cursor is on; of the whole text if single-line.
+    /// The rows of a multi-line field, as the text wraps on screen.
+    fn rows(&self) -> Option<&Rc<TextLayout>> {
+        // An empty field has the layout of its placeholder.
+        self.current_multi()
+            .filter(|_| self.is_multiline() && !self.content.is_empty())
+    }
+
+    /// Start of the row the cursor is in; of the whole text if single-line.
+    /// Until the text is laid out, of the line.
     fn line_start(&self, offset: usize) -> usize {
-        if self.is_multiline() {
+        if let Some(rows) = self.rows() {
+            rows.row_edge(offset, false, &self.content)
+        } else if self.is_multiline() {
             self.content[..offset].rfind('\n').map_or(0, |i| i + 1)
         } else {
             0
@@ -981,7 +1068,9 @@ impl TextInput {
     }
 
     fn line_end(&self, offset: usize) -> usize {
-        if self.is_multiline() {
+        if let Some(rows) = self.rows() {
+            rows.row_edge(offset, true, &self.content)
+        } else if self.is_multiline() {
             self.content[offset..]
                 .find('\n')
                 .map_or(self.content.len(), |i| offset + i)
@@ -1004,6 +1093,48 @@ impl TextInput {
 
     fn select_to_end(&mut self, _: &SelectToEnd, window: &mut Window, cx: &mut Context<Self>) {
         self.select_to(self.line_end(self.cursor_offset()), window, cx);
+    }
+
+    fn text_start(&mut self, _: &TextStart, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(0, window, cx);
+    }
+
+    fn text_end(&mut self, _: &TextEnd, window: &mut Window, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), window, cx);
+    }
+
+    fn select_to_text_start(
+        &mut self,
+        _: &SelectToTextStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(0, window, cx);
+    }
+
+    fn select_to_text_end(
+        &mut self,
+        _: &SelectToTextEnd,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_to(self.content.len(), window, cx);
+    }
+
+    /// Deletes back to the start of the row, or from there one character.
+    fn delete_to_line_start(
+        &mut self,
+        _: &DeleteToLineStart,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cursor = self.cursor_offset();
+        let mut start = self.line_start(cursor);
+        if start == cursor {
+            start = grapheme_before(&self.content, cursor);
+        }
+        let (range, kind) = self.deletion(start, EditKind::Atomic);
+        self.edit(range, "", kind, window, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -1169,8 +1300,12 @@ impl TextInput {
                 self.goal_x = goal;
                 return;
             }
-            // On the first row: nothing above, so the owner may use the key.
+            // On the first row: nothing above.
             self.goal_x = None;
+            if up_goes_to_start(self.current_multi().is_some(), self.cursor_offset()) {
+                self.move_to(0, window, cx);
+                return;
+            }
         }
         cx.emit(InputEvent::PressUp);
         cx.propagate();
@@ -1302,24 +1437,121 @@ impl TextInput {
     ) {
         window.focus(&self.focus_handle, cx);
         window.request_virtual_keyboard();
-        self.is_selecting = true;
         let offset = self.index_for_position(event.position);
-        if event.modifiers.shift {
+        let (unit, anchor) = if event.modifiers.shift {
             self.select_to(offset, window, cx);
-        } else if event.click_count == 2 {
-            let end = self.word_end_after(offset);
-            self.move_to(self.word_start_before(end), window, cx);
-            self.select_to(end, window, cx);
-        } else if event.click_count > 2 {
-            self.move_to(0, window, cx);
-            self.select_to(self.content.len(), window, cx);
+            // The other end stays where it is.
+            let fixed = if self.selection_reversed {
+                self.selected_range.end
+            } else {
+                self.selected_range.start
+            };
+            (Unit::Char, fixed..fixed)
         } else {
-            self.move_to(offset, window, cx);
+            match unit_of_click(event.click_count, self.masked, self.is_multiline()) {
+                Unit::Char => {
+                    self.move_to(offset, window, cx);
+                    let cursor = self.cursor_offset();
+                    (Unit::Char, cursor..cursor)
+                }
+                unit => {
+                    let anchor = unit_at(&self.content, unit, offset);
+                    self.select_span(anchor.clone(), false, window, cx);
+                    (unit, anchor)
+                }
+            }
+        };
+        self.drag = Some(Drag {
+            unit,
+            anchor,
+            content_version: self.content_version,
+        });
+    }
+
+    /// Selects what a press or a drag covers, widened to whole pills, with the
+    /// cursor at its start if `reversed`.
+    fn select_span(
+        &mut self,
+        range: Range<usize>,
+        reversed: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let range = if range.is_empty() {
+            range
+        } else {
+            pills::snap(&self.pills, range.start, false)..pills::snap(&self.pills, range.end, true)
+        };
+        self.select_range(range, window, cx);
+        self.selection_reversed = reversed;
+    }
+
+    /// The pointer moved during a drag, anywhere in the window.
+    fn on_drag(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !event.dragging() {
+            // The button was let go where we did not see it.
+            self.end_drag(cx);
+            return;
+        }
+        let Some(drag) = self
+            .drag
+            .clone()
+            .filter(|drag| drag.content_version == self.content_version)
+        else {
+            return;
+        };
+        let mut position = event.position;
+        // One line has nothing above or below: only how far along counts.
+        if let Some(bounds) = self.last_bounds
+            && !self.is_multiline()
+        {
+            position.y = bounds.center().y;
+        }
+        let offset = self.index_for_position(position);
+        let (range, reversed) = dragged(&self.content, drag.unit, &drag.anchor, offset);
+        self.select_span(range, reversed, window, cx);
+    }
+
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.end_drag(cx);
+    }
+
+    /// What was selected with the mouse can be pasted with its middle button,
+    /// as usual on X11 and Wayland.
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            self.offer_primary(cx);
         }
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
-        self.is_selecting = false;
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn offer_primary(&self, cx: &mut Context<Self>) {
+        if self.can_copy() {
+            let text = self.content[self.selected_range.clone()].to_string();
+            cx.write_to_primary(ClipboardItem::new_string(text));
+        }
+    }
+
+    /// Other systems have no selection of their own to paste from.
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    fn offer_primary(&self, _: &mut Context<Self>) {}
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn on_middle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = cx.read_from_primary().and_then(|item| item.text());
+        let Some(text) = text.filter(|text| !self.read_only && !text.is_empty()) else {
+            return;
+        };
+        window.focus(&self.focus_handle, cx);
+        let offset = self.index_for_position(event.position);
+        self.move_to(offset, window, cx);
+        self.insert(&text, window, cx);
+        cx.stop_propagation();
     }
 
     /// A finger held on the text puts the cursor where it is, or keeps what it selected, and
@@ -1622,17 +1854,6 @@ impl TextInput {
             self.content.is_empty(),
             cx.listener(|this, _, window, cx| this.select_all(&SelectAll, window, cx)),
         )
-    }
-
-    fn on_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_selecting {
-            self.select_to(self.index_for_position(event.position), window, cx);
-        }
     }
 
     /// Byte offset into `content` closest to a window position.
@@ -1982,6 +2203,11 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::end))
             .on_action(cx.listener(Self::select_to_home))
             .on_action(cx.listener(Self::select_to_end))
+            .on_action(cx.listener(Self::text_start))
+            .on_action(cx.listener(Self::text_end))
+            .on_action(cx.listener(Self::select_to_text_start))
+            .on_action(cx.listener(Self::select_to_text_end))
+            .on_action(cx.listener(Self::delete_to_line_start))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
@@ -2001,7 +2227,7 @@ impl Render for TextInput {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
-            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .map(|el| middle_click_pastes(el, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll_wheel))
             .flex()
@@ -2042,6 +2268,19 @@ impl Render for TextInput {
             .child(TextElement { input: cx.entity() })
             .children(menu)
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn middle_click_pastes(el: Div, cx: &Context<TextInput>) -> Div {
+    el.on_mouse_down(
+        MouseButton::Middle,
+        cx.listener(TextInput::on_middle_mouse_down),
+    )
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn middle_click_pastes(el: Div, _: &Context<TextInput>) -> Div {
+    el
 }
 
 struct TextElement {
@@ -2627,6 +2866,16 @@ impl Element for TextElement {
             native::drawing_field(self.input.downgrade(), handle, cx, field, kind);
         }
         self.hear_long_presses(bounds, window);
+        // A drag goes on wherever the pointer is: the field is often only one
+        // row high.
+        if self.input.read(cx).drag.is_some() {
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble {
+                    input.update(cx, |input, cx| input.on_drag(event, window, cx));
+                }
+            });
+        }
 
         let line_height = window.line_height();
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -2875,6 +3124,59 @@ mod tests {
         assert_eq!(old.len(), replacement.len());
         assert!(!replacement.is_char_boundary(painted.layout));
         assert_eq!(down(8), None);
+    }
+
+    #[test]
+    fn a_click_takes_more_with_every_repeat() {
+        assert_eq!(unit_of_click(1, false, true), Unit::Char);
+        assert_eq!(unit_of_click(2, false, true), Unit::Word);
+        assert_eq!(unit_of_click(3, false, true), Unit::Line);
+        assert_eq!(unit_of_click(3, false, false), Unit::All);
+        // A password says nothing about its words.
+        assert_eq!(unit_of_click(2, true, false), Unit::All);
+    }
+
+    #[test]
+    fn a_drag_by_words_keeps_the_word_it_began_in() {
+        let text = "gr\u{fc}n und \u{1f600} rot";
+        let und = 6..9;
+        assert_eq!(unit_at(text, Unit::Word, 7), und);
+        let to = |offset| dragged(text, Unit::Word, &und, offset);
+        // Within it, forward past the emoji and back before it.
+        assert_eq!(to(8), (und.clone(), false));
+        assert_eq!(to(11), (6..14, false));
+        assert_eq!(to(text.len()), (6..text.len(), false));
+        assert_eq!(to(2), (0..9, true));
+        assert_eq!(to(0), (0..9, true));
+    }
+
+    #[test]
+    fn a_drag_by_lines_takes_whole_lines() {
+        let text = "one\ntwo\n\nfour";
+        assert_eq!(unit_at(text, Unit::Line, 3), 0..3);
+        assert_eq!(unit_at(text, Unit::Line, 4), 4..7);
+        assert_eq!(unit_at(text, Unit::Line, 8), 8..8);
+        assert_eq!(unit_at(text, Unit::Line, text.len()), 9..13);
+        let two = 4..7;
+        assert_eq!(dragged(text, Unit::Line, &two, 11), (4..13, false));
+        assert_eq!(dragged(text, Unit::Line, &two, 1), (0..7, true));
+        assert_eq!(dragged(text, Unit::Line, &two, 8), (4..8, false));
+        assert_eq!(dragged(text, Unit::All, &(0..13), 5), (0..13, false));
+    }
+
+    #[test]
+    fn a_drag_by_letters_goes_either_way() {
+        let anchor = 3..3;
+        assert_eq!(dragged("abcdef", Unit::Char, &anchor, 5), (3..5, false));
+        assert_eq!(dragged("abcdef", Unit::Char, &anchor, 1), (1..3, true));
+        assert_eq!(dragged("abcdef", Unit::Char, &anchor, 3), (3..3, false));
+    }
+
+    #[test]
+    fn up_goes_to_the_start_before_it_is_the_owners() {
+        assert!(up_goes_to_start(true, 4));
+        assert!(!up_goes_to_start(true, 0));
+        assert!(!up_goes_to_start(false, 4));
     }
 
     #[test]
