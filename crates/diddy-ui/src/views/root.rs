@@ -21,7 +21,8 @@ use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
 use super::security::{AskToLogOut, VerifySession};
 use super::settings::{
-    OpenDevicesSettings, OpenProfileSettings, OpenSettings, Page, SettingsEvent, SettingsView,
+    OpenDevicesSettings, OpenProfileSettings, OpenSettings, OpenShortcuts, Page, SettingsEvent,
+    SettingsView,
 };
 use super::titlebar;
 use super::{LoginView, ToastHost, Workspace, auth, incoming_call};
@@ -348,6 +349,21 @@ impl DiddyRoot {
 
     pub fn open_profile_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(Some(Page::Profile), window, cx);
+    }
+
+    /// Opens the list of keyboard shortcuts, which a phone layout does not have. Settings that
+    /// are open keep what is on their pages.
+    pub fn open_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.state.read(cx);
+        if state.phone || !matches!(state.session, SessionState::LoggedIn { .. }) {
+            return;
+        }
+        match &self.settings {
+            Some(settings) if self.settings_open => settings.update(cx, |settings, cx| {
+                settings.show_page(Page::Shortcuts, window, cx)
+            }),
+            _ => self.open_settings(Some(Page::Shortcuts), window, cx),
+        }
     }
 
     /// Opens the settings on the page called `name`, as `notifications`. Whether there is one.
@@ -797,6 +813,9 @@ impl Render for DiddyRoot {
             }))
             .on_action(cx.listener(|this, _: &OpenDevicesSettings, window, cx| {
                 this.open_settings(Some(Page::Devices), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenShortcuts, window, cx| {
+                this.open_shortcuts(window, cx);
             }))
             .on_action(cx.listener(|this, _: &VerifySession, window, cx| {
                 let security = this.workspace.read(cx).security();

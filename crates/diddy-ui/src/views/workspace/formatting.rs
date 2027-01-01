@@ -624,9 +624,9 @@ macro_rules! chord {
     };
 }
 
-pub(crate) fn bind_keys(cx: &mut App) {
+pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(CONTEXT);
-    cx.bind_keys([
+    vec![
         KeyBinding::new(chord!("b"), FormatBold, c),
         KeyBinding::new(chord!("i"), FormatItalic, c),
         KeyBinding::new(chord!("u"), FormatUnderline, c),
@@ -641,7 +641,11 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new(chord!("2"), FormatHeading2, c),
         KeyBinding::new(chord!("3"), FormatHeading3, c),
         KeyBinding::new(chord!("e"), ExitFormatting, c),
-    ]);
+    ]
+}
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys(key_bindings());
 }
 
 const INLINE_FORMATS: [Format; 6] = [

@@ -1808,17 +1808,6 @@ fn place_chip(cx: &gpui::App, id: &'static str, label: &'static str, on: bool) -
         .into_any_element()
 }
 
-/// The next text size up or down on the steps of [`FONT_SCALE_STEP`].
-fn step_scale(current: u16, up: bool) -> u16 {
-    let (current, step) = (i32::from(current), i32::from(FONT_SCALE_STEP));
-    let next = if up {
-        (current / step + 1) * step
-    } else {
-        ((current + step - 1) / step - 1) * step
-    };
-    clamp_font_scale(next)
-}
-
 /// "Text Size": smaller, the current value, larger, reset, and a line of
 /// text drawn at the chosen size.
 fn text_size_row(cx: &gpui::App, scale: u16) -> AnyElement {
@@ -1843,7 +1832,7 @@ fn text_size_row(cx: &gpui::App, scale: u16) -> AnyElement {
         .child(
             IconButton::new("text-smaller", Icon::Minus, diddy_i18n::t!("Smaller text"))
                 .disabled(scale <= FONT_SCALE_MIN)
-                .on_click(set(step_scale(scale, false))),
+                .on_click(set(prefs::step_font_scale(scale, false))),
         )
         .child(
             div()
@@ -1856,7 +1845,7 @@ fn text_size_row(cx: &gpui::App, scale: u16) -> AnyElement {
         .child(
             IconButton::new("text-larger", Icon::Plus, diddy_i18n::t!("Larger text"))
                 .disabled(scale >= FONT_SCALE_MAX)
-                .on_click(set(step_scale(scale, true))),
+                .on_click(set(prefs::step_font_scale(scale, true))),
         )
         .child(reset);
     let preview = div()
@@ -2137,16 +2126,5 @@ mod tests {
         assert_eq!(settings.animated_avatars, ["profile-card", "chat", "calls"]);
         toggle_place(&mut settings, "profile-card");
         assert_eq!(settings.animated_avatars, ["chat", "calls"]);
-    }
-
-    #[test]
-    fn the_text_size_steps_between_its_limits() {
-        assert_eq!(step_scale(100, true), 105);
-        assert_eq!(step_scale(100, false), 95);
-        // A value typed earlier goes to the next step, not past it.
-        assert_eq!(step_scale(112, true), 115);
-        assert_eq!(step_scale(112, false), 110);
-        assert_eq!(step_scale(FONT_SCALE_MAX, true), FONT_SCALE_MAX);
-        assert_eq!(step_scale(FONT_SCALE_MIN, false), FONT_SCALE_MIN);
     }
 }

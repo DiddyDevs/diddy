@@ -65,7 +65,7 @@ const SOUND_KEY: &str = if cfg!(target_os = "macos") {
     "Ctrl+Shift+D"
 };
 
-fn key_bindings() -> Vec<KeyBinding> {
+pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     let (mic, sound) = if cfg!(target_os = "macos") {
         ("cmd-shift-m", "cmd-shift-d")
     } else {

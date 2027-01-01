@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 #[cfg(not(target_family = "wasm"))]
 use std::time::Duration;
 
-use diddy_core::settings::Settings;
+use diddy_core::settings::{FONT_SCALE_STEP, Settings, clamp_font_scale};
 #[cfg(not(target_family = "wasm"))]
 use diddy_core::settings_file::{SaveAction, SaveQueue, SaveTicket, WriteGate, WriteOutcome};
 use diddy_core::settings_file::{SettingsFile, SettingsProblem};
@@ -421,6 +421,17 @@ pub fn markdown(cx: &App) -> bool {
     get(cx).markdown_formatting
 }
 
+/// The next text size up or down on the steps of [`FONT_SCALE_STEP`].
+pub fn step_font_scale(current: u16, up: bool) -> u16 {
+    let (current, step) = (i32::from(current), i32::from(FONT_SCALE_STEP));
+    let next = if up {
+        (current / step + 1) * step
+    } else {
+        ((current + step - 1) / step - 1) * step
+    };
+    clamp_font_scale(next)
+}
+
 /// Applies `change`, redraws immediately and saves it. Native targets debounce
 /// the off-thread write; the browser saves synchronously to browser storage.
 /// Call from event handlers.
@@ -474,7 +485,20 @@ pub fn store(cx: &App) -> Entity<SettingsStore> {
 
 #[cfg(test)]
 mod tests {
+    use diddy_core::settings::{FONT_SCALE_MAX, FONT_SCALE_MIN};
+
     use super::*;
+
+    #[test]
+    fn the_text_size_steps_between_its_limits() {
+        assert_eq!(step_font_scale(100, true), 105);
+        assert_eq!(step_font_scale(100, false), 95);
+        // A value typed earlier goes to the next step, not past it.
+        assert_eq!(step_font_scale(112, true), 115);
+        assert_eq!(step_font_scale(112, false), 110);
+        assert_eq!(step_font_scale(FONT_SCALE_MAX, true), FONT_SCALE_MAX);
+        assert_eq!(step_font_scale(FONT_SCALE_MIN, false), FONT_SCALE_MIN);
+    }
 
     #[test]
     fn redraw_scope_distinguishes_local_visual_and_theme_changes() {
