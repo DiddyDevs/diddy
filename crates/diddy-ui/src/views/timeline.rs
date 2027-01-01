@@ -68,6 +68,7 @@ use crate::timeline_model::{
 
 mod cover;
 mod edit_field;
+mod edit_save;
 mod left_rooms;
 mod opening;
 pub(super) mod retention;
@@ -79,6 +80,7 @@ mod warm;
 use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, MissedJump, Visit};
 use crate::warm_rooms_model::WarmRooms;
 use edit_field::{EditField, EditFieldEvent};
+use edit_save::{Completion, Submission};
 use left_rooms::LeftRooms;
 use opening::Opening;
 use reveal::{reveal_row, shows_end, start_at_row};
@@ -97,7 +99,7 @@ struct InlineEdit {
     /// What the message said, to skip sending an unchanged edit.
     original: String,
     field: Entity<EditField>,
-    /// The edit is on its way; the editor stays until it arrived.
+    /// Only one save can be in flight per field.
     saving: bool,
     /// Why the last save failed; the text stays in the editor.
     error: Option<SharedString>,
@@ -957,13 +959,17 @@ impl TimelineView {
             }
             return;
         };
+        let submitted = Submission {
+            field: edit.field.entity_id(),
+            revision: edit.field.read(cx).revision(cx),
+        };
         edit.saving = true;
         edit.error = None;
         let markdown = crate::settings::get(cx).markdown_formatting;
         let request = self.state.read(cx).core().edit_message(
             room_id,
             None,
-            event_id.clone(),
+            event_id,
             edit_outgoing(
                 emoji::replace_shortcodes(&text, &mentions),
                 mentions,
@@ -973,22 +979,31 @@ impl TimelineView {
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                let ours = this
-                    .editing
-                    .as_ref()
-                    .is_some_and(|edit| edit.event_id == event_id);
-                match result {
-                    Ok(()) if ours => this.cancel_edit(cx),
-                    Ok(()) => {}
-                    Err(err) => {
-                        tracing::warn!("editing the message failed: {err:#}");
-                        if let Some(edit) = this.editing.as_mut().filter(|_| ours) {
-                            edit.saving = false;
+                let Some(edit) = &mut this.editing else {
+                    return;
+                };
+                let current = Submission {
+                    field: edit.field.entity_id(),
+                    revision: edit.field.read(cx).revision(cx),
+                };
+                match submitted.complete(current, result.is_ok()) {
+                    Completion::Ignore => return,
+                    Completion::Close => return this.cancel_edit(cx),
+                    Completion::Keep => {
+                        // A later save may now revert to the pre-save text.
+                        if result.is_ok() {
+                            edit.original = text;
+                        }
+                    }
+                    Completion::ShowError => {
+                        if let Err(err) = result {
+                            tracing::warn!("editing the message failed: {err:#}");
                             edit.error = Some(edit_failed_text(&format!("{err:#}")).into());
-                            this.remeasure_edited(cx);
                         }
                     }
                 }
+                edit.saving = false;
+                this.remeasure_edited(cx);
             })
             .ok();
         })

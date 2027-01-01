@@ -1,0 +1,13 @@
+[[bug]]
+name = "inline-save-accepts-reopened-field"
+file = "views/timeline/edit_save.rs"
+find = "self.field != current.field"
+plant = "false"
+rule = "a reopened editor ignores the response"
+
+[[bug]]
+name = "inline-save-ignores-new-typing"
+file = "views/timeline/edit_save.rs"
+find = "self.revision != current.revision"
+plant = "false"
+rule = "new typing survives without an old error"

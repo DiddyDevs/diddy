@@ -181,6 +181,10 @@ impl EditField {
         }
     }
 
+    pub fn revision(&self, cx: &App) -> u64 {
+        self.input.read(cx).content_version()
+    }
+
     /// The text as it stands there, and its mentions.
     pub fn written(&self, cx: &App) -> (String, Vec<Mention>) {
         let text = self.input.read(cx).value().to_owned();
