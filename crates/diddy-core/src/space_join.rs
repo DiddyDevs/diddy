@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Result, anyhow};
 use matrix_sdk::ruma::api::client::space::{SpaceHierarchyRoomsChunk, get_hierarchy};
 use matrix_sdk::ruma::room::{JoinRuleSummary, RoomType};
-use matrix_sdk::ruma::{OwnedRoomOrAliasId, OwnedServerName, RoomId, UInt};
+use matrix_sdk::ruma::{OwnedRoomId, OwnedRoomOrAliasId, OwnedServerName, RoomId, UInt};
 use matrix_sdk::{Client, RoomState};
 use tracing::{debug, warn};
 
+use crate::room_state::is_replaced;
 use crate::service::{Core, CoreFuture};
 
 mod look;
@@ -379,6 +380,30 @@ impl Core {
                 .await
                 .map_err(crate::tasks::error)?
                 .to_string())
+        })
+    }
+
+    /// The rooms and spaces the user may invite people to, without those
+    /// that were replaced. Reads the local store only.
+    pub fn rooms_open_to_invites(&self) -> CoreFuture<HashSet<String>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let joined = client.joined_rooms();
+            let joined_ids: HashSet<OwnedRoomId> = joined
+                .iter()
+                .map(|room| room.room_id().to_owned())
+                .collect();
+            let mut open = HashSet::new();
+            for room in &joined {
+                let levels = room.power_levels_or_default().await;
+                if levels.user_can_invite(room.own_user_id())
+                    && !is_replaced(&client, room, &joined_ids)
+                {
+                    open.insert(room.room_id().to_string());
+                }
+            }
+            Ok(open)
         })
     }
 

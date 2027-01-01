@@ -457,8 +457,14 @@ impl ProfileCard {
             _ => &[],
         };
         let can_invite = !own
-            && !invite_candidates(&state.rooms, &state.spaces, mutual, self.room_id.as_deref())
-                .is_empty();
+            && !invite_candidates(
+                &state.rooms,
+                &state.spaces,
+                mutual,
+                self.room_id.as_deref(),
+                None,
+            )
+            .is_empty();
         let moderation = self
             .moderation
             .as_ref()

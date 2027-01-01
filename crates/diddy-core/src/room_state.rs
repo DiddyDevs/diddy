@@ -93,6 +93,18 @@ fn changed<T: Clone + PartialEq>(last: &mut Option<T>, next: T) -> Option<T> {
     Some(next)
 }
 
+/// Whether the user is in the room that took the place of `room`. Both rooms
+/// have to say so: anybody could name a room of ours.
+pub(crate) fn is_replaced(client: &Client, room: &Room, joined_ids: &HashSet<OwnedRoomId>) -> bool {
+    room.successor_room().is_some_and(|new| {
+        joined_ids.contains(&new.room_id)
+            && client
+                .get_room(&new.room_id)
+                .and_then(|new| new.predecessor_room())
+                .is_some_and(|old| old.room_id == room.room_id())
+    })
+}
+
 /// `reads` holds what earlier calls read of rooms that have not changed
 /// since; pass an empty one to read everything.
 pub(crate) async fn load(
@@ -125,17 +137,9 @@ pub(crate) async fn load(
             });
             continue;
         }
-        let successor = room.successor_room().map(|new| new.room_id);
-        let is_replaced = successor.as_deref().is_some_and(|new| {
-            // Both rooms have to say so: anybody could name a room of ours.
-            joined_ids.contains(new)
-                && client
-                    .get_room(new)
-                    .and_then(|new| new.predecessor_room())
-                    .is_some_and(|old| old.room_id == room.room_id())
-        });
-        if let Some(new) = successor {
-            successors.insert(room.room_id().to_string(), new.to_string());
+        let is_replaced = is_replaced(client, &room, &joined_ids);
+        if let Some(new) = room.successor_room() {
+            successors.insert(room.room_id().to_string(), new.room_id.to_string());
         }
         let counts = if is_replaced {
             // Nobody finds what is unread in a room that is not listed.

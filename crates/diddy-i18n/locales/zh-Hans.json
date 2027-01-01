@@ -2058,6 +2058,8 @@
     "Unblock User": "取消屏蔽用户",
     "Block User": "屏蔽用户",
     "Reason (optional)": "原因（可选）",
+    "Search rooms": "搜索房间",
+    "There is no room you can invite them to.": "没有可以邀请对方加入的房间。",
     "Blocked User": "已屏蔽用户",
     "While you ignore this person, you get no messages or invites from them.": "忽略此人后，你不再收到其消息或邀请。",
     "Reason:": "原因：",
