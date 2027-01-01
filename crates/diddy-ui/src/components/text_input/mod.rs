@@ -14,11 +14,11 @@ use std::rc::Rc;
 use gpui::{
     Action, App, Bounds, ClipboardEntry, ClipboardItem, ContentMask, Context, CursorStyle,
     DispatchPhase, Div, ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, LongPressEvent, Modifiers,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point,
-    ShapedLine, SharedString, Style, Subscription, TextInputAction, TextInputConfiguration,
-    TextRun, TouchPhase, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div,
-    fill, point, prelude::*, px, relative, size,
+    FocusHandle, Focusable, GlobalElementId, KeyBinding, LayoutId, LongPressEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine,
+    SharedString, Style, Subscription, TextInputAction, TextInputConfiguration, TextRun,
+    TouchPhase, UTF16Selection, UnderlineStyle, Window, actions, anchored, deferred, div, fill,
+    point, prelude::*, px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -26,6 +26,7 @@ use super::ClipboardPaste;
 use super::blink::{BlinkCursor, caret_shown, should_blink};
 use super::context_menu::ContextMenu;
 use super::focus::{self, FocusNext, FocusPrev};
+use super::keys_label;
 use super::undo::{EditKind, UndoStack};
 use crate::native::{self, FieldKind};
 use crate::rich_text::word_range;
@@ -2991,33 +2992,11 @@ fn shortcut(
                 // GPUI already writes these the macOS way, e.g. ⌘⇧Z.
                 keystroke.display(os).to_string()
             } else {
-                key_label(keystroke.modifiers(), keystroke.key())
+                keys_label(keystroke.modifiers(), keystroke.key(), false)
             }
         })
         .collect();
     Some(keys.join(" ").into())
-}
-
-/// Windows and Linux style, e.g. `Ctrl+Shift+Z`.
-fn key_label(modifiers: &Modifiers, key: &str) -> String {
-    let mut parts = Vec::new();
-    for (pressed, name) in [
-        (modifiers.control, "Ctrl"),
-        (modifiers.alt, "Alt"),
-        (modifiers.shift, "Shift"),
-        (modifiers.platform, "Super"),
-    ] {
-        if pressed {
-            parts.push(name.to_string());
-        }
-    }
-    let mut chars = key.chars();
-    let key = match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    };
-    parts.push(key);
-    parts.join("+")
 }
 
 /// Newlines would break a single-line layout.
@@ -3394,17 +3373,6 @@ mod tests {
             assert_eq!(unmasked_offset(text, masked_offset(text, i)), i);
         }
         assert_eq!(unmasked_offset(text, 9), text.len());
-    }
-
-    #[test]
-    fn key_labels_read_like_windows_and_linux() {
-        let ctrl_shift = Modifiers {
-            control: true,
-            shift: true,
-            ..Modifiers::default()
-        };
-        assert_eq!(key_label(&ctrl_shift, "z"), "Ctrl+Shift+Z");
-        assert_eq!(key_label(&Modifiers::default(), "escape"), "Escape");
     }
 
     #[test]

@@ -65,6 +65,14 @@ mod search;
 mod send_later;
 mod threads;
 
+#[cfg(test)]
+pub(crate) use formatting::key_bindings as composer_key_bindings;
+pub(crate) use formatting::{
+    ExitFormatting, FormatBold, FormatCode, FormatCodeBlock, FormatHeading1, FormatHeading2,
+    FormatHeading3, FormatItalic, FormatOrderedList, FormatQuote, FormatSpoiler, FormatStrike,
+    FormatUnderline, FormatUnorderedList,
+};
+
 /// Binds the composer's formatting hotkeys; call once at startup.
 pub(crate) fn bind_composer_keys(cx: &mut gpui::App) {
     formatting::bind_keys(cx);

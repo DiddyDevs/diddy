@@ -391,6 +391,13 @@ mod tests {
     }
 
     #[test]
+    fn the_shortcuts_are_found_by_what_they_do() {
+        assert!(page_matches(Page::Shortcuts, "next unread room"));
+        assert!(page_matches(Page::Shortcuts, "zoom"));
+        assert!(page_matches_in(Page::Shortcuts, "tastenkürzel", german));
+    }
+
+    #[test]
     fn matching_titles_skip_the_page_name_and_stop_at_three() {
         assert_eq!(matching_titles(Page::Chat, "chat"), Vec::<&str>::new());
         let titles = matching_titles(Page::Chat, "message");

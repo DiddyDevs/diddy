@@ -21,6 +21,7 @@ mod profile;
 mod rows;
 mod search;
 mod search_index;
+mod shortcuts;
 mod soundboard;
 mod stack;
 
@@ -55,7 +56,9 @@ actions!(
         /// Opens the settings on the profile editor.
         OpenProfileSettings,
         /// Opens the settings on the device list.
-        OpenDevicesSettings
+        OpenDevicesSettings,
+        /// Opens the settings on the keyboard shortcuts.
+        OpenShortcuts
     ]
 );
 
@@ -75,6 +78,7 @@ pub enum Page {
     Devices,
     Emojis,
     Plugins,
+    Shortcuts,
     Developer,
     About,
 }
@@ -92,6 +96,7 @@ impl Page {
             Self::Devices => t!("Devices"),
             Self::Emojis => t!("Emojis & Stickers"),
             Self::Plugins => t!("Plugins"),
+            Self::Shortcuts => t!("Keyboard Shortcuts"),
             Self::Developer => t!("Developer Tools"),
             Self::About => t!("About"),
         }
@@ -109,6 +114,7 @@ impl Page {
             Self::Devices => Icon::Monitor,
             Self::Emojis => Icon::Smile,
             Self::Plugins => Icon::Category,
+            Self::Shortcuts => Icon::Alphabet,
             Self::Developer => Icon::Terminal,
             Self::About => Icon::Info,
         }
@@ -147,7 +153,7 @@ const GROUPS: [Group; 4] = [
     },
     Group {
         label: None,
-        pages: &[Page::Developer, Page::About],
+        pages: &[Page::Shortcuts, Page::Developer, Page::About],
     },
 ];
 
@@ -698,6 +704,7 @@ impl SettingsView {
             Page::Devices => (self.devices_page(window, cx), vec![]),
             Page::Emojis => (self.emojis_page(cx), vec![]),
             Page::Plugins => (self.plugins_page(window, cx), vec![]),
+            Page::Shortcuts => (self.shortcuts_page(cx), vec![]),
             Page::Developer => (self.developer_page(window, cx), vec![]),
             Page::About => (self.about_page(window, cx), vec![]),
         }

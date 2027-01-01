@@ -1,4 +1,5 @@
 use super::Page;
+use crate::shortcuts_model::SHORTCUTS;
 
 use diddy_i18n::t_mark;
 
@@ -12,7 +13,18 @@ pub struct Entry {
     pub titles: &'static [&'static str],
 }
 
-pub const INDEX: [Entry; 12] = [
+/// What the shortcuts are called, taken from their list so that none is missed.
+const SHORTCUT_TITLES: [&str; SHORTCUTS.len()] = {
+    let mut titles = [""; SHORTCUTS.len()];
+    let mut index = 0;
+    while index < SHORTCUTS.len() {
+        titles[index] = SHORTCUTS[index].title;
+        index += 1;
+    }
+    titles
+};
+
+pub const INDEX: [Entry; 13] = [
     Entry {
         page: Page::Chat,
         keywords: t_mark!(
@@ -332,5 +344,10 @@ pub const INDEX: [Entry; 12] = [
             t_mark!("Open-source licenses"),
             t_mark!("Credits"),
         ],
+    },
+    Entry {
+        page: Page::Shortcuts,
+        keywords: t_mark!("keyboard shortcut hotkey keys zoom"),
+        titles: &SHORTCUT_TITLES,
     },
 ];

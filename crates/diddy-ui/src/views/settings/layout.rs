@@ -807,6 +807,8 @@ pub fn screen_of(page: Page) -> Screen {
         Page::Devices => Screen::Devices,
         Page::Emojis => Screen::Emojis,
         Page::Plugins => Screen::Plugins,
+        // A phone layout has no keyboard to list the keys of.
+        Page::Shortcuts => Screen::About,
         Page::Developer => Screen::Developer,
         Page::About => Screen::About,
     }
@@ -1203,7 +1205,7 @@ mod tests {
 
     #[test]
     fn no_setting_of_a_computer_is_lost_on_a_phone() {
-        for entry in &INDEX {
+        for entry in INDEX.iter().filter(|entry| entry.page != Page::Shortcuts) {
             for title in entry.titles {
                 let found = everything().iter().any(|settings| {
                     find(title, settings)

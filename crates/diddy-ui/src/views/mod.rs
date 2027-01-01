@@ -74,17 +74,20 @@ mod workspace;
 pub(crate) use call::bind_keys as bind_call_keys;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use call::join_call;
+#[cfg(test)]
+pub(crate) use call::key_bindings as call_key_bindings;
 pub(crate) use call::press_microphone;
 pub(crate) use call::press_sound;
 pub use call::{
     CallHeaderButton, CallView, CallViewEvent, call_panel, chat_call_strip, phone_call_bar,
 };
+pub(crate) use call::{ToggleMicrophone, ToggleSound};
 pub use connections::{OpenConnections, row_hint as connection_hint};
 pub use login::LoginView;
 pub use quick_search::{FindMessages, ToggleQuickSearch};
 pub use root::DiddyRoot;
 pub use security::{SecurityCenter, VerifySession};
-pub use settings::{OpenDevicesSettings, OpenProfileSettings, OpenSettings};
+pub use settings::{OpenDevicesSettings, OpenProfileSettings, OpenSettings, OpenShortcuts};
 pub use sidebar::{
     NextRoom, NextUnreadRoom, PreviousRoom, PreviousUnreadRoom, Sidebar, SidebarEvent, SpaceRail,
     step_room,
@@ -92,3 +95,10 @@ pub use sidebar::{
 pub use toasts::ToastHost;
 pub use workspace::Workspace;
 pub(crate) use workspace::bind_composer_keys;
+#[cfg(test)]
+pub(crate) use workspace::composer_key_bindings;
+pub(crate) use workspace::{
+    ExitFormatting, FormatBold, FormatCode, FormatCodeBlock, FormatHeading1, FormatHeading2,
+    FormatHeading3, FormatItalic, FormatOrderedList, FormatQuote, FormatSpoiler, FormatStrike,
+    FormatUnderline, FormatUnorderedList,
+};

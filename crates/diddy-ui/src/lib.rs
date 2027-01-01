@@ -134,6 +134,7 @@ pub mod send_later_model;
 mod sender_model;
 pub mod settings;
 mod settings_sync;
+mod shortcuts_model;
 mod soundboard_hotkeys;
 mod soundboard_hotkeys_model;
 mod soundboard_player;
@@ -181,6 +182,7 @@ mod withdraw_model;
 
 use std::path::PathBuf;
 
+use diddy_core::settings::FONT_SCALE_DEFAULT;
 use diddy_core::{Core, CoreEvent};
 use gpui::prelude::*;
 use gpui::{App, WindowOptions};
@@ -199,7 +201,13 @@ gpui::actions!(
         /// Goes to where the user was before.
         GoBack,
         /// Undoes [`GoBack`].
-        GoForward
+        GoForward,
+        /// Makes all text a step larger.
+        LargerText,
+        /// Makes all text a step smaller.
+        SmallerText,
+        /// Puts the text back to its normal size.
+        ResetText
     ]
 );
 
@@ -252,6 +260,21 @@ pub fn init(
     cx.on_action(|_: &views::PreviousUnreadRoom, cx| step_room(Step::PreviousUnread, cx));
     cx.on_action(|_: &GoBack, cx| travel(Direction::Back, cx));
     cx.on_action(|_: &GoForward, cx| travel(Direction::Forward, cx));
+    cx.on_action(|_: &LargerText, cx| {
+        change_text_size(|scale| settings::step_font_scale(scale, true), cx)
+    });
+    cx.on_action(|_: &SmallerText, cx| {
+        change_text_size(|scale| settings::step_font_scale(scale, false), cx)
+    });
+    cx.on_action(|_: &ResetText, cx| change_text_size(|_| FONT_SCALE_DEFAULT, cx));
+    // As for the quick switcher: with nothing focused the root does not hear it.
+    cx.on_action(|_: &views::OpenShortcuts, cx| {
+        if let Some(window) = main_window(cx) {
+            cx.defer(move |cx| {
+                let _ = window.update(cx, |root, window, cx| root.open_shortcuts(window, cx));
+            });
+        }
+    });
     apply_settings_to_core(&core, &settings::current(cx), true);
     apply_settings_to_audio(&settings::current(cx), cx);
     timeline_model::set_24_hour_clock(settings::hour24(cx));
@@ -325,8 +348,47 @@ fn key_bindings() -> Vec<gpui::KeyBinding> {
         gpui::KeyBinding::new("alt-shift-down", views::NextUnreadRoom, None),
         gpui::KeyBinding::new("alt-shift-up", views::PreviousUnreadRoom, None),
     ];
+    let shortcuts = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        "cmd-/"
+    } else {
+        "ctrl-/"
+    };
+    bindings.push(gpui::KeyBinding::new(shortcuts, views::OpenShortcuts, None));
     bindings.extend(history_keys());
+    bindings.extend(text_size_keys());
     bindings
+}
+
+/// The keys that change the size of the text, as in browsers. Every spelling of "larger" counts:
+/// some keyboards have "+" without Shift, and not every system drops Shift for a symbol. The
+/// first of each is the one the list of shortcuts shows.
+#[cfg(not(target_family = "wasm"))]
+fn text_size_keys() -> Vec<gpui::KeyBinding> {
+    let (larger, smaller, reset) = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        (["cmd-+", "cmd-=", "cmd-shift-="], "cmd--", "cmd-0")
+    } else {
+        (["ctrl-+", "ctrl-=", "ctrl-shift-="], "ctrl--", "ctrl-0")
+    };
+    let mut bindings: Vec<_> = larger
+        .into_iter()
+        .map(|keys| gpui::KeyBinding::new(keys, LargerText, None))
+        .collect();
+    bindings.push(gpui::KeyBinding::new(smaller, SmallerText, None));
+    bindings.push(gpui::KeyBinding::new(reset, ResetText, None));
+    bindings
+}
+
+/// The browser zooms with them.
+#[cfg(target_family = "wasm")]
+fn text_size_keys() -> Vec<gpui::KeyBinding> {
+    Vec::new()
+}
+
+/// A key for the size of the text. A phone layout has its own page for it.
+fn change_text_size(change: impl FnOnce(u16) -> u16, cx: &mut App) {
+    if !state::on_phone(cx) {
+        settings::edit(cx, |s| s.font_scale = change(s.font_scale));
+    }
 }
 
 /// The keys for back and forward.
@@ -334,7 +396,8 @@ fn key_bindings() -> Vec<gpui::KeyBinding> {
 fn history_keys() -> Vec<gpui::KeyBinding> {
     let (back, forward): (&[&str], &[&str]) = if cfg!(target_os = "macos") {
         // In the message field ⌘[ is inline code, so there is a second pair that no field uses.
-        (&["cmd-[", "cmd-alt-left"], &["cmd-]", "cmd-alt-right"])
+        // It comes first, as the list of shortcuts shows the first.
+        (&["cmd-alt-left", "cmd-["], &["cmd-alt-right", "cmd-]"])
     } else if cfg!(target_os = "ios") {
         (&["cmd-["], &["cmd-]"])
     } else {
@@ -688,7 +751,10 @@ mod tests {
     fn key_bindings_parse() {
         // `KeyBinding::new` panics on a keystroke GPUI cannot parse.
         let bindings = key_bindings();
-        assert_eq!(bindings.len(), 6 + history_keys().len());
+        assert_eq!(
+            bindings.len(),
+            7 + history_keys().len() + text_size_keys().len()
+        );
         for (binding, key) in bindings.iter().zip(["k", "f"]) {
             let keystroke = &binding.keystrokes()[0];
             assert_eq!(keystroke.key(), key);
