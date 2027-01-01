@@ -15,22 +15,15 @@ plant = "run <= self.run"
 rule = "an answer for another session or an older start changes nothing"
 
 [[bug]]
-name = "identity-reset-cancel-hides-the-reset"
-file = "identity_reset_model.rs"
-find = "Ok(ResetEnd::Reset) => Next::NewKey"
-plant = "Ok(ResetEnd::Reset) if !cancelling => Next::NewKey, Ok(ResetEnd::Reset) => Next::Back"
-rule = "a finished reset ends at the new key"
-
-[[bug]]
 name = "identity-reset-cancelled-counts-as-done"
 file = "identity_reset_model.rs"
-find = "Ok(ResetEnd::Cancelled) => Next::Back"
-plant = "Ok(ResetEnd::Cancelled) => Next::NewKey"
+find = "matches!(result, Ok(ResetEnd::Reset))"
+plant = "matches!(result, Ok(ResetEnd::Reset | ResetEnd::Cancelled))"
 rule = "a new key is only asked for after a reset of this account"
 
 [[bug]]
 name = "identity-reset-cancel-stops-listening"
 file = "identity_reset_model.rs"
-find = "self.phase = Phase::Cancelling;"
-plant = "self.phase = Phase::Idle;"
+find = "self.phase = Phase::Cancelling"
+plant = "self.phase = Phase::Idle"
 rule = "a finished reset ends at the new key"

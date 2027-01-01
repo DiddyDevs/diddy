@@ -160,14 +160,16 @@ impl IdentityReset {
             return Next::Nothing;
         }
         self.phase = Phase::Idle;
+        if matches!(result, Ok(ResetEnd::Reset)) {
+            return Next::NewKey;
+        }
         match result {
-            Ok(ResetEnd::Reset) => Next::NewKey,
-            Ok(ResetEnd::Cancelled) => Next::Back,
-            Ok(ResetEnd::Interrupted(_)) if cancelling => Next::Back,
-            Ok(ResetEnd::Interrupted(why)) => {
+            Ok(ResetEnd::Interrupted(why)) if !cancelling => {
                 self.phase = Phase::Interrupted;
                 Next::Interrupted(why)
             }
+            // Called off: the old identity stays.
+            Ok(_) => Next::Back,
             Err(err) => Next::Failed(err),
         }
     }
