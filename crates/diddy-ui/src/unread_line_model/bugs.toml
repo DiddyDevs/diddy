@@ -20,7 +20,7 @@ name = "unread-line-decided-again"
 file = "unread_line_model.rs"
 find = "std::mem::replace(&mut self.opened, true)"
 plant = "false"
-rule = "a line stays until everything is read or something new comes unwatched"
+rule = "a new line is never above a message that was watched"
 
 [[bug]]
 name = "unread-line-survives-mark-as-read"
