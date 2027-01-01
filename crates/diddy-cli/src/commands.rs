@@ -3,11 +3,13 @@
 pub mod account;
 pub mod desktop;
 pub mod event;
+pub mod inbox;
 pub mod message;
 pub mod people;
 pub mod poll;
 pub mod room;
 pub mod schedule;
+pub mod thread;
 
 use schemars::JsonSchema;
 use serde::Deserialize;

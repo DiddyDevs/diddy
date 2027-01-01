@@ -25,7 +25,7 @@ Linux · macOS · Windows · iPhone · iPad · [Self-hosted web preview](crates/
 
 ![Six friends on a video call in Diddy](crates/diddy-web/assets/img/call-en-1100.webp)
 
-**Pick your colours.** Choose a theme, set a custom background or let Diddy follow your device. Your friends can keep their own look. In spaces with Diddy profiles, other Diddy users can also see your name style, frame and badges.
+**Pick your colours.** Choose a theme, set a custom background or let Diddy follow your device. Your friends can keep their own look. Other Diddy users can also see your name style, frame and badges.
 
 ## Get started
 

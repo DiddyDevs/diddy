@@ -11,7 +11,7 @@ mod post;
 mod send;
 
 pub use feed::NewPost;
-pub use history::PostPage;
+pub use history::{PostPage, ThreadPage, ThreadPost};
 pub use post::{Post, PostFile, PostKind};
 pub(crate) use send::last_in_thread;
 pub use send::{Posting, PostingFile};
