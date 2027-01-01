@@ -56,6 +56,7 @@ use crate::message_model::{
 use crate::messenger_model;
 use crate::native::FieldKind;
 use crate::phone_model::swipe::Swipe;
+use crate::read_request_model::ReadRequests;
 use crate::retention_model::look;
 use crate::rich_text::{Mention, RichText};
 use crate::state::{AppState, StateChange, redraw_on};
@@ -103,7 +104,7 @@ pub struct ThreadPanel {
     /// A row was brought on screen: whether the end still shows is known once
     /// the list was laid out.
     revealed: bool,
-    last_read_event: Option<String>,
+    reads: ReadRequests,
     composer: Entity<TextInput>,
     /// Whether the composer writes a message, a reply or an edit.
     writing: ThreadComposer,
@@ -431,7 +432,7 @@ impl ThreadPanel {
             load_error: None,
             at_bottom: true,
             revealed: false,
-            last_read_event: None,
+            reads: ReadRequests::default(),
             composer,
             writing: ThreadComposer::default(),
             attachments,
@@ -746,10 +747,10 @@ impl ThreadPanel {
         let Some((latest, timestamp_ms)) = newest_reply(&self.items, &self.root_event_id) else {
             return;
         };
-        if self.last_read_event.as_deref() == Some(latest) {
+        if self.reads.target() == Some(latest) {
             return;
         }
-        self.last_read_event = Some(latest.to_owned());
+        let ticket = self.reads.ask(Some(latest));
         let request = self.core.mark_thread_read(
             self.room_id.clone(),
             self.root_event_id.clone(),
@@ -760,7 +761,7 @@ impl ThreadPanel {
             if let Err(err) = request.await {
                 tracing::warn!("marking the thread as read failed: {err:#}");
                 // The next scroll, activation or connection tries again.
-                this.update(cx, |this, _| this.last_read_event = None).ok();
+                this.update(cx, |this, _| this.reads.failed(ticket)).ok();
             }
         })
         .detach();
