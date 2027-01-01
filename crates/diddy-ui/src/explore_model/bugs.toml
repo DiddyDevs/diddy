@@ -18,7 +18,7 @@ rule = "a joined room is only shown where it was asked for"
 name = "join-any-answer-counts"
 file = "explore_model.rs"
 find = "wanted == key"
-plant = "true"
+plant = "origin.is_some() && room_id.is_none()"
 rule = "a joined room is only shown where it was asked for"
 
 [[bug]]
@@ -31,7 +31,7 @@ rule = "the room asked for is shown once it is there"
 [[bug]]
 name = "join-refusal-survives-leaving"
 file = "explore_model.rs"
-find = "self.prompt = None;"
+find = "self.prompt = None"
 plant = ""
 rule = "only a current refusal prompts"
 
@@ -45,6 +45,6 @@ rule = "only a current refusal prompts"
 [[bug]]
 name = "join-refusal-ignores-the-visit"
 file = "explore_model.rs"
-find = "start == visit"
-plant = "true"
+find = "origin.is_some_and(|(_, start)| start == visit) && room_id.is_none()"
+plant = "origin.is_some() && room_id.is_none()"
 rule = "only a current refusal prompts"
