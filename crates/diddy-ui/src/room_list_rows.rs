@@ -6,7 +6,7 @@
 //!
 //! Kept free of GPUI so the order and the scroll anchoring can be tested.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use diddy_core::RoomSummary;
@@ -337,16 +337,89 @@ pub fn move_stop(rows: &[Row], current: usize, key: ListKey) -> Option<usize> {
     }
 }
 
-/// Where the row that was at the top of the view, `top`, is in `new`: rows
-/// that come or go above it do not move what the user looks at. `None` when
-/// it is gone, or when another space or Home was opened (`same_list` false),
-/// for the list to keep its pixel offset.
-pub fn anchor(old: &[String], new: &[String], top: usize, same_list: bool) -> Option<usize> {
-    if !same_list {
-        return None;
+/// What the view of the list holds on to when the rows change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hold {
+    /// It is at the start of the list and stays there, whatever arrives.
+    Start,
+    /// This row of the new list comes to the top, as far into it as before.
+    Row(usize),
+    /// Nothing that was in view is left: the list keeps its pixel offset.
+    Pixels,
+}
+
+/// Where the view goes, which had the row `top` of `old` at its top, or was
+/// at the start of the list. Rows that come or go above it do not move what
+/// the user looks at. A row that leaves its place, as a chat does that gets a
+/// message, does not take the view along: the first row from the top that
+/// kept its order among the others holds it.
+pub fn hold(old: &[String], new: &[String], top: usize, at_start: bool) -> Hold {
+    if at_start {
+        return Hold::Start;
     }
-    let key = old.get(top)?;
-    same_place(old, new, top, |candidate| candidate == key)
+    // A room in two categories has two rows: the second one stays the second
+    // one, as long as there are two.
+    let mut places: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (ix, key) in new.iter().enumerate() {
+        places.entry(same_row(key)).or_default().push(ix);
+    }
+    let mut above: HashMap<&str, usize> = HashMap::new();
+    let now: Vec<Option<usize>> = old
+        .iter()
+        .map(|key| {
+            let key = same_row(key);
+            let places = places.get(key)?;
+            let above = above.entry(key).or_default();
+            let place = places.get(*above).or(places.last()).copied();
+            *above += 1;
+            place
+        })
+        .collect();
+    let kept = kept_order(&now);
+    let held =
+        (top..old.len()).find_map(|at| now[at].filter(|_| kept[at]).map(|place| (at, place)));
+    match held {
+        Some((at, place)) => Hold::Row(place.saturating_sub(at - top)),
+        None => Hold::Pixels,
+    }
+}
+
+/// The part of a row's key that says which row it is: a category stays the
+/// same one when it is folded.
+fn same_row(key: &str) -> &str {
+    if key.starts_with("header:") {
+        // Without whether it is folded and set apart.
+        key.rsplitn(3, ':').nth(2).unwrap_or(key)
+    } else {
+        key
+    }
+}
+
+/// Which rows kept their order: the longest run of `places`, not necessarily
+/// next to each other, that only goes up. `None` is a row that is gone.
+fn kept_order(places: &[Option<usize>]) -> Vec<bool> {
+    // `ends[n]` is the place and row that end the run of `n + 1` rows found so
+    // far whose last place is the lowest.
+    let mut ends: Vec<(usize, usize)> = Vec::new();
+    let mut before = vec![None; places.len()];
+    for (row, place) in places.iter().enumerate() {
+        let Some(place) = *place else {
+            continue;
+        };
+        let length = ends.partition_point(|&(end, _)| end < place);
+        before[row] = length.checked_sub(1).map(|ix| ends[ix].1);
+        match ends.get_mut(length) {
+            Some(end) => *end = (place, row),
+            None => ends.push((place, row)),
+        }
+    }
+    let mut kept = vec![false; places.len()];
+    let mut next = ends.last().map(|&(_, row)| row);
+    while let Some(row) = next {
+        kept[row] = true;
+        next = before[row];
+    }
+    kept
 }
 
 /// The row to scroll to the top of the view so that `ix` shows, with a few
@@ -596,23 +669,70 @@ mod tests {
         assert_eq!(keys(&inbox), ["inbox"]);
     }
 
+    fn named(names: &str) -> Vec<String> {
+        names.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_list_at_its_start_stays_there() {
+        let old = named("room:a room:b room:c");
+        // One arrives, one gets a message, an invite comes.
+        for new in [
+            "room:0 room:a room:b room:c",
+            "room:c room:a room:b",
+            "invites room:a room:b room:c",
+        ] {
+            assert_eq!(hold(&old, &named(new), 0, true), Hold::Start, "{new}");
+        }
+    }
+
     #[test]
     fn the_row_at_the_top_stays_in_view_when_rows_above_it_change() {
-        let old: Vec<String> = ["invites", "room:!a", "room:!b", "room:!c"]
-            .map(String::from)
-            .to_vec();
+        let old = named("invites room:a room:b room:c");
         // A room above it left.
-        let new: Vec<String> = ["invites", "room:!b", "room:!c"].map(String::from).to_vec();
-        assert_eq!(anchor(&old, &new, 2, true), Some(1));
+        let new = named("invites room:b room:c");
+        assert_eq!(hold(&old, &new, 2, false), Hold::Row(1));
         // One arrived above it.
-        let new: Vec<String> = ["invites", "room:!0", "room:!a", "room:!b", "room:!c"]
-            .map(String::from)
-            .to_vec();
-        assert_eq!(anchor(&old, &new, 2, true), Some(3));
-        // It is gone itself, or the list was empty.
-        assert_eq!(anchor(&old, &new[..2], 2, true), None);
-        assert_eq!(anchor(&old, &new, 2, false), None);
-        assert_eq!(anchor(&[], &new, 0, true), None);
+        let new = named("invites room:0 room:a room:b room:c");
+        assert_eq!(hold(&old, &new, 2, false), Hold::Row(3));
+        // Nothing from the top of the view on is left, or the list was empty.
+        assert_eq!(hold(&old, &new[..2], 2, false), Hold::Pixels);
+        assert_eq!(hold(&[], &new, 0, false), Hold::Pixels);
+    }
+
+    #[test]
+    fn a_row_that_leaves_for_the_top_does_not_take_the_view_along() {
+        let old = named("room:a room:b room:c room:d room:e room:f");
+        // The one at the top of the view gets a message: the others stay.
+        let new = named("room:d room:a room:b room:c room:e room:f");
+        assert_eq!(hold(&old, &new, 3, false), Hold::Row(3));
+        // So do they with two rows on the move.
+        let new = named("room:d room:e room:a room:b room:c room:f");
+        assert_eq!(hold(&old, &new, 3, false), Hold::Row(3));
+        // One from further down arrives above the view.
+        let new = named("room:f room:a room:b room:c room:d room:e");
+        assert_eq!(hold(&old, &new, 2, false), Hold::Row(3));
+    }
+
+    #[test]
+    fn the_rows_below_a_removed_one_stay_in_place() {
+        let old = named("room:a room:b room:c room:d room:e");
+        let new = named("room:a room:c room:d room:e");
+        assert_eq!(hold(&old, &new, 1, false), Hold::Row(0));
+    }
+
+    #[test]
+    fn folding_a_category_moves_nothing_above_it() {
+        let open = named(
+            "room:a header:x:false:true room:b header:y:false:true room:c room:d room:e room:f",
+        );
+        let folded =
+            named("room:a header:x:true:true header:y:false:true room:c room:d room:e room:f");
+        // With a row or the header itself at the top of the view.
+        for top in [0, 1] {
+            assert_eq!(hold(&open, &folded, top, false), Hold::Row(top));
+            assert_eq!(hold(&folded, &open, top, false), Hold::Row(top));
+        }
     }
 
     fn unread(id: &str, notifications: u64, highlights: u64) -> RoomSummary {
@@ -755,11 +875,13 @@ mod tests {
         new.insert(0, Row::Invites(1));
         assert_eq!(keep_stop(&old, &new, 1), Some(2));
         assert_eq!(keep_stop(&old, &new, 4), Some(5));
-        assert_eq!(anchor(&keys(&old), &keys(&new), 1, true), Some(2));
-        assert_eq!(anchor(&keys(&old), &keys(&new), 4, true), Some(5));
+        let held = |new: &[Row], top| hold(&keys(&old), &keys(new), top, false);
+        assert_eq!(held(&new, 1), Hold::Row(2));
+        assert_eq!(held(&new, 4), Hold::Row(5));
         // Only one is left.
         assert_eq!(keep_stop(&old, &old[..4], 4), Some(1));
-        assert_eq!(anchor(&keys(&old), &keys(&old[..4]), 4, true), Some(1));
+        assert_eq!(held(&old[..4], 3), Hold::Row(3));
+        assert_eq!(held(&old[..4], 4), Hold::Pixels);
     }
 
     #[test]

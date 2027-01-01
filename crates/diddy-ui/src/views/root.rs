@@ -325,6 +325,12 @@ impl DiddyRoot {
         }
     }
 
+    /// The tab on screen of a phone was pressed again.
+    pub fn lists_to_top(&mut self, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |workspace, cx| workspace.lists_to_top(cx));
+    }
+
     /// The back button of a phone, wherever it is.
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.settings.clone().filter(|_| self.settings_open) {
