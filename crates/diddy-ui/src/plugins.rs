@@ -519,6 +519,7 @@ mod tests {
         let snapshot = TimelineUpdate::Snapshot {
             items: vec![item(Some("$a"), START)],
             around: false,
+            read_up_to: None,
         };
         assert!(feed.new_messages("!r:x", &snapshot, START).is_empty());
         let diffs = vec![

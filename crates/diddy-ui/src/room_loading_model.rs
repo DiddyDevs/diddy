@@ -327,11 +327,6 @@ impl Loading {
         self.older == Page::Loading
     }
 
-    /// Whether older messages can still come without the user doing anything.
-    pub fn has_older(&self) -> bool {
-        !self.reached_start && self.older != Page::Failed
-    }
-
     /// What did not come and why, if the user has to know.
     pub fn failure(&self) -> Option<(LoadFailure, Option<&str>)> {
         if let Stage::Failed(why) = &self.stage {

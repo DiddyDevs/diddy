@@ -575,6 +575,7 @@ impl Core {
             TimelineUpdate::Snapshot {
                 items: snapshot,
                 around: false,
+                read_up_to: None,
             },
         ] {
             self.emit(CoreEvent::Thread {

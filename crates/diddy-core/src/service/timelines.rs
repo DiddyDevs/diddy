@@ -1111,6 +1111,7 @@ impl Core {
         };
         let restored = started.elapsed();
         let (mut items, stream) = timeline.subscribe().await;
+        let read_up_to = timeline.fully_read_event_id().map(|id| id.to_string());
         count(items.len());
         // Before the first look at the marks, or a change in between is lost.
         let mut trust_changes = std::pin::pin!(trust::refresh::changes(&room.client()).await);
@@ -1136,6 +1137,7 @@ impl Core {
             TimelineUpdate::Snapshot {
                 items: snapshot,
                 around,
+                read_up_to,
             },
         ] {
             self.emit(CoreEvent::Timeline {

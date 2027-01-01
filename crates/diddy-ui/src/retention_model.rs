@@ -202,20 +202,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_divider_of_unread_messages_goes_with_them() {
-        let items = [
-            message("a", 100),
-            virtual_item("unread", ItemKind::ReadMarker),
-            message("b", 200),
-        ];
-        let mut filter = TimelineFilter::SHOW_ALL;
-        look(&items, &mut filter, Some(1000), 1150);
-        assert!(is_shown(&items, 1, &filter));
-        look(&items, &mut filter, Some(1000), 1300);
-        assert!(!is_shown(&items, 1, &filter));
-    }
-
-    #[test]
     fn a_far_away_expiry_is_looked_for_again_after_a_while() {
         let items = [message("a", 0)];
         let mut filter = TimelineFilter::SHOW_ALL;

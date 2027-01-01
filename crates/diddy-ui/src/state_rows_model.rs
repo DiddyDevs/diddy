@@ -83,6 +83,8 @@ enum Fold {
 fn fold_of(item: &TimelineItem, filter: &TimelineFilter) -> Fold {
     match &item.kind {
         ItemKind::Event(event) if !filter.shows(event) => Fold::Hidden,
+        // Not drawn; the line above the unread messages is given as a row.
+        ItemKind::ReadMarker => Fold::Hidden,
         ItemKind::Event(event) => match &event.content {
             EventContent::State(content) if is_update(content.kind) => Fold::Update(content.kind),
             _ => Fold::Break,
@@ -108,10 +110,15 @@ pub fn affects_runs(items: &[TimelineItem], diff: &TimelineDiff, filter: &Timeli
 }
 
 /// Finds runs of at least [`MIN_UPDATE_RUN`] consecutive updates among the
-/// events `filter` shows. A message, a call, a day divider or the read marker
-/// ends a run, so runs never cross them; hidden events in between are skipped.
-/// A run starts and ends at an update it counts.
-pub fn find_update_runs(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<UpdateRun> {
+/// events `filter` shows. A message, a call or a day divider ends a run, so
+/// runs never cross them, and neither do they cross the "New Messages" line
+/// above row `line`; hidden events in between are skipped. A run starts and
+/// ends at an update it counts.
+pub fn find_update_runs(
+    items: &[TimelineItem],
+    filter: &TimelineFilter,
+    line: Option<usize>,
+) -> Vec<UpdateRun> {
     let mut runs = Vec::new();
     let mut start = 0;
     let mut end = 0;
@@ -127,6 +134,9 @@ pub fn find_update_runs(items: &[TimelineItem], filter: &TimelineFilter) -> Vec<
         kinds.clear();
     };
     for (ix, item) in items.iter().enumerate() {
+        if line == Some(ix) {
+            close(start, end, &mut kinds);
+        }
         match fold_of(item, filter) {
             Fold::Update(kind) => {
                 if kinds.is_empty() {
@@ -419,7 +429,7 @@ mod tests {
             state("5", StateKind::Join),
             state("6", StateKind::Join),
         ];
-        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
+        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL, None);
         for ix in 0..=items.len() {
             assert_eq!(
                 run_at(&runs, ix),
@@ -431,7 +441,7 @@ mod tests {
     #[test]
     fn two_updates_stay_as_they_are() {
         let items = [state("1", StateKind::Join), state("2", StateKind::Join)];
-        assert!(find_update_runs(&items, &TimelineFilter::SHOW_ALL).is_empty());
+        assert!(find_update_runs(&items, &TimelineFilter::SHOW_ALL, None).is_empty());
     }
 
     #[test]
@@ -442,7 +452,7 @@ mod tests {
             state("3", StateKind::RoomName),
             message("4"),
         ];
-        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
+        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL, None);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 0..3);
         assert_eq!(runs[0].key, "1");
@@ -471,9 +481,27 @@ mod tests {
             state("7", StateKind::Join),
             state("8", StateKind::Join),
         ];
-        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
+        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL, None);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 6..9);
+    }
+
+    #[test]
+    fn a_run_does_not_cross_the_line_above_unread_updates() {
+        let mut items: Vec<_> = (0..6)
+            .map(|n| state(&n.to_string(), StateKind::Join))
+            .collect();
+        let ranges = |items: &[TimelineItem], line| -> Vec<_> {
+            find_update_runs(items, &TimelineFilter::SHOW_ALL, line)
+                .into_iter()
+                .map(|run| (run.range.start, run.range.end))
+                .collect()
+        };
+        assert_eq!(ranges(&items, None), [(0, 6)]);
+        assert_eq!(ranges(&items, Some(3)), [(0, 3), (3, 6)]);
+        // The SDK's marker is not drawn, and ends nothing.
+        items.insert(3, item("m", ItemKind::ReadMarker));
+        assert_eq!(ranges(&items, None), [(0, 7)]);
     }
 
     #[test]
@@ -497,16 +525,16 @@ mod tests {
             state("4", StateKind::Invite),
             hidden("5", StateKind::NameChange),
         ];
-        let runs = find_update_runs(&items, &filter);
+        let runs = find_update_runs(&items, &filter, None);
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].range, 1..5);
         assert_eq!(runs[0].key, "1");
         assert_eq!(summarize_updates(&runs[0].kinds), "2 joined · 1 invited");
 
         // Two shown updates are no run, whatever hides between them.
-        assert!(find_update_runs(&items[..4], &filter).is_empty());
+        assert!(find_update_runs(&items[..4], &filter, None).is_empty());
         // With everything shown the name changes count too.
-        let all = find_update_runs(&items, &TimelineFilter::SHOW_ALL);
+        let all = find_update_runs(&items, &TimelineFilter::SHOW_ALL, None);
         assert_eq!(all[0].range, 0..6);
     }
 
@@ -576,7 +604,7 @@ mod tests {
         let mut items: Vec<_> = (0..40)
             .map(|n| state(&n.to_string(), StateKind::Join))
             .collect();
-        let runs = find_update_runs(&items, &everything);
+        let runs = find_update_runs(&items, &everything, None);
         assert_eq!(rows_up_to(&items, &everything, &runs, 25), 1);
         assert_eq!(rows_up_to(&items, &everything, &[], 25), 25);
         let message = EventContent::Message {
@@ -587,7 +615,7 @@ mod tests {
         };
         items.push(item("m", ItemKind::Event(event(message))));
         items.push(item("d", ItemKind::DateDivider { timestamp_ms: 0 }));
-        let runs = find_update_runs(&items, &everything);
+        let runs = find_update_runs(&items, &everything, None);
         assert_eq!(rows_up_to(&items, &everything, &runs, 25), 2);
         assert_eq!(rows_up_to(&items, &everything, &runs, 1), 1);
         assert_eq!(rows_up_to(&[], &everything, &[], 25), 0);

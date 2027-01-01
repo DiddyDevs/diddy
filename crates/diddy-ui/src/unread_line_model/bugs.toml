@@ -1,0 +1,37 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+# How it was: every message got a line until the read receipt had made its round trip.
+[[bug]]
+name = "unread-line-while-watching"
+file = "unread_line_model.rs"
+find = "!watching || unread(items, after, filter).nth(LATE - 1).is_some()"
+plant = "true"
+rule = "a single message that comes while watching makes no line"
+
+[[bug]]
+name = "unread-line-forgets-what-was-watched"
+file = "unread_line_model.rs"
+find = "self.saw(latest_event_id(items))"
+plant = "()"
+rule = "a new line is never above a message that was watched"
+
+[[bug]]
+name = "unread-line-decided-again"
+file = "unread_line_model.rs"
+find = "std::mem::replace(&mut self.opened, true)"
+plant = "false"
+rule = "a new line is never above a message that was watched"
+
+[[bug]]
+name = "unread-line-survives-mark-as-read"
+file = "unread_line_model.rs"
+find = "self.line = None"
+plant = "()"
+rule = "reading everything takes the line away"
+
+[[bug]]
+name = "unread-jump-survives-another-click"
+file = "unread_line_model.rs"
+find = "self.to_line = false"
+plant = "()"
+rule = "a later click wins over the jump to unread"

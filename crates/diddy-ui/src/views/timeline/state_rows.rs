@@ -9,10 +9,10 @@ use diddy_core::state_text::StateContent;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ElementId, FontWeight, HighlightStyle, MouseButton, MouseDownEvent, SharedString,
-    StyledText, div, px,
+    StyledText, canvas, div, px,
 };
 
-use super::{MessageIntent, TimelineView, full_time_tooltip};
+use super::{MessageIntent, TimelineView, dividers, full_time_tooltip};
 use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
 use crate::failed_action::FailedAction;
 use crate::message_hover_model::Part;
@@ -27,7 +27,7 @@ impl TimelineView {
     /// Finds the runs of updates again after the items changed and tells the
     /// list which rows now look different.
     pub(super) fn refresh_runs(&mut self) {
-        let runs = rows::find_update_runs(&self.items, &self.filter);
+        let runs = rows::find_update_runs(&self.items, &self.filter, self.line_row());
         if runs == self.runs {
             return;
         }
@@ -67,6 +67,15 @@ impl TimelineView {
             }
             None => self.render_item(ix, cx),
         };
+        let row = if self.line_row() == Some(ix) {
+            v_flex()
+                .w_full()
+                .child(self.render_unread_line(cx))
+                .child(row)
+                .into_any_element()
+        } else {
+            row
+        };
         let row = if ix == 0 && self.load.loads_older() && self.rows_up_to(1) > 0 {
             v_flex()
                 .w_full()
@@ -93,6 +102,33 @@ impl TimelineView {
         } else {
             row
         }
+    }
+
+    /// The "New Messages" line. Once it is painted on screen it has been seen.
+    fn render_unread_line(&self, cx: &mut Context<Self>) -> AnyElement {
+        let view = cx.weak_entity();
+        let seen = canvas(
+            move |bounds, window, cx| {
+                // Rows just outside of the view are prepared as well.
+                if bounds.intersects(&window.content_mask().bounds) {
+                    cx.defer(move |cx| {
+                        view.update(cx, |this, cx| {
+                            if this.unread_line.shown() {
+                                cx.notify();
+                            }
+                        })
+                        .ok();
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        );
+        div()
+            .relative()
+            .w_full()
+            .child(dividers::new_messages_divider(cx.theme()))
+            .child(seen.absolute().top_0().left_0().size_full())
+            .into_any_element()
     }
 
     /// Loads what the room intro shows besides the room summary.

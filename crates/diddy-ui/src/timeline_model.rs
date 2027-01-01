@@ -193,8 +193,9 @@ pub fn neighbours(change: &RowChange, new_len: usize) -> Range<usize> {
 }
 
 /// Whether the row at `ix` is drawn. Events the settings hide take no space,
-/// a date divider only shows above a drawn event of its day, and the "New
-/// Messages" line only above somebody else's.
+/// a date divider only shows above a drawn event of its day, and the SDK's
+/// read marker never: the "New Messages" line is part of the row of the first
+/// unread message, see [`crate::unread_line_model`].
 pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
     match items.get(ix).map(|item| &item.kind) {
         Some(ItemKind::Event(event)) => filter.shows(event),
@@ -202,18 +203,8 @@ pub fn is_shown(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> b
             .iter()
             .take_while(|item| !matches!(item.kind, ItemKind::DateDivider { .. }))
             .any(|item| matches!(&item.kind, ItemKind::Event(event) if filter.shows(event))),
-        Some(ItemKind::ReadMarker) => {
-            // The first row under the line. If that is one's own message, the
-            // user has surely read what is there. Nothing there, or only what
-            // the settings hide or has expired, is nothing to point at.
-            let next = items[ix + 1..].iter().find_map(|item| match &item.kind {
-                ItemKind::Event(event) if filter.shows(event) => Some(event),
-                _ => None,
-            });
-            next.is_some_and(|event| !event.is_own)
-        }
-        Some(_) => true,
-        None => false,
+        Some(ItemKind::ReadMarker) | None => false,
+        Some(ItemKind::TimelineStart) => true,
     }
 }
 
@@ -224,7 +215,6 @@ pub struct TimelineIndex {
     event_index: HashMap<String, usize>,
     sender_names: HashMap<String, String>,
     reply_senders: HashSet<String>,
-    marker_index: Option<usize>,
     /// The loaded replies of each thread, by the event id of its root.
     threads: HashMap<String, LoadedThread>,
 }
@@ -297,7 +287,6 @@ impl TimelineIndex {
         self.event_index.clear();
         self.sender_names.clear();
         self.reply_senders.clear();
-        self.marker_index = None;
         self.threads.clear();
     }
 
@@ -348,10 +337,7 @@ impl TimelineIndex {
                             .add(&event.sender, event.timestamp_ms);
                     }
                 }
-                ItemKind::ReadMarker => {
-                    self.marker_index = Some(ix);
-                }
-                ItemKind::DateDivider { .. } | ItemKind::TimelineStart => {}
+                ItemKind::DateDivider { .. } | ItemKind::ReadMarker | ItemKind::TimelineStart => {}
             }
         }
     }
@@ -370,10 +356,6 @@ impl TimelineIndex {
     /// one it replies to.
     pub fn shows_sender(&self, user_id: &str) -> bool {
         self.sender_names.contains_key(user_id) || self.reply_senders.contains(user_id)
-    }
-
-    pub fn marker_index(&self) -> Option<usize> {
-        self.marker_index
     }
 
     /// The line under `event` if it started a thread: what the server says
@@ -606,15 +588,17 @@ pub fn fitting_layout(chosen: MessageLayout, phone: bool) -> MessageLayout {
 
 /// Whether the event at `ix` starts a group, i.e. shows avatar and name.
 /// Only plain messages are grouped; state lines and virtual items stand alone.
-/// Hidden events in between do not count.
+/// Hidden events in between do not count, nor does the SDK's read marker,
+/// which is not drawn.
 pub fn is_group_start(items: &[TimelineItem], ix: usize, filter: &TimelineFilter) -> bool {
     let Some(ItemKind::Event(event)) = items.get(ix).map(|item| &item.kind) else {
         return true;
     };
-    let previous = items[..ix]
-        .iter()
-        .rev()
-        .find(|item| !matches!(&item.kind, ItemKind::Event(e) if !filter.shows(e)));
+    let previous = items[..ix].iter().rev().find(|item| match &item.kind {
+        ItemKind::Event(event) => filter.shows(event),
+        ItemKind::ReadMarker => false,
+        _ => true,
+    });
     let Some(ItemKind::Event(previous)) = previous.map(|item| &item.kind) else {
         return true;
     };
@@ -712,18 +696,17 @@ pub fn latest_event_id(items: &[TimelineItem]) -> Option<&str> {
     })
 }
 
-/// An incoming event in an inactive window must stay unread. A direct
-/// interaction can acknowledge the live tail even without a focus event.
-pub fn read_target<'a>(
-    items: &'a [TimelineItem],
-    last_requested: Option<&str>,
-    at_live_end: bool,
-    covered: bool,
-    engaged: bool,
-) -> Option<&'a str> {
-    if !at_live_end || covered || !engaged {
-        return None;
-    }
+/// Whether somebody sees the newest messages: they are on screen, no page is
+/// over them, and the window is active or was just interacted with. An incoming
+/// event in an inactive window must stay unread, and a direct interaction can
+/// acknowledge the live tail even without a focus event.
+pub fn is_watching(at_live_end: bool, covered: bool, engaged: bool) -> bool {
+    at_live_end && !covered && engaged
+}
+
+/// Where to point the read receipt while the end is watched, unless that was
+/// asked for already.
+pub fn read_target<'a>(items: &'a [TimelineItem], last_requested: Option<&str>) -> Option<&'a str> {
     latest_event_id(items).filter(|id| Some(*id) != last_requested)
 }
 
@@ -867,17 +850,6 @@ pub fn needs_more_history(items: &[TimelineItem]) -> bool {
         .filter(|item| matches!(item.kind, ItemKind::Event(_)))
         .nth(MIN_EVENTS_ON_OPEN - 1)
         .is_none()
-}
-
-/// Whether "Jump to Unread" and "Mark as Read" float over the list: the room
-/// has unread messages and the "New Messages" marker is not on screen, either
-/// not loaded or above the first visible row.
-pub fn unread_chips_visible(
-    unread: bool,
-    marker: impl FnOnce() -> Option<usize>,
-    first_visible: usize,
-) -> bool {
-    unread && marker().is_none_or(|marker| marker < first_visible)
 }
 
 /// Whether the typing pill shows: somebody types and the pill was not
@@ -1312,7 +1284,6 @@ mod tests {
         assert!(index.shows_sender("@a:x"));
         assert!(index.shows_sender("@c:x"));
         assert!(!index.shows_sender("@b:x"));
-        assert_eq!(index.marker_index(), Some(1));
 
         // Incremental tail append updates sender name and event index.
         let change = apply_diff(
@@ -1325,14 +1296,12 @@ mod tests {
         index.update(&items, batch);
         assert_eq!(index.event_at("$3"), Some(3));
         assert_eq!(index.sender_name("@a:x"), Some("Latest Alice"));
-        assert_eq!(index.marker_index(), Some(1));
 
         // Removal shifts indices and rebuilds cleanly.
         let change = apply_diff(&mut items, TimelineDiff::Remove { index: 1 }).unwrap();
         let mut batch = IndexBatch::default();
         batch.note(&change, items.len());
         index.update(&items, batch);
-        assert_eq!(index.marker_index(), None);
         assert_eq!(index.event_at("$2"), Some(1));
         assert_eq!(index.event_at("$3"), Some(2));
     }
@@ -2127,16 +2096,14 @@ mod tests {
 
     #[test]
     fn only_a_visible_live_tail_with_focus_or_direct_interaction_is_read() {
+        assert!(!is_watching(true, false, false));
+        assert!(!is_watching(false, false, true));
+        assert!(!is_watching(true, true, true));
+        assert!(is_watching(true, false, true));
         let items = [text("a", "al", 0), text("b", "al", 1)];
-        assert_eq!(read_target(&items, None, true, false, false), None);
-        assert_eq!(read_target(&items, None, false, false, true), None);
-        assert_eq!(read_target(&items, None, true, true, true), None);
-        assert_eq!(read_target(&items, None, true, false, true), Some("$b"));
-        assert_eq!(read_target(&items, Some("$b"), true, false, true), None);
-        assert_eq!(
-            read_target(&items, Some("$a"), true, false, true),
-            Some("$b")
-        );
+        assert_eq!(read_target(&items, None), Some("$b"));
+        assert_eq!(read_target(&items, Some("$b")), None);
+        assert_eq!(read_target(&items, Some("$a")), Some("$b"));
     }
 
     #[test]
@@ -2153,36 +2120,14 @@ mod tests {
     }
 
     #[test]
-    fn the_unread_marker_hides_above_own_messages_and_at_the_end() {
+    fn the_read_marker_takes_no_space_and_does_not_break_a_group() {
         let marker = TimelineItem {
             id: "m".into(),
             kind: ItemKind::ReadMarker,
         };
-        let mut own = text("b", "me", 1);
-        if let ItemKind::Event(event) = &mut own.kind {
-            event.is_own = true;
-        }
-        let items = vec![text("a", "al", 0), marker.clone(), text("c", "bo", 2)];
-        assert!(is_shown(&items, 1, ALL));
-        let items = vec![text("a", "al", 0), marker.clone(), own];
+        let items = vec![text("a", "al", 0), marker, text("b", "al", 1)];
         assert!(!is_shown(&items, 1, ALL));
-        // Nothing after it: nothing unread to point at.
-        assert!(!is_shown(&[text("a", "al", 0), marker.clone()], 1, ALL));
-
-        // Somebody joined, which the settings hide.
-        let hides = &TimelineFilter {
-            hide_membership: true,
-            ..*ALL
-        };
-        let mut joined = state("s", "bo", 2);
-        if let ItemKind::Event(event) = &mut joined.kind {
-            event.category = EventCategory::Membership;
-        }
-        let mut items = vec![text("a", "al", 0), marker, joined];
-        assert!(is_shown(&items, 1, ALL));
-        assert!(!is_shown(&items, 1, hides));
-        items.push(text("c", "bo", 3));
-        assert!(is_shown(&items, 1, hides));
+        assert!(!is_group_start(&items, 2, ALL));
     }
 
     #[test]
@@ -2358,19 +2303,6 @@ mod tests {
                 assert!(change <= 0.05 + 1e-4, "{change} at {phase} for dot {dot}");
             }
         }
-    }
-
-    #[test]
-    fn unread_chips_show_while_the_marker_is_out_of_sight() {
-        assert!(!unread_chips_visible(
-            false,
-            || panic!("read rooms need no marker scan"),
-            0
-        ));
-        assert!(unread_chips_visible(true, || None, 0));
-        assert!(unread_chips_visible(true, || Some(2), 5));
-        assert!(!unread_chips_visible(true, || Some(5), 5));
-        assert!(!unread_chips_visible(true, || Some(9), 5));
     }
 
     #[test]
