@@ -424,6 +424,14 @@ pub fn on_unread(state: &Entity<AppState>, cx: &mut App, changed: impl Fn(&mut A
     .detach();
 }
 
+/// A browser stops pushing for an account that is signed out or gone from it.
+fn forget_push(account_id: &str) {
+    #[cfg(target_family = "wasm")]
+    crate::browser_notifications::forget_push(account_id);
+    #[cfg(not(target_family = "wasm"))]
+    let _ = account_id;
+}
+
 fn withdraw_on_session_end(notified: &mut Notified, core: &Core, event: &CoreEvent, cx: &App) {
     // Switching accounts also resets the view with Restoring.
     if matches!(
@@ -431,6 +439,7 @@ fn withdraw_on_session_end(notified: &mut Notified, core: &Core, event: &CoreEve
         CoreEvent::Session(SessionState::LoggedOut) | CoreEvent::SessionExpired
     ) {
         let id = core.account_id();
+        forget_push(&id);
         for tag in notified.drain_account(&id) {
             desktop::withdraw_notification(&tag, cx);
         }
@@ -823,7 +832,11 @@ impl AppState {
                 // Its client must be gone before its stores are deleted.
                 drop(stopped);
             }
-            core.remove_account(id).await
+            let removed = core.remove_account(id.clone()).await;
+            if removed.is_ok() {
+                forget_push(&id);
+            }
+            removed
         })
     }
 

@@ -1,6 +1,8 @@
 mod about;
 mod account;
 mod appearance;
+#[cfg(target_family = "wasm")]
+mod browser_alerts;
 pub(super) use appearance::welcome_themes;
 mod calls;
 pub(crate) mod cells;

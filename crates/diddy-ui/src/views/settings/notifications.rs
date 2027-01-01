@@ -409,6 +409,11 @@ impl SettingsView {
     /// What decides whether anything arrives at all, at the top of the page: whether the system of
     /// a phone lets notifications through, and whether Diddy goes on in the background.
     pub(super) fn notifications_top(&self, cx: &App) -> Vec<Cells> {
+        // A browser has a group of its own, and no system to ask below.
+        #[cfg(target_family = "wasm")]
+        if let Some(cells) = self.browser_alert_cells(cx) {
+            return vec![cells];
+        }
         let (Some(native), Some(access)) =
             (crate::native::native(cx), crate::phone_alerts::access(cx))
         else {
@@ -467,8 +472,13 @@ impl SettingsView {
         rows.push(self.email_row(cx));
         let mut system = vec![card(cx, rows)];
         system.extend(self.area_error(Area::System, cx));
-        let top = self.notifications_top(cx).into_iter();
-        let mut sections: Vec<_> = top.filter_map(|cells| cells.draw(window, cx)).collect();
+        #[cfg(not(target_family = "wasm"))]
+        let mut sections: Vec<_> = {
+            let top = self.notifications_top(cx).into_iter();
+            top.filter_map(|cells| cells.draw(window, cx)).collect()
+        };
+        #[cfg(target_family = "wasm")]
+        let mut sections = self.browser_alert_section(cx);
         sections.push(kit::section(diddy_i18n::t!("System"), system));
 
         let Some(defaults) = defaults else {

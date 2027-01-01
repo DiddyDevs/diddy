@@ -32,12 +32,28 @@ arbitrary ones need the desktop runtime's execution limits. Games runs in a sand
 Watch together uses a fixed player from this checkout and the privacy-enhanced
 YouTube embed. Third-party services can reject embeds or cross-origin requests.
 
+## Notifications
+
+The client asks once whether it may notify, and Settings → Notifications offers the same. GPUI has
+no notifications in a browser: `web/alerts.js` shows them through the service worker
+`web/notifications.js`, takes them back once read and sets the number on the icon of an installed
+web app. A click opens the room, unless no tab of Diddy was open, which opens the start.
+
+iPhones and iPads notify only a Diddy that has been added to the Home Screen
+(`web/manifest.webmanifest`) and opened from there, where one signs in once more.
+
+"When Diddy is closed" needs the [push gateway](../diddy-browser-server/README.md#background-notifications).
+What is pushed says only that something happened. A browser has one push subscription for all
+accounts in it, so their homeservers see the same push address. An account removed from the browser,
+or signed out without reaching its homeserver, keeps its pusher there; while another account still
+takes pushes, such a pusher can still raise the general notification.
+
 ## Prototype limits
 
 GPUI draws to a canvas on a single browser thread and has no screen reader tree here.
 Alt+Shift+D, or the first Tab stop of the page, opens plain HTML controls instead: signing in,
-rooms, the last 50 messages, sending text, the microphone and sound of a call, and background
-notifications. Everything else needs the canvas.
+rooms, the last 50 messages, sending text, the microphone and sound of a call, and the
+notifications that arrive while Diddy is closed. Everything else needs the canvas.
 
 Link and music previews come straight from the linked site, so that an encrypted room's links
 stay between the browser and that site. Most sites do not allow such requests: their links

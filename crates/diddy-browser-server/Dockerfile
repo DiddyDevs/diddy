@@ -22,7 +22,7 @@ COPY crates/diddy-watch-together/src/page/player.html crates/diddy-browser/watch
 RUN node watch.mjs
 RUN ln -s /plugins web/plugins \
     && cp node_modules/livekit-client/dist/livekit-client.umd.js web/livekit.js \
-    && node --test tests/access.mjs tests/transcript.mjs tests/media.mjs tests/calls.mjs tests/notifications.mjs
+    && node --test tests/access.mjs tests/transcript.mjs tests/media.mjs tests/calls.mjs tests/notifications.mjs tests/alerts.mjs
 
 # Binaryen's wasm-opt, pinned by checksum, for the machine that builds.
 FROM scratch AS binaryen-amd64

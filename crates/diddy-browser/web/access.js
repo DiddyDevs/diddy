@@ -1,4 +1,4 @@
-import {changePush, forgetPush, pushEnabled} from "./push.js";
+import {adoptPush, pushEnabled, setPush} from "./push.js";
 
 // A native, keyboard-operable counterpart to the canvas. Never interpret
 // room names, profiles or message bodies as markup.
@@ -87,26 +87,31 @@ byId("compose").onsubmit = async event => {
 };
 byId("push").onclick = async event => {
   const button = event.currentTarget;
+  const account = current?.account;
+  if (!account) return;
+  const on = !pushEnabled(account);
   button.disabled = true;
   // The browser may take several seconds to reach its push service.
-  byId("feedback").textContent = pushEnabled() ? "Turning background notifications off…" : "Turning background notifications on…";
+  byId("feedback").textContent = on ? "Turning background notifications on…" : "Turning background notifications off…";
   try {
-    await changePush(invoke);
-    byId("feedback").textContent = pushEnabled() ? "Background notifications enabled." : "Background notifications off.";
+    await setPush(account, on, (key, url, subscription) => {
+      // The handler acts on the account on screen, which must still be this one.
+      if (current?.account !== account) throw new Error("Another account is on screen");
+      return invoke("push", key, url, subscription);
+    });
+    byId("feedback").textContent = on ? "Background notifications enabled." : "Background notifications off.";
   } catch {
     byId("feedback").textContent = "Check your notification permissions and the server's Web Push configuration.";
   } finally {
     button.disabled = false;
-    button.setAttribute("aria-pressed", String(pushEnabled()));
+    button.setAttribute("aria-pressed", String(pushEnabled(current?.account)));
   }
 };
 
 globalThis.diddyAccount = data => {
   const next = JSON.parse(data);
-  if (current?.user && current.user !== next?.user) {
-    void forgetPush();
-    byId("access-user").value = "";
-  }
+  if (current?.user && current.user !== next?.user) byId("access-user").value = "";
+  if (next?.account) adoptPush(next.account);
   if (current?.room !== next?.room || current?.user !== next?.user) {
     composerVersion++;
     if (current?.user !== next?.user) pendingRooms = new Set();
@@ -129,7 +134,7 @@ globalThis.diddyAccount = data => {
     byId("mic").setAttribute("aria-pressed", String(next.audio[0]));
     byId("sound").setAttribute("aria-pressed", String(next.audio[1]));
   }
-  byId("push").setAttribute("aria-pressed", String(pushEnabled()));
+  byId("push").setAttribute("aria-pressed", String(pushEnabled(next.account)));
   byId("compose").hidden = !next.room;
   const list = byId("rooms");
   const old = new Map([...list.children].map(el => [el.value, el]));

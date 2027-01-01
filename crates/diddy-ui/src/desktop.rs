@@ -20,6 +20,8 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
     #[cfg(target_os = "linux")]
     crate::linux_notifications::init(tapped, cx);
+    #[cfg(target_family = "wasm")]
+    crate::browser_notifications::init(tapped, cx);
     cx.on_system_notification_response(|response, cx| tapped(response.tag.as_ref(), cx));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
@@ -143,7 +145,10 @@ fn post(notification: SystemNotification, alert: Alert, cx: &App) {
     // GPUI cannot withdraw on Linux, so those are posted here.
     #[cfg(target_os = "linux")]
     crate::linux_notifications::show("Diddy", notification, cx);
-    #[cfg(not(target_os = "linux"))]
+    // GPUI has none in a browser.
+    #[cfg(target_family = "wasm")]
+    crate::browser_notifications::show(&notification, cx);
+    #[cfg(not(any(target_os = "linux", target_family = "wasm")))]
     cx.show_system_notification(notification);
 }
 
@@ -151,7 +156,9 @@ fn post(notification: SystemNotification, alert: Alert, cx: &App) {
 pub(crate) fn withdraw_notification(tag: &str, cx: &App) {
     #[cfg(target_os = "linux")]
     crate::linux_notifications::withdraw(tag, cx);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_family = "wasm")]
+    crate::browser_notifications::withdraw(tag, cx);
+    #[cfg(not(any(target_os = "linux", target_family = "wasm")))]
     cx.dismiss_system_notification(tag).detach();
 }
 

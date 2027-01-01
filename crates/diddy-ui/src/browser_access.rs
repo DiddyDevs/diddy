@@ -102,7 +102,14 @@ fn refresh(cx: &App) {
         vec![]
     };
     account(
-        &json!({"user":user, "room":state.selected_room, "rooms":rooms, "audio":audio}).to_string(),
+        &json!({
+            "user": user,
+            "account": state.core().account_id(),
+            "room": state.selected_room,
+            "rooms": rooms,
+            "audio": audio,
+        })
+        .to_string(),
     );
 }
 

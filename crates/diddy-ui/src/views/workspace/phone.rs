@@ -165,7 +165,10 @@ impl Workspace {
                 .map(IntoElement::into_any_element),
             crate::views::phone_call_bar(&self.state, cx),
         ];
-        let above = above.into_iter().flatten().collect();
+        let above = above.into_iter().flatten();
+        #[cfg(target_family = "wasm")]
+        let above = above.chain(crate::views::browser_hint::pill(state, window, cx));
+        let above = above.collect();
         v_flex()
             .relative()
             .size_full()
