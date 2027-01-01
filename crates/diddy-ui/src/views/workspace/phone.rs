@@ -150,9 +150,10 @@ impl Workspace {
     /// Takes the list of the tab on screen back to its start.
     pub(crate) fn lists_to_top(&mut self, cx: &mut Context<Self>) {
         if self.state.read(cx).you_tab {
-            self.you.update(cx, |you, cx| you.to_top(cx));
+            self.you.update(cx, |you, cx| you.scroll_to_top(cx));
         } else {
-            self.sidebar.update(cx, |sidebar, cx| sidebar.to_top(cx));
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.scroll_to_top(cx));
         }
     }
 

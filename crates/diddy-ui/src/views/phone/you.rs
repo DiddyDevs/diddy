@@ -45,7 +45,7 @@ impl YouView {
     }
 
     /// Back to the start, at once: the tab is hardly longer than the screen.
-    pub(crate) fn to_top(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         self.scroll.set_offset(point(px(0.), px(0.)));
         cx.notify();
     }

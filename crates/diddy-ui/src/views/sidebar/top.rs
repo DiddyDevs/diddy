@@ -12,7 +12,7 @@ const FURTHEST: f32 = 1.5;
 
 impl Sidebar {
     /// Takes the list back to its start.
-    pub(crate) fn to_top(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn scroll_to_top(&mut self, cx: &mut Context<Self>) {
         if at_start(self.list.logical_scroll_top()) {
             return;
         }
