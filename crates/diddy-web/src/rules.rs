@@ -25,9 +25,9 @@ impl Encoding {
 
 /// Picks the best encoding the client accepts among those we have, preferring Brotli on a tie.
 /// Honours `q=0`; without an `Accept-Encoding` header the body goes out unencoded.
-pub fn pick_encoding(accept_encoding: Option<&str>, available: &[Encoding]) -> Encoding {
+pub fn pick_encoding(accept_encoding: Option<&str>, available: &[Encoding]) -> Option<Encoding> {
     let Some(accept_encoding) = accept_encoding else {
-        return Encoding::Identity;
+        return Some(Encoding::Identity);
     };
     let mut weights: Vec<(String, f32)> = Vec::new();
     for part in accept_encoding.split(',') {
@@ -51,21 +51,22 @@ pub fn pick_encoding(accept_encoding: Option<&str>, available: &[Encoding]) -> E
             .find(|(known, _)| known == name)
             .map(|(_, weight)| *weight)
     };
-    let score = |encoding: Encoding| {
-        weight_of(encoding.token())
-            .or_else(|| weight_of("*"))
-            .unwrap_or(0.0)
-    };
-
-    let mut best = Encoding::Identity;
+    let wildcard = weight_of("*");
+    let mut best = None;
     let mut best_score = 0.0;
     for encoding in [Encoding::Brotli, Encoding::Gzip] {
-        if available.contains(&encoding) && score(encoding) > best_score {
-            best = encoding;
-            best_score = score(encoding);
+        let score = weight_of(encoding.token()).or(wildcard).unwrap_or(0.0);
+        if available.contains(&encoding) && score > best_score {
+            best = Some(encoding);
+            best_score = score;
         }
     }
-    best
+    // Implicit identity is a fallback unless *;q=0 excludes it.
+    match weight_of("identity") {
+        Some(q) if q > best_score => Some(Encoding::Identity),
+        None if wildcard != Some(0.0) => best.or(Some(Encoding::Identity)),
+        _ => best,
+    }
 }
 
 /// A language the pages exist in.
@@ -128,7 +129,10 @@ pub fn split_language(path: &str) -> (Option<Language>, String) {
 fn weight<'a>(params: impl Iterator<Item = &'a str>) -> f32 {
     params
         .map(str::trim)
-        .find_map(|param| param.strip_prefix("q="))
+        .find_map(|param| {
+            let (name, value) = param.split_once('=')?;
+            name.eq_ignore_ascii_case("q").then_some(value)
+        })
         .map_or(1.0, |value| {
             value
                 .trim()
@@ -295,29 +299,86 @@ mod tests {
     fn prefers_brotli_and_honours_weights() {
         assert_eq!(
             pick_encoding(Some("gzip, deflate, br"), BOTH),
-            Encoding::Brotli
+            Some(Encoding::Brotli)
         );
-        assert_eq!(pick_encoding(Some("gzip"), BOTH), Encoding::Gzip);
-        assert_eq!(pick_encoding(Some("br;q=0.5, gzip"), BOTH), Encoding::Gzip);
+        assert_eq!(pick_encoding(Some("gzip"), BOTH), Some(Encoding::Gzip));
+        assert_eq!(
+            pick_encoding(Some("br;q=0.5, gzip"), BOTH),
+            Some(Encoding::Gzip)
+        );
         assert_eq!(
             pick_encoding(Some("br;q=0, gzip;q=0"), BOTH),
-            Encoding::Identity
+            Some(Encoding::Identity)
         );
-        assert_eq!(pick_encoding(Some("*"), BOTH), Encoding::Brotli);
-        assert_eq!(pick_encoding(Some("*, br;q=0"), BOTH), Encoding::Gzip);
-        assert_eq!(pick_encoding(Some("BR ; Q=1"), BOTH), Encoding::Brotli);
-        assert_eq!(pick_encoding(Some("br;q=abc, gzip"), BOTH), Encoding::Gzip);
+        assert_eq!(pick_encoding(Some("*"), BOTH), Some(Encoding::Brotli));
+        assert_eq!(pick_encoding(Some("*, br;q=0"), BOTH), Some(Encoding::Gzip));
+        assert_eq!(
+            pick_encoding(Some("BR ; Q=1"), BOTH),
+            Some(Encoding::Brotli)
+        );
+        assert_eq!(
+            pick_encoding(Some("br;q=abc, gzip"), BOTH),
+            Some(Encoding::Gzip)
+        );
+        assert_eq!(
+            pick_encoding(Some("br;Q=0, gzip"), BOTH),
+            Some(Encoding::Gzip)
+        );
+        assert_eq!(
+            pick_encoding(Some("Br ; Q=0.4, GZip;q=0.6"), BOTH),
+            Some(Encoding::Gzip)
+        );
+        assert_eq!(
+            pick_encoding(Some("br;Q=oops"), BOTH),
+            Some(Encoding::Identity)
+        );
     }
 
     #[test]
     fn only_offers_what_exists() {
         assert_eq!(
             pick_encoding(Some("br, gzip"), &[Encoding::Gzip]),
-            Encoding::Gzip
+            Some(Encoding::Gzip)
         );
-        assert_eq!(pick_encoding(Some("br, gzip"), &[]), Encoding::Identity);
-        assert_eq!(pick_encoding(None, BOTH), Encoding::Identity);
-        assert_eq!(pick_encoding(Some(""), BOTH), Encoding::Identity);
+        assert_eq!(
+            pick_encoding(Some("br, gzip"), &[]),
+            Some(Encoding::Identity)
+        );
+        assert_eq!(pick_encoding(None, BOTH), Some(Encoding::Identity));
+        assert_eq!(pick_encoding(Some(""), BOTH), Some(Encoding::Identity));
+    }
+
+    #[test]
+    fn identity_competes_only_when_explicit() {
+        assert_eq!(
+            pick_encoding(Some("br;q=0.2"), BOTH),
+            Some(Encoding::Brotli)
+        );
+        assert_eq!(
+            pick_encoding(Some("identity, br;q=0.2, gzip;q=0.5"), BOTH),
+            Some(Encoding::Identity)
+        );
+        assert_eq!(
+            pick_encoding(Some("identity, gzip"), BOTH),
+            Some(Encoding::Gzip)
+        );
+        assert_eq!(
+            pick_encoding(Some("identity;q=0, br;q=0, gzip;q=0"), BOTH),
+            None
+        );
+        assert_eq!(
+            pick_encoding(Some("identity;Q=0, br"), &[Encoding::Gzip]),
+            None
+        );
+        assert_eq!(pick_encoding(Some("*;q=0"), BOTH), None);
+        assert_eq!(
+            pick_encoding(Some("*;q=0, identity;q=0.2"), BOTH),
+            Some(Encoding::Identity)
+        );
+        assert_eq!(
+            pick_encoding(Some("*;q=0, gzip"), BOTH),
+            Some(Encoding::Gzip)
+        );
     }
 
     #[test]
@@ -335,6 +396,9 @@ mod tests {
             // The one it has comes before English, which it never asked for.
             (Some("fr, de;q=0.3"), Language::German),
             (Some("de;q=0, en;q=0.1"), Language::English),
+            (Some("de;Q=0, en"), Language::English),
+            (Some("De-AT ; Q=0.4, EN;q=0.6"), Language::English),
+            (Some("de;Q=oops"), Language::English),
             (Some("de;q=0"), Language::English),
             (Some("de;q=oops, en;q=0.1"), Language::English),
             // Lower Sorbian and Dutch-like tags are not German.

@@ -146,9 +146,70 @@ impl UnbanRights {
     }
 }
 
+/// Only the newest snapshot can describe all completed unbans.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct MemberLoads {
+    generation: u64,
+    loading: bool,
+}
+
+impl MemberLoads {
+    pub(crate) fn loading(&self) -> bool {
+        self.loading
+    }
+
+    pub(crate) fn started(&self) -> bool {
+        self.generation != 0
+    }
+
+    /// Opening or retrying coalesces with a pending load. Each unban needs
+    /// a fresh snapshot, even if the moderation call reported an error.
+    pub(crate) fn begin(&mut self, after_unban: bool) -> Option<u64> {
+        if self.loading && !after_unban {
+            return None;
+        }
+        self.generation += 1;
+        self.loading = true;
+        Some(self.generation)
+    }
+
+    pub(crate) fn finish<T>(&mut self, generation: u64, result: T) -> Option<T> {
+        if generation != self.generation || !self.loading {
+            return None;
+        }
+        self.loading = false;
+        Some(result)
+    }
+}
+
+#[cfg(test)]
+mod spec;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_unbans_only_publish_the_second_refresh() {
+        for stale_first in [true, false] {
+            for stale in [Ok("still banned"), Err("old error")] {
+                for latest in [Ok("both unbanned"), Err("new error")] {
+                    let mut loads = MemberLoads::default();
+                    let first = loads.begin(true).expect("refresh after unban");
+                    let second = loads.begin(true).expect("refresh after unban");
+                    if stale_first {
+                        assert_eq!(loads.finish(first, stale), None);
+                        assert_eq!(loads.begin(false), None);
+                    }
+                    assert_eq!(loads.finish(second, latest), Some(latest));
+                    if !stale_first {
+                        assert_eq!(loads.finish(first, stale), None);
+                    }
+                    assert!(loads.begin(false).is_some());
+                }
+            }
+        }
+    }
 
     fn member(membership: Membership, since: Option<u64>) -> MemberSummary {
         MemberSummary {

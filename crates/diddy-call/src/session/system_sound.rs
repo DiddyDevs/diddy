@@ -40,11 +40,10 @@ impl SystemSound {
         Ok(Self { task })
     }
 
-    pub async fn stop(self, call: Option<&Call>) {
+    pub async fn stop_capture(self) {
         self.task.abort();
         // The capture ends with the task, before the track goes.
         let _ = self.task.await;
-        retract(call, StreamKind::ScreenShareAudio).await;
     }
 
     /// For a task the actor has already joined.

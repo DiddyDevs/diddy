@@ -289,9 +289,13 @@ pub const INDEX: [Entry; 12] = [
     },
     Entry {
         page: Page::Developer,
-        keywords: t_mark!("debug account data developer token json event editor ram performance"),
+        keywords: t_mark!(
+            "debug account data developer token json event editor ram performance terminal command line cli shell path mcp agent script"
+        ),
         titles: &[
             t_mark!("Developer Tools"),
+            t_mark!("Command Line"),
+            t_mark!("Diddy in a terminal"),
             t_mark!("Enable Developer Tools"),
             t_mark!("Startup Time & Memory"),
             t_mark!("Access Token"),

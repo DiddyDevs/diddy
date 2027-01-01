@@ -198,7 +198,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     is_selecting: bool,
     /// From the last paint, for mouse and IME hit testing.
-    last_layout: Option<ShapedLine>,
+    last_layout: Option<Painted<ShapedLine>>,
     last_bounds: Option<Bounds<Pixels>>,
     /// How far the text is scrolled left to keep the cursor visible.
     scroll_x: Pixels,
@@ -217,7 +217,7 @@ pub struct TextInput {
     /// Horizontal position kept while moving up and down over short rows.
     goal_x: Option<Pixels>,
     /// From the last paint of a multi-line field.
-    last_multi: Option<Rc<TextLayout>>,
+    last_multi: Option<Painted<Rc<TextLayout>>>,
     /// Cached shaped multiline layout reused across `request_layout`,
     /// `prepaint`, and cursor-blink redraws while text, runs, width, and
     /// typography stay unchanged.
@@ -259,6 +259,37 @@ struct Snapshot {
     content: SharedString,
     selected_range: Range<usize>,
     selection_reversed: bool,
+}
+
+/// Validate the first keyboard request before recording undo. Later requests
+/// edit the preedit text, which may still overlap the old pill coordinates.
+fn prepare_mark(
+    before: Snapshot,
+    pills: &[Range<usize>],
+    asked: Option<Range<usize>>,
+    text: &str,
+    marked: &mut Option<Range<usize>>,
+    undo: &mut UndoStack<Snapshot>,
+) -> Option<Range<usize>> {
+    let range = if let Some(active) = marked.as_ref() {
+        asked.unwrap_or_else(|| active.clone())
+    } else {
+        let range = match asked {
+            Some(range) => pills::keyboard_edit(pills, range, text.is_empty())?,
+            None if before.selected_range.is_empty() => {
+                pills::keyboard_edit(pills, before.selected_range.clone(), text.is_empty())?
+            }
+            // As in edit(), typing over a user selection replaces whole pills.
+            None => {
+                let selection = &before.selected_range;
+                pills::snap(pills, selection.start, false)..pills::snap(pills, selection.end, true)
+            }
+        };
+        undo.record(before, EditKind::Atomic);
+        range
+    };
+    *marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
+    Some(range)
 }
 
 const UNDO_STEPS: usize = 100;
@@ -1106,9 +1137,17 @@ impl TextInput {
         }
     }
 
+    fn current_multi(&self) -> Option<&Rc<TextLayout>> {
+        self.last_multi.as_ref()?.current(self.content_version)
+    }
+
+    fn current_line(&self) -> Option<&ShapedLine> {
+        self.last_layout.as_ref()?.current(self.content_version)
+    }
+
     /// The offset one row above or below the cursor, if there is one.
     fn vertical_target(&mut self, up: bool) -> Option<usize> {
-        let layout = self.last_multi.clone()?;
+        let layout = self.current_multi()?.clone();
         let cursor = self.cursor_offset();
         let goal = match self.goal_x {
             Some(goal) => goal,
@@ -1237,7 +1276,7 @@ impl TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(layout) = self.last_multi.clone().filter(|_| self.is_multiline()) else {
+        let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) else {
             return;
         };
         let Some(bounds) = self.last_bounds else {
@@ -1604,14 +1643,14 @@ impl TextInput {
         if self.content.is_empty() {
             return 0;
         }
-        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
+        if let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) {
             let local = point(
                 position.x - bounds.left(),
                 position.y - bounds.top() + self.scroll_y,
             );
             return layout.offset_for_point(local, &self.content);
         }
-        let Some(line) = self.last_layout.as_ref() else {
+        let Some(line) = self.current_line() else {
             return 0;
         };
         if position.y < bounds.top() {
@@ -1785,18 +1824,18 @@ impl EntityInputHandler for TextInput {
         if self.read_only {
             return;
         }
-        let range = range_utf16
-            .map(|range| self.range_from_utf16(&range))
-            .or(self.marked_range.clone())
-            .unwrap_or(self.selected_range.clone());
-        if self.marked_range.is_none() {
-            // A whole composition is one undo step.
-            self.undo.record(self.snapshot(), EditKind::Atomic);
-        }
+        let Some(range) = prepare_mark(
+            self.snapshot(),
+            &self.pills,
+            range_utf16.map(|range| self.range_from_utf16(&range)),
+            new_text,
+            &mut self.marked_range,
+            &mut self.undo,
+        ) else {
+            return;
+        };
         self.typed = true;
         self.splice(range.clone(), new_text);
-        self.marked_range =
-            (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
 
         let start_utf16 = utf8_to_utf16(&self.content, range.start);
         let len_utf16 = new_text.encode_utf16().count();
@@ -1825,19 +1864,20 @@ impl EntityInputHandler for TextInput {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.range_from_utf16(&range_utf16);
-        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
-            let from = layout.point_for_offset(range.start);
-            let to = layout.point_for_offset(range.end);
-            let top = bounds.top() - self.scroll_y;
-            return Some(Bounds::from_corners(
-                point(bounds.left() + from.x, top + from.y),
-                point(
-                    bounds.left() + to.x.max(from.x + px(1.)),
-                    top + to.y + layout.line_height(),
-                ),
-            ));
+        if let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) {
+            let origin = layout::text_origin(bounds.origin, self.scroll_y);
+            if range.is_empty() {
+                return Some(Bounds::new(
+                    origin + layout.point_for_offset(range.start),
+                    size(px(1.), layout.line_height()),
+                ));
+            }
+            // IME candidate windows anchor to the first selected row.
+            return layout
+                .selection_rects(range, self.content.len(), origin)
+                .next();
         }
-        let line = self.last_layout.as_ref()?;
+        let line = self.current_line()?;
         let x =
             |offset| bounds.left() + line.x_for_index(self.display_offset(offset)) - self.scroll_x;
         Some(Bounds::from_corners(
@@ -1853,6 +1893,15 @@ impl EntityInputHandler for TextInput {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<Bounds<Pixels>> {
+        if let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) {
+            let range = self.range_from_utf16(&range_utf16);
+            if !range.is_empty() {
+                let origin = layout::text_origin(bounds.origin, self.scroll_y);
+                return layout
+                    .selection_rects(range, self.content.len(), origin)
+                    .collect();
+            }
+        }
         self.bounds_for_range(range_utf16, bounds, window, cx)
             .into_iter()
             .collect()
@@ -1865,12 +1914,12 @@ impl EntityInputHandler for TextInput {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let local = self.last_bounds?.localize(&point)?;
-        if let Some(layout) = self.last_multi.as_ref().filter(|_| self.is_multiline()) {
+        if let Some(layout) = self.current_multi().filter(|_| self.is_multiline()) {
             let local = gpui::point(local.x, local.y + self.scroll_y);
             let offset = layout.offset_for_point(local, &self.content);
             return Some(utf8_to_utf16(&self.content, offset));
         }
-        let line = self.last_layout.as_ref()?;
+        let line = self.current_line()?;
         let display = line.closest_index_for_x(local.x + self.scroll_x);
         Some(utf8_to_utf16(&self.content, self.content_offset(display)))
     }
@@ -1999,7 +2048,21 @@ struct TextElement {
     input: Entity<TextInput>,
 }
 
+/// Offsets belong to the text shaped during prepaint. An edit can arrive
+/// before the next frame, even when the new text has the same byte length.
+struct Painted<T> {
+    content_version: u64,
+    layout: T,
+}
+
+impl<T> Painted<T> {
+    fn current(&self, content_version: u64) -> Option<&T> {
+        (self.content_version == content_version).then_some(&self.layout)
+    }
+}
+
 struct PrepaintState {
+    content_version: u64,
     single: Option<ShapedLine>,
     multi: Option<Rc<TextLayout>>,
     origin: Point<Pixels>,
@@ -2383,6 +2446,7 @@ impl Element for TextElement {
         }
         let input = self.input.read(cx);
         let font_size = style.font_size.to_pixels(window.rem_size());
+        let content_version = input.content_version;
         let cursor_width = px(2.);
 
         if input.is_multiline() {
@@ -2412,30 +2476,24 @@ impl Element for TextElement {
             scroll_y = scroll_y.clamp(px(0.), max_scroll);
             let selection = input.selected_range.clone();
             let text_len = input.content.len();
-            let origin = point(bounds.left(), bounds.top() - scroll_y);
+            let origin = layout::text_origin(bounds.origin, scroll_y);
             let selections: Vec<PaintQuad> = if empty || selection.is_empty() {
                 Vec::new()
             } else {
                 layout
-                    .selection_rects(selection.clone(), text_len)
-                    .into_iter()
-                    .map(|rect| {
-                        fill(
-                            Bounds::new(origin + rect.origin, rect.size),
-                            theme.selection,
-                        )
-                    })
+                    .selection_rects(selection.clone(), text_len, origin)
+                    .map(|rect| fill(rect, theme.selection))
                     .collect()
             };
             let pill_quads: Vec<PaintQuad> = input
                 .pills
                 .iter()
                 .filter(|pill| pill.end <= text_len && !empty)
-                .flat_map(|pill| layout.selection_rects(pill.clone(), text_len))
+                .flat_map(|pill| layout.selection_rects(pill.clone(), text_len, origin))
                 .map(|rect| {
                     // A little wider than the text and a little lower than the line.
                     let bounds = Bounds::new(
-                        origin + point(rect.origin.x - px(2.), rect.origin.y + px(2.)),
+                        rect.origin + point(-px(2.), px(2.)),
                         size(rect.size.width + px(4.), rect.size.height - px(4.)),
                     );
                     gpui::quad(
@@ -2457,9 +2515,9 @@ impl Element for TextElement {
             self.input.update(cx, |input, _| {
                 input.scroll_y = scroll_y;
                 input.follow_cursor = false;
-                input.last_multi = Some(layout.clone());
             });
             return PrepaintState {
+                content_version,
                 single: None,
                 multi: Some(layout),
                 origin,
@@ -2516,6 +2574,7 @@ impl Element for TextElement {
         let cursor = if selection.is_some() { None } else { cursor };
 
         PrepaintState {
+            content_version,
             single: Some(line),
             multi: None,
             origin,
@@ -2603,9 +2662,16 @@ impl Element for TextElement {
             }
         });
 
-        let line = prepaint.single.clone();
+        let content_version = prepaint.content_version;
         self.input.update(cx, |input, _| {
-            input.last_layout = line;
+            input.last_layout = prepaint.single.take().map(|layout| Painted {
+                content_version,
+                layout,
+            });
+            input.last_multi = prepaint.multi.take().map(|layout| Painted {
+                content_version,
+                layout,
+            });
             input.last_bounds = Some(bounds);
         });
     }
@@ -2794,6 +2860,124 @@ fn unmasked_offset(text: &str, masked: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_before_repaint_rejects_a_row_start_inside_an_emoji() {
+        let old = "a\nbc";
+        let painted = Painted {
+            content_version: 7,
+            layout: old.find('b').unwrap(),
+        };
+        let down = |version| painted.current(version).copied();
+        assert_eq!(down(7), Some(2));
+
+        let replacement = "😀";
+        assert_eq!(old.len(), replacement.len());
+        assert!(!replacement.is_char_boundary(painted.layout));
+        assert_eq!(down(8), None);
+    }
+
+    #[test]
+    fn selection_before_repaint_rejects_a_hit_past_shorter_text() {
+        let old = "first\nsecond";
+        let painted = Painted {
+            content_version: 3,
+            layout: old.find("second").unwrap(),
+        };
+        let hit = |version| painted.current(version).copied();
+        assert_eq!(hit(3), Some(6));
+
+        let replacement = "a\nb";
+        assert!(painted.layout > replacement.len());
+        assert_eq!(hit(4), None);
+        assert_eq!(&replacement[..hit(4).unwrap_or(0)], "");
+    }
+
+    #[test]
+    fn composition_rejects_a_name_correction_and_undoes_a_crossing_edit_once() {
+        let before = Snapshot {
+            content: "hi Alice!".into(),
+            selected_range: 8..8,
+            selection_reversed: false,
+        };
+        let pill = 3..8;
+        let pills = std::slice::from_ref(&pill);
+        let mut marked = None;
+        let mut undo = UndoStack::new(UNDO_STEPS);
+        assert_eq!(
+            prepare_mark(
+                before.clone(),
+                pills,
+                Some(4..7),
+                "x",
+                &mut marked,
+                &mut undo
+            ),
+            None
+        );
+        assert!(marked.is_none());
+        assert!(!undo.can_undo());
+
+        assert_eq!(
+            prepare_mark(
+                before.clone(),
+                pills,
+                Some(6..9),
+                "ab",
+                &mut marked,
+                &mut undo
+            ),
+            Some(3..9)
+        );
+        assert_eq!(marked, Some(3..5));
+        let mut current = before.clone();
+        current.content = "hi ab".into();
+        assert_eq!(
+            prepare_mark(
+                current.clone(),
+                pills,
+                Some(4..5),
+                "字",
+                &mut marked,
+                &mut undo
+            ),
+            Some(4..5)
+        );
+        assert_eq!(marked, Some(4..7));
+        current.content = "hi a字".into();
+        assert_eq!(undo.undo(current).unwrap().content, before.content);
+        assert!(!undo.can_undo());
+    }
+
+    #[test]
+    fn cancelling_composition_beside_a_mention_removes_only_the_mark() {
+        let mut current = Snapshot {
+            content: "hi Alice".into(),
+            selected_range: 8..8,
+            selection_reversed: false,
+        };
+        let pill = 3..8;
+        let pills = std::slice::from_ref(&pill);
+        let mut marked = None;
+        let mut undo = UndoStack::new(UNDO_STEPS);
+        assert_eq!(
+            prepare_mark(
+                current.clone(),
+                pills,
+                Some(8..8),
+                "字",
+                &mut marked,
+                &mut undo
+            ),
+            Some(8..8)
+        );
+        current.content = "hi Alice字".into();
+        assert_eq!(
+            prepare_mark(current, pills, None, "", &mut marked, &mut undo),
+            Some(8..11)
+        );
+        assert!(marked.is_none());
+    }
 
     #[test]
     fn spelling_is_checked_in_unmasked_fields_with_text_only() {

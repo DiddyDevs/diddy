@@ -118,7 +118,7 @@ fn space_child(room: &SpaceRoom) -> SpaceChild {
         is_space: room.room_type == Some(RoomType::Space),
         suggested: room.suggested,
         entry: ChildEntry::from_rule(room.join_rule.as_ref()),
-        address: route_to(&room.room_id, alias.as_deref(), &room.via),
+        address: route_to(&room.room_id, room.canonical_alias.as_deref(), &room.via),
         alias,
     }
 }
@@ -293,7 +293,17 @@ mod tests {
         sdk.canonical_alias = Some("#general:origin.org".try_into().unwrap());
         let child = space_child(&sdk);
         assert_eq!(child.name, "#general:origin.org");
-        assert_eq!(child.address.target, "#general:origin.org");
+        assert_eq!(child.address.target, "!abc:origin.org");
+        assert_eq!(child.address.via, ["via.org", "origin.org"]);
+    }
+
+    #[test]
+    fn a_space_child_uses_the_alias_server_only_as_a_hint() {
+        let mut sdk = room();
+        sdk.canonical_alias = Some("#moved:alias.org".try_into().unwrap());
+        let child = space_child(&sdk);
+        assert_eq!(child.address.target, "!abc:origin.org");
+        assert_eq!(child.address.via, ["via.org", "alias.org", "origin.org"]);
     }
 
     #[test]

@@ -29,6 +29,7 @@ use matrix_sdk::ruma::events::room::{
 use sha2::{Digest, Sha256};
 
 use crate::media_message::MediaSourceRef;
+use crate::paths::AppPaths;
 use crate::service::Core;
 
 type Aes256Ctr = ctr::Ctr128BE<Aes256>;
@@ -454,6 +455,9 @@ fn evictions(mut files: Vec<Cached>, unfinished: u64, limit: u64) -> Vec<String>
 }
 
 fn evict(dir: &Path, limit: u64) {
+    if check_directory(dir).is_err() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -479,57 +483,110 @@ fn evict(dir: &Path, limit: u64) {
     }
 }
 
-/// The bytes of the finished downloads in `dir`. A download in progress
-/// (`.part`) is not counted: [`clear_finished`] leaves it alone.
-fn finished_size(dir: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter(|entry| !entry.file_name().to_string_lossy().ends_with(PART))
-        .filter_map(|entry| entry.metadata().ok())
-        .filter(|meta| meta.is_file())
-        .map(|meta| meta.len())
-        .sum()
+const PLAYBACK_DIR_NAME: &str = "video-playback";
+
+/// App-private folder for decrypted files handed to an external player.
+/// Kept in the account's data directory instead of the shared system temp
+/// directory, so it can be reused safely and does not accumulate new copies
+/// on every play.
+pub fn video_playback_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(PLAYBACK_DIR_NAME)
 }
 
-/// Deletes the finished downloads in `dir` and returns how many bytes that
-/// freed. Downloads in progress stay, and so does a file the system will not
-/// delete (Windows keeps files that a player has open): the first such error
-/// is returned once the rest is gone.
-fn clear_finished(dir: &Path) -> Result<u64> {
-    let entries = match fs::read_dir(dir) {
+/// File extensions produced by the external player's video container detection.
+pub const VIDEO_EXTENSIONS: [&str; 9] = [
+    "mp4", "m4v", "mov", "3gp", "webm", "mkv", "ogv", "avi", "mpg",
+];
+
+fn media_cache_dir(paths: &AppPaths) -> PathBuf {
+    paths.root_dir().join("media-cache")
+}
+
+fn completed_video(name: &str) -> bool {
+    name.split_once('.').is_some_and(|(tag, extension)| {
+        tag.len() == 64
+            && tag
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+            && VIDEO_EXTENSIONS.contains(&extension)
+    })
+}
+
+fn check_directory(dir: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(dir)?.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a real cache directory",
+        ));
+    }
+    Ok(())
+}
+
+/// Missing folders and files that disappear during a scan are harmless.
+/// Keep going after other failures so one locked file cannot block cleanup.
+fn visit_directory(dir: &Path, mut visit: impl FnMut(fs::DirEntry) -> Result<u64>) -> Result<u64> {
+    let entries = match check_directory(dir).and_then(|()| fs::read_dir(dir)) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err).with_context(|| format!("could not read {}", dir.display())),
     };
-    let mut freed = 0;
+    let mut total = 0;
     let mut failed = None;
-    for entry in entries.flatten() {
-        if entry.file_name().to_string_lossy().ends_with(PART) {
-            continue;
-        }
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        match fs::remove_file(entry.path()) {
-            Ok(()) => freed += meta.len(),
-            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+    for entry in entries {
+        match entry.map_err(anyhow::Error::from).and_then(&mut visit) {
+            Ok(bytes) => total += bytes,
+            Err(err)
+                if err
+                    .downcast_ref::<io::Error>()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) => {}
             Err(err) => {
-                failed.get_or_insert_with(|| {
-                    anyhow::Error::new(err)
-                        .context(format!("could not delete {}", entry.path().display()))
-                });
+                failed.get_or_insert(err);
             }
         }
     }
-    match failed {
-        Some(err) => Err(err),
-        None => Ok(freed),
+    failed.map_or(Ok(total), Err)
+}
+
+#[derive(Clone, Copy)]
+enum CacheAction {
+    Measure,
+    Clear,
+}
+
+impl CacheAction {
+    fn finished(self, dir: &Path, include: impl Fn(&str) -> bool) -> Result<u64> {
+        visit_directory(dir, |entry| {
+            if !include(&entry.file_name().to_string_lossy()) {
+                return Ok(0);
+            }
+            let meta = entry.metadata()?;
+            if !meta.is_file() {
+                return Ok(0);
+            }
+            if matches!(self, Self::Clear) {
+                fs::remove_file(entry.path())
+                    .with_context(|| format!("could not delete {}", entry.path().display()))?;
+            }
+            Ok(meta.len())
+        })
+    }
+
+    /// The stream cache is shared. External copies live in the profile root
+    /// for the original account and under accounts/<id> for every other one.
+    fn profile(self, paths: &AppPaths) -> Result<u64> {
+        let shared = self.finished(&media_cache_dir(paths), |name| !name.ends_with(PART));
+        let external = |data: &Path| self.finished(&video_playback_dir(data), completed_video);
+        let original = external(paths.root_dir());
+        let others = visit_directory(&paths.accounts_dir(), |entry| {
+            let id = entry.file_name();
+            let Some(id) = id.to_str() else { return Ok(0) };
+            if !crate::accounts::is_valid_id(id) || id == crate::accounts::ORIGINAL_ID {
+                return Ok(0);
+            }
+            check_directory(&entry.path())?;
+            external(&entry.path())
+        });
+        Ok(shared? + original? + others?)
     }
 }
 
@@ -570,6 +627,7 @@ enum PreparedStream {
 
 fn prepare_stream(dir: &Path, name: &str) -> Result<PreparedStream> {
     fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+    check_directory(dir)?;
     sweep_parts(dir);
     let cached = dir.join(name);
     if let Ok(meta) = fs::metadata(&cached)
@@ -616,7 +674,7 @@ impl Core {
             }
         };
         let name = cache_name(&sdk_source)?;
-        let dir = self.media_cache_dir();
+        let dir = media_cache_dir(self.playback_paths());
         let shared = Shared::new(State {
             held: held_until_checked(hash.is_some(), stated_size),
             ..State::default()
@@ -694,21 +752,21 @@ impl Core {
     /// The size of the playback cache on disk. The cache is shared by every
     /// account of this profile.
     pub fn playback_cache_size(&self) -> crate::CoreFuture<u64> {
-        let dir = self.media_cache_dir();
+        let paths = self.playback_paths().clone();
         self.run(async move {
-            crate::tasks::task::spawn_blocking(move || finished_size(&dir))
+            crate::tasks::task::spawn_blocking(move || CacheAction::Measure.profile(&paths))
                 .await
                 .map_err(crate::tasks::error)
-                .context("core task aborted")
+                .context("core task aborted")?
         })
     }
 
     /// Deletes the playback cache of every account of this profile; what is
     /// playing is downloaded again when it is needed. Returns the freed bytes.
     pub fn clear_playback_cache(&self) -> crate::CoreFuture<u64> {
-        let dir = self.media_cache_dir();
+        let paths = self.playback_paths().clone();
         self.run(async move {
-            crate::tasks::task::spawn_blocking(move || clear_finished(&dir))
+            crate::tasks::task::spawn_blocking(move || CacheAction::Clear.profile(&paths))
                 .await
                 .map_err(crate::tasks::error)
                 .context("core task aborted")?
@@ -1172,18 +1230,55 @@ mod tests {
     #[test]
     fn clearing_the_playback_cache_frees_finished_files_only() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("one"), [0u8; 10]).unwrap();
-        fs::write(dir.path().join("two"), [0u8; 5]).unwrap();
-        fs::write(dir.path().join(format!("three.abc.{PART}")), [0u8; 100]).unwrap();
-        assert_eq!(finished_size(dir.path()), 15);
-        assert_eq!(clear_finished(dir.path()).unwrap(), 15);
-        assert_eq!(finished_size(dir.path()), 0);
-        assert!(dir.path().join(format!("three.abc.{PART}")).exists());
-        assert!(!dir.path().join("one").exists());
-        // Nothing to clear is not an error, and neither is a missing folder.
-        assert_eq!(clear_finished(dir.path()).unwrap(), 0);
-        assert_eq!(clear_finished(&dir.path().join("missing")).unwrap(), 0);
-        assert_eq!(finished_size(&dir.path().join("missing")), 0);
+        let paths = AppPaths::in_dir(dir.path());
+        let second = paths.for_account(&"a".repeat(32));
+        assert_eq!(CacheAction::Clear.profile(&second).unwrap(), 0);
+        let tag = "b".repeat(64);
+        let shared = media_cache_dir(&paths);
+        let original = video_playback_dir(paths.data_dir());
+        let other = video_playback_dir(second.data_dir());
+        for folder in [&shared, &original, &other] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("active.part"), [0; 100]).unwrap();
+        }
+        fs::write(shared.join(&tag), [0; 10]).unwrap();
+        fs::write(original.join(format!("{tag}.mp4")), [0; 5]).unwrap();
+        fs::write(other.join(format!("{tag}.webm")), [0; 7]).unwrap();
+        fs::write(other.join("unrelated.mp4"), [0; 9]).unwrap();
+        assert_eq!(CacheAction::Measure.profile(&second).unwrap(), 22);
+        assert_eq!(CacheAction::Clear.profile(&second).unwrap(), 22);
+        assert_eq!(CacheAction::Measure.profile(&paths).unwrap(), 0);
+        assert_eq!(CacheAction::Clear.profile(&paths).unwrap(), 0);
+        assert!(other.join("unrelated.mp4").exists());
+        for folder in [&shared, &original, &other] {
+            assert!(folder.join("active.part").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_playback_folders_report_incomplete_cleanup_and_leave_targets_alone() {
+        for external in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let paths = AppPaths::in_dir(dir.path());
+            let outside = tempfile::tempdir().unwrap();
+            let shared = media_cache_dir(&paths);
+            let video = video_playback_dir(paths.data_dir());
+            let (link, real) = if external {
+                (video, shared)
+            } else {
+                (shared, video)
+            };
+            std::os::unix::fs::symlink(outside.path(), link).unwrap();
+            fs::create_dir(&real).unwrap();
+            let name = format!("{}.mp4", "c".repeat(64));
+            fs::write(real.join(&name), [1]).unwrap();
+            fs::write(outside.path().join(&name), [2]).unwrap();
+            assert!(CacheAction::Measure.profile(&paths).is_err());
+            assert!(CacheAction::Clear.profile(&paths).is_err());
+            assert!(outside.path().join(&name).exists());
+            assert!(!real.join(&name).exists());
+        }
     }
 
     #[test]

@@ -1,0 +1,13 @@
+[[bug]]
+name = "members-accept-stale-refresh"
+file = "members_page_model.rs"
+find = "generation != self.generation"
+plant = "false"
+rule = "only the latest refresh settles the member list"
+
+[[bug]]
+name = "members-stale-refresh-clears-loading"
+file = "members_page_model.rs"
+find = "generation != self.generation"
+plant = "if generation != self.generation { self.loading = false; true } else { false }"
+rule = "only the latest refresh settles the member list"

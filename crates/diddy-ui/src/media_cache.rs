@@ -11,6 +11,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use diddy_core::media_stream::video_playback_dir;
 use diddy_core::{Core, CoreFuture, FetchFormat, MediaContent, MediaPreview, MediaSourceRef};
 use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
 use image::{Frame, RgbaImage};
@@ -430,16 +431,6 @@ pub fn save(media: &MediaContent, cx: &mut App) {
 
 pub fn play_state(source: &MediaSourceRef, cx: &mut App) -> Option<PlayState> {
     cx.default_global::<MediaUi>().plays.get(source).cloned()
-}
-
-const PLAYBACK_DIR_NAME: &str = "video-playback";
-
-/// App-private folder for decrypted files handed to an external player.
-/// Kept in the account's data directory instead of the shared system temp
-/// directory, so it can be reused safely and does not accumulate new copies
-/// on every play.
-fn video_playback_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join(PLAYBACK_DIR_NAME)
 }
 
 /// Creates the playback folder and makes sure it cannot be shared with or

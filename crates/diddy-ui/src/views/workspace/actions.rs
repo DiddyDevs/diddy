@@ -92,6 +92,7 @@ impl Workspace {
         // What a command did or why a message failed is about the old room.
         self.notice = None;
         self.voice_failure = None;
+        self.dismiss_thread(cx);
         self.message_ui = MessageUi {
             room: selected.clone(),
             ..MessageUi::default()
@@ -477,7 +478,7 @@ impl Workspace {
             return;
         }
         // Drop the old panel first: it closes its thread on drop.
-        self.message_ui.thread = None;
+        self.dismiss_thread(cx);
         // On a phone the thread lies over the list and goes back to it.
         if !self.state.read(cx).phone {
             self.message_ui.thread_list = None;
@@ -492,7 +493,7 @@ impl Workspace {
             &panel,
             window,
             |this, _, _: &ThreadPanelEvent, window, cx| {
-                this.message_ui.thread = None;
+                this.dismiss_thread(cx);
                 this.sync_member_panel(window, cx);
                 cx.notify();
             },
@@ -583,9 +584,15 @@ impl Workspace {
         self.message_ui.thread.clone()
     }
 
+    pub(super) fn dismiss_thread(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.message_ui.thread.take() {
+            panel.update(cx, ThreadPanel::dismiss_selection);
+        }
+    }
+
     /// Closes the thread panel or the thread list.
     pub(super) fn close_thread_panel(&mut self, cx: &mut Context<Self>) {
-        self.message_ui.thread = None;
+        self.dismiss_thread(cx);
         self.message_ui.thread_list = None;
         cx.notify();
     }

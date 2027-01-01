@@ -419,6 +419,41 @@ test("a microphone that is gone falls back to another one, and says why when the
   await call.stop();
 });
 
+test("sound lost while publishing the screen leaves a video-only share", async t => {
+  browser(t);
+  const {call, of} = start({...config, system:true});
+  call.connect(1, "wss://sfu", jwt, false);
+  await until(() => call.links.get(1).up);
+  await call.publishOn(1);
+  const participant = Room.all[0].localParticipant;
+  const publish = participant.publishTrack;
+  for (const notify of [true, false]) {
+    const video = Promise.withResolvers();
+    const attempted = [];
+    participant.publishTrack = async (track, options) => {
+      attempted.push(options.source);
+      if (options.source === "screen_share") await video.promise;
+      return publish(track, options);
+    };
+    const sound = new MediaTrack("audio");
+    const picture = new MediaTrack("video");
+    navigator.mediaDevices.getDisplayMedia = async () => new Stream([picture, sound]);
+    const pending = call.share({width:1, height:1, fps:15, bitrate:1});
+    await until(() => attempted.length);
+    sound.stop();
+    if (notify) sound.dispatchEvent(new Event("ended"));
+    video.resolve();
+    await pending;
+    assert.deepEqual(attempted, ["screen_share"]);
+    assert.equal(picture.readyState, "live");
+    // With system sound requested this report triggers the missing-audio notice.
+    const own = of("own").at(-1);
+    assert.deepEqual([own.screen, own.sound], [true, false]);
+    await call.share(null);
+  }
+  await call.stop();
+});
+
 test("the sound of a share is only sent while that is switched on", async t => {
   browser(t);
   const options = {width:2560, height:1440, fps:15, bitrate:7000000};
@@ -439,6 +474,124 @@ test("the sound of a share is only sent while that is switched on", async t => {
   assert.deepEqual(sources(), ["microphone", "screen_share"]);
   await call.stop();
   assert.equal(live(), 0);
+});
+
+function addVoice(player, name) {
+  const track = {kind:"audio", attach() {}, detach() {}};
+  player.levels[name] = [1, 0];
+  player.attach(track, name, "microphone");
+  return player.streams.get(track).element;
+}
+
+test("a failed speaker change restores voices and keeps the previous choice for arrivals", async t => {
+  browser(t);
+  const player = new Player();
+  const voices = ["one", "two", "three"].map(name => addVoice(player, name));
+  await player.choose("old");
+  voices[1].setSinkId = async () => {
+    assert.equal(voices[0].sink, "new");
+    assert.equal(player.sink, "old");
+    voices.push(addVoice(player, "during"));
+    throw new Error("gone");
+  };
+  await assert.rejects(player.choose("new"), /gone/);
+  assert.equal(player.sink, "old");
+  voices.push(addVoice(player, "after"));
+  await turn();
+  assert.deepEqual(voices.map(element => element.sink), Array(5).fill("old"));
+  assert.ok(voices.every(element => !element.muted));
+});
+
+test("a failed speaker restoration stays muted until routing succeeds", async t => {
+  browser(t);
+  const player = new Player();
+  const first = addVoice(player, "one");
+  const second = addVoice(player, "two");
+  first.setSinkId = async id => {
+    if (!id) throw new Error("cannot restore");
+    first.sink = id;
+  };
+  second.setSinkId = async id => {
+    if (id === "new") throw new Error("gone");
+    second.sink = id;
+  };
+  await assert.rejects(player.choose("new"), /gone/);
+  player.mix();
+  assert.ok(first.muted);
+  assert.ok(!second.muted);
+  await player.choose("working");
+  assert.ok(!first.muted);
+  assert.equal(first.sink, "working");
+});
+
+test("a successful speaker change includes a voice attached during routing", async t => {
+  browser(t);
+  const player = new Player();
+  const first = addVoice(player, "one");
+  await player.choose("old");
+  let arrival;
+  first.setSinkId = async id => {
+    arrival = addVoice(player, "two");
+    assert.ok(arrival.muted);
+    first.sink = id;
+  };
+  await player.choose("new");
+  assert.equal(arrival.sink, "new");
+  assert.ok(!arrival.muted);
+});
+
+function routedPlayer(t) {
+  browser(t);
+  const player = new Player();
+  player.sink = "headphones";
+  player.levels = {mia:[1, 1]};
+  const routes = [];
+  const track = {kind:"audio", attach() {}, detach() {}};
+  const element = document.createElement("audio");
+  element.setSinkId = id => new Promise((resolve, reject) => routes.push({id, resolve, reject}));
+  t.mock.method(document, "createElement").mock.mockImplementationOnce(() => element);
+  player.attach(track, "mia", "microphone");
+  return {player, track, routes, element};
+}
+
+test("mixing waits for the selected speakers and uses the latest volume", async t => {
+  const {player, routes, element} = routedPlayer(t);
+  assert.ok(element.muted);
+  player.volume = 0.4;
+  player.mix();
+  player.mix();
+  assert.ok(element.muted);
+  assert.equal(routes[0].id, "headphones");
+  routes[0].resolve();
+  await turn();
+  assert.deepEqual([element.muted, element.volume], [false, 0.4]);
+});
+
+test("a failed speaker route is reported and stays muted across mixes", async t => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const {player, routes, element} = routedPlayer(t);
+  routes[0].reject(new Error("device gone"));
+  await turn();
+  assert.match(warn.mock.calls[0].arguments.join(" "), /device gone/);
+  player.volume = 0.5;
+  player.mix();
+  player.mix();
+  assert.ok(element.muted);
+});
+
+test("an earlier speaker route cannot unmute a switching or detached track", async t => {
+  const {player, track, routes, element} = routedPlayer(t);
+  const switching = player.choose("");
+  await turn();
+  routes[0].resolve();
+  await turn();
+  assert.equal(routes[1].id, "");
+  player.mix();
+  assert.ok(element.muted);
+  player.detach(track);
+  routes[1].resolve();
+  await switching;
+  assert.ok(element.muted);
 });
 
 test("nobody is heard before it is known who they are", t => {
@@ -590,4 +743,83 @@ test("a failed camera switch respects a later off request", async t => {
   await assert.rejects(switching);
   assert.equal(call.own.camera, undefined);
   await call.stop();
+});
+
+function switching(t) {
+  const requests = [];
+  browser(t, {getUserMedia:({audio}) => {
+    const request = Promise.withResolvers();
+    requests.push({
+      audio, reject:request.reject,
+      grant() {
+        this.stream = new Stream([new MediaTrack("audio")]);
+        request.resolve(this.stream);
+      },
+    });
+    return request.promise;
+  }});
+  const options = {...config, muted:false, input:"A"};
+  const {call} = start(options);
+  requests[0].grant();
+  return {call, options, requests};
+}
+
+test("volume and voice changes keep the pending microphone", async t => {
+  const {call, options, requests} = switching(t);
+  await until(() => call.microphone.stream);
+  const choice = call.input("B");
+  call.configure({...options, volume:0.5});
+  assert.equal(requests.length, 2);
+  const voice = {noiseSuppression:true};
+  call.configure({...options, voice});
+  assert.deepEqual(requests.map(r => r.audio.deviceId.exact), ["A", "B", "B"]);
+  assert.equal(requests[2].audio.noiseSuppression, true);
+  requests[2].grant();
+  await choice;
+  requests[1].grant();
+  await turn();
+  call.configure({...options, voice, input:"B"});
+  assert.equal(requests.length, 3);
+  assert.equal(call.microphone.stream, requests[2].stream);
+  await call.stop();
+  assert.equal(live(), 0);
+});
+
+test("mute, leave and a newer choice supersede a microphone prompt", async t => {
+  for (const action of ["mute", "leave", "choose"]) {
+    const {call, options, requests} = switching(t);
+    await until(() => call.microphone.stream);
+    const cancelled = assert.rejects(call.input("B"), /AbortError/);
+    if (action === "mute") call.configure({...options, muted:true});
+    if (action === "leave") await call.stop();
+    if (action === "choose") {
+      const current = call.input("C");
+      requests[2].grant();
+      await current;
+    }
+    requests[1].grant();
+    await cancelled;
+    await turn();
+    assert.equal(requests[1].stream.tracks[0].readyState, "ended");
+    assert.equal(call.microphone.stream, action === "choose" ? requests[2].stream : null);
+    await call.stop();
+    assert.equal(live(), 0);
+  }
+});
+
+test("failed microphone choice restores the committed device with current processing", async t => {
+  const {call, options, requests} = switching(t);
+  await until(() => call.microphone.stream);
+  const failed = assert.rejects(call.input("B"), /NotFoundError/);
+  const voice = {echoCancellation:true};
+  call.configure({...options, voice});
+  requests[2].reject(new DOMException("Gone", "NotFoundError"));
+  await failed;
+  assert.deepEqual(requests[3].audio, {...voice, deviceId:{exact:"A"}});
+  requests[3].grant();
+  requests[1].grant();
+  await until(() => call.microphone.stream);
+  assert.equal(call.microphone.stream, requests[3].stream);
+  await call.stop();
+  assert.equal(live(), 0);
 });

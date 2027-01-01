@@ -1,6 +1,6 @@
 //! A term handed from the quick switcher to message search, in every order in
 //! which its page is created, told about it, left or in the middle of picking
-//! rooms.
+//! rooms. Filter changes also race with edits and search responses.
 
 use diddy_spec::{Model, Rule, check};
 
@@ -218,11 +218,15 @@ struct PrivateSearch {
     pending: Option<u64>,
     sent: bool,
     submitted: bool,
+    edited: bool,
+    sent_dog: bool,
 }
 
 #[derive(Clone, Debug)]
 enum SearchAction {
     Answer,
+    Edit,
+    Sort,
     SearchAll,
     Refresh,
     Enter,
@@ -249,6 +253,8 @@ impl Model for Broadening {
             pending: Some(request.generation),
             sent: false,
             submitted: false,
+            edited: false,
+            sent_dog: false,
         }
     }
 
@@ -258,6 +264,12 @@ impl Model for Broadening {
             actions.push(SearchAction::Answer);
         }
         if !s.filter.global {
+            if !s.edited {
+                actions.push(SearchAction::Edit);
+            }
+            if s.filter.order == SearchOrder::Recent {
+                actions.push(SearchAction::Sort);
+            }
             actions.push(SearchAction::SearchAll);
         } else if !s.submitted && !s.sent {
             actions.extend([SearchAction::Refresh, SearchAction::Enter]);
@@ -273,33 +285,55 @@ impl Model for Broadening {
         let mut room = tests::room("!dm", "Room");
         room.is_encrypted = true;
         let rooms = [room];
+        let term = if s.edited { "dog" } else { "cat" };
         let request = match action {
+            SearchAction::Edit => {
+                s.edited = true;
+                return;
+            }
+            SearchAction::Sort => {
+                s.filter.order = SearchOrder::Relevance;
+                s.list.refresh(&s.filter, term, &rooms, &[])
+            }
             SearchAction::Answer => {
                 s.list
                     .apply(s.pending.take().unwrap(), tests::page(&[], None));
                 return;
             }
-            SearchAction::SearchAll => s.list.change_scope(&mut s.filter, true, "cat", &rooms, &[]),
-            SearchAction::Refresh => s.list.refresh(&s.filter, "cat", &rooms, &[]),
+            SearchAction::SearchAll => s.list.change_scope(&mut s.filter, true, term, &rooms, &[]),
+            SearchAction::Refresh => s.list.refresh(&s.filter, term, &rooms, &[]),
             SearchAction::Enter => {
                 s.submitted = true;
                 let scope = rooms_to_search(&s.filter, &rooms, &[]);
-                s.list.search("cat", scope, s.filter.order)
+                s.list.search(term, scope, s.filter.order)
             }
         };
+        s.sent_dog = request.as_ref().is_some_and(|r| r.query.term == "dog");
         s.sent = request.is_some();
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
-        vec![Rule::always(
-            "leaving an encrypted search waits for Enter",
-            "□ (global ∧ ¬submitted ⇒ ¬sent ∧ idle)",
-            |_, s: &PrivateSearch| {
-                !s.filter.global
-                    || s.submitted
-                    || (!s.sent && s.list.status() == &SearchStatus::Idle)
-            },
-        )]
+        vec![
+            Rule::always(
+                "filter changes never submit a draft",
+                "□ (¬submitted ⇒ ¬sent_dog)",
+                |_, s: &PrivateSearch| s.submitted || !s.sent_dog,
+            ),
+            Rule::always(
+                "choosing Global replaces picked rooms",
+                "□ (global ⇒ picked = ∅)",
+                |_, s: &PrivateSearch| !s.filter.global || s.filter.rooms.is_empty(),
+            ),
+            Rule::always(
+                "leaving an encrypted search waits for Enter",
+                "□ (global ∧ ¬submitted ⇒ ¬sent ∧ idle)",
+                |_, s: &PrivateSearch| {
+                    !s.filter.global
+                        || s.submitted
+                        || (!s.sent && s.list.status() == &SearchStatus::Idle)
+                },
+            ),
+        ]
     }
 }
 

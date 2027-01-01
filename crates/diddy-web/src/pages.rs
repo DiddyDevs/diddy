@@ -15,6 +15,8 @@ const SITE: &str = "https://diddy.zip";
 const GITHUB: &str = "https://github.com/DiddyDevs/diddy";
 const MAIL: &str = "mail@diddy.zip";
 const NIX: &str = "nix run github:DiddyDevs/diddy/channel/nightly --accept-flake-config";
+/// A first look at the command line on the download page.
+const CLI: &str = "diddy message send Lounge \"The build is done\"\ndiddy mcp install";
 
 /// The hashed URLs of the files under `/assets/`, by their plain name.
 #[derive(Default)]
@@ -184,9 +186,11 @@ fn navigation(view: View, page: Page) -> Html {
         header.wrap.site-header {
             (brand(view, page))
             nav aria-label=(texts.nav_label) {
-                a.section href={ (home) "#calls" } { (texts.nav_calls) }
-                a.section href={ (home) "#features" } { (texts.nav_features) }
-                a.section href={ (home) "#faq" } { (texts.nav_faq) }
+                a href={ (home) "#calls" } { (texts.nav_calls) }
+                a href={ (home) "#features" } { (texts.nav_features) }
+                a href={ (home) "#faq" } { (texts.nav_faq) }
+            }
+            div.controls {
                 a href=(page.path_in(other)) lang=(other.tag()) hreflang=(other.tag()) { (name) }
                 a href=(GITHUB) aria-label=(texts.github_label) { (icons::github(24)) }
             }
@@ -558,6 +562,12 @@ pub fn download(assets: &Assets, view: View, release: Option<&Release>) -> Strin
                     p.missing role="status" { (texts.no_release) }
                 }
                 div.panel {
+                    h2 { (texts.cli_title) }
+                    p { (texts.cli_text) }
+                    pre tabindex="0" { code { (CLI) } }
+                    a href={ (GITHUB) "/blob/main/docs/command-line.md" } { (texts.cli_link) }
+                }
+                div.panel {
                     h2 { (texts.nix_title) }
                     pre tabindex="0" { code { (NIX) } }
                     a href={ (GITHUB) "/blob/main/docs/install.md#nix-and-nixos" } { (texts.nix_link) }
@@ -604,6 +614,31 @@ mod tests {
             assert!(page.starts_with("<!DOCTYPE html>"));
             assert!(!page.contains("<script"));
             assert!(!page.contains(" checked"));
+        }
+    }
+
+    #[test]
+    fn section_navigation_reaches_home_from_both_pages() {
+        for view in View::ALL {
+            let page = home(&Assets::default(), view);
+            for (source, prefix) in [
+                (Page::Home, String::new()),
+                (Page::Download, view.link(Page::Home)),
+            ] {
+                let header = navigation(view, source).into_string();
+                let nav = header
+                    .split_once("<nav ")
+                    .unwrap()
+                    .1
+                    .split_once("</nav>")
+                    .unwrap()
+                    .0;
+                assert_eq!(nav.matches("<a ").count(), 3);
+                for id in ["calls", "features", "faq"] {
+                    assert!(page.contains(&format!(r#"id="{id}""#)));
+                    assert!(nav.contains(&format!(r#"href="{prefix}#{id}""#)));
+                }
+            }
         }
     }
 

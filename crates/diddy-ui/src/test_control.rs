@@ -30,6 +30,7 @@ use gpui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::automation::wait_until;
 use crate::call_state::CallPrefs;
 use crate::native::{Handed, Refused, Sharing};
 use crate::settings as prefs;
@@ -43,7 +44,6 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(240);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(60);
 const CRYPTO_TIMEOUT: Duration = Duration::from_secs(20);
 const JOIN_TIMEOUT: Duration = Duration::from_secs(90);
-const POLL: Duration = Duration::from_millis(250);
 
 thread_local! {
     /// What is chosen in the photo library.
@@ -499,25 +499,6 @@ fn dispatch(event: PlatformInput, cx: &mut AsyncApp) -> Result<Value, String> {
             })
             .map_err(|err| format!("{err:#}"))
     })
-}
-
-/// Polls `done` until it holds or `timeout` is over; returns whether it held.
-async fn wait_until(
-    cx: &mut AsyncApp,
-    timeout: Duration,
-    mut done: impl FnMut(&mut App) -> bool,
-) -> bool {
-    let mut waited = Duration::ZERO;
-    loop {
-        if cx.update(&mut done) {
-            return true;
-        }
-        if waited >= timeout {
-            return false;
-        }
-        cx.background_executor().timer(POLL).await;
-        waited += POLL;
-    }
 }
 
 fn core(cx: &App) -> diddy_core::Core {

@@ -2,17 +2,32 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+use std::process::ExitCode;
+
 use anyhow::Result;
+use diddy_cli::instance::{self, Start, Visit, Who};
 use diddy_core::{AppPaths, Core};
 use gpui::App;
 
+mod commands;
 mod desktop;
 mod logging;
 mod memory;
 mod menus;
-mod single_instance;
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
+    #[cfg(target_os = "macos")]
+    diddy_cli::link::leave_link();
+    let args: Vec<_> = std::env::args_os().collect();
+    // Not `args()`, which panics on a link that is no UTF-8.
+    let words = args.iter().skip(1);
+    let words: Vec<_> = words
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    // `diddy message send …`: nothing of the app starts for it.
+    if diddy_cli::cli::is_command(&words) {
+        return Ok(diddy_cli::cli::main(diddy_cli::link::Flavor::App, args));
+    }
     // The "Started in" time of the corner indicator counts from here.
     diddy_ui::startup_stats::record_process_start();
     memory::configure_allocator();
@@ -27,21 +42,24 @@ fn main() -> Result<()> {
         Some(dir) => AppPaths::in_dir(dir),
         None => AppPaths::from_system()?,
     };
-    // Not `args()`, which panics on a link that is no UTF-8.
-    let args = std::env::args_os().skip(1);
-    let args =
-        diddy_ui::launch_arguments(args.map(|arg| arg.to_string_lossy().into_owned()).collect());
+    let args = diddy_ui::launch_arguments(words);
     diddy_ui::startup_stats::read_arguments(&args);
     // A second start on the same profile shows the running Diddy instead.
-    let instance = match single_instance::claim(root.root_dir(), &args) {
-        Ok(single_instance::Start::Handed) => {
+    let instance = match instance::claim(root.root_dir(), Who::App(&args)) {
+        Ok(Start::Handed) => {
             tracing::info!("Forwarded launch to the running Diddy instance");
-            return Ok(());
+            return Ok(ExitCode::SUCCESS);
         }
-        Ok(single_instance::Start::Busy) => {
+        Ok(Start::TooLarge) => {
+            anyhow::bail!(
+                "launch request exceeds the {}-byte limit for forwarding to the running Diddy",
+                instance::MAX_REQUEST_BYTES
+            );
+        }
+        Ok(Start::Busy) => {
             anyhow::bail!("another Diddy has this profile and does not answer");
         }
-        Ok(single_instance::Start::First(listener, token)) => Some((listener, token)),
+        Ok(Start::First(listener, token)) => Some((listener, token)),
         Err(err) => {
             tracing::warn!(%err, "could not check for a running Diddy");
             None
@@ -78,17 +96,22 @@ fn main() -> Result<()> {
     }
     app.run(move |cx: &mut App| {
         cx.set_global(audio);
+        // Before the first event of an account.
+        let commands = commands::init(cx);
         diddy_ui::init(core, events, settings_file, window_state_file, cx);
         menus::install(cx);
         if let Some((listener, token)) = instance {
-            single_instance::serve(listener, token.clone(), move |args| {
-                let _ = starts.send_blocking(args);
+            instance::serve(listener, token.clone(), false, move |visit| match visit {
+                Visit::Start(args) => {
+                    let _ = starts.send_blocking(args);
+                }
+                Visit::Control(stream) => commands.talk(stream),
             });
             // GPUI may end the process inside `quit` (macOS), so this does
             // not wait for `run` to return.
             let dir = instance_dir.clone();
             cx.on_app_quit(move |_| {
-                single_instance::release(&dir, &token);
+                instance::release(&dir, &token);
                 async {}
             })
             .detach();
@@ -100,7 +123,7 @@ fn main() -> Result<()> {
         desktop::init(cx);
         cx.activate(true);
     });
-    Ok(())
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Does what later starts ask of this Diddy: follow a link, or a dictation command without showing

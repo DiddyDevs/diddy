@@ -276,6 +276,68 @@ async fn retract(call: Option<&Call>, kind: StreamKind) {
     }
 }
 
+/// Neither producer may keep sending while the server takes down a track.
+async fn stop_share<C, F: Future<Output = ()>>(
+    screen: Option<C>,
+    sound: Option<SystemSound>,
+    unpublish: impl Fn(StreamKind) -> F,
+) {
+    let had_screen = screen.is_some();
+    let had_sound = sound.is_some();
+    drop(screen);
+    if let Some(sound) = sound {
+        sound.stop_capture().await;
+    }
+    if had_screen {
+        unpublish(StreamKind::ScreenShare).await;
+    }
+    if had_sound {
+        unpublish(StreamKind::ScreenShareAudio).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn delayed_video_retraction_cannot_keep_system_sound_alive() {
+    let (video, screen) = oneshot::channel::<()>();
+    let (audio, capture) = oneshot::channel::<()>();
+    let sound = SystemSound {
+        task: tokio::spawn(async move {
+            let _capture = capture;
+            std::future::pending().await
+        }),
+    };
+    let retracted = std::cell::RefCell::new(Vec::new());
+    let unpublish = |kind| {
+        assert!(video.is_closed());
+        assert!(audio.is_closed());
+        let retracted = &retracted;
+        async move {
+            if kind == StreamKind::ScreenShare {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+            }
+            retracted.borrow_mut().push(kind);
+        }
+    };
+    stop_share(Some(screen), Some(sound), unpublish).await;
+    assert_eq!(
+        retracted.into_inner(),
+        [StreamKind::ScreenShare, StreamKind::ScreenShareAudio]
+    );
+}
+
+#[tokio::test]
+async fn stopping_a_silent_share_only_retracts_video() {
+    let (video, screen) = oneshot::channel::<()>();
+    let retracted = std::cell::Cell::new(None);
+    stop_share(Some(screen), None, |kind| {
+        assert!(video.is_closed());
+        assert_eq!(retracted.replace(Some(kind)), None);
+        std::future::ready(())
+    })
+    .await;
+    assert_eq!(retracted.get(), Some(StreamKind::ScreenShare));
+}
+
 #[test]
 fn dictation_masks_audio_without_overwriting_user_choices() {
     let mut requested = LocalFlags::default();
@@ -951,11 +1013,12 @@ impl Actor {
     }
 
     async fn stop_screen_share(&mut self) {
-        if let Some(capture) = self.screen.take() {
-            drop(capture);
-            retract(self.call.as_ref(), StreamKind::ScreenShare).await;
-        }
-        self.sync_system_sound().await;
+        self.system_sound_error = None;
+        let call = self.call.as_ref();
+        stop_share(self.screen.take(), self.system_sound.take(), move |kind| {
+            retract(call, kind)
+        })
+        .await;
     }
 
     /// Publishes or retracts the system sound to match the switch and the
@@ -968,7 +1031,8 @@ impl Actor {
         if !wanted {
             self.system_sound_error = None;
             if let Some(sound) = self.system_sound.take() {
-                sound.stop(self.call.as_ref()).await;
+                sound.stop_capture().await;
+                retract(self.call.as_ref(), StreamKind::ScreenShareAudio).await;
             }
             return;
         }

@@ -446,6 +446,10 @@ jobs:
           Windows SmartScreen: "More info" → "Run anyway".
           $phones
 
+          For servers, containers, agents and scripts there is the command line without the app:
+          \`diddy-cli-*-linux-*.tar.gz\`
+          ([how to use it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$REF/docs/command-line.md)).
+
           The browser client is the container image \`ghcr.io/diddydevs/diddy-browser:${TAG#v}\` (x86_64 and
           ARM64), published after this release if its build passed.
 

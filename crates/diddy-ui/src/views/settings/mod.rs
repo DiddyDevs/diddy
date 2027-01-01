@@ -151,8 +151,8 @@ const GROUPS: [Group; 4] = [
     },
 ];
 
-/// The page a test calls `name`, as `notifications`.
-#[cfg(feature = "test-control")]
+/// The page the command line calls `name`, as `notifications`.
+#[cfg(not(target_family = "wasm"))]
 pub(super) fn page_named(name: &str) -> Option<Page> {
     let mut pages = GROUPS.iter().flat_map(|group| group.pages.iter().copied());
     pages.find(|page| format!("{page:?}").eq_ignore_ascii_case(name))
@@ -332,6 +332,8 @@ impl SettingsView {
         self.about.refresh_playback_cache(&self.state, cx);
         self.emojis.refresh(&self.state, cx);
         self.soundboard.refresh(cx);
+        #[cfg(not(target_family = "wasm"))]
+        self.refresh_terminal(cx);
         if self.state.read(cx).phone {
             // Back from there leads to where one was.
             self.start_on(page.map_or(Screen::Root, layout::screen_of), window, cx);

@@ -201,3 +201,77 @@ impl Model for Release {
 fn a_release_is_offered_until_it_is_installed() {
     check(&Release);
 }
+
+struct Manual;
+
+#[derive(Clone, Debug, Default)]
+struct Checks {
+    source: UpdateSource,
+    switches: usize,
+    pending: Vec<(usize, u64)>,
+    accepted: bool,
+}
+
+#[derive(Clone, Debug)]
+enum CheckAction {
+    Start,
+    Switch,
+    Finish(usize),
+}
+
+impl Model for Manual {
+    type State = Checks;
+    type Action = CheckAction;
+
+    fn start(&self) -> Checks {
+        Checks::default()
+    }
+
+    fn actions(&self, s: &Checks) -> Vec<CheckAction> {
+        let mut actions: Vec<_> = (0..s.pending.len()).map(CheckAction::Finish).collect();
+        if s.switches < 2 {
+            actions.push(CheckAction::Switch);
+        }
+        if !s.pending.iter().any(|(start, _)| *start == s.switches) {
+            actions.push(CheckAction::Start);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &CheckAction) -> bool {
+        matches!(action, CheckAction::Finish(_))
+    }
+
+    fn apply(&self, s: &mut Checks, action: &CheckAction) {
+        match *action {
+            CheckAction::Start => s.pending.push((s.switches, s.source.generation)),
+            CheckAction::Switch => {
+                s.switches += 1;
+                s.source
+                    .select("", UpdateChannel::from_include_nightly(s.switches == 1));
+            }
+            CheckAction::Finish(index) => {
+                let (_, generation) = s.pending.remove(index);
+                s.accepted = s.source.accept(generation, ()).is_some();
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![Rule::step(
+            "only checks started since the last switch take effect",
+            "□ (finish(i) ⇒ (accepted′ ⇔ start[i] = switches))",
+            |_, before: &Checks, action, after: &Checks| {
+                let CheckAction::Finish(index) = *action else {
+                    return true;
+                };
+                after.accepted == (before.pending[index].0 == before.switches)
+            },
+        )]
+    }
+}
+
+#[test]
+fn manual_checks_can_finish_in_any_order() {
+    check(&Manual);
+}
