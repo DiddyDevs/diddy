@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "picture-turns-without-a-limit"
+file = "avatar_film_model.rs"
+find = "self.at_work < self.places"
+plant = "true"
+rule = "never more are at work than there are places"
+
+[[bug]]
+name = "picture-turn-is-not-passed-on"
+file = "avatar_film_model.rs"
+find = "self.waiting.pop()"
+plant = "None"
+rule = "no place is free while a picture waits"
+
+[[bug]]
+name = "picture-turn-goes-to-the-oldest"
+file = "avatar_film_model.rs"
+find = "self.waiting.pop()"
+plant = "(!self.waiting.is_empty()).then(|| self.waiting.remove(0))"
+rule = "who asked last is next"
+
+[[bug]]
+name = "picture-scrolled-past-is-downloaded"
+file = "picture_turn.rs"
+find = "!scrolled_past"
+plant = "true"
+rule = "one that is off screen when its turn comes is not downloaded"

@@ -110,6 +110,7 @@ pub use outside_link_model::launch_arguments;
 mod people_search_model;
 mod picture_retry;
 mod picture_retry_model;
+mod picture_turn;
 mod presence_watch;
 mod profile_cache_model;
 mod push_to_talk;

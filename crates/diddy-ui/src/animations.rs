@@ -23,7 +23,7 @@ use web_time::{Duration, Instant};
 
 use async_channel::{Sender, bounded};
 use diddy_core::image_limits::{self, Measure};
-use diddy_core::{FetchFormat, MediaSourceRef};
+use diddy_core::{CoreFuture, FetchFormat, MediaSourceRef};
 #[cfg(not(target_family = "wasm"))]
 use gpui::AppContext as _;
 use gpui::{App, EntityId, Global, ImageFormat, RenderImage};
@@ -37,6 +37,7 @@ use crate::images::sniff_format;
 use crate::media_budget::{self, Key, Source};
 use crate::picture_retry;
 use crate::picture_retry_model::Outcome;
+use crate::picture_turn;
 use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
@@ -370,6 +371,20 @@ async fn decode_whole(
         .await
 }
 
+/// Forgets a moving picture on its way that nothing shows any more, so that drawing it asks
+/// again: whether it did.
+fn forget_scrolled_past(reel: &Reel, view: Option<EntityId>, cx: &mut App) -> bool {
+    let key = Key::Film(reel.clone());
+    if picture_turn::still_wanted(media_budget::scrolled_past(&key, view, cx)) {
+        return false;
+    }
+    picture_retry::unloaded(&key, cx);
+    let films = cx.default_global::<Films>();
+    films.entries.remove(reel);
+    films.waiting.arrived(reel);
+    true
+}
+
 fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
     let kept = kept_pace(&reel, side, cx);
     let shape = match reel {
@@ -377,8 +392,17 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         _ => Shape::Square,
     };
     let core = |cx: &App| AppState::global(cx).read(cx).core().clone();
-    let request = match &reel {
-        Reel::Media((source, format)) => core(cx).fetch_media_source(source.clone(), *format),
+    // Downloaded in turns, see [`picture_turn`].
+    let queued = matches!(
+        &reel,
+        Reel::Media((source, format)) if picture_turn::needs_turn(source, *format)
+    );
+    let request: CoreFuture<Arc<Vec<u8>>> = match &reel {
+        Reel::Media((source, format)) => {
+            let (core, source, format) = (core(cx), source.clone(), *format);
+            // Asks the core once it is awaited: it starts at once, and the turn comes first.
+            Box::pin(async move { core.fetch_media_source(source, format).await })
+        }
         Reel::Viewer(source) => core(cx).fetch_media_source(source.clone(), FetchFormat::File),
         Reel::Avatar(uri, pixels) => {
             core(cx).fetch_animated_thumbnail(uri.clone(), *pixels, *pixels)
@@ -404,7 +428,17 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         }
     };
     cx.spawn(async move |cx| {
+        let place = if queued {
+            Some(picture_turn::Turn::wait().await)
+        } else {
+            None
+        };
+        // One that was scrolled past while it waited is not downloaded.
+        if place.is_some() && cx.update(|cx| forget_scrolled_past(&reel, view, cx)) {
+            return;
+        }
         let result = request.await;
+        drop(place);
         if let Err(err) = &result
             && matches!(reel, Reel::Original(..) | Reel::Emoticon(..))
         {
@@ -433,18 +467,7 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
         let key = Key::Film(reel.clone());
         // One that did not come is remembered also off screen, or scrolling
         // would ask for it each time.
-        if result.is_ok()
-            && cx.update(|cx| {
-                if !media_budget::scrolled_past(&key, view, cx) {
-                    return false;
-                }
-                picture_retry::unloaded(&key, cx);
-                let films = cx.default_global::<Films>();
-                films.entries.remove(&reel);
-                films.waiting.arrived(&reel);
-                true
-            })
-        {
+        if result.is_ok() && cx.update(|cx| forget_scrolled_past(&reel, view, cx)) {
             return;
         }
         let decoded = match (result, decoder) {

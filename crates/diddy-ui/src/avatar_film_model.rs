@@ -119,26 +119,35 @@ impl<V: Eq + Hash> Held<V> {
 /// How many films are decoded at a time.
 const AT_WORK: usize = 2;
 
-/// Who decodes next: whoever came last, as that is what one looks at now.
+/// Who has the next turn at work that only a few do at a time: whoever came last, as that is what
+/// one looks at now.
 #[derive(Clone, Debug)]
 pub struct Turns<T> {
+    places: usize,
     at_work: usize,
     waiting: Vec<T>,
 }
 
+/// The turns of the films.
 impl<T> Default for Turns<T> {
     fn default() -> Self {
-        Self {
-            at_work: 0,
-            waiting: Vec::new(),
-        }
+        Self::new(AT_WORK)
     }
 }
 
 impl<T> Turns<T> {
+    /// Turns of which `places` are had at a time.
+    pub fn new(places: usize) -> Self {
+        Self {
+            places,
+            at_work: 0,
+            waiting: Vec::new(),
+        }
+    }
+
     /// Gives `ticket` back if it is its turn at once.
     pub fn come(&mut self, ticket: T) -> Option<T> {
-        if self.at_work < AT_WORK {
+        if self.at_work < self.places {
             self.at_work += 1;
             return Some(ticket);
         }
@@ -315,6 +324,14 @@ mod tests {
         // Everybody has left: two can come again.
         assert_eq!((turns.come(6), turns.come(7)), (Some(6), Some(7)));
         assert_eq!(turns.come(8), None);
+    }
+
+    #[test]
+    fn turns_have_as_many_places_as_they_are_given() {
+        let mut turns = Turns::new(3);
+        let at_once: Vec<_> = (0..5).filter_map(|ticket| turns.come(ticket)).collect();
+        assert_eq!(at_once, [0, 1, 2]);
+        assert_eq!(turns.leave(), Some(4));
     }
 
     fn cut(delays: &[u32], beat_ms: u32, most: usize) -> Vec<(usize, u32)> {
