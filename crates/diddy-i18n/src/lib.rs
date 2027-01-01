@@ -372,6 +372,28 @@ mod tests {
         assert_eq!(file::completion(&file, source()), 100);
     }
 
+    /// Apple's systems show their own texts in an app, such as "Paste", only in the languages its
+    /// Info.plist names.
+    #[test]
+    fn the_apps_for_apple_name_every_language() {
+        for (app, list) in [
+            ("iOS", include_str!("../../../packaging/ios/Info.plist")),
+            ("macOS", include_str!("../../../packaging/macos/Info.plist")),
+        ] {
+            let named = list
+                .split_once("<key>CFBundleLocalizations</key>")
+                .and_then(|(_, rest)| rest.split_once("</array>"))
+                .map_or("", |(named, _)| named);
+            for code in [ENGLISH]
+                .into_iter()
+                .chain(BUNDLED.iter().map(|it| it.code))
+            {
+                let entry = format!("<string>{code}</string>");
+                assert!(named.contains(&entry), "{app}: {code}");
+            }
+        }
+    }
+
     // One test, as it changes the language of the whole process.
     #[test]
     fn selecting_a_language_translates_the_macros() {
