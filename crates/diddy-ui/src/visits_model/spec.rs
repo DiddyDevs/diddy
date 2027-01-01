@@ -150,7 +150,7 @@ impl Model for History {
             Rule::step(
                 "forward leads to where back came from",
                 "□ (back ∧ now′ ≠ now ∧ there(now) ⇒ forward(now′) = now)",
-                |_, before, action, after| {
+                |_, before: &State, action: &Action, after: &State| {
                     !matches!(action, Action::Back)
                         || after.visits.now == before.visits.now
                         || !reachable(before.left)(&before.visits.now)
@@ -161,7 +161,7 @@ impl Model for History {
             Rule::step(
                 "a new visit leaves nothing to go forward to",
                 "□ (visit ∧ now′ ≠ now ⇒ forward′ = ∅)",
-                |_, before, action, after| {
+                |_, before: &State, action: &Action, after: &State| {
                     !matches!(action, Action::Visit(_))
                         || after.visits.now == before.visits.now
                         || would_go(&after.visits, Direction::Forward, after.left).is_none()
@@ -170,7 +170,7 @@ impl Model for History {
             Rule::step(
                 "nothing is left after signing out",
                 "□ (sign out ⇒ back′ = forward′ = recent′ = ∅)",
-                |_, _, action, after| {
+                |_, _, action: &Action, after: &State| {
                     !matches!(action, Action::SignOut)
                         || (would_go(&after.visits, Direction::Back, after.left).is_none()
                             && would_go(&after.visits, Direction::Forward, after.left).is_none()
