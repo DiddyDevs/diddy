@@ -129,8 +129,7 @@ impl Core {
     }
 
     pub(super) async fn write_last_place_now(&self) {
-        let written =
-            self.write_last_place_with(crate::private_file::write);
+        let written = self.write_last_place_with(crate::private_file::write);
         if let Err(err) = written.await {
             warn!("saving the last place failed: {err}");
         }
