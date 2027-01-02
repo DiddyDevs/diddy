@@ -147,6 +147,8 @@ struct Work {
     /// When something was switched last: until the call has followed, `sends` says what will be.
     switched: Instant,
     background: bool,
+    /// A camera on asked for while the app is away; it waits for the return.
+    camera_held: bool,
     /// Switches to "camera on" that have not come back: the user may still be asked for it.
     starting: u32,
     told: Option<Instant>,
@@ -182,12 +184,20 @@ impl Work {
     /// "on" is only remembered until it is back.
     fn order_camera(&mut self, camera: Option<bool>) -> Option<bool> {
         match camera {
-            Some(true) if self.background => None,
+            Some(true) if self.background => {
+                self.camera_held = true;
+                None
+            }
             Some(true) => {
+                self.camera_held = false;
                 self.starting += 1;
                 camera
             }
-            other => other,
+            Some(false) => {
+                self.camera_held = false;
+                camera
+            }
+            None => None,
         }
     }
 
@@ -373,6 +383,7 @@ impl PhoneRole {
             real: CompanionMedia::default(),
             switched: now,
             background: false,
+            camera_held: false,
             starting: 0,
             told: None,
             seen: false,
@@ -527,7 +538,12 @@ impl PhoneRole {
                 if work.joined.is_some() {
                     tasks.push(work.state(&self.own_device, now));
                 }
-                if !background && work.started && work.wish.camera && !work.real.camera {
+                if !background
+                    && work.started
+                    && work.wish.camera
+                    && (work.camera_held || !work.real.camera)
+                {
+                    work.camera_held = false;
                     work.switched = now;
                     tasks.push(Task::Switch {
                         microphone: None,
