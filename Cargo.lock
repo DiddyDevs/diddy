@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "diddy"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2283,7 +2283,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-audio"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-browser"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "diddy-core",
  "diddy-ui",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-browser-server"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2344,7 +2344,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-call"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-cli"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2425,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-core"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "aes",
  "anyhow",
@@ -2483,14 +2483,14 @@ dependencies = [
 
 [[package]]
 name = "diddy-cpu-profiler"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "diddy-games"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "diddy-spec",
  "serde",
@@ -2499,7 +2499,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-games-plugin"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "diddy-games",
  "getrandom 0.4.4",
@@ -2508,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-i18n"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2517,7 +2517,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-idle"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "objc2 0.6.5",
  "objc2-core-graphics",
@@ -2532,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-ios"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -2556,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-keychain"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -2569,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-plugins"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "diddy-i18n",
@@ -2591,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-rtc"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "base64 0.23.1",
  "diddy-spec",
@@ -2601,11 +2601,11 @@ dependencies = [
 
 [[package]]
 name = "diddy-spec"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 
 [[package]]
 name = "diddy-spell"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "hex",
  "reqwest 0.13.5",
@@ -2617,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-to-device"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "matrix-sdk",
  "matrix-sdk-base",
@@ -2628,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-ui"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-video"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "mp4-atom",
@@ -2689,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-watch-together"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "diddy-spec",
  "hex",
@@ -2701,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-watch-together-plugin"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "diddy-watch-together",
  "wit-bindgen 0.64.1",
@@ -2709,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-web"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "brotli 9.1.6",
@@ -13702,7 +13702,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.1-nightly2"
 dependencies = [
  "anyhow",
  "diddy-i18n",
