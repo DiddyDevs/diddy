@@ -88,7 +88,10 @@ impl HomePage {
                 this.state.read(cx).is_dm_partner(user_id)
             }
             StateChange::RoomActivity => true,
-            StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
+            StateChange::RoomTyping
+            | StateChange::Toasts
+            | StateChange::CallActivity
+            | StateChange::AccountUnread => false,
         });
         Self {
             state,
