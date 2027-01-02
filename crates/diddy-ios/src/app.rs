@@ -97,6 +97,9 @@ pub fn run() {
         }));
         let phone = core.clone();
         cx.on_app_lifecycle(move |phase, _| {
+            if matches!(phase, AppLifecyclePhase::Active) {
+                crate::orientation::look();
+            }
             // The camera pauses there; the computer this phone works for shows it.
             phone.set_in_background(matches!(phase, AppLifecyclePhase::Background));
         })
@@ -114,6 +117,7 @@ pub fn run() {
         );
         background::init(cx);
         diddy_ui::open_main_window(cx);
+        crate::orientation::follow();
         cx.spawn(async move |cx| {
             while let Ok(args) = links.recv().await {
                 cx.update(|cx| diddy_ui::outside_link_launch(&args, cx));

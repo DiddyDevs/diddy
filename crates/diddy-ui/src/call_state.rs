@@ -19,6 +19,27 @@ use crate::companion_model::{phone_camera, phone_microphone};
 
 mod screen;
 
+/// A button that switches cameras is only there for a camera that is on and has another one
+/// to switch to.
+pub fn offers_camera_switch(camera_on: bool, cameras: usize) -> bool {
+    camera_on && cameras >= 2
+}
+
+/// The default is the first camera. A missing saved ID starts again at the first.
+pub fn next_camera(devices: &[diddy_core::MediaDevice], chosen: Option<&str>) -> Option<String> {
+    if devices.len() < 2 {
+        return None;
+    }
+    let next = match chosen {
+        None => 1,
+        Some(id) => devices
+            .iter()
+            .position(|device| device.id == id)
+            .map_or(0, |i| (i + 1) % devices.len()),
+    };
+    Some(devices[next].id.clone())
+}
+
 use screen::{CallScreen, Standing};
 
 /// What the prescreen switches mean for the next join, as the previous
@@ -107,6 +128,8 @@ struct CallError {
     message: String,
     /// What failed, if the call says so and not the system or the SDK.
     failure: Option<CallFailure>,
+    /// It is about the camera, and over once the camera does what it is told.
+    camera: bool,
 }
 
 /// A call we are no longer in. The server tells the room only later, and
@@ -320,15 +343,49 @@ impl CallUiState {
             room_id: room_id.to_owned(),
             message,
             failure: None,
+            camera: false,
         });
     }
 
-    /// The call of `room_id` was joined with the camera, which did not come on. Whoever has left
-    /// by now need not hear about it.
+    /// The camera of the call of `room_id` did not come on, or another one did not take its
+    /// place. Whoever has left by now need not hear about it.
     pub fn camera_failed(&mut self, room_id: &str, message: String) {
         if self.active_room() == Some(room_id) {
             self.fail(room_id, message);
+            if let Some(error) = &mut self.error {
+                error.camera = true;
+            }
         }
+    }
+
+    /// Takes back what was said about the camera; other problems stay.
+    pub fn clear_camera_error(&mut self) {
+        self.error.take_if(|error| error.camera);
+    }
+
+    /// A camera that came on, or was turned off, ends what was said about it. One that stopped
+    /// by itself does not.
+    fn follow_camera(&mut self, now: &CallSessionView) {
+        let switched = self
+            .session
+            .as_ref()
+            .is_some_and(|old| old.room_id == now.room_id && old.camera_on != now.camera_on);
+        let broke = matches!(
+            now.notice,
+            Some(CallNotice::CameraStopped | CallNotice::PreviousCameraNotRestarted)
+        );
+        if switched && !broke {
+            self.clear_camera_error();
+        }
+    }
+
+    /// What the screen of a phone at work for its computer has to say about the call of
+    /// `room_id`: an error, or else the call's notice.
+    pub fn work_problem(&self, room_id: &str) -> Option<String> {
+        self.error_in(room_id).map(str::to_owned).or_else(|| {
+            let session = self.session.as_ref().filter(|s| s.room_id == room_id)?;
+            session.notice.map(|notice| notice_text(notice).to_owned())
+        })
     }
 
     /// Notes what the error shown in `room_id` was about.
@@ -466,6 +523,9 @@ impl CallUiState {
                         .is_none_or(|old| old.room_id != new.room_id)
                 }) {
                     self.clear_error();
+                }
+                if let Some(now) = session.as_ref() {
+                    self.follow_camera(now);
                 }
                 self.note_end(session.as_ref());
                 // A call that is simply over leaves nothing to do in the call
@@ -853,6 +913,9 @@ pub fn failure_text(failure: &CallFailure) -> String {
         F::CameraVideo => diddy_i18n::t!("The camera stopped delivering usable video"),
         F::CameraPublish => diddy_i18n::t!("Could not publish camera video"),
         F::CameraSend => diddy_i18n::t!("Could not send camera video"),
+        #[cfg(target_os = "ios")]
+        F::CameraPermission => diddy_i18n::t!("Allow Diddy to use the camera in the Settings app."),
+        #[cfg(not(target_os = "ios"))]
         F::CameraPermission => diddy_i18n::t!(
             "Allow Diddy to use the camera in System Settings → Privacy & Security → Camera."
         ),
@@ -1838,6 +1901,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn next_camera_cycles_from_default_and_recovers_a_missing_choice() {
+        let devices = ["a", "b", "c"].map(|id| diddy_core::MediaDevice {
+            id: id.into(),
+            name: id.into(),
+        });
+        for (len, chosen, want) in [
+            (0, None, None),
+            (1, None, None),
+            (1, Some("a"), None),
+            (2, None, Some("b")),
+            (2, Some("b"), Some("a")),
+            (3, None, Some("b")),
+            (3, Some("a"), Some("b")),
+            (3, Some("b"), Some("c")),
+            (3, Some("c"), Some("a")),
+            (3, Some("gone"), Some("a")),
+        ] {
+            assert_eq!(next_camera(&devices[..len], chosen).as_deref(), want);
+        }
+    }
+
+    #[test]
     fn a_camera_that_does_not_come_on_is_told_in_the_call() {
         let mut state = CallUiState::default();
         state.start_join("!a:x");
@@ -1854,6 +1939,84 @@ pub(crate) mod tests {
         let mut state = CallUiState::default();
         state.camera_failed("!a:x", "You are not in a call.".into());
         assert_eq!(state.error_in("!a:x"), None);
+    }
+
+    /// In a call with the camera as `on` says and this notice.
+    fn with_camera(state: &mut CallUiState, on: bool, notice: Option<CallNotice>) {
+        let mut now = session("!a:x", CallStatus::Connected);
+        now.camera_on = on;
+        now.notice = notice;
+        state.apply(CallEvent::Session(Some(now)));
+    }
+
+    #[test]
+    fn a_camera_that_works_again_ends_its_error() {
+        let mut state = CallUiState::default();
+        with_camera(&mut state, false, None);
+        state.camera_failed("!a:x", "No camera found.".into());
+        // News of something else.
+        with_camera(&mut state, false, None);
+        assert_eq!(state.error_in("!a:x"), Some("No camera found."));
+        with_camera(&mut state, true, None);
+        assert_eq!(state.error_in("!a:x"), None);
+
+        state.camera_failed("!a:x", "Could not start the camera".into());
+        with_camera(&mut state, false, None);
+        assert_eq!(state.error_in("!a:x"), None, "turned off");
+
+        with_camera(&mut state, true, None);
+        state.camera_failed("!a:x", "Could not start the camera".into());
+        let stopped = Some(CallNotice::PreviousCameraNotRestarted);
+        with_camera(&mut state, false, stopped);
+        assert!(state.error_in("!a:x").is_some(), "it went off by itself");
+        state.clear_camera_error();
+        assert_eq!(state.error_in("!a:x"), None);
+    }
+
+    #[test]
+    fn the_camera_takes_back_no_other_error() {
+        let mut state = CallUiState::default();
+        with_camera(&mut state, false, None);
+        state.fail("!a:x", "could not publish the screen share".into());
+        with_camera(&mut state, true, None);
+        state.clear_camera_error();
+        assert_eq!(
+            state.error_in("!a:x"),
+            Some("could not publish the screen share")
+        );
+    }
+
+    #[test]
+    fn a_phone_at_work_is_told_the_error_before_the_notice_of_its_call() {
+        let mut state = CallUiState::default();
+        assert_eq!(state.work_problem("!a:x"), None);
+        with_camera(&mut state, true, None);
+        assert_eq!(state.work_problem("!a:x"), None);
+        for notice in [
+            CallNotice::CameraStopped,
+            CallNotice::PreviousCameraNotRestarted,
+        ] {
+            with_camera(&mut state, false, Some(notice));
+            assert_eq!(
+                state.work_problem("!a:x").as_deref(),
+                Some(notice_text(notice))
+            );
+            // Another room's call.
+            assert_eq!(state.work_problem("!b:x"), None);
+        }
+        state.camera_failed("!a:x", "No camera found.".into());
+        assert_eq!(
+            state.work_problem("!a:x").as_deref(),
+            Some("No camera found.")
+        );
+    }
+
+    #[test]
+    fn a_switch_button_needs_a_camera_that_is_on_and_a_second_one() {
+        for (cameras, offered) in [(0, false), (1, false), (2, true)] {
+            assert_eq!(offers_camera_switch(true, cameras), offered, "{cameras}");
+            assert!(!offers_camera_switch(false, cameras), "{cameras}");
+        }
     }
 
     #[test]

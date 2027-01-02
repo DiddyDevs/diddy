@@ -27,3 +27,31 @@ file = "companion_phone.rs"
 find = "gone || unconfirmed"
 plant = "gone && unconfirmed"
 rule = "the phone stays in no call it does not work for"
+
+[[bug]]
+name = "phone-starts-its-camera-while-away"
+file = "companion_phone.rs"
+find = "!work.background"
+plant = "true"
+rule = "a camera is only started for the computer's last word, with the app there"
+
+[[bug]]
+name = "phone-starts-a-camera-called-off"
+file = "companion_phone.rs"
+find = "work.request.id == request_id && work.started && work.wish.camera"
+plant = "work.request.id == request_id && work.started"
+rule = "a camera is only started for the computer's last word, with the app there"
+
+[[bug]]
+name = "phone-forgets-the-camera-it-waits-for"
+file = "companion_phone.rs"
+find = "self.wish.camera && !self.real.camera && (self.background || self.starting > 0)"
+plant = "false"
+rule = "a camera that is asked for and allowed comes on once the app is there"
+
+[[bug]]
+name = "phone-does-not-try-the-camera-again"
+file = "companion_phone.rs"
+find = "(work.camera_held || !work.real.camera)"
+plant = "false"
+rule = "a camera that is asked for and allowed comes on once the app is there"

@@ -120,6 +120,16 @@ pub(super) fn run_command(
     cx: &mut App,
     command: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
 ) {
+    run_telling(state, cx, CallUiState::fail, command);
+}
+
+/// [`run_command`] with the place of the failure: `tell` notes it.
+fn run_telling(
+    state: &Entity<AppState>,
+    cx: &mut App,
+    tell: fn(&mut CallUiState, &str, String),
+    command: impl FnOnce(&diddy_core::Core) -> diddy_core::CoreFuture<()>,
+) {
     let future = command(state.read(cx).core());
     let room_id = command_room(state.read(cx));
     state.update(cx, |state, cx| {
@@ -130,7 +140,7 @@ pub(super) fn run_command(
     cx.spawn(async move |cx| {
         if let Some((message, _)) = report(future).await {
             state.update(cx, |state, cx| {
-                state.calls.fail(&room_id, message);
+                tell(&mut state.calls, &room_id, message);
                 cx.notify();
             });
         }
@@ -167,7 +177,9 @@ pub(super) fn set_camera(state: &Entity<AppState>, on: bool, cx: &mut App) {
     if state.read(cx).calls.phone_camera().is_some() {
         crate::companion::switch(None, Some(on), cx);
     } else {
-        run_command(state, cx, |core| core.set_call_camera(on));
+        run_telling(state, cx, CallUiState::camera_failed, |core| {
+            core.set_call_camera(on)
+        });
     }
 }
 
@@ -245,22 +257,24 @@ pub fn join_call(state: &Entity<AppState>, room_id: String, prefs: CallPrefs, cx
     let state = state.clone();
     cx.spawn(async move |cx| {
         let error = report(future).await;
-        // The camera comes on once the call is up; microphone and sound were
-        // set by the join itself.
-        let camera = if error.is_none() && video {
-            report(core.set_call_camera(true)).await
-        } else {
-            None
-        };
+        let joined = error.is_none();
         state.update(cx, |state, cx| {
             let (message, failure) = error.unzip();
             state.calls.join_finished(&room_id, message);
             state.calls.explain_error(&room_id, failure.flatten());
-            if let Some((message, _)) = camera {
-                state.calls.camera_failed(&room_id, message);
-            }
             cx.notify();
         });
+        // The camera comes on once the call is up, which takes as long as a phone's app is
+        // away; microphone and sound were set by the join itself.
+        if joined
+            && video
+            && let Some((message, _)) = report(core.set_call_camera(true)).await
+        {
+            state.update(cx, |state, cx| {
+                state.calls.camera_failed(&room_id, message);
+                cx.notify();
+            });
+        }
     })
     .detach();
 }

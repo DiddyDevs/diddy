@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use diddy_rtc::media::{AudioFrame, PublishOptions, StreamKind};
+use diddy_rtc::media::{AudioFrame, PublishOptions, StreamKind, VideoFrame};
 use diddy_rtc::port::Wish;
 use diddy_rtc::view::{CallEvent as RtcEvent, CallStatus as RtcStatus, KeyRefusal};
 use futures_util::StreamExt as _;
@@ -44,6 +44,8 @@ use crate::view::{
     VideoSource, VideoStream, VoiceSettings,
 };
 
+#[cfg(test)]
+mod camera_tests;
 mod camera_track;
 mod remote_video;
 mod system_sound;
@@ -257,6 +259,7 @@ pub async fn join(
         camera_device: options.camera_device,
         early_camera,
         camera: None,
+        camera_start: None,
         camera_notice: None,
         screen_notice: None,
     };
@@ -358,6 +361,59 @@ fn dictation_masks_audio_without_overwriting_user_choices() {
     assert!(restored.muted && !restored.deafened);
 }
 
+type Reply = oneshot::Sender<Result<()>>;
+
+struct CameraStart {
+    starting: camera_track::Starting,
+    purpose: Purpose,
+    /// Who waits to hear whether the camera came on.
+    replies: Vec<Reply>,
+}
+
+impl CameraStart {
+    fn new(
+        early: Option<camera_track::Opening>,
+        device: Option<String>,
+        purpose: Purpose,
+        replies: Vec<Reply>,
+    ) -> Self {
+        Self {
+            starting: camera_track::Starting::new(early, device),
+            purpose,
+            replies,
+        }
+    }
+}
+
+enum Purpose {
+    On,
+    /// Another camera takes the place of one that was on. `from` is the one to go back to.
+    Switch {
+        from: Option<String>,
+    },
+    /// The way back after a switch that failed.
+    Restore,
+}
+
+/// `error` for one more who waits for the same.
+fn again(error: &anyhow::Error) -> anyhow::Error {
+    match error.downcast_ref::<CallFailure>() {
+        Some(failure) => failure.clone().into(),
+        None => anyhow::anyhow!("{error:#}"),
+    }
+}
+
+fn answer(replies: Vec<Reply>, result: Result<()>) {
+    let mut replies = replies.into_iter();
+    let Some(first) = replies.next() else {
+        return;
+    };
+    for reply in replies {
+        let _ = reply.send(result.as_ref().map_err(again).copied());
+    }
+    let _ = first.send(result);
+}
+
 struct Actor {
     room_id: String,
     /// See [`CallSessionView::direct`].
@@ -435,6 +491,8 @@ struct Actor {
     /// Opened with the join and not turned on yet.
     early_camera: EarlyCamera<camera_track::Opening>,
     camera: Option<CameraTrack>,
+    /// The camera that is on its way.
+    camera_start: Option<CameraStart>,
     camera_notice: Option<CallNotice>,
     /// Why our screen share ended by itself.
     screen_notice: Option<CallNotice>,
@@ -577,6 +635,15 @@ impl Actor {
                         camera.finish(self.call.as_ref()).await;
                     }
                     self.camera_notice = Some(CallNotice::CameraStopped);
+                    self.publish();
+                }
+                started = async {
+                    match self.camera_start.as_mut() {
+                        Some(start) => start.starting.ready().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    self.camera_started(started).await;
                     self.publish();
                 }
                 () = async {
@@ -811,13 +878,11 @@ impl Actor {
                 self.publish();
             }
             Command::Camera { on, reply } => {
-                let result = self.set_camera(on).await;
-                let _ = reply.send(result);
+                self.set_camera(on, reply).await;
                 self.publish();
             }
             Command::CameraDevice { id, reply } => {
-                let result = self.switch_camera(id).await;
-                let _ = reply.send(result);
+                self.switch_camera(id, reply).await;
                 self.publish();
             }
             Command::PlayClip {
@@ -989,49 +1054,110 @@ impl Actor {
         self.sync_streams();
     }
 
-    async fn set_camera(&mut self, on: bool) -> Result<()> {
+    /// Does not wait for a camera to start: [`Self::camera_started`] answers then.
+    async fn set_camera(&mut self, on: bool, reply: Reply) {
         self.camera_notice = None;
-        let early = self.early_camera.take();
-        if on && self.camera.is_none() {
-            let call = self.call.as_ref().context(CallFailure::CallEnded)?;
-            let input = match early {
-                Some(early) => early.input().await?,
-                None => CameraInput::open(self.camera_device.as_deref()).await?,
-            };
-            self.camera = Some(CameraTrack::start(call, input).await?);
-        } else if !on {
-            if let Some(early) = early {
-                early.close().await;
+        if on {
+            if self.camera.is_some() {
+                let _ = reply.send(Ok(()));
+            } else if let Some(start) = &mut self.camera_start {
+                start.replies.push(reply);
+            } else {
+                let early = self.early_camera.take();
+                let device = self.camera_device.clone();
+                self.camera_start = Some(CameraStart::new(early, device, Purpose::On, vec![reply]));
             }
-            if let Some(camera) = self.camera.take() {
-                camera.stop(self.call.as_ref()).await;
-            }
+            return;
         }
-        Ok(())
+        if let Some(early) = self.early_camera.take() {
+            early.close().await;
+        }
+        if let Some(start) = self.camera_start.take() {
+            start.starting.cancel().await;
+            // Called off, which is no failure.
+            answer(start.replies, Ok(()));
+        }
+        if let Some(camera) = self.camera.take() {
+            camera.stop(self.call.as_ref()).await;
+        }
+        let _ = reply.send(Ok(()));
     }
 
-    async fn switch_camera(&mut self, id: Option<String>) -> Result<()> {
+    async fn switch_camera(&mut self, id: Option<String>, reply: Reply) {
         if self.camera_device == id {
-            return Ok(());
+            match &mut self.camera_start {
+                Some(start) => start.replies.push(reply),
+                None => {
+                    let _ = reply.send(Ok(()));
+                }
+            }
+            return;
         }
         if let Some(stale) = self.early_camera.choose(&id) {
             stale.close().await;
         }
-        if self.camera.is_some() {
-            self.set_camera(false).await?;
-            let old = std::mem::replace(&mut self.camera_device, id);
-            if let Err(error) = self.set_camera(true).await {
-                self.camera_device = old;
-                if let Err(restore) = self.set_camera(true).await {
-                    warn!("could not restore the previous camera: {restore:#}");
-                    self.camera_notice = Some(CallNotice::PreviousCameraNotRestarted);
-                }
-                return Err(error);
+        let (from, mut replies) = match self.camera_start.take() {
+            Some(start) => {
+                start.starting.cancel().await;
+                let from = match start.purpose {
+                    // The last one that worked.
+                    Purpose::Switch { from } => from,
+                    Purpose::On | Purpose::Restore => self.camera_device.clone(),
+                };
+                (from, start.replies)
             }
-        } else {
-            self.camera_device = id;
+            None if self.camera.is_some() => (self.camera_device.clone(), Vec::new()),
+            None => {
+                self.camera_device = id;
+                let _ = reply.send(Ok(()));
+                return;
+            }
+        };
+        replies.push(reply);
+        self.camera_notice = None;
+        if let Some(camera) = self.camera.take() {
+            camera.stop(self.call.as_ref()).await;
         }
-        Ok(())
+        self.camera_device.clone_from(&id);
+        self.camera_start = Some(CameraStart::new(
+            None,
+            id,
+            Purpose::Switch { from },
+            replies,
+        ));
+    }
+
+    /// The camera that was on its way has its first picture, or will not have one.
+    async fn camera_started(&mut self, started: Result<(CameraInput, VideoFrame)>) {
+        let Some(start) = self.camera_start.take() else {
+            return;
+        };
+        let published = match started {
+            Ok((input, first)) => CameraTrack::start(self.call.as_ref(), input, first).await,
+            Err(error) => Err(error),
+        };
+        let result = match published {
+            Ok(camera) => {
+                self.camera = Some(camera);
+                Ok(())
+            }
+            Err(error) => {
+                warn!("the camera did not start: {error:#}");
+                match start.purpose {
+                    Purpose::On => {}
+                    Purpose::Switch { from } => {
+                        self.camera_device.clone_from(&from);
+                        self.camera_start =
+                            Some(CameraStart::new(None, from, Purpose::Restore, Vec::new()));
+                    }
+                    Purpose::Restore => {
+                        self.camera_notice = Some(CallNotice::PreviousCameraNotRestarted);
+                    }
+                }
+                Err(error)
+            }
+        };
+        answer(start.replies, result);
     }
 
     async fn start_screen_share(
@@ -1359,7 +1485,12 @@ impl Actor {
             status: &status,
             local: &effective_audio(&self.local, self.agent),
             capturing: Capturing {
-                camera: self.camera.is_some(),
+                // Switching cameras is not turning the camera off.
+                camera: self.camera.is_some()
+                    || self
+                        .camera_start
+                        .as_ref()
+                        .is_some_and(|start| !matches!(start.purpose, Purpose::On)),
                 screen: self.screen.is_some(),
             },
             participants: &participants,
@@ -1414,6 +1545,9 @@ impl Actor {
     async fn finish(mut self, leaving: Option<oneshot::Sender<()>>) {
         if let Some(ping) = self.ping.take() {
             ping.abort();
+        }
+        if let Some(start) = self.camera_start.take() {
+            start.starting.cancel().await;
         }
         if let Some(camera) = self.camera.take() {
             camera.stop(self.call.as_ref()).await;

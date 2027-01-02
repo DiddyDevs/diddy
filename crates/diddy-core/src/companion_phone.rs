@@ -147,6 +147,10 @@ struct Work {
     /// When something was switched last: until the call has followed, `sends` says what will be.
     switched: Instant,
     background: bool,
+    /// A camera on asked for while the app is away; it waits for the return.
+    camera_held: bool,
+    /// Switches to "camera on" that have not come back: the user may still be asked for it.
+    starting: u32,
     told: Option<Instant>,
     /// The computer was in the call at some point, and since when it is not.
     seen: bool,
@@ -176,20 +180,50 @@ impl Work {
         self.switched = now;
     }
 
+    /// The camera switch to pass on now. While the app is away the system starts no camera:
+    /// "on" is only remembered until it is back.
+    fn order_camera(&mut self, camera: Option<bool>) -> Option<bool> {
+        match camera {
+            Some(true) if self.background => {
+                self.camera_held = true;
+                None
+            }
+            Some(true) => {
+                self.camera_held = false;
+                self.starting += 1;
+                camera
+            }
+            Some(false) => {
+                self.camera_held = false;
+                camera
+            }
+            None => None,
+        }
+    }
+
+    /// A camera that is wanted and still to come: after the user's answer, or once the app is
+    /// back.
+    fn camera_held(&self) -> bool {
+        self.wish.camera && !self.real.camera && (self.background || self.starting > 0)
+    }
+
     /// Tells the computer what the call sends, once it has followed the last switch or was not
     /// able to.
     fn follow(&mut self, own_device: &str, now: Instant) -> Vec<Task> {
-        let followed = self.real == self.wish
-            || now.saturating_duration_since(self.switched) >= FOLLOWS_WITHIN;
+        let mut real = self.real;
+        // It is not given up, and the computer can still call it off.
+        real.camera |= self.camera_held();
+        let followed =
+            real == self.wish || now.saturating_duration_since(self.switched) >= FOLLOWS_WITHIN;
         if !self.started || !followed {
             return Vec::new();
         }
         // What did not come is not waited for with the next switch.
-        self.wish = self.real;
-        if self.sends == self.real {
+        self.wish = real;
+        if self.sends == real {
             return Vec::new();
         }
-        self.sends = self.real;
+        self.sends = real;
         vec![self.state(own_device, now)]
     }
 
@@ -197,10 +231,11 @@ impl Work {
         self.started = true;
         self.switched = now;
         self.sends = self.wish;
+        let camera = self.order_camera(self.wish.camera.then_some(true));
         vec![
             Task::Switch {
                 microphone: self.wish.microphone.then_some(true),
-                camera: self.wish.camera.then_some(true),
+                camera,
             },
             self.state(own_device, now),
         ]
@@ -305,12 +340,13 @@ impl PhoneRole {
         }
         work.switch(control.microphone, control.camera, now);
         if work.started {
-            if control.microphone.is_none() && control.camera.is_none() {
+            let camera = work.order_camera(control.camera);
+            if control.microphone.is_none() && camera.is_none() {
                 return Vec::new();
             }
             return vec![Task::Switch {
                 microphone: control.microphone,
-                camera: control.camera,
+                camera,
             }];
         }
         if control.confirmed && work.joined.is_some() {
@@ -347,6 +383,8 @@ impl PhoneRole {
             real: CompanionMedia::default(),
             switched: now,
             background: false,
+            camera_held: false,
+            starting: 0,
             told: None,
             seen: false,
             missing: None,
@@ -437,10 +475,40 @@ impl PhoneRole {
             // Nothing may start before the computer has confirmed.
             Some(work) if work.started => {
                 work.switch(microphone, camera, now);
+                let camera = work.order_camera(camera);
                 vec![Task::Switch { microphone, camera }]
             }
             _ => Vec::new(),
         }
+    }
+
+    /// Whether the camera of `request_id` may still be turned on: asked again once the user
+    /// has answered, by when the computer may have called it off, or gone.
+    pub fn wants_camera(&self, request_id: &str) -> bool {
+        self.work.as_ref().is_some_and(|work| {
+            work.request.id == request_id && work.started && work.wish.camera && !work.background
+        })
+    }
+
+    /// A "camera on" of [`Task::Switch`] came back, `failed` if the camera did not come on.
+    #[must_use]
+    pub fn camera_done(&mut self, request_id: &str, failed: bool, now: Instant) -> Vec<Task> {
+        let Some(work) = self
+            .work
+            .as_mut()
+            .filter(|work| work.request.id == request_id)
+        else {
+            return Vec::new();
+        };
+        work.starting = work.starting.saturating_sub(1);
+        // The call still has to show what came of it.
+        work.switched = now;
+        // Away, the system may be why: it is tried again on return.
+        if !failed || work.starting > 0 || work.background {
+            return Vec::new();
+        }
+        work.wish.camera = work.real.camera;
+        work.follow(&self.own_device, now)
     }
 
     /// What the call sends now, and whether the computer is in it.
@@ -459,17 +527,30 @@ impl PhoneRole {
         work.follow(&self.own_device, now)
     }
 
-    /// Diddy went to the background, where the system pauses the camera, or came back.
+    /// Diddy went to the background, where the system pauses the camera, or came back, where a
+    /// camera that is wanted and not on is started (again).
     #[must_use]
     pub fn set_background(&mut self, background: bool, now: Instant) -> Vec<Task> {
         match &mut self.work {
             Some(work) if work.background != background => {
                 work.background = background;
+                let mut tasks = Vec::new();
                 if work.joined.is_some() {
-                    vec![work.state(&self.own_device, now)]
-                } else {
-                    Vec::new()
+                    tasks.push(work.state(&self.own_device, now));
                 }
+                if !background
+                    && work.started
+                    && work.wish.camera
+                    && (work.camera_held || !work.real.camera)
+                {
+                    work.camera_held = false;
+                    work.switched = now;
+                    tasks.push(Task::Switch {
+                        microphone: None,
+                        camera: work.order_camera(Some(true)),
+                    });
+                }
+                tasks
             }
             _ => Vec::new(),
         }
@@ -552,6 +633,7 @@ mod tests {
         let _ = phone.accept(BOTH, now);
         let _ = phone.joined("r1", now);
         let _ = phone.control(control(json!({ "confirmed": true })), now);
+        let _ = phone.camera_done("r1", false, now);
         phone
     }
 
@@ -714,5 +796,103 @@ mod tests {
                 .tick(now + Duration::from_secs(30))
                 .contains(&Task::Leave)
         );
+    }
+
+    const CAMERA_ON: Task = Task::Switch {
+        microphone: None,
+        camera: Some(true),
+    };
+
+    const WITHOUT_CAMERA: CompanionMedia = CompanionMedia {
+        camera: false,
+        ..BOTH
+    };
+
+    /// At work with the microphone only.
+    fn without_camera(now: Instant) -> PhoneRole {
+        let mut phone = at_work(now);
+        let _ = phone.observe(BOTH, true, now);
+        let _ = phone.control(control(json!({ "camera": false })), now);
+        let _ = phone.observe(WITHOUT_CAMERA, true, now);
+        phone
+    }
+
+    #[test]
+    fn a_camera_asked_for_in_the_background_starts_on_return() {
+        let now = Instant::now();
+        let mut phone = without_camera(now);
+        let _ = phone.set_background(true, now);
+        assert!(
+            phone
+                .control(control(json!({ "camera": true })), now)
+                .is_empty()
+        );
+        // However long it takes, it is not reported as failed.
+        let later = now + FOLLOWS_WITHIN * 10;
+        let _ = phone.observe(WITHOUT_CAMERA, true, later);
+        let tasks = phone.tick(later);
+        assert!(told(&tasks).iter().all(|state| state["camera"] == true));
+        assert!(!phone.wants_camera("r1"));
+        assert!(phone.view().work.unwrap().sends.camera);
+        let tasks = phone.set_background(false, later);
+        assert!(tasks.contains(&CAMERA_ON));
+        assert!(phone.wants_camera("r1"));
+    }
+
+    #[test]
+    fn a_camera_called_off_in_the_background_stays_off() {
+        let now = Instant::now();
+        let mut phone = without_camera(now);
+        let _ = phone.set_background(true, now);
+        let _ = phone.control(control(json!({ "camera": true })), now);
+        let tasks = phone.control(control(json!({ "camera": false })), now);
+        assert_eq!(
+            tasks,
+            [Task::Switch {
+                microphone: None,
+                camera: Some(false)
+            }]
+        );
+        let tasks = phone.set_background(false, now);
+        assert!(!tasks.iter().any(|task| matches!(task, Task::Switch { .. })));
+        assert!(!phone.wants_camera("r1"));
+    }
+
+    #[test]
+    fn a_start_the_background_interrupted_is_tried_again() {
+        let now = Instant::now();
+        let mut phone = without_camera(now);
+        assert_eq!(
+            phone.control(control(json!({ "camera": true })), now).len(),
+            1
+        );
+        let _ = phone.set_background(true, now);
+        assert!(phone.camera_done("r1", true, now).is_empty());
+        let _ = phone.tick(now + FOLLOWS_WITHIN);
+        assert!(phone.set_background(false, now).contains(&CAMERA_ON));
+    }
+
+    #[test]
+    fn the_camera_waits_for_the_users_answer_and_a_refusal_is_told_at_once() {
+        let now = Instant::now();
+        let mut phone = without_camera(now);
+        let _ = phone.control(control(json!({ "camera": true })), now);
+        let later = now + FOLLOWS_WITHIN * 3;
+        let _ = phone.observe(WITHOUT_CAMERA, true, later);
+        assert!(phone.wants_camera("r1"));
+        assert!(phone.view().work.unwrap().sends.camera);
+        let tasks = phone.camera_done("r1", true, later);
+        assert_eq!(told(&tasks)[0]["camera"], false);
+        assert!(!phone.wants_camera("r1"));
+    }
+
+    #[test]
+    fn a_phone_that_has_left_wants_no_camera() {
+        let now = Instant::now();
+        let mut phone = without_camera(now);
+        let _ = phone.control(control(json!({ "camera": true })), now);
+        let _ = phone.leave();
+        assert!(!phone.wants_camera("r1"));
+        assert!(phone.camera_done("r1", false, now).is_empty());
     }
 }

@@ -147,6 +147,8 @@ pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
 pub use create_space::{CreateSpaceRequest, check_space_request};
 #[cfg(feature = "test-control")]
 pub use diddy_call::meter;
+#[cfg(feature = "livekit")]
+pub use diddy_call::phone_camera::*;
 pub use diddy_call::reactions::REACTIONS as CALL_REACTIONS;
 pub use diddy_call::{
     AudioDevices, CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice,

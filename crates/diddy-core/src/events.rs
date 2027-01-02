@@ -181,6 +181,8 @@ pub enum CoreEvent {
     Companion(Option<CompanionView>),
     /// This device as camera and microphone of the user's computer.
     PhoneRole(crate::companion_phone::PhoneRoleView),
+    /// The phone's camera could not follow a request from its computer.
+    PhoneCameraFailed(String, crate::CallFailure),
     /// End-to-end encryption state of this session changed.
     Encryption(EncryptionStatus),
     /// The user signed in on another device, or one of theirs was verified.

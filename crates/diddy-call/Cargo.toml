@@ -46,6 +46,7 @@ livekit = [
     "dep:libc",
     "dep:objc2",
     "dep:objc2-av-foundation",
+    "dep:block2",
     "dep:objc2-foundation",
     "dep:x11rb",
     "dep:pulseaudio",
@@ -130,11 +131,10 @@ matrix-sdk = { workspace = true, features = ["testing"] }
 wiremock = "0.6"
 matrix-sdk-test = { version = "0.21.0" }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+[target.'cfg(any(target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
 camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "ios"))'.dependencies]
 # Pictures of cameras, and of a phone's screen.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 
@@ -148,12 +148,14 @@ x11rb = { version = "0.13.1", optional = true }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Core Audio process tap, for sharing the system sound. The versions cpal and GPUI use.
 libc = { version = "0.2", optional = true }
-objc2 = { version = "0.6", optional = true }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSDictionary", "NSObject", "NSProcessInfo", "NSString", "NSValue"], optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-# Whether the system lets us use the microphone. The version camera-rs uses.
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVCaptureDevice", "AVMediaFormat"], optional = true }
+# Whether the system lets us use the microphone, and asking it for the camera. The version
+# camera-rs uses.
+objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "AVCaptureDevice", "AVMediaFormat"], optional = true }
+block2 = { version = "0.6", optional = true }
+objc2 = { version = "0.6", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 # WASAPI process loopback, for sharing the system sound.
