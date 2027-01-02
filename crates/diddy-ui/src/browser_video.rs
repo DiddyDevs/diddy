@@ -1,7 +1,9 @@
 //! The browser decodes the decrypted attachment and supplies frames to the
 //! existing GPUI player. Never point a media element at an authenticated URL.
 use super::*;
+use crate::canvas_image::image_on;
 use wasm_bindgen::prelude::*;
+use web_sys::HtmlCanvasElement;
 use web_sys::js_sys::{Array, Uint8Array};
 
 #[wasm_bindgen]
@@ -168,7 +170,12 @@ fn tick(cx: &mut App) -> bool {
 pub(crate) fn image_from_frame(data: &Array, position: Duration) -> Option<Arc<RenderImage>> {
     let width = data.get(4).as_f64()? as u32;
     let height = data.get(5).as_f64()? as u32;
-    let mut bgra = Uint8Array::new(&data.get(6)).to_vec();
+    // Pixels come only where the browser cannot copy a canvas to the window (`web/frames.js`).
+    let pixels = match data.get(6).dyn_into::<HtmlCanvasElement>() {
+        Ok(canvas) => return Some(image_on(canvas)),
+        Err(other) => other.dyn_into::<Uint8Array>().ok()?,
+    };
+    let mut bgra = pixels.to_vec();
     for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }

@@ -14,6 +14,8 @@ use std::{
 };
 
 use crate::WgpuContext;
+#[cfg(target_family = "wasm")]
+use crate::canvases;
 #[cfg(not(target_family = "wasm"))]
 use crate::spares::{KEPT_FOR, Spares};
 
@@ -336,7 +338,32 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
-        self.state.lock().get_or_insert_with(key, build)
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.state.lock().get_or_insert_with(key, build)
+        }
+        // Diddy patch: the picture may be on a canvas, see `canvases.rs`.
+        #[cfg(target_family = "wasm")]
+        {
+            let image = canvases::image_of(&key);
+            let mut canvas = None;
+            let mut state = self.state.lock();
+            let tile = state.get_or_insert_with(key, &mut || {
+                canvas = image.and_then(canvases::canvas_of);
+                let Some(canvas) = &canvas else {
+                    return build();
+                };
+                let size = Size {
+                    width: DevicePixels(canvas.width() as i32),
+                    height: DevicePixels(canvas.height() as i32),
+                };
+                Ok(Some((size, Cow::Borrowed(&[]))))
+            })?;
+            if let (Some(canvas), Some(tile)) = (canvas, &tile) {
+                state.backend.copy_canvas(canvas, tile);
+            }
+            Ok(tile)
+        }
     }
 
     fn remove(&self, key: &AtlasKey) {
@@ -411,7 +438,10 @@ impl AtlasBackend for WgpuAtlasTextures {
         let tile = self
             .allocate(size, kind, is_image)
             .context("failed to allocate")?;
-        self.upload_texture(tile.texture_id, tile.tile_id, tile.bounds, bytes);
+        // Diddy patch: no bytes for what `copy_canvas` brings.
+        if !bytes.is_empty() {
+            self.upload_texture(tile.texture_id, tile.tile_id, tile.bounds, bytes);
+        }
         Ok(tile)
     }
 
@@ -512,6 +542,12 @@ impl WgpuAtlasTextures {
             .saturating_mul(size.height.0 as usize)
             .saturating_mul(bytes_per_pixel);
 
+        let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        // Diddy patch: WebGPU only copies a canvas to a texture that could be drawn to.
+        if cfg!(target_family = "wasm") && is_image {
+            usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
+        }
+
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
         let spare = (dedicated && is_image)
             .then(|| self.take_spare(format, width, height))
@@ -528,7 +564,7 @@ impl WgpuAtlasTextures {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                usage,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -603,6 +639,39 @@ impl WgpuAtlasTextures {
 
         self.pending_uploads
             .insert((id, tile_id.0), PendingUpload { bounds, data });
+    }
+
+    /// Diddy patch: the browser copies `canvas` to `tile` and puts the colours in the order of the
+    /// texture. Transparency comes as in the pixels of other images: not premultiplied.
+    #[cfg(target_family = "wasm")]
+    fn copy_canvas(&self, canvas: web_sys::HtmlCanvasElement, tile: &AtlasTile) {
+        let Some(texture) = self.storage.get(tile.texture_id) else {
+            return;
+        };
+        self.queue.copy_external_image_to_texture(
+            &wgpu::CopyExternalImageSourceInfo {
+                source: wgpu::ExternalImageSource::HTMLCanvasElement(canvas),
+                origin: wgpu::Origin2d::ZERO,
+                flip_y: false,
+            },
+            wgpu::CopyExternalImageDestInfo {
+                texture: &texture.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: tile.bounds.origin.x.0 as u32,
+                    y: tile.bounds.origin.y.0 as u32,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+                color_space: wgpu::PredefinedColorSpace::Srgb,
+                premultiplied_alpha: false,
+            },
+            wgpu::Extent3d {
+                width: tile.bounds.size.width.0 as u32,
+                height: tile.bounds.size.height.0 as u32,
+                depth_or_array_layers: 1,
+            },
+        );
     }
 
     fn flush_uploads(&mut self) {

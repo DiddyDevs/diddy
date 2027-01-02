@@ -14,6 +14,21 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// Where the picture is instead, if the browser copies it to the window itself.
+    #[cfg(target_family = "wasm")]
+    pub canvas: Option<crate::session::Canvas>,
+}
+
+impl VideoFrame {
+    pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            bgra,
+            #[cfg(target_family = "wasm")]
+            canvas: None,
+        }
+    }
 }
 
 /// How large a video is on the screen.
@@ -528,11 +543,7 @@ mod tests {
     use super::*;
 
     fn frame(width: u32) -> VideoFrame {
-        VideoFrame {
-            width,
-            height: 1,
-            bgra: vec![0; width as usize * 4],
-        }
+        VideoFrame::new(width, 1, vec![0; width as usize * 4])
     }
 
     const TILE: Drawn = Drawn {

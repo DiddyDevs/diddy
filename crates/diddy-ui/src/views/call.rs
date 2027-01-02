@@ -8,7 +8,7 @@ use diddy_core::UserRef;
 use diddy_core::settings::CallDeviceKind;
 use diddy_core::{
     CAMERA_CAPTURE_AVAILABLE, CallAudio, CallFailure, CallNotice, CallStatus, FrameSlot,
-    MicProblem, VideoSource, VideoStream,
+    MicProblem, VideoFrame, VideoSource, VideoStream,
 };
 use gpui::prelude::*;
 use gpui::{
@@ -393,6 +393,17 @@ struct PaintedFrame {
     image: Option<Arc<RenderImage>>,
 }
 
+pub(super) fn to_image(frame: VideoFrame) -> Option<Arc<RenderImage>> {
+    #[cfg(target_family = "wasm")]
+    if let Some(canvas) = &frame.canvas {
+        let canvas = wasm_bindgen::JsCast::dyn_into(canvas.element()?).ok()?;
+        return Some(crate::canvas_image::image_on(canvas));
+    }
+    // `video` hands over BGRA, which is what GPUI paints.
+    let buffer = RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
+    Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+}
+
 impl CallView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
@@ -555,14 +566,11 @@ impl CallView {
                 let _ = window.drop_image(old);
             }
         }
-        if let Some(frame) = entry.slot.take_latest() {
-            // `video` hands over BGRA, which is what GPUI paints.
-            if let Some(buffer) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
-                let image = Arc::new(RenderImage::new(vec![Frame::new(buffer)]));
-                if let Some(old) = entry.image.replace(image) {
-                    let _ = window.drop_image(old);
-                }
-            }
+        if let Some(frame) = entry.slot.take_latest()
+            && let Some(image) = to_image(frame)
+            && let Some(old) = entry.image.replace(image)
+        {
+            let _ = window.drop_image(old);
         }
         entry.image.clone()
     }
