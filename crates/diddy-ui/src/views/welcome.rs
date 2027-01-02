@@ -5,13 +5,16 @@ use std::collections::{HashMap, HashSet};
 use web_time::{Duration, Instant};
 
 use diddy_core::{InviteSummary, RoomSummary};
+use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Div, ElementId, Entity, FontWeight, MouseButton, MouseDownEvent, Pixels,
     ScrollHandle, SharedString, StyleRefinement, WeakEntity, Window, div, px,
 };
 
+use super::onboarding::{GuideAhead, RecoveryReminder};
 use super::room_dialogs::RoomDialogs;
+use super::security::SetUpRecovery;
 use super::sidebar::Sidebar;
 use super::trust_mark;
 use crate::components::{
@@ -24,6 +27,7 @@ use crate::rail::{self, Unread};
 use crate::room_preview::{RowClock, preview_line};
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
+use crate::verification_prompt_model::recovery_missing;
 use diddy_i18n::t;
 
 /// The project's repository; "Source Code" opens it.
@@ -72,6 +76,10 @@ impl HomePage {
         cx: &mut Context<Self>,
     ) -> Self {
         let state = AppState::global(cx);
+        cx.observe_global::<GuideAhead>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<RecoveryReminder>(|_, cx| cx.notify())
+            .detach();
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         cx.observe(&crate::settings::store(cx), |_, _, cx| cx.notify())
             .detach();
@@ -249,6 +257,72 @@ impl HomePage {
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.open_page(Page::Explore, cx))),
             )
+    }
+
+    fn recovery_card(
+        &self,
+        shown: HomeState,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let state = self.state.read(cx);
+        if !model::show_recovery_card(
+            shown,
+            state.own_user_id(),
+            cx.try_global::<RecoveryReminder>()?.0.as_deref(),
+            cx.try_global::<GuideAhead>()?.0,
+            recovery_missing(&state.encryption, state.session_expired),
+        ) {
+            return None;
+        }
+        let generation = state.core_generation();
+        let create = Button::new("home-create-recovery", t!("Create…"))
+            .soft()
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(SetUpRecovery.boxed_clone(), cx);
+            });
+        let later = Button::new("home-recovery-later", t!("Not now")).on_click(cx.listener(
+            move |this, _, _, cx| {
+                let state = this.state.read(cx);
+                if state.core_generation() != generation {
+                    return;
+                }
+                let save = state
+                    .core()
+                    .edit_onboarding(|onboarding| onboarding.recovery_later = true);
+                cx.set_global(RecoveryReminder(None));
+                crate::spawn_request(cx, async move {
+                    if let Err(err) = save.await {
+                        tracing::warn!("saving recovery reminder dismissal failed: {err:#}");
+                    }
+                })
+                .detach();
+            },
+        ));
+        Some(
+            v_flex()
+                .mx(px(10.))
+                .p(px(12.))
+                .gap(px(8.))
+                .rounded(radius::PANEL)
+                .bg(theme.foreground.opacity(0.045))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .child(icon(Icon::ShieldLock, px(18.)).color(theme.primary))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(t!("Save a recovery key")),
+                        ),
+                )
+                .child(div().text_color(theme.muted_foreground).child(t!(
+                    "Without it, your encrypted messages are lost if you lose this device."
+                )))
+                .child(h_flex().flex_wrap().gap(px(6.)).child(create).child(later))
+                .into_any_element(),
+        )
     }
 
     /// `total` invitations wait, of which `shown` are listed here.
@@ -633,6 +707,7 @@ impl Render for HomePage {
         // At small text sizes the fixed avatar and padding still have to fit.
         let row_height = fs(ROW).to_pixels(window.rem_size()).max(px(AVATAR + 12.));
         let mut sections = Vec::new();
+        sections.extend(self.recovery_card(shown, &theme, cx));
         sections.extend(self.render_invites(&invites, invited, &theme, cx));
         let show_all = (unread_total > found.unread.len()).then(|| {
             text_link(

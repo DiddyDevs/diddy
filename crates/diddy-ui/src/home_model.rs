@@ -27,6 +27,20 @@ pub enum HomeState {
     Rooms,
 }
 
+pub fn show_recovery_card(
+    home: HomeState,
+    account: Option<&str>,
+    reminder_for: Option<&str>,
+    guide_ahead: bool,
+    missing: bool,
+) -> bool {
+    home != HomeState::Loading
+        && account.is_some()
+        && account == reminder_for
+        && !guide_ahead
+        && missing
+}
+
 pub fn home_state(rooms: usize, invites: usize, waited: Duration) -> HomeState {
     if rooms > 0 || invites > 0 {
         HomeState::Rooms
@@ -120,6 +134,32 @@ mod tests {
     use diddy_core::membership::InviteKind;
 
     use super::*;
+
+    #[test]
+    fn recovery_card_waits_for_the_guide_and_the_current_accounts_preference() {
+        let me = Some("@me:example.org");
+        for home in [HomeState::Fresh, HomeState::Rooms] {
+            assert!(show_recovery_card(home, me, me, false, true));
+            assert!(!show_recovery_card(home, me, None, false, true));
+            assert!(!show_recovery_card(
+                home,
+                me,
+                Some("@other:example.org"),
+                false,
+                true
+            ));
+            assert!(!show_recovery_card(home, me, me, true, true));
+            assert!(!show_recovery_card(home, me, me, false, false));
+        }
+        assert!(!show_recovery_card(HomeState::Loading, me, me, false, true));
+        assert!(!show_recovery_card(
+            HomeState::Rooms,
+            None,
+            None,
+            false,
+            true
+        ));
+    }
 
     fn room(id: &str, unread: u64, mentions: u64) -> RoomSummary {
         RoomSummary {

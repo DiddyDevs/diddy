@@ -3,6 +3,9 @@ use crate::browser_storage as store;
 #[cfg(not(target_family = "wasm"))]
 use std::fs as store;
 use std::path::Path;
+use std::sync::Mutex;
+
+static ONBOARDING_FILE: Mutex<()> = Mutex::new(());
 
 use serde::{Deserialize, Serialize};
 use tracing::warn;
@@ -12,6 +15,8 @@ use tracing::warn;
 pub struct Onboarding {
     /// The guide was finished or skipped; it does not show again by itself.
     pub done: bool,
+    /// The home page reminder was dismissed on this device.
+    pub recovery_later: bool,
 }
 
 impl Onboarding {
@@ -29,6 +34,13 @@ impl Onboarding {
 
     /// Reads the file; a missing one means a new account.
     pub fn load(path: &Path) -> Self {
+        let _guard = ONBOARDING_FILE
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        Self::read(path)
+    }
+
+    fn read(path: &Path) -> Self {
         match store::read_to_string(path) {
             Ok(raw) => Self::decode(&raw),
             Err(err) => {
@@ -40,8 +52,14 @@ impl Onboarding {
         }
     }
 
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        crate::private_file::write(path, self.encode())
+    /// The guide and home page can both save before either write completes.
+    pub(crate) fn edit(path: &Path, change: impl FnOnce(&mut Self)) -> std::io::Result<()> {
+        let _guard = ONBOARDING_FILE
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let mut state = Self::read(path);
+        change(&mut state);
+        crate::private_file::write(path, state.encode())
     }
 
     /// "Skip", "Finish" or closing the guide.
@@ -70,16 +88,25 @@ mod tests {
         let old = r#"{"done": true, "dismissed_spaces": ["!x:y"], "extra": 1}"#;
         let loaded = Onboarding::decode(old);
         assert!(loaded.done);
+        assert!(!loaded.recovery_later);
         assert!(!loaded.encode().contains("dismissed_spaces"));
     }
 
     #[test]
-    fn load_and_save_use_the_file() {
+    fn guide_and_card_edits_survive_in_either_order() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("account").join("onboarding.json");
         assert_eq!(Onboarding::load(&path), Onboarding::default());
-        let state = Onboarding { done: true };
-        state.save(&path).unwrap();
-        assert_eq!(Onboarding::load(&path), state);
+        let dismiss = |state: &mut Onboarding| state.recovery_later = true;
+        Onboarding::edit(&path, dismiss).unwrap();
+        Onboarding::edit(&path, Onboarding::finish).unwrap();
+        let other = dir.path().join("other").join("onboarding.json");
+        Onboarding::edit(&other, Onboarding::finish).unwrap();
+        assert!(!Onboarding::load(&other).recovery_later);
+        Onboarding::edit(&other, dismiss).unwrap();
+        for file in [path, other] {
+            let state = Onboarding::load(&file);
+            assert!(state.done && state.recovery_later);
+        }
     }
 }

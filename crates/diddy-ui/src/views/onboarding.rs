@@ -27,6 +27,11 @@ pub(crate) struct GuideAhead(pub bool);
 
 impl gpui::Global for GuideAhead {}
 
+/// The account whose home reminder is still allowed, from the guide's file read.
+pub(super) struct RecoveryReminder(pub Option<String>);
+
+impl gpui::Global for RecoveryReminder {}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Step {
     pub icon: Icon,
@@ -270,20 +275,6 @@ impl OnboardingGuide {
         }
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(onboarding) = self.onboarding.clone() else {
-            return;
-        };
-        let save = self.state.read(cx).core().save_onboarding(onboarding);
-        crate::spawn_request(cx, async move {
-            if let Err(err) = save.await {
-                tracing::warn!("saving the onboarding state failed: {err:#}");
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn sync_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let user_id = match &self.state.read(cx).session {
             SessionState::LoggedIn { user_id, .. } => Some(user_id.clone()),
@@ -300,6 +291,7 @@ impl OnboardingGuide {
         self.mine = None;
         self.saved = None;
         self.closed_for_session = false;
+        cx.set_global(RecoveryReminder(None));
         cx.set_global(GuideAhead(user_id.is_some()));
         cx.notify();
         if user_id.is_none() {
@@ -307,13 +299,17 @@ impl OnboardingGuide {
         }
         let read = self.state.read(cx).core().onboarding();
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(onboarding) = read.await else {
-                cx.update(|_, cx| cx.set_global(GuideAhead(false))).ok();
-                return;
-            };
+            let result = read.await;
             this.update_in(cx, |this, _, cx| {
                 if this.user_id != user_id {
                     return;
+                }
+                let Ok(onboarding) = result else {
+                    cx.set_global(GuideAhead(false));
+                    return;
+                };
+                if !onboarding.recovery_later {
+                    cx.set_global(RecoveryReminder(user_id));
                 }
                 let show = shows_guide(Some(&onboarding));
                 cx.set_global(GuideAhead(show));
@@ -341,7 +337,18 @@ impl OnboardingGuide {
         };
         onboarding.finish();
         cx.set_global(GuideAhead(false));
-        self.save(cx);
+        let save = self
+            .state
+            .read(cx)
+            .core()
+            .edit_onboarding(Onboarding::finish);
+        crate::spawn_request(cx, async move {
+            if let Err(err) = save.await {
+                tracing::warn!("saving the onboarding state failed: {err:#}");
+            }
+        })
+        .detach();
+        cx.notify();
     }
 
     fn go(&mut self, step: usize, cx: &mut Context<Self>) {
@@ -1051,7 +1058,10 @@ mod tests {
     fn shows_only_once_read_and_until_done() {
         assert!(!shows_guide(None));
         assert!(shows_guide(Some(&Onboarding::default())));
-        let done = Onboarding { done: true };
+        let done = Onboarding {
+            done: true,
+            ..Default::default()
+        };
         assert!(!shows_guide(Some(&done)));
         assert!(guide_visible(Some(&Onboarding::default()), false));
         assert!(!guide_visible(Some(&Onboarding::default()), true));
