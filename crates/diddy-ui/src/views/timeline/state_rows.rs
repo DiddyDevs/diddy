@@ -28,7 +28,7 @@ impl TimelineView {
     /// list which rows now look different.
     pub(super) fn refresh_runs(&mut self) {
         let runs = rows::find_update_runs(&self.items, &self.filter, self.line_row());
-        if runs == self.runs {
+        if runs == *self.runs {
             return;
         }
         for run in self.runs.iter().chain(runs.iter()) {
@@ -37,14 +37,16 @@ impl TimelineView {
                 self.list.remeasure_items(run.range.start..end);
             }
         }
-        self.runs = runs;
+        self.runs = Rc::new(runs);
     }
 
     /// Renders row `ix`: items in a folded run are hidden but for the summary
     /// on top; the first row also carries the skeleton while history loads,
     /// and the last one the room above the composer.
     pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let row = match self.run_row(ix) {
+        // Held apart from `self`, which drawing the row changes.
+        let runs = Rc::clone(&self.runs);
+        let row = match rows::run_row(&runs, &self.open_runs, ix) {
             Some((run, open)) => {
                 let first = ix == run.range.start;
                 let summary = first.then(|| {
@@ -52,11 +54,11 @@ impl TimelineView {
                         Some(diddy_core::ItemKind::Event(event)) => event.timestamp_ms,
                         _ => 0,
                     };
-                    self.render_run_summary(ix, &run, open, ts, cx)
+                    self.render_run_summary(ix, run, open, ts, cx)
                 });
                 match (open, summary) {
                     (false, Some(summary)) => summary,
-                    (false, None) => div().into_any_element(),
+                    (false, None) => gpui::Empty.into_any_element(),
                     (true, Some(summary)) => v_flex()
                         .w_full()
                         .child(summary)
@@ -213,13 +215,6 @@ impl TimelineView {
             self.list.remeasure_items(run.range.clone());
         }
         cx.notify();
-    }
-
-    /// The row at `ix` if it belongs to a folded run: `Some(None)` for a row
-    /// that is hidden, `Some(Some(..))` for the summary row on top.
-    pub(super) fn run_row(&self, ix: usize) -> Option<(UpdateRun, bool)> {
-        let run = rows::run_at(&self.runs, ix)?;
-        Some((run.clone(), self.open_runs.contains(&run.key)))
     }
 
     /// The summary of a run: User icon, the counts and Show/Hide.
