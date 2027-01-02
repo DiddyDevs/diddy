@@ -265,7 +265,13 @@ impl PhoneRoleSheet {
                     camera,
                 )
                 .id("phone-role-camera-column")
-                .on_click(move |_, _, _| switch_camera.switch_for_computer(None, Some(!camera))),
+                .on_click(move |_, _, cx| {
+                    AppState::global(cx).update(cx, |state, cx| {
+                        state.calls.clear_error();
+                        cx.notify();
+                    });
+                    switch_camera.switch_for_computer(None, Some(!camera));
+                }),
             )
             .child(
                 button(
@@ -327,6 +333,24 @@ impl PhoneRoleSheet {
                             diddy_i18n::t!("Camera and microphone are off")
                         }),
                 ),
+            })
+            .when(camera && !work.waiting, |stage| {
+                stage.child(
+                    h_flex()
+                        .absolute()
+                        .top(px(12.))
+                        .right(px(12.))
+                        .size(px(44.))
+                        .rounded_full()
+                        .justify_center()
+                        .bg(theme.background)
+                        .cursor_pointer()
+                        .id("phone-role-switch-camera")
+                        .role(gpui::Role::Button)
+                        .aria_label(diddy_i18n::t!("Switch camera"))
+                        .child(icon(Icon::Reload, px(22.)).color(theme.foreground))
+                        .on_click(|_, _, cx| super::call::devices::switch_camera(cx)),
+                )
             });
         v_flex()
             .absolute()
@@ -356,6 +380,14 @@ impl PhoneRoleSheet {
                             .text_color(theme.muted_foreground)
                             .child(work.room_name.clone()),
                     ),
+            )
+            .when_some(
+                self.state
+                    .read(cx)
+                    .calls
+                    .error_in(&work.room_id)
+                    .map(str::to_owned),
+                |el, error| el.child(div().text_color(theme.danger).child(error)),
             )
             .child(stage)
             .child(controls)

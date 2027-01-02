@@ -19,6 +19,21 @@ use crate::companion_model::{phone_camera, phone_microphone};
 
 mod screen;
 
+/// The default is the first camera. A missing saved ID starts again at the first.
+pub fn next_camera(devices: &[diddy_core::MediaDevice], chosen: Option<&str>) -> Option<String> {
+    if devices.len() < 2 {
+        return None;
+    }
+    let next = match chosen {
+        None => 1,
+        Some(id) => devices
+            .iter()
+            .position(|device| device.id == id)
+            .map_or(0, |i| (i + 1) % devices.len()),
+    };
+    Some(devices[next].id.clone())
+}
+
 use screen::{CallScreen, Standing};
 
 /// What the prescreen switches mean for the next join, as the previous
@@ -853,6 +868,9 @@ pub fn failure_text(failure: &CallFailure) -> String {
         F::CameraVideo => diddy_i18n::t!("The camera stopped delivering usable video"),
         F::CameraPublish => diddy_i18n::t!("Could not publish camera video"),
         F::CameraSend => diddy_i18n::t!("Could not send camera video"),
+        #[cfg(target_os = "ios")]
+        F::CameraPermission => diddy_i18n::t!("Allow Diddy to use the camera in the Settings app."),
+        #[cfg(not(target_os = "ios"))]
         F::CameraPermission => diddy_i18n::t!(
             "Allow Diddy to use the camera in System Settings → Privacy & Security → Camera."
         ),
@@ -1835,6 +1853,28 @@ pub(crate) mod tests {
         assert_eq!(state.error_in("!a:x"), Some("no call service"));
         assert!(state.session.is_none());
         assert!(state.shows_call_view("!a:x"));
+    }
+
+    #[test]
+    fn next_camera_cycles_from_default_and_recovers_a_missing_choice() {
+        let devices = ["a", "b", "c"].map(|id| diddy_core::MediaDevice {
+            id: id.into(),
+            name: id.into(),
+        });
+        for (len, chosen, want) in [
+            (0, None, None),
+            (1, None, None),
+            (1, Some("a"), None),
+            (2, None, Some("b")),
+            (2, Some("b"), Some("a")),
+            (3, None, Some("b")),
+            (3, Some("a"), Some("b")),
+            (3, Some("b"), Some("c")),
+            (3, Some("c"), Some("a")),
+            (3, Some("gone"), Some("a")),
+        ] {
+            assert_eq!(next_camera(&devices[..len], chosen).as_deref(), want);
+        }
     }
 
     #[test]

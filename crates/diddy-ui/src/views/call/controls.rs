@@ -146,6 +146,20 @@ impl CallView {
             BarMenu::Devices(kind) => {
                 self.device_menu = Some(cx.new(|cx| DeviceMenu::new(kind, cx)));
             }
+            BarMenu::More
+                if on_phone(cx)
+                    && self
+                        .state
+                        .read(cx)
+                        .calls
+                        .session
+                        .as_ref()
+                        .is_some_and(|s| s.camera_on) =>
+            {
+                let cameras = cx.new(|cx| DeviceMenu::new(CallDeviceKind::Camera, cx));
+                cx.observe(&cameras, |_, _, cx| cx.notify()).detach();
+                self.device_menu = Some(cameras);
+            }
             BarMenu::Soundboard => {
                 self.soundboard_menu = Some(cx.new(|cx| SoundboardMenu::new(window, cx)));
             }
@@ -880,6 +894,18 @@ impl CallView {
                 },
                 cx.listener(|this, _, _, cx| press_sound(&this.state, cx)),
             );
+        }
+        if on_phone(cx)
+            && session.camera_on
+            && self
+                .device_menu
+                .as_ref()
+                .is_some_and(|devices| devices.read(cx).has_multiple_devices())
+        {
+            menu =
+                menu.item_with_icon(diddy_i18n::t!("Switch camera"), Icon::Reload, |_, _, cx| {
+                    super::devices::switch_camera(cx)
+                });
         }
         if bar.speakers_in_more {
             menu = menu

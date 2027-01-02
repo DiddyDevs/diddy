@@ -155,6 +155,8 @@ pub use diddy_call::{
     VoiceSettings,
 };
 pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
+#[cfg(all(feature = "livekit", target_os = "ios"))]
+pub use diddy_call::{Held, set_held};
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 pub use encryption::{
     BackupStatus, CancelKind, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,

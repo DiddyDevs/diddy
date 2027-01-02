@@ -130,11 +130,10 @@ matrix-sdk = { workspace = true, features = ["testing"] }
 wiremock = "0.6"
 matrix-sdk-test = { version = "0.21.0" }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
+[target.'cfg(any(target_os = "ios", target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # Uses the platform camera APIs. The V4L2 bridge builds against Linux UAPI headers.
 camera = { package = "camera-rs", version = "0.5.1", default-features = false, features = ["backend-v4l2", "backend-avfoundation", "backend-mf", "convert-rgb"], optional = true }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", target_os = "ios"))'.dependencies]
 # Pictures of cameras, and of a phone's screen.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 

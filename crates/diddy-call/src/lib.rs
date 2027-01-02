@@ -49,10 +49,17 @@ mod broadcast;
 mod browser_rules;
 #[cfg(feature = "livekit")]
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
+    not(any(
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    )),
     path = "camera_unsupported.rs"
 )]
 mod camera;
+#[cfg(all(feature = "livekit", target_os = "ios"))]
+pub use camera::{Held, set_away, set_held};
 #[cfg(feature = "livekit")]
 mod microphone;
 #[cfg(any(feature = "livekit", target_family = "wasm"))]
@@ -76,6 +83,7 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(target_family = "wasm")
     || cfg!(all(
         feature = "livekit",
         any(
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"

@@ -101,6 +101,8 @@ impl Core {
 
     /// Whether the system has put the app into the background, where the camera pauses.
     pub fn set_in_background(&self, background: bool) {
+        #[cfg(all(feature = "livekit", target_os = "ios"))]
+        diddy_call::set_away(background);
         self.update_phone_role(|role| role.set_background(background, Instant::now()));
     }
 
@@ -238,10 +240,18 @@ impl Core {
                 {
                     warn!("the microphone could not be switched: {err:#}");
                 }
-                if let Some(on) = camera
-                    && let Err(err) = self.set_call_camera(on).await
-                {
-                    warn!("the camera could not be switched: {err:#}");
+                if let Some(on) = camera {
+                    let work = self.lock_phone_role().shown.work.clone();
+                    if let Err(err) = self.set_call_camera(on).await {
+                        warn!("the camera could not be switched: {err:#}");
+                        if let Some(work) = work {
+                            let failure = err
+                                .downcast_ref::<crate::CallFailure>()
+                                .cloned()
+                                .unwrap_or(crate::CallFailure::CameraStart);
+                            self.emit(CoreEvent::PhoneCameraFailed(work.room_id, failure));
+                        }
+                    }
                 }
             }
         }

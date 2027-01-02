@@ -1033,6 +1033,9 @@ impl AppState {
             }
             CoreEvent::Companion(companion) => account.calls.companion = companion,
             CoreEvent::PhoneRole(role) => account.calls.phone_role = role,
+            CoreEvent::PhoneCameraFailed(room, failure) => account
+                .calls
+                .camera_failed(&room, crate::call_state::failure_text(&failure)),
             CoreEvent::Call(event) => {
                 // No call of its own runs in the background, so no sounds.
                 account.calls.apply(event);
@@ -2457,6 +2460,9 @@ impl AppState {
             }
             CoreEvent::Companion(companion) => self.calls.companion = companion,
             CoreEvent::PhoneRole(role) => self.calls.phone_role = role,
+            CoreEvent::PhoneCameraFailed(room, failure) => self
+                .calls
+                .camera_failed(&room, crate::call_state::failure_text(&failure)),
             CoreEvent::Call(event) => {
                 let change = self.calls.change(&event);
                 let screen = self.calls.screen().is_some();
