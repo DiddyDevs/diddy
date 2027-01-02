@@ -39,3 +39,17 @@ file = "views/workspace/autocomplete/mention_load.rs"
 find = "!self.is_latest(request)"
 plant = "!self.accepts(request, here)"
 rule = "an open menu ends up with the latest members"
+
+[[bug]]
+name = "mention-stored-names-replace-the-whole-list"
+file = "views/workspace/autocomplete/mention_load.rs"
+find = "!self.accepts(request, here) || !self.members.is_empty()"
+plant = "!self.accepts(request, here)"
+rule = "stored names only fill an empty menu of their own request"
+
+[[bug]]
+name = "mention-stored-names-of-an-earlier-request"
+file = "views/workspace/autocomplete/mention_load.rs"
+find = "!self.accepts(request, here) || !self.members.is_empty()"
+plant = "!self.members.is_empty()"
+rule = "stored names only fill an empty menu of their own request"

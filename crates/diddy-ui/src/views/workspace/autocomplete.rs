@@ -11,7 +11,8 @@ use diddy_core::bot_commands::{
 };
 use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
 use diddy_core::{
-    MemberSummary, Mention, Outgoing, PrivateQuote, ROOM_MENTION, TextKind, mention_spans,
+    MemberSummary, Mention, Outgoing, PrivateQuote, ROOM_MENTION, RoomMembers, TextKind,
+    mention_spans,
 };
 use gpui::Focusable as _;
 use gpui::prelude::*;
@@ -463,6 +464,15 @@ impl MentionMember {
     }
 }
 
+/// Who of `list` can be mentioned.
+fn mention_members(list: RoomMembers) -> Vec<MentionMember> {
+    list.members
+        .into_iter()
+        .filter(|member| member.membership == diddy_core::Membership::Joined)
+        .map(MentionMember::new)
+        .collect()
+}
+
 /// What the menu of one composer offers and where it stands. Everything here is
 /// about one room: another one starts over with the default.
 #[derive(Default)]
@@ -752,7 +762,8 @@ pub trait Completes: Sized + 'static {
     }
 
     /// Loads the members if none are here or they are out of date. The SDK
-    /// only fetches them if its local list is not synchronized.
+    /// only fetches them if its local list is not synchronized; the names it
+    /// has are shown meanwhile.
     fn load_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(place) = mention_place(self, cx) else {
             return;
@@ -783,16 +794,30 @@ pub trait Completes: Sized + 'static {
             }
         })
         .detach();
+        if self.completion().load.members().is_empty() {
+            let stored = core.room_members_stored(room_id.clone());
+            let stored_id = request_id.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some(members)) = stored.await else {
+                    return;
+                };
+                let members = mention_members(members);
+                this.update_in(cx, |this, window, cx| {
+                    let here = mention_place(this, cx);
+                    let completion = this.completion_mut();
+                    if completion.load.stored(&stored_id, here.as_ref(), members)
+                        && completion.searching_members
+                    {
+                        this.update_autocomplete(window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
         let request = core.room_members(room_id);
         cx.spawn_in(window, async move |this, cx| {
-            let members = request.await.ok().map(|members| {
-                members
-                    .members
-                    .into_iter()
-                    .filter(|member| member.membership == diddy_core::Membership::Joined)
-                    .map(MentionMember::new)
-                    .collect()
-            });
+            let members = request.await.ok().map(mention_members);
             let shown = this.update_in(cx, |this, window, cx| {
                 let here = mention_place(this, cx);
                 let completion = this.completion_mut();
