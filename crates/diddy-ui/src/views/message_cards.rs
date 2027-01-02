@@ -1449,7 +1449,7 @@ fn preview_button(key: &str, preview: &str, cx: &mut App) -> AnyElement {
         _ if playing => diddy_i18n::t!("Pause").to_owned(),
         _ => diddy_i18n::t!("Play").to_owned(),
     };
-    let ring = playing.then(|| progress_ring(progress));
+    let ring = playing.then(|| progress_ring(progress, track.clone()));
     div()
         .id(ElementId::Name(SharedString::from(format!(
             "music-play-{key}"
@@ -1486,16 +1486,18 @@ fn preview_button(key: &str, preview: &str, cx: &mut App) -> AnyElement {
 
 /// The ring around the preview button: 0..1 of a circle, from the top,
 /// clockwise.
-fn progress_ring(progress: f32) -> AnyElement {
+fn progress_ring(progress: f32, track: Track) -> AnyElement {
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| {
+        move |bounds, _, window, cx| {
+            let radius = f32::from(bounds.size.width) / 2. - 1.5;
+            let length = std::f32::consts::TAU * radius * window.scale_factor();
+            track_player::painted(&track, length, cx);
             let points = crate::audio_model::ring_points(progress, 48);
             if points.len() < 2 {
                 return;
             }
             let center = bounds.center();
-            let radius = f32::from(bounds.size.width) / 2. - 1.5;
             let mut path = gpui::PathBuilder::stroke(px(2.5));
             for (ix, (x, y)) in points.into_iter().enumerate() {
                 let point = gpui::point(center.x + px(x * radius), center.y + px(y * radius));
