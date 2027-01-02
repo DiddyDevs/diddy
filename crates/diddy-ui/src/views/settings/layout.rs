@@ -1106,7 +1106,7 @@ mod tests {
 
     /// Titles of the search index ([`super::search_index`]) that a phone leaves out: keys, the
     /// window behind the chat, and updates, which an app on a phone gets from its store.
-    const COMPUTER_TITLES: [&str; 36] = [
+    const COMPUTER_TITLES: [&str; 37] = [
         // Nobody types commands on a phone.
         "Command Line",
         "Diddy in a terminal",
@@ -1114,6 +1114,7 @@ mod tests {
         "Update checks",
         "Dynamic Page Title",
         "Background",
+        "Blur Behind Window",
         "Gradient Background",
         "Gradient Start",
         "Gradient End",

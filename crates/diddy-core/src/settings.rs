@@ -411,7 +411,9 @@ pub struct Settings {
     pub background_video_sound: bool,
     #[serde(deserialize_with = "deserialize_volume")]
     pub background_volume: u8,
-    /// How opaque the panels are over a gradient or file, in percent.
+    /// The desktop shows through the window, blurred, where the system can do that.
+    pub blur_behind_window: bool,
+    /// How opaque the panels are over a gradient, a file or the desktop, in percent.
     #[serde(deserialize_with = "deserialize_panel_opacity")]
     pub panel_opacity: u8,
     /// The window title names the open room and space.
@@ -604,6 +606,7 @@ impl Default for Settings {
             background_file: None,
             background_video_sound: false,
             background_volume: BACKGROUND_VOLUME_DEFAULT,
+            blur_behind_window: false,
             panel_opacity: PANEL_OPACITY_DEFAULT,
             dynamic_page_title: false,
             direct_messages_in_spaces: false,
@@ -1200,6 +1203,7 @@ mod tests {
             background_file: Some("/pictures/wall.png".into()),
             custom_accent: "#12AB34".into(),
             gradient_angle: 45,
+            blur_behind_window: true,
             panel_opacity: 55,
             background_video_sound: true,
             check_updates_at_start: false,

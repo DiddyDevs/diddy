@@ -128,7 +128,7 @@ pub const INDEX: [Entry; 13] = [
     Entry {
         page: Page::Appearance,
         keywords: t_mark!(
-            "theme dark light colour color font emoji app icon dock taskbar tray wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance"
+            "theme dark light colour color font emoji app icon dock taskbar tray wallpaper transparent transparency translucent glass animation animated gif language sprache langue idioma translate translation startup ram memory performance"
         ),
         titles: &[
             t_mark!("Language"),
@@ -144,6 +144,7 @@ pub const INDEX: [Entry; 13] = [
             t_mark!("Text"),
             t_mark!("Reset Colors"),
             t_mark!("Background"),
+            t_mark!("Blur Behind Window"),
             t_mark!("Gradient Background"),
             t_mark!("Gradient Start"),
             t_mark!("Gradient End"),

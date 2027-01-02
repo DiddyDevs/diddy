@@ -2,9 +2,9 @@
 mod linux;
 
 pub use linux::{current_platform, linux_platform};
-// Diddy patch: the icon of the windows.
+// Diddy patch: the icon of the windows, and whether what is behind them is blurred.
 #[cfg(feature = "wayland")]
-pub use linux::set_toplevel_icon;
+pub use linux::{blurs_behind_windows, set_toplevel_icon};
 
 // Wry accepts only the Xlib representation of the same X11 window ID.
 pub fn xlib_parent(

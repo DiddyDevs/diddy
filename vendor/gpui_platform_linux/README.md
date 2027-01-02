@@ -21,6 +21,11 @@ The changes, each marked "Diddy patch":
   of a window in the taskbar on Wayland (`xdg-toplevel-icon-v1`), from `WindowOptions::icon` when the
   window opens and with `set_toplevel_icon` later. Upstream only has it on X11, and only at the
   start. The test is in `crates/diddy/tests/icon_pixels.rs`.
+- `src/linux/wayland/background_blur.rs`, `blur_support.rs` and what `client.rs` calls of them:
+  `blurs_behind_windows` tells whether the compositor blurs what is behind a window, from the
+  `capabilities` of `ext-background-effect-v1` or from KDE's older protocol being there, and the
+  windows report a changed appearance when that changes. Upstream asks for the blur without looking
+  whether there is any. The test is in `crates/diddy/tests/blur_support.rs`.
 - `src/linux/x11/client.rs` logs the errors from loading cursor icons and distinguishes them
   from icons that simply were not found.
 - `src/linux/x11/monitor.rs`, `client.rs` and `window.rs`: a window on X11 draws at the rate of

@@ -1,3 +1,6 @@
+// Diddy patch: whether the compositor blurs what is behind a window.
+mod background_blur;
+mod blur_support;
 mod client;
 mod clipboard;
 mod cursor;
@@ -12,6 +15,7 @@ mod window;
 /// Contains Types for configuring layer_shell surfaces.
 pub mod layer_shell;
 
+pub use background_blur::blurs_behind_windows;
 pub(crate) use client::*;
 pub use toplevel_icon::set_toplevel_icon;
 
