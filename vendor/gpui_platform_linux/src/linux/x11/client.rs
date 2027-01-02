@@ -47,6 +47,7 @@ use super::{
     XimHandler, button_or_scroll_from_event_detail, check_reply,
     clipboard::{self, Clipboard},
     get_reply, get_valuator_axis_index, handle_connection_error, modifiers_from_state,
+    monitor::{self, Monitor, Rect},
     pressed_button_from_mask, xcb_flush,
 };
 
@@ -101,6 +102,14 @@ impl WindowRef {
             WindowVisibility::Visible
         } else {
             WindowVisibility::Hidden
+        }
+    }
+
+    /// Diddy patch: the time between two frames of the refresh loop, once it has started.
+    fn frame_interval_mut(&mut self) -> Option<&mut Duration> {
+        match self.refresh_state.as_mut()? {
+            RefreshState::Hidden { refresh_rate }
+            | RefreshState::PeriodicRefresh { refresh_rate, .. } => Some(refresh_rate),
         }
     }
 }
@@ -210,6 +219,8 @@ pub struct X11ClientState {
     pub(crate) resource_database: Database,
     pub(crate) atoms: XcbAtoms,
     pub(crate) windows: FxHashMap<xproto::Window, WindowRef>,
+    /// Diddy patch: the monitors of each root window, until RandR reports a change.
+    monitors: FxHashMap<xproto::Window, Vec<Monitor>>,
     pub(crate) mouse_focused_window: Option<xproto::Window>,
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
     pub(crate) xkb: xkbc::State,
@@ -417,6 +428,24 @@ impl X11Connection {
             .reply()
             .context("Failed to get XCB atoms")?;
 
+        // Diddy patch: hear of monitors changing, to pace each window by its own. Without these
+        // events a window is still paced anew when it moves.
+        get_reply(
+            || "Failed to query the RandR version",
+            xcb_connection.randr_query_version(1, 3),
+        )
+        .log_err();
+        for screen in &xcb_connection.setup().roots {
+            check_reply(
+                || "Failed to select RandR events",
+                xcb_connection.randr_select_input(
+                    screen.root,
+                    randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE,
+                ),
+            )
+            .log_err();
+        }
+
         let root = xcb_connection.setup().roots[0].root;
         let compositor_present = check_compositor_present(&xcb_connection, root);
         let gtk_frame_extents_supported =
@@ -531,6 +560,7 @@ impl X11Connection {
                 resource_database,
                 atoms,
                 windows: FxHashMap::default(),
+                monitors: FxHashMap::default(),
                 mouse_focused_window: None,
                 keyboard_focused_window: None,
                 xkb: xkb_state,
@@ -662,6 +692,9 @@ impl X11Client {
         loop {
             let mut events = Vec::new();
             let mut windows_to_refresh = FxHashSet::default();
+            // Diddy patch: collected, as a drag or a new monitor layout sends many events.
+            let mut moved_windows = FxHashSet::default();
+            let mut monitors_changed = false;
 
             let mut last_key_release = None;
 
@@ -672,9 +705,15 @@ impl X11Client {
             loop {
                 match xcb_connection.poll_for_event() {
                     Ok(Some(event)) => {
+                        if let Event::ConfigureNotify(configure) = &event {
+                            moved_windows.insert(configure.window);
+                        }
                         match event {
                             Event::Expose(expose_event) => {
                                 windows_to_refresh.insert(expose_event.window);
+                            }
+                            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) => {
+                                monitors_changed = true;
                             }
                             Event::KeyRelease(_) => {
                                 if let Some(last_keymap_change_event) =
@@ -746,7 +785,7 @@ impl X11Client {
                 events.push(keymap_change_event);
             }
 
-            if events.is_empty() && windows_to_refresh.is_empty() {
+            if events.is_empty() && windows_to_refresh.is_empty() && !monitors_changed {
                 break;
             }
 
@@ -797,6 +836,18 @@ impl X11Client {
                         drop(state);
                         self.handle_event(event);
                     }
+                }
+            }
+
+            // Diddy patch: pace moved windows, or all of them, by the monitor they are on now.
+            if monitors_changed || !moved_windows.is_empty() {
+                let mut state = self.0.borrow_mut();
+                if monitors_changed {
+                    state.monitors.clear();
+                    moved_windows.extend(state.windows.keys().copied());
+                }
+                for x_window in moved_windows {
+                    state.pace_refresh_loop(x_window);
                 }
             }
 
@@ -2015,41 +2066,14 @@ impl X11ClientState {
                 });
             }
             (true, None) => {
-                let Some(screen_resources) = get_reply(
-                    || "Failed to get screen resources",
-                    self.xcb_connection
-                        .randr_get_screen_resources_current(x_window),
-                )
-                .log_err() else {
-                    return;
-                };
-
-                // Ideally this would be re-queried when the window changes screens, but there
-                // doesn't seem to be an efficient / straightforward way to do this. Should also be
-                // updated when screen configurations change.
-                let mode_info = screen_resources.crtcs.iter().find_map(|crtc| {
-                    let crtc_info = self
-                        .xcb_connection
-                        .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
-                        .ok()?
-                        .reply()
-                        .ok()?;
-
-                    screen_resources
-                        .modes
-                        .iter()
-                        .find(|m| m.id == crtc_info.mode)
+                // Diddy patch: upstream takes the rate of the first monitor, once.
+                let refresh_rate = self.frame_interval(x_window).unwrap_or_else(|| {
+                    log::error!(
+                        "Failed to get screen mode info from xrandr, \
+                        defaulting to 60hz refresh rate."
+                    );
+                    Duration::from_micros(1_000_000 / 60)
                 });
-                let refresh_rate = match mode_info {
-                    Some(mode_info) => mode_refresh_rate(mode_info),
-                    None => {
-                        log::error!(
-                            "Failed to get screen mode info from xrandr, \
-                            defaulting to 60hz refresh rate."
-                        );
-                        Duration::from_micros(1_000_000 / 60)
-                    }
-                };
 
                 let event_loop_token = self.start_refresh_loop(x_window, refresh_rate);
                 let Some(window_ref) = self.windows.get_mut(&x_window) else {
@@ -2060,6 +2084,47 @@ impl X11ClientState {
                     event_loop_token,
                 });
             }
+        }
+    }
+
+    /// Diddy patch: the time between two frames of the monitor that shows most of the window.
+    fn frame_interval(&mut self, x_window: xproto::Window) -> Option<Duration> {
+        let root = self.windows.get(&x_window)?.window.state.borrow().x_root_window;
+        if !self.monitors.contains_key(&root) {
+            let monitors = query_monitors(&self.xcb_connection, root).log_err()?;
+            self.monitors.insert(root, monitors);
+        }
+        let monitors = self.monitors.get(&root)?;
+        // With one monitor there is nothing to choose: spare the round trips while dragging.
+        let area = if monitors.len() > 1 {
+            window_area(&self.xcb_connection, x_window, root)
+                .log_err()
+                .unwrap_or_default()
+        } else {
+            Rect::default()
+        };
+        monitor::frame_interval(monitors, area)
+    }
+
+    /// Diddy patch: lets a started refresh loop follow the window's monitor. The timer reads
+    /// the new rate at its next tick.
+    fn pace_refresh_loop(&mut self, x_window: xproto::Window) {
+        let started = self
+            .windows
+            .get(&x_window)
+            .is_some_and(|window_ref| window_ref.refresh_state.is_some());
+        if !started {
+            return;
+        }
+        let Some(frame_interval) = self.frame_interval(x_window) else {
+            return;
+        };
+        if let Some(refresh_rate) = self
+            .windows
+            .get_mut(&x_window)
+            .and_then(WindowRef::frame_interval_mut)
+        {
+            *refresh_rate = frame_interval;
         }
     }
 
@@ -2092,6 +2157,15 @@ impl X11ClientState {
                         xcb_connection
                     };
                     client.process_x11_events(&xcb_connection).log_err();
+
+                    // Diddy patch: the window may be on a monitor with another rate by now.
+                    let refresh_rate = client
+                        .0
+                        .borrow_mut()
+                        .windows
+                        .get_mut(&x_window)
+                        .and_then(WindowRef::frame_interval_mut)
+                        .map_or(refresh_rate, |current| *current);
 
                     // Take into account that some frames have been skipped
                     let now = Instant::now();
@@ -2248,6 +2322,65 @@ pub fn mode_refresh_rate(mode: &randr::ModeInfo) -> Duration {
     let micros = 1_000_000_000 / millihertz;
     log::info!("Refreshing every {}ms", micros / 1_000);
     Duration::from_micros(micros)
+}
+
+/// Diddy patch: the active CRTCs of a screen, in the server's order.
+fn query_monitors(
+    xcb_connection: &XCBConnection,
+    root: xproto::Window,
+) -> anyhow::Result<Vec<Monitor>> {
+    let screen_resources = get_reply(
+        || "Failed to get screen resources",
+        xcb_connection.randr_get_screen_resources_current(root),
+    )?;
+    // All requests go out before the first reply is awaited.
+    let cookies: Vec<_> = screen_resources
+        .crtcs
+        .iter()
+        .filter_map(|crtc| {
+            xcb_connection
+                .randr_get_crtc_info(*crtc, x11rb::CURRENT_TIME)
+                .ok()
+        })
+        .collect();
+    Ok(cookies
+        .into_iter()
+        .filter_map(|cookie| {
+            let crtc_info = cookie.reply().ok()?;
+            let mode_info = screen_resources
+                .modes
+                .iter()
+                .find(|mode| mode.id == crtc_info.mode)?;
+            Some(Monitor {
+                area: Rect {
+                    x: crtc_info.x.into(),
+                    y: crtc_info.y.into(),
+                    width: crtc_info.width.into(),
+                    height: crtc_info.height.into(),
+                },
+                frame: mode_refresh_rate(mode_info),
+            })
+        })
+        .collect())
+}
+
+/// Diddy patch: where a window is on its screen. `ConfigureNotify` does not say, as its position
+/// is often relative to the window manager's frame.
+fn window_area(
+    xcb_connection: &XCBConnection,
+    x_window: xproto::Window,
+    root: xproto::Window,
+) -> anyhow::Result<Rect> {
+    let geometry = xcb_connection.get_geometry(x_window);
+    let position = xcb_connection.translate_coordinates(x_window, root, 0, 0);
+    let geometry = get_reply(|| "Failed to get window geometry", geometry)?;
+    let position = get_reply(|| "Failed to get window position", position)?;
+    Ok(Rect {
+        x: position.dst_x.into(),
+        y: position.dst_y.into(),
+        width: geometry.width.into(),
+        height: geometry.height.into(),
+    })
 }
 
 /// Applies a mapped/obscured change to the refresh loop and reports the
