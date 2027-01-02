@@ -291,6 +291,7 @@ fn connecting_view(room_id: &str, direct: bool, audio: CallAudio) -> CallSession
         participants: Vec::new(),
         video: Vec::new(),
         notice: None,
+        talking_muted: false,
         mic_problem: None,
         missing_keys: 0,
         unverified_device: false,

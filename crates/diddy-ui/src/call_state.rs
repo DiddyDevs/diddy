@@ -136,6 +136,15 @@ pub enum SessionChange {
     More,
 }
 
+/// Push to talk normally stays muted, and a companion phone has its own microphone.
+pub fn muted_talk_shown(
+    session: &CallSessionView,
+    push_to_talk: bool,
+    phone_microphone: bool,
+) -> bool {
+    session.talking_muted && !push_to_talk && !phone_microphone
+}
+
 /// What differs between the call as it is shown and as it is now.
 pub fn session_change(shown: &CallSessionView, now: &CallSessionView) -> SessionChange {
     // Every field is named, so that a new one has to be sorted in here.
@@ -157,6 +166,7 @@ pub fn session_change(shown: &CallSessionView, now: &CallSessionView) -> Session
         missing_keys,
         unverified_device,
         ping_ms,
+        talking_muted,
     } = now;
     let same_video = shown.video.len() == video.len()
         && shown.video.iter().zip(video).all(|(shown, now)| {
@@ -192,7 +202,9 @@ pub fn session_change(shown: &CallSessionView, now: &CallSessionView) -> Session
         && shown.notice == *notice
         && shown.mic_problem == *mic_problem
         && shown.missing_keys == *missing_keys
-        && shown.unverified_device == *unverified_device;
+        && shown.unverified_device == *unverified_device
+        // Rare, and also on a phone's strips, which do not follow the activity in a call.
+        && shown.talking_muted == *talking_muted;
     if !same {
         SessionChange::More
     } else if shown.participants != *participants || shown.ping_ms != *ping_ms {
@@ -1519,12 +1531,27 @@ pub(crate) mod tests {
             participants: Vec::new(),
             video: Vec::new(),
             notice: None,
+            talking_muted: false,
             mic_problem: None,
             missing_keys: 0,
             direct: false,
             unverified_device: false,
             ping_ms: None,
         }
+    }
+
+    #[test]
+    fn muted_talk_redraws_all_and_is_said_only_for_the_regular_microphone() {
+        let mut shown = session("!a", CallStatus::Connected);
+        shown.muted = true;
+        assert!(!muted_talk_shown(&shown, false, false));
+        let mut now = shown.clone();
+        now.talking_muted = true;
+        assert_eq!(session_change(&shown, &now), SessionChange::More);
+        assert_eq!(session_change(&now, &shown), SessionChange::More);
+        assert!(muted_talk_shown(&now, false, false));
+        assert!(!muted_talk_shown(&now, true, false));
+        assert!(!muted_talk_shown(&now, false, true));
     }
 
     #[test]

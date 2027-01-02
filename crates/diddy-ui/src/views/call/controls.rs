@@ -8,12 +8,13 @@ use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, Bounds, Div, FontWeight, MouseButton, Pixels, Point, SharedString,
-    Stateful, Window, canvas, div, point, px,
+    Stateful, Window, canvas, div, point, px, relative,
 };
 
 use super::companion_dialog::{CompanionDialog, CompanionDialogClosed};
 use super::devices::DeviceMenu;
 use super::layout::{self, BarItem, BarLayout};
+use super::panel::muted_hint;
 use super::soundboard::{MENU_WIDTH, SoundboardMenu};
 use super::widgets::{Tone, chevron, control_button, control_card, divider, popover, split};
 use super::words::{key_name, with_key};
@@ -25,7 +26,7 @@ use crate::icons::Icon;
 use crate::plugin_page;
 use crate::plugin_page_model::plugin_icon;
 use crate::state::on_phone;
-use crate::theme::{ActiveTheme as _, font_size, fs, radius};
+use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::views::phone;
 
 /// Between a button and the menu it opens.
@@ -33,6 +34,63 @@ const MENU_GAP: Pixels = px(8.);
 /// A press outside a menu closes it before the button under the pointer hears
 /// of the press; both happen within this time.
 const SAME_PRESS: Duration = Duration::from_millis(50);
+
+/// One line about the call, at most `width` wide on a phone.
+fn toast_line(text: SharedString, warning: bool, width: f32, phone: bool, theme: &Theme) -> Div {
+    h_flex()
+        .max_w(px(if phone { width } else { 640. }))
+        .min_w_0()
+        .gap(px(8.))
+        .min_h(fs(32.))
+        .py(px(4.))
+        .pl(px(12.))
+        .pr(px(8.))
+        .map(|el| {
+            if phone {
+                // Calm: no frame, no shadow, and lines as tight as a footnote's.
+                return el
+                    .w_full()
+                    .rounded(px(16.))
+                    .bg(theme.secondary)
+                    .py(px(8.))
+                    .text_size(px(13.))
+                    .line_height(px(18.));
+            }
+            el.rounded(radius::CONTROL)
+                .border_1()
+                .border_color(theme.rim)
+                .bg(theme.menu)
+                .shadow(theme.shadow_1())
+                .text_size(fs(font_size::CAPTION))
+        })
+        .child(
+            icon(if warning { Icon::Warning } else { Icon::Info }, px(16.)).color(if warning {
+                theme.warning
+            } else {
+                theme.muted_foreground
+            }),
+        )
+        .child(div().min_w_0().pr(px(4.)).child(text))
+}
+
+/// What one can press at the end of such a line.
+fn toast_action(id: &'static str, label: SharedString, theme: &Theme) -> Stateful<Div> {
+    let hover = theme.list_hover;
+    focus::control(
+        div()
+            .id(id)
+            .flex_none()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(radius::SMALL)
+            .text_color(theme.primary)
+            .font_weight(FontWeight::SEMIBOLD),
+        theme,
+    )
+    .cursor_pointer()
+    .hover(move |el| el.bg(hover))
+    .child(label)
+}
 
 impl CallView {
     /// Makes `button` open `menu` next to itself, or close it.
@@ -480,6 +538,7 @@ impl CallView {
             || (!bar.shows(BarItem::Activities) && plugin_lit)
             || (!bar.shows(BarItem::Reactions) && hand);
         let toasts = self.toasts(session, companion.as_ref(), width, cx);
+        let muted_talk = self.muted_talk_toast(session, width, cx);
 
         let card = if phone {
             // Loose buttons over the width of the screen, as in the calls of the system.
@@ -538,6 +597,7 @@ impl CallView {
             .when(!phone, |card| card.child(divider(&theme)))
             .child(self.leave_button(session, bar.leave_label.then_some(label), cx));
         v_flex()
+            .relative()
             .flex_none()
             .items_center()
             .gap(px(8.))
@@ -547,6 +607,7 @@ impl CallView {
             .pb(crate::views::phone::home_indicator().max(px(16.)))
             .children(toasts)
             .child(card)
+            .children(muted_talk.map(|hint| hint.bottom(relative(1.))))
             .into_any_element()
     }
 
@@ -560,61 +621,8 @@ impl CallView {
     ) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
         let phone = on_phone(cx);
-        let toast = |text: SharedString, warning: bool| {
-            h_flex()
-                .max_w(px(if phone { width } else { 640. }))
-                .min_w_0()
-                .gap(px(8.))
-                .min_h(fs(32.))
-                .py(px(4.))
-                .pl(px(12.))
-                .pr(px(8.))
-                .map(|el| {
-                    if phone {
-                        // Calm: no frame, no shadow, and lines as tight as a footnote's.
-                        return el
-                            .w_full()
-                            .rounded(px(16.))
-                            .bg(theme.secondary)
-                            .py(px(8.))
-                            .text_size(px(13.))
-                            .line_height(px(18.));
-                    }
-                    el.rounded(radius::CONTROL)
-                        .border_1()
-                        .border_color(theme.rim)
-                        .bg(theme.menu)
-                        .shadow(theme.shadow_1())
-                        .text_size(fs(font_size::CAPTION))
-                })
-                .child(
-                    icon(if warning { Icon::Warning } else { Icon::Info }, px(16.)).color(
-                        if warning {
-                            theme.warning
-                        } else {
-                            theme.muted_foreground
-                        },
-                    ),
-                )
-                .child(div().min_w_0().pr(px(4.)).child(text))
-        };
-        let action = |id: &'static str, label: SharedString| {
-            let hover = theme.list_hover;
-            focus::control(
-                div()
-                    .id(id)
-                    .flex_none()
-                    .px(px(8.))
-                    .py(px(4.))
-                    .rounded(radius::SMALL)
-                    .text_color(theme.primary)
-                    .font_weight(FontWeight::SEMIBOLD),
-                &theme,
-            )
-            .cursor_pointer()
-            .hover(move |el| el.bg(hover))
-            .child(label)
-        };
+        let toast = |text, warning| toast_line(text, warning, width, phone, &theme);
+        let action = |id, label| toast_action(id, label, &theme);
         // A problem that went away is told again if it comes back.
         if session.mic_problem.is_none() {
             self.dismissed_mic_problem = None;
@@ -716,6 +724,49 @@ impl CallView {
             );
         }
         toasts
+    }
+
+    /// "You are muted", while somebody talks into a muted microphone. It floats, so that the
+    /// tiles keep their size when it goes, as wide as `width` at most on a phone. The caller puts
+    /// it at a height.
+    pub(super) fn muted_talk_toast(
+        &self,
+        session: &CallSessionView,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        if !muted_hint(session, &self.state.read(cx).calls, cx) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let phone = on_phone(cx);
+        let line = toast_line(
+            diddy_i18n::t!("You are muted, nobody hears you.").into(),
+            true,
+            width,
+            phone,
+            &theme,
+        )
+        // It lies over tiles, which a press on it must not reach.
+        .occlude()
+        .child(
+            toast_action(
+                "muted-talk-unmute",
+                diddy_i18n::t!("Turn on microphone").into(),
+                &theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| press_microphone(&this.state, cx))),
+        );
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .px(px(if phone { layout::PHONE_BAR_MARGIN } else { 16. }))
+                .child(line),
+        )
     }
 
     /// The rows of the soundboard and of each plugin that supplies a button.

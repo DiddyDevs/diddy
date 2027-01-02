@@ -263,6 +263,7 @@ mod tests {
             participants,
             video: Vec::new(),
             notice: None,
+            talking_muted: false,
             mic_problem: None,
             missing_keys: 0,
             direct: false,

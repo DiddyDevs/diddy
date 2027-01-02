@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, App, Div, Entity, FontWeight, Hsla, SharedString, Stateful, div, px};
 
 use super::clock::CallClock;
-use super::panel::status_label;
+use super::panel::{muted_hint, muted_label, status_label};
 use super::words::{in_call_line, people_count};
 use super::{press_microphone, run_command, start_call};
 use crate::avatar_motion_model::AvatarPlace;
@@ -168,12 +168,22 @@ fn show(
     }
 }
 
-/// How our call is: what it waits for, or for how long it is up.
-fn status(state: &AppState) -> AnyElement {
+/// Whether the strips say that one talks while muted.
+fn talks_muted(state: &AppState, cx: &App) -> bool {
     let session = state.calls.session.as_ref();
-    let waits = session.map_or(Some(diddy_i18n::t!("Connecting\u{2026}")), |session| {
-        status_label(&session.status)
-    });
+    session.is_some_and(|session| muted_hint(session, &state.calls, cx))
+}
+
+/// How our call is: what it waits for, or for how long it is up. Or that one talks while muted.
+fn status(state: &AppState, talks_muted: bool) -> AnyElement {
+    let session = state.calls.session.as_ref();
+    let waits = if talks_muted {
+        Some(muted_label())
+    } else {
+        session.map_or(Some(diddy_i18n::t!("Connecting\u{2026}")), |session| {
+            status_label(&session.status)
+        })
+    };
     if let Some(waits) = waits {
         return div().truncate().child(waits).into_any_element();
     }
@@ -191,9 +201,9 @@ fn status(state: &AppState) -> AnyElement {
         .into_any_element()
 }
 
-fn call_tint(state: &AppState, theme: &Theme) -> Hsla {
+fn call_tint(state: &AppState, talks_muted: bool, theme: &Theme) -> Hsla {
     let session = state.calls.session.as_ref();
-    if session.is_some_and(|session| session.status == CallStatus::Reconnecting) {
+    if talks_muted || session.is_some_and(|session| session.status == CallStatus::Reconnecting) {
         theme.warning
     } else {
         theme.success
@@ -202,11 +212,16 @@ fn call_tint(state: &AppState, theme: &Theme) -> Hsla {
 
 fn ours(state: &Entity<AppState>, call: String, theme: &Theme, cx: &App) -> Stateful<Div> {
     let app = state.read(cx);
-    let tint = call_tint(app, theme);
+    let hint = talks_muted(app, cx);
+    let tint = call_tint(app, hint, theme);
     let muted = app.calls.shown_audio().is_some_and(|audio| audio.muted);
     let start = icon(if muted { Icon::MicMute } else { Icon::Mic }, px(16.))
         .filled(true)
-        .color(if muted { theme.muted_foreground } else { tint });
+        .color(if muted && !hint {
+            theme.muted_foreground
+        } else {
+            tint
+        });
     let line = h_flex()
         .min_w_0()
         .gap(px(4.))
@@ -221,9 +236,9 @@ fn ours(state: &Entity<AppState>, call: String, theme: &Theme, cx: &App) -> Stat
             h_flex()
                 .flex_none()
                 .gap(px(4.))
-                .text_color(theme.muted_foreground)
+                .text_color(if hint { tint } else { theme.muted_foreground })
                 .child("\u{b7}")
-                .child(status(app)),
+                .child(status(app, hint)),
         );
     capsule(
         tint,
@@ -301,7 +316,8 @@ pub fn phone_call_bar(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> 
     let app = state.read(cx);
     let room_id = app.calls.active_room()?.to_owned();
     let name = room_name(app, &room_id);
-    let tint = call_tint(app, &theme);
+    let hint = talks_muted(app, cx);
+    let tint = call_tint(app, hint, &theme);
     let muted = app.calls.shown_audio().is_some_and(|audio| audio.muted);
     let round = |id: &'static str, glyph: Icon, label: &'static str, bg: Hsla, fg: Hsla| {
         h_flex()
@@ -376,7 +392,7 @@ pub fn phone_call_bar(state: &Entity<AppState>, cx: &App) -> Option<AnyElement> 
                 .text_size(px(13.))
                 .line_height(px(17.))
                 .text_color(tint)
-                .child(status(app)),
+                .child(status(app, hint)),
         )
         .child(rounded_press_mark(
             px(HEIGHT / 2.),

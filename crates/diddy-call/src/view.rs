@@ -445,6 +445,8 @@ pub struct CallSessionView {
     /// A one-to-one call, which is over as soon as one of the two leaves.
     pub direct: bool,
     pub status: CallStatus,
+    /// A local reminder while speaking into a muted microphone.
+    pub talking_muted: bool,
     pub muted: bool,
     pub deafened: bool,
     pub camera_on: bool,

@@ -258,6 +258,7 @@ pub struct SessionInputs<'a> {
     pub room_id: &'a str,
     pub status: &'a RtcStatus,
     pub local: &'a LocalFlags,
+    pub talking_muted: bool,
     pub capturing: Capturing,
     pub participants: &'a [Participant],
     pub speaking: &'a HashSet<String>,
@@ -302,6 +303,7 @@ pub fn session_view(inputs: SessionInputs<'_>) -> CallSessionView {
         room_id: inputs.room_id.to_owned(),
         direct: false,
         status: status(inputs.status),
+        talking_muted: inputs.talking_muted,
         muted: inputs.local.muted,
         deafened: inputs.local.deafened,
         camera_on: ours.is_some_and(|p| p.camera_on),
@@ -626,6 +628,7 @@ mod tests {
             keyed: &none,
             refused: &refused,
             verified_only: true,
+            talking_muted: false,
             reactions: &quiet,
         };
         let view = session_view(inputs(true));
@@ -678,6 +681,7 @@ mod tests {
                 keyed: &self.none,
                 refused: &self.refused,
                 verified_only: false,
+                talking_muted: false,
                 reactions: &self.reactions,
             }
         }

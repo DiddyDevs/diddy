@@ -473,8 +473,17 @@ impl CallView {
             .map(|index| tiles.remove(index))
             .map(|tile| {
                 let size = window.viewport_size();
-                let size = (size.width.into(), size.height.into());
-                over_the_window(self.tile(tile, size, true, cx), window)
+                let size: (f32, f32) = (size.width.into(), size.height.into());
+                // The controls and what they have to say are behind the stream.
+                let hint = self
+                    .muted_talk_toast(&session, size.0, cx)
+                    .map(|hint| hint.bottom(crate::views::phone::home_indicator().max(px(16.))));
+                let content = div()
+                    .relative()
+                    .size_full()
+                    .child(self.tile(tile, size, true, cx))
+                    .children(hint);
+                over_the_window(content.into_any_element(), window)
             });
         let ringing_alone = call_state::rings_out_alone(&session);
         let calling = ringing_alone
