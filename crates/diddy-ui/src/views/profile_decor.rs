@@ -22,7 +22,7 @@ use gpui::{
 
 use crate::animations::{self, Moving, Reel};
 use crate::assets::{VINE_CORNER, VINE_CORNER_FLIPPED};
-use crate::components::h_flex;
+use crate::components::{h_flex, motion};
 use crate::images;
 use crate::media_cache;
 use crate::nameplate_video;
@@ -656,7 +656,8 @@ fn particle(preset: EffectPreset, ix: usize, p: EffectParticle, animate: bool) -
     if !animate {
         return draw(base, start).into_any_element();
     }
-    base.with_animation(
+    motion::repeating(
+        base,
         id,
         Animation::new(Duration::from_secs_f64(p.duration.max(0.5)))
             .repeat()

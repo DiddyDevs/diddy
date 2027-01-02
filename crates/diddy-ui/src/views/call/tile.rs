@@ -5,9 +5,9 @@ use std::sync::Arc;
 use diddy_core::{Drawn, FrameSlot, KeyProblem, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, ClickEvent, CursorStyle, Div, FontWeight, Hsla,
-    ImageSource, MouseButton, MouseDownEvent, ObjectFit, Pixels, RenderImage, SharedString, Size,
-    Stateful, canvas, div, point, px, relative, rgb, rgba,
+    Animation, AnyElement, ClickEvent, CursorStyle, Div, FontWeight, Hsla, ImageSource,
+    MouseButton, MouseDownEvent, ObjectFit, Pixels, RenderImage, SharedString, Size, Stateful,
+    canvas, div, point, px, relative, rgb, rgba,
 };
 
 use super::CallView;
@@ -15,7 +15,7 @@ use super::layout::{TileLook, tile_look};
 use crate::avatar_motion_model::AvatarPlace;
 use crate::call_state;
 use crate::call_volume_model::Sound;
-use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, v_flex};
+use crate::components::{Avatar, Spinner, Tooltip, focus, h_flex, icon, motion, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, img, radius};
 
@@ -224,29 +224,30 @@ const CALLING_AVATAR: f32 = 144.;
 const CALLING_HALO: f32 = 240.;
 
 /// The outgoing-call screen: the person we ring, large and centred, with a
-/// pulsing ring around their picture and "Calling…" above their name.
+/// pulsing ring around their picture and "Calling…" above their name. The ring
+/// stands still while the window is not active.
 pub(super) fn calling_screen(tile: &Tile, theme: &Theme) -> AnyElement {
     let (primary, foreground) = (theme.primary, theme.foreground);
     let pulse = |index: usize| {
-        div()
-            .absolute()
-            .rounded_full()
-            .border_2()
-            .border_color(primary)
-            .with_animation(
-                ("calling-pulse", index),
-                Animation::new(CALLING_PULSE).repeat().with_max_fps(30.),
-                move |ring, phase| {
-                    // The second ring runs half a cycle behind the first.
-                    let phase = (phase + index as f32 * 0.5).fract();
-                    let size = CALLING_AVATAR + (CALLING_HALO - CALLING_AVATAR) * phase;
-                    let inset = (CALLING_HALO - size) / 2.;
-                    ring.size(px(size))
-                        .left(px(inset))
-                        .top(px(inset))
-                        .opacity(0.55 * (1. - phase))
-                },
-            )
+        motion::repeating(
+            div()
+                .absolute()
+                .rounded_full()
+                .border_2()
+                .border_color(primary),
+            ("calling-pulse", index),
+            Animation::new(CALLING_PULSE).repeat().with_max_fps(30.),
+            move |ring: Div, phase| {
+                // The second ring runs half a cycle behind the first.
+                let phase = (phase + index as f32 * 0.5).fract();
+                let size = CALLING_AVATAR + (CALLING_HALO - CALLING_AVATAR) * phase;
+                let inset = (CALLING_HALO - size) / 2.;
+                ring.size(px(size))
+                    .left(px(inset))
+                    .top(px(inset))
+                    .opacity(0.55 * (1. - phase))
+            },
+        )
     };
     v_flex()
         .size_full()
