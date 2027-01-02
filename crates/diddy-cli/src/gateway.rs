@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::Value;
+use tokio::sync::watch;
 
 use crate::command::{self, Command, Permission};
 use crate::failure::{Code, Failure, Outcome};
@@ -15,6 +16,8 @@ pub struct Gateway {
     allowed: BTreeSet<Permission>,
     /// The only account there is for programs, if one was chosen at the start.
     pub account: Option<String>,
+    /// Whether this program is being stopped.
+    leaving: watch::Sender<bool>,
 }
 
 /// The permissions of `--allow media,files`, on top of those that need no word.
@@ -47,6 +50,20 @@ impl Gateway {
             client,
             allowed,
             account,
+            leaving: watch::Sender::new(false),
+        }
+    }
+
+    /// Ends what only waits for something to happen: this program is being stopped.
+    pub fn leave(&self) {
+        self.leaving.send_replace(true);
+    }
+
+    /// Resolves after [`Self::leave`].
+    pub fn left(&self) -> impl Future<Output = ()> + Send + use<> {
+        let mut leaving = self.leaving.subscribe();
+        async move {
+            let _ = leaving.wait_for(|leaving| *leaving).await;
         }
     }
 
@@ -92,7 +109,17 @@ impl Gateway {
             input
         };
         let account = account.or_else(|| self.account.clone());
-        self.client.call(command, account, input).await
+        let call = self.client.call(command, account, input);
+        if !command.waits {
+            return call.await;
+        }
+        tokio::select! {
+            outcome = call => outcome,
+            () = self.left() => Err(Failure::new(
+                Code::Interrupted,
+                "Diddy is being stopped. Wait again from the same cursor once it is back.",
+            )),
+        }
     }
 }
 

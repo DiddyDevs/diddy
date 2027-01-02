@@ -143,7 +143,7 @@ DIDDY_PROFILE_DIR=/data DIDDY_HOMESERVER=matrix.example.org DIDDY_USER=bot \
   DIDDY_PASSWORD_FILE=/run/secrets/password diddy serve
 ```
 
-Keep the profile on a volume, or the container is a new device after every start. `serve` only listens inside of the container; for the outside set `DIDDY_LISTEN=0.0.0.0:7878`. `diddy serve --check` is a health check.
+Keep the profile on a volume, or the container is a new device after every start. `serve` only listens inside of the container; for the outside set `DIDDY_LISTEN=0.0.0.0:7878`. `diddy serve --check` is a health check. When it is stopped, `serve` takes no more requests, ends the event streams and waits up to five seconds for the answers it still owes; a second Ctrl-C skips that.
 
 | Variable | |
 | --- | --- |

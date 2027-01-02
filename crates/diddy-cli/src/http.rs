@@ -17,6 +17,7 @@ use hyper::header::{ALLOW, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, WWW_AUTHE
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use serde_json::{Value, json};
@@ -34,6 +35,9 @@ type Body = UnsyncBoxBody<Bytes, Infallible>;
 const MAX_BODY: usize = 64 * 1024 * 1024;
 /// How often a stream without events says that it is still there.
 const KEEP_ALIVE: Duration = Duration::from_secs(20);
+/// How long the requests that are being answered may take once the server is stopped. Docker kills
+/// a container after ten seconds, and the process with the profile needs some of them to close it.
+const LAST_ANSWERS: Duration = Duration::from_secs(5);
 
 pub struct Server {
     pub gateway: Gateway,
@@ -61,13 +65,18 @@ impl Server {
         }
     }
 
-    /// Answers until `stop` resolves.
-    pub async fn listen(self, listener: TcpListener, stop: impl Future<Output = ()>) {
+    /// Answers until `stop` resolves, and then ends what it is answering, unless that takes too
+    /// long or `stop` resolves once more.
+    pub async fn listen<F>(self, listener: TcpListener, stop: impl Fn() -> F)
+    where
+        F: Future<Output = ()>,
+    {
         let server = Arc::new(self);
-        tokio::pin!(stop);
+        let connections = GracefulShutdown::new();
+        let mut stopped = std::pin::pin!(stop());
         loop {
             let (stream, _) = tokio::select! {
-                () = &mut stop => return,
+                () = &mut stopped => break,
                 accepted = listener.accept() => match accepted {
                     Ok(accepted) => accepted,
                     Err(err) => {
@@ -79,19 +88,31 @@ impl Server {
                 },
             };
             let server = server.clone();
+            let answer = service_fn(move |request| {
+                let server = server.clone();
+                async move { Ok::<_, Infallible>(server.answer(request).await) }
+            });
+            let served = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(30))
+                .serve_connection(TokioIo::new(stream), answer);
+            let served = connections.watch(served);
             tokio::spawn(async move {
-                let answer = service_fn(move |request| {
-                    let server = server.clone();
-                    async move { Ok::<_, Infallible>(server.answer(request).await) }
-                });
-                let served = hyper::server::conn::http1::Builder::new()
-                    .timer(TokioTimer::new())
-                    .header_read_timeout(Duration::from_secs(30))
-                    .serve_connection(TokioIo::new(stream), answer);
                 if let Err(err) = served.await {
                     tracing::debug!("a connection ended early: {err}");
                 }
             });
+        }
+        tracing::info!("stopping");
+        // Whoever comes now is refused at once.
+        drop(listener);
+        server.gateway.leave();
+        tokio::select! {
+            () = connections.shutdown() => {}
+            () = tokio::time::sleep(LAST_ANSWERS) => {
+                tracing::warn!("a request takes too long to wait for its end");
+            }
+            () = stop() => {}
         }
     }
 
@@ -194,6 +215,7 @@ impl Server {
             };
             Some((text, events))
         });
+        let stream = stream.take_until(self.gateway.left());
         let body = StreamBody::new(stream.map(|text| Ok(Frame::data(Bytes::from(text)))));
         let mut response = Response::new(body.boxed_unsync());
         let headers = response.headers_mut();
@@ -402,7 +424,102 @@ pub fn is_public(address: &SocketAddr) -> bool {
 mod tests {
     use super::*;
     use crate::events::EventKind;
+    use crate::gateway::allowed;
     use crate::gateway::tests::nowhere;
+    use crate::link::{Client, Flavor, Starter};
+    use tokio::net::TcpStream;
+    use tokio::sync::Notify;
+    use tokio::task::JoinHandle;
+
+    /// A server with the token `abc`, and what stops it.
+    async fn running(gateway: Gateway) -> (SocketAddr, Arc<Notify>, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let stopped = stop.clone();
+        let server = Server::new(gateway, "abc".into());
+        let listening = server.listen(listener, move || {
+            let stopped = stopped.clone();
+            async move { stopped.notified().await }
+        });
+        (address, stop, tokio::spawn(listening))
+    }
+
+    /// Sends the head of a request and reads the answer up to `mark`.
+    async fn ask(address: SocketAddr, head: &str, mark: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(address).await.unwrap();
+        let head = format!("{head}\r\nhost: localhost\r\nauthorization: Bearer abc\r\n\r\n");
+        stream.write_all(head.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        while !answer.ends_with(mark.as_bytes()) {
+            answer.push(stream.read_u8().await.unwrap());
+        }
+        stream
+    }
+
+    /// A command that the server has begun with: it waits for the two bytes of the body.
+    async fn begin(address: SocketAddr, command: &str) -> TcpStream {
+        let head =
+            format!("POST /v1/{command} HTTP/1.1\r\ncontent-length: 2\r\nexpect: 100-continue");
+        ask(address, &head, "100 Continue\r\n\r\n").await
+    }
+
+    async fn rest(mut stream: TcpStream) -> String {
+        let mut rest = String::new();
+        stream.read_to_string(&mut rest).await.unwrap();
+        rest
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_stopped_gives_its_last_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        // As if another program were starting the process all the time, so that events and waits
+        // stay without an answer.
+        let lock = std::fs::File::create(dir.path().join("start.lock")).unwrap();
+        lock.lock().unwrap();
+        let starter = Starter {
+            dir: dir.path().into(),
+            flavor: Flavor::Slim,
+        };
+        let gateway = Gateway::new(Client::new(starter), allowed(&[]).unwrap(), None);
+        let (address, stop, listening) = running(gateway).await;
+        let idle = ask(address, "GET /healthz HTTP/1.1", "\r\n\r\nok").await;
+        let events = ask(address, "GET /v1/events HTTP/1.1", "\r\n\r\n").await;
+        let mut waiting = begin(address, "event/wait").await;
+        waiting.write_all(b"{}").await.unwrap();
+        let mut sending = begin(address, "message/send").await;
+
+        stop.notify_one();
+        let stopping = async {
+            // What would not end by itself does not hold it up …
+            assert_eq!(rest(idle).await, "");
+            assert_eq!(rest(events).await, "0\r\n\r\n");
+            let answer = rest(waiting).await;
+            assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+            assert!(answer.contains("interrupted"), "{answer}");
+            // … and what it has begun with is answered before it ends.
+            assert!(!listening.is_finished());
+            sending.write_all(b"no").await.unwrap();
+            let answer = rest(sending).await;
+            assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
+            listening.await.unwrap();
+        };
+        let in_time = tokio::time::timeout(LAST_ANSWERS, stopping).await;
+        in_time.expect("nothing holds it up");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_is_stopped_twice_waits_for_nobody() {
+        let (address, stop, listening) = running(nowhere(&[], None)).await;
+        let idle = ask(address, "GET /healthz HTTP/1.1", "\r\n\r\nok").await;
+        let _slow = begin(address, "message/send").await;
+        stop.notify_one();
+        assert_eq!(rest(idle).await, "");
+        assert!(!listening.is_finished());
+        stop.notify_one();
+        let ended = tokio::time::timeout(LAST_ANSWERS / 2, listening).await;
+        ended.expect("it ends at once").unwrap();
+    }
 
     #[test]
     fn only_the_token_opens() {

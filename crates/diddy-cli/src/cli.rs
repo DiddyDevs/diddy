@@ -521,9 +521,8 @@ async fn serve(
     });
     tracing::info!("listening on http://{address}");
     http::Server::new(gateway, token)
-        .listen(listener, crate::terminate())
+        .listen(listener, crate::terminate)
         .await;
-    tracing::info!("stopping");
     preparing.abort();
     client.stop_own().await;
     Ok(())
