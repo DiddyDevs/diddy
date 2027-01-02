@@ -888,6 +888,8 @@ pub struct SearchList {
     empty_pages: u32,
     /// Changes with every search, so answers to an older one are dropped.
     generation: u64,
+    /// Changes with the hits.
+    revision: u64,
     /// This search is [`is_private`].
     private: bool,
     /// How far back a private search has looked.
@@ -903,6 +905,12 @@ pub struct SearchList {
 impl SearchList {
     pub fn hits(&self) -> &[SearchHit] {
         &self.hits
+    }
+
+    /// Another number once the hits may be others, so that what was made of them can be kept
+    /// until then.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn status(&self) -> &SearchStatus {
@@ -996,6 +1004,7 @@ impl SearchList {
         self.searched_to_ms = None;
         self.unreadable = 0;
         self.generation += 1;
+        self.revision += 1;
         let no_rooms = rooms.is_none();
         self.query = MessageSearchQuery {
             term: term.trim().to_owned(),
@@ -1066,6 +1075,7 @@ impl SearchList {
         if !self.awaits(generation) {
             return false;
         }
+        self.revision += 1;
         self.add(hits);
         true
     }
@@ -1076,6 +1086,7 @@ impl SearchList {
         if !self.awaits(generation) {
             return false;
         }
+        self.revision += 1;
         let page = match result {
             Ok(page) => page,
             Err(error) => {
@@ -1120,6 +1131,7 @@ impl SearchList {
         if !self.awaits(generation) {
             return false;
         }
+        self.revision += 1;
         let page = match result {
             Ok(page) => page,
             Err(error) => {
@@ -1214,6 +1226,9 @@ pub fn undecrypted_text(count: usize) -> String {
         count
     )
 }
+
+mod rows;
+pub use rows::{ListEnd, SearchRow, list_end, place_of, search_rows};
 
 #[cfg(test)]
 mod spec;
