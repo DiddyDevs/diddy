@@ -12,8 +12,8 @@ use crate::theme::img;
 use diddy_core::{Caption, EventContent, EventItem, MediaContent, MediaKind};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, EventEmitter, FontWeight, ImageSource,
-    ObjectFit, SharedString, Window, div, px,
+    AnyElement, App, ClickEvent, Context, Corners, ElementId, EventEmitter, FontWeight,
+    ImageSource, ObjectFit, SharedString, Window, div, px,
 };
 
 use super::audio_player;
@@ -21,20 +21,23 @@ use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
 use super::message_actions::MessageIntent;
 use super::message_body::on_mention;
 use super::thread_panel::ThreadPanel;
-use super::timeline::TimelineView;
+use super::timeline::{Lift, Moves, TimelineView};
 use super::video_message;
 use crate::animations::{self, Moving, Reel};
 use crate::components::{IconButton, Spinner, Tooltip, h_flex, v_flex};
 use crate::icons::Icon;
+use crate::media_budget;
 use crate::media_cache::{self, PlayState, SaveState};
 use crate::media_model::{
     PICTURE_RADIUS, detail_line, file_badge, file_viewer, fit_within, inline_box, save_label,
     upload_fraction, upload_label, view_key, waits_for_view,
 };
+use crate::moving_layer_model::Depth;
 use crate::originals;
 use crate::rich_text::{EndRoom, MentionContext, RichText, rich_text_element};
 use crate::settings as prefs;
 use crate::theme::{ActiveTheme as _, Theme, fs};
+use crate::video_player::{self, VideoPlayback};
 use crate::viewer_gallery_model::picture_key;
 use crate::views::image_viewer::thumbnails;
 
@@ -84,21 +87,51 @@ pub(super) fn lone_picture(media: &MediaContent, max_width: f32, cx: &mut App) -
     alone.then(|| fit_within(inline_box(media), (max_width, f32::MAX)).0)
 }
 
+/// What of the picture or video of `media` changes by itself, as
+/// [`render_media`] draws it now: a film that is loaded, or a video that plays.
+/// Neither while something covers or fades it.
+pub(super) fn moves(event: &EventItem, media: &MediaContent, cx: &mut App) -> Option<Moves> {
+    let key = picture_key(event, media);
+    let hidden = media.spoiler.is_some() && !media_cache::is_revealed(&key, cx);
+    if media.upload.is_some() || hidden || held_back(&key, media, cx) {
+        return None;
+    }
+    match media.kind {
+        MediaKind::Image | MediaKind::Sticker if media.animated => {
+            let preview = media.preview.as_ref()?;
+            let reel = Reel::Media((preview.source.clone(), preview.format));
+            animations::is_film(&reel, cx).then(|| Moves::Film(reel, crate::preview_shrink::side()))
+        }
+        MediaKind::Video => matches!(
+            video_player::playback(&media.source, cx),
+            VideoPlayback::Active {
+                paused: false,
+                frame: Some(_),
+                ..
+            }
+        )
+        .then(|| Moves::Video(media.source.clone())),
+        _ => None,
+    }
+}
+
 /// The body of a media message: picture or card, then the caption. Nothing is
 /// drawn wider than `max_width`. Used by the room timeline and thread panel;
-/// `theme` is what the caption is drawn in.
+/// `theme` is what the caption is drawn in. With a `lift`, see [`moves`], the
+/// frames are painted under the messages.
 pub(super) fn render_media<V: EventEmitter<OpenViewer> + EventEmitter<MessageIntent>>(
     event: &EventItem,
     media: &MediaContent,
     max_width: f32,
     caption: CaptionPlace,
     theme: &Theme,
+    lift: Option<&Lift>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let key = picture_key(event, media);
     let body = match media.kind {
-        MediaKind::Image | MediaKind::Sticker => render_picture(&key, media, max_width, cx),
-        MediaKind::Video => video_message::render_video(&key, media, max_width, cx),
+        MediaKind::Image | MediaKind::Sticker => render_picture(&key, media, max_width, lift, cx),
+        MediaKind::Video => video_message::render_video(&key, media, max_width, lift, cx),
         MediaKind::Audio if media.voice.is_some() => {
             audio_player::render_voice(&key, media, max_width, cx)
         }
@@ -173,6 +206,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
     max_width: f32,
+    lift: Option<&Lift>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -182,8 +216,14 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
     // A spoiler is not even downloaded until it is clicked open, nor is a
     // picture while "Don’t Load Media Automatically" holds it back.
     let shown = media.preview.as_ref().filter(|_| !hidden && !held);
+    // One that is painted under the messages is still on screen here.
+    if let Some(Moves::Film(reel, _)) = lift.map(Lift::moves) {
+        let film = media_budget::Key::Film(reel.clone());
+        media_budget::draw(&film, Some(cx.entity_id()), cx);
+    }
     // A GIF or WebP plays at its own pace (`crate::animations`); one that
     // turns out to have a single frame is shown like any other picture.
+    let shown = shown.filter(|_| lift.is_none());
     let moving = shown.filter(|_| media.animated).map(|p| {
         let reel = Reel::Media((p.source.clone(), p.format));
         let side = crate::preview_shrink::side();
@@ -206,7 +246,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         // Not a picture we can decode (SVG, a broken file, …): offer it as a file.
         return render_card(key, media, max_width, cx);
     }
-    let blur = (image.is_none())
+    let blur = (image.is_none() && lift.is_none())
         .then(|| {
             media
                 .blurhash
@@ -216,7 +256,7 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .flatten();
     let uploading = media.upload;
     let owned = media.clone();
-    let loading = image.is_none() && blur.is_none() && !hidden && !held;
+    let loading = image.is_none() && blur.is_none() && lift.is_none() && !hidden && !held;
     let reveal_key = key.to_owned();
     let pointed = media.clone();
     div()
@@ -229,7 +269,14 @@ fn render_picture<V: EventEmitter<OpenViewer> + 'static>(
         .flex_none()
         .rounded(px(PICTURE_RADIUS))
         .overflow_hidden()
-        .bg(theme.list_hover)
+        .map(|el| match lift {
+            Some(lift) => {
+                let corners = Corners::all(px(PICTURE_RADIUS));
+                el.child(lift.fill(Depth::Box, theme.list_hover, corners, px(0.)))
+                    .child(lift.picture())
+            }
+            None => el.bg(theme.list_hover),
+        })
         .cursor_pointer()
         .when(uploading.is_some(), |el| el.opacity(0.7))
         .when_some(blur, |el, blur| {

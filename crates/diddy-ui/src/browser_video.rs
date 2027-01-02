@@ -24,6 +24,8 @@ pub(super) struct Player {
     duration: Duration,
     paused: bool,
     waiting: bool,
+    /// When the position was last drawn.
+    told: Instant,
     _task: Task<()>,
 }
 pub(super) fn view(source: &MediaSourceRef, cx: &mut App) -> Option<VideoPlayback> {
@@ -116,6 +118,7 @@ pub(super) fn start(media: &MediaContent, start: Duration, cx: &mut App) {
                 duration: Duration::ZERO,
                 paused: false,
                 waiting: true,
+                told: Instant::now(),
                 _task: task,
             });
             cx.refresh_windows();
@@ -148,22 +151,38 @@ fn tick(cx: &mut App) -> bool {
     let duration = time(1);
     let paused = data.get(2).is_truthy();
     let waiting = data.get(3).is_truthy();
-    let changed = player.position != position
-        || player.duration != duration
+    let moved = player.position != position;
+    // A video that stands moves only by a seek, which no later look would draw.
+    let mut changed = player.duration != duration
         || paused != player.paused
-        || waiting != player.waiting;
+        || waiting != player.waiting
+        || (moved && (paused || waiting));
     player.position = position;
     player.duration = duration;
     player.paused = paused;
     player.waiting = waiting;
+    let mut what = Redraw::Nothing;
+    let mut retired = None;
     if data.length() == 7 {
         let old = std::mem::replace(&mut player.frame, image_from_frame(&data, position));
-        let painted = std::mem::take(&mut player.painted);
+        // What shows the video has to make room for its first picture.
+        changed |= old.is_none();
+        retired = Some((old, std::mem::take(&mut player.painted)));
+        what = Redraw::Frame;
+    }
+    // The position moves with nearly every look; it is drawn as often as natively.
+    let now = Instant::now();
+    let mut what = refreshed(what, moved, now - player.told);
+    if changed {
+        what = Redraw::All;
+    }
+    if what == Redraw::All {
+        player.told = now;
+    }
+    if let Some((old, painted)) = retired {
         ui.retire(old, painted);
     }
-    if changed || data.length() == 7 {
-        watchers::redraw(Watched::Video, cx);
-    }
+    redraw(what, cx);
     true
 }
 

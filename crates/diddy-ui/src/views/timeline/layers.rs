@@ -6,9 +6,10 @@
 //! belong (`message_hover_model`). From the bottom to the top there are:
 //!
 //! 1. the background of the row under the pointer,
-//! 2. the messages, which are reused while nothing in them changes,
-//! 3. the time, "Add Reaction" and the action bar of that row,
-//! 4. the chips, notices and placeholders.
+//! 2. moving pictures and videos (`moving`),
+//! 3. the messages, which are reused while nothing in them changes,
+//! 4. the time, "Add Reaction" and the action bar of that row,
+//! 5. the chips, notices and placeholders.
 //!
 //! Who is typing comes over all of it, where the workspace puts it.
 
@@ -45,6 +46,7 @@ pub fn with_layers(timeline: &Entity<TimelineView>, cx: &App) -> Div {
         .min_h_0()
         .w_full()
         .child(hover_ground(timeline.downgrade()))
+        .child(view.moving_layer.clone())
         // Cached: the composer's blinking cursor and typing redraw
         // the workspace, but not the messages unless the timeline
         // itself changed (#533).
@@ -129,7 +131,7 @@ impl HoverRows {
 }
 
 /// Fills the timeline and cuts off what hangs over its edge, as the list does.
-fn over_the_messages() -> Div {
+pub(super) fn over_the_messages() -> Div {
     div()
         .absolute()
         .top_0()

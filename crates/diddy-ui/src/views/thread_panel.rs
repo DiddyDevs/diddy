@@ -1749,7 +1749,7 @@ impl ThreadPanel {
                 },
                 EventContent::Media(media) => {
                     let theme = inside.as_ref().map_or(&theme, |(inside, _)| inside);
-                    render_media(&event, media, widest, caption, theme, cx)
+                    render_media(&event, media, widest, caption, theme, None, cx)
                 }
                 EventContent::Poll(poll) => PollCard {
                     id: ElementId::named_usize("thread-poll", ix),
@@ -1910,6 +1910,7 @@ impl ThreadPanel {
                 bar: bar.map(IntoElement::into_any_element),
                 below: chips.into_iter().chain(failed).collect(),
                 for_me: for_me && !self.direct,
+                lift: None,
             };
             (messenger::message(parts, &theme), None)
         } else {

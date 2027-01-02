@@ -5,7 +5,7 @@
 use diddy_core::{EventContent, EventItem, ReplyPreview, RoomSenders, TrustWarning, UserRef};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, ElementId, EventEmitter, FontWeight, Hsla, Pixels, Role,
+    AnyElement, App, Context, Corners, ElementId, EventEmitter, FontWeight, Hsla, Pixels, Role,
     SharedString, div, px, relative,
 };
 
@@ -13,11 +13,12 @@ use super::media_message::{self, CaptionPlace};
 use super::message_actions::{
     ActionHandler, MessageAction, MessageIntent, QuoteKind, quoted, sender_link,
 };
-use super::timeline::{full_time_tooltip, sender};
+use super::timeline::{Lift, full_time_tooltip, sender};
 use super::trust_mark;
 use crate::components::{Avatar, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::messenger_model::{self as model, BarPlace, Delivery, Frame, Shape, StampPlace};
+use crate::moving_layer_model::Depth;
 use crate::rich_text::{EndRoom, RichText};
 use crate::theme::{Theme, font_size, fs, radius};
 use crate::timeline_model::{BUBBLE_SIDE, Columns};
@@ -333,6 +334,8 @@ pub(super) struct Parts {
     pub below: Vec<AnyElement>,
     /// It mentions or answers us among several people.
     pub for_me: bool,
+    /// Of a picture that moves under the messages: the bubble goes with it.
+    pub lift: Option<Lift>,
 }
 
 /// A whole message, as wide as its row.
@@ -349,6 +352,7 @@ pub(super) fn message(parts: Parts, theme: &Theme) -> AnyElement {
         bar,
         below,
         for_me,
+        lift,
     } = parts;
     let Shape {
         own,
@@ -367,6 +371,7 @@ pub(super) fn message(parts: Parts, theme: &Theme) -> AnyElement {
         for_me,
         &model::inside(theme, own),
         model::fill(theme, own),
+        lift,
     );
     let bubble = div()
         .relative()
@@ -436,6 +441,7 @@ fn bubble(
     for_me: bool,
     theme: &Theme,
     fill: Hsla,
+    lift: Option<Lift>,
 ) -> AnyElement {
     let own = place.shape.own;
     let frame = place.frame;
@@ -520,15 +526,25 @@ fn bubble(
         .children(quote)
         .child(content)
         .when(matches!(frame, Frame::Text | Frame::Media), |el| {
-            let el = el
-                .bg(fill)
-                .rounded(CORNER)
-                .border_1()
-                .border_color(if for_me {
-                    theme.primary.opacity(0.65)
-                } else {
-                    gpui::transparent_black()
-                });
+            let el = match &lift {
+                // The fill would cover the picture that moves under the messages.
+                Some(lift) => {
+                    let mut corners = Corners::all(CORNER);
+                    match (points, own) {
+                        (false, _) => {}
+                        (true, true) => corners.top_right = POINT,
+                        (true, false) => corners.top_left = POINT,
+                    }
+                    el.relative()
+                        .child(lift.fill(Depth::Bubble, fill, corners, px(1.)))
+                }
+                None => el.bg(fill),
+            };
+            let el = el.rounded(CORNER).border_1().border_color(if for_me {
+                theme.primary.opacity(0.65)
+            } else {
+                gpui::transparent_black()
+            });
             match (points, own) {
                 (false, _) => el,
                 (true, true) => el.rounded_tr(POINT),
