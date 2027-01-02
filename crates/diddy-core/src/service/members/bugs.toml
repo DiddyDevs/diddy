@@ -1,0 +1,37 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "members-changed-member-is-forgotten"
+file = "service/members.rs"
+find = "self.users.extend(user_ids.iter().cloned())"
+plant = "()"
+rule = "the list shows what the server has"
+
+[[bug]]
+name = "members-power-levels-are-not-noticed"
+file = "service/members.rs"
+find = "self.all |= *power_levels_changed"
+plant = "()"
+rule = "the list shows what the server has"
+
+[[bug]]
+name = "members-a-change-ends-the-wait-after-a-gap"
+file = "service/members.rs"
+find = "self.since = None"
+plant = "{ self.since = None; self.gap = None }"
+rule = "the list shows what the server has"
+
+# How it was: every member event had everybody read again.
+[[bug]]
+name = "members-one-change-reads-everybody"
+file = "service/members.rs"
+find = "self.users.len() > MOST_PATCHED"
+plant = "true"
+rule = "only gaps and power levels have everybody read"
+
+[[bug]]
+name = "members-every-gap-reads-everybody"
+file = "service/members.rs"
+find = "(gap + SETTLE).max(self.read + GAP_PAUSE)"
+plant = "gap + SETTLE"
+rule = "gaps have everybody read once a minute at most"
