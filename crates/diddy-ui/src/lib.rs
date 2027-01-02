@@ -51,9 +51,11 @@ mod image_pos_model;
 mod images;
 pub mod inbox_model;
 pub mod jump_to_time_model;
+mod kept_lines;
 /// The credential store of the system, which the app installs before the first session is read.
 #[cfg(not(target_family = "wasm"))]
 pub use diddy_keychain as keychain;
+pub use kept_lines::keep_text_layouts;
 mod chat_player;
 mod keep_awake;
 mod language_model;

@@ -71,6 +71,11 @@ zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.58", default-features = false }
 
+# What the signatures of GPUI's `Platform` name, which `kept_lines` passes on.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "ios"))'.dependencies]
+futures-channel = "0.3"
+smallvec = "1"
+
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 diddy-core.workspace = true
 diddy-keychain.workspace = true
