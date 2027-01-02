@@ -131,13 +131,30 @@ impl TimelineView {
             .into_any_element()
     }
 
+    /// Whether the messages go back to the start of the room, where its intro stands.
+    pub(super) fn shows_start(&self) -> bool {
+        let first = self.items.first().map(|item| &item.kind);
+        matches!(first, Some(ItemKind::TimelineStart))
+    }
+
+    /// Asks for the room intro once it shows, and once for each time the room is opened: what was
+    /// kept of it may be out of date.
+    pub(super) fn want_intro(&mut self, cx: &mut Context<Self>) {
+        let Some(room_id) = self.room_id.clone() else {
+            return;
+        };
+        if self.shows_start() && !std::mem::replace(&mut self.intro_asked, true) {
+            self.load_intro(room_id, cx);
+        }
+    }
+
     /// Loads what the room intro shows besides the room summary.
-    pub(super) fn load_intro(&self, room_id: String, cx: &mut Context<Self>) {
+    fn load_intro(&self, room_id: String, cx: &mut Context<Self>) {
         let request = self.state.read(cx).core().room_intro(room_id.clone());
         cx.spawn(async move |this, cx| match request.await {
             Ok(info) => {
                 this.update(cx, |this, cx| {
-                    if this.is_current(&room_id) {
+                    if this.is_current(&room_id) && this.intro.as_ref() != Some(&info) {
                         this.intro = Some(info);
                         this.remeasure_first();
                         cx.notify();

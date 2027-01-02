@@ -1,0 +1,30 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "kept-a-room-that-changed-while-it-was-read"
+file = "service/timelines/kept.rs"
+find = "ticket == self.ticket()"
+plant = "ticket.0 <= self.forgotten"
+rule = "nothing out of date is kept"
+
+[[bug]]
+name = "kept-forgetting-leaves-older-readings-valid"
+file = "service/timelines/kept.rs"
+find = "self.forgotten += 1;"
+plant = ""
+rule = "nothing out of date is kept"
+
+[[bug]]
+name = "kept-forgetting-keeps-the-value"
+file = "service/timelines/kept.rs"
+find = """self.forgotten += 1;
+        self.value = None;"""
+plant = "self.forgotten += 1;"
+rule = "nothing out of date is kept"
+
+[[bug]]
+name = "kept-nothing-at-all"
+file = "service/timelines/kept.rs"
+find = "self.value = Some(value);"
+plant = "let _ = value;"
+rule = "a room that did not change is not read again"

@@ -984,7 +984,11 @@ pub trait Completes: Sized + 'static {
 
     /// Shows the mentions and links in the text as pills.
     fn sync_pills(&mut self, cx: &mut Context<Self>) {
-        let spans = diddy_core::mention_spans(self.composer().read(cx).value(), self.mentions());
+        let spans = if self.mentions().is_empty() {
+            Vec::new()
+        } else {
+            diddy_core::mention_spans(self.composer().read(cx).value(), self.mentions())
+        };
         self.composer()
             .clone()
             .update(cx, |input, cx| input.set_pills(spans, cx));

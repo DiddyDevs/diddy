@@ -136,7 +136,7 @@ const COUNT_UPDATE_DELAY: Duration = Duration::from_millis(150);
 mod profiles;
 mod retention;
 pub(crate) use membership::wait_for_room;
-pub(crate) use retention::{known_cutoff, known_hide_after};
+pub(crate) use retention::{RetentionCache, known_cutoff};
 pub(crate) use space_edit::{replace_in_spaces, via_for};
 
 #[derive(Clone, Debug)]
@@ -1684,6 +1684,7 @@ impl Core {
                             &mut reads,
                             &self.inner.role_tags,
                             &self.inner.thread_watch,
+                            &self.inner.timelines,
                             &update,
                         );
                     }
@@ -1694,6 +1695,7 @@ impl Core {
                         self.inner.bots.missed_updates();
                         self.inner.packs.missed_updates();
                         self.inner.thread_watch.invalidate_lists();
+                        self.inner.timelines.forget_all_read();
                     }
                     Err(RecvError::Closed) => break,
                 },
@@ -1704,11 +1706,17 @@ impl Core {
                         let mut reads = self.inner.room_reads.lock().await;
                         reads.apply_info(&info.room_id, info.reasons);
                         drop(reads);
+                        if room_state::members_may_have_changed(info.reasons) {
+                            self.inner.timelines.forget_read(&info.room_id);
+                        }
                         if !room_state::list_may_have_changed(info.reasons) {
                             continue;
                         }
                     }
-                    Err(RecvError::Lagged(_)) => self.inner.room_reads.lock().await.clear(),
+                    Err(RecvError::Lagged(_)) => {
+                        self.inner.room_reads.lock().await.clear();
+                        self.inner.timelines.forget_all_read();
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 Some(changed) = trust_changes.next() => {
@@ -1735,6 +1743,7 @@ impl Core {
                                 &mut reads,
                                 &self.inner.role_tags,
                                 &self.inner.thread_watch,
+                                &self.inner.timelines,
                                 &update,
                             );
                         }
@@ -1745,14 +1754,23 @@ impl Core {
                             self.inner.bots.missed_updates();
                             self.inner.packs.missed_updates();
                             self.inner.thread_watch.invalidate_lists();
+                            self.inner.timelines.forget_all_read();
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
                 loop {
                     match infos.try_recv() {
-                        Ok(info) => reads.apply_info(&info.room_id, info.reasons),
-                        Err(TryRecvError::Lagged(_)) => reads.clear(),
+                        Ok(info) => {
+                            reads.apply_info(&info.room_id, info.reasons);
+                            if room_state::members_may_have_changed(info.reasons) {
+                                self.inner.timelines.forget_read(&info.room_id);
+                            }
+                        }
+                        Err(TryRecvError::Lagged(_)) => {
+                            reads.clear();
+                            self.inner.timelines.forget_all_read();
+                        }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
@@ -1792,7 +1810,7 @@ impl Core {
         reads: &mut room_state::RoomReads,
         previews: room_state::Previews,
     ) {
-        let mut state = room_state::load(client, reads, previews).await;
+        let mut state = room_state::load(client, reads, &self.inner.retention, previews).await;
         let closed = self.closed_dms(client).await;
         crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
@@ -2257,11 +2275,13 @@ impl MentionChanges {
 }
 
 /// Makes `reads` read the rooms again whose state a sync response may have
-/// changed, and drops cached role tags / thread lists touched by the update.
+/// changed, and drops cached role tags, thread lists and timeline caches
+/// touched by the update.
 fn forget_rooms(
     reads: &mut room_state::RoomReads,
     role_tags: &crate::room_settings::RoleTagCache,
     thread_watch: &thread_unread::ThreadWatch,
+    timelines: &timelines::Timelines,
     update: &matrix_sdk::sync::RoomUpdates,
 ) {
     for room_id in update.iter_all_room_ids() {
@@ -2269,6 +2289,7 @@ fn forget_rooms(
         let unchanged = joined.is_some_and(|joined| !room_state::state_may_have_changed(joined));
         if !unchanged {
             reads.forget(room_id);
+            timelines.forget_read(room_id);
         }
         match joined {
             Some(joined) => {
@@ -2858,7 +2879,7 @@ mod tests {
         let mut reads = room_state::RoomReads::default();
         let name = async |reads: &mut room_state::RoomReads| {
             let all = room_state::Previews::All;
-            let state = room_state::load(&client, reads, all).await;
+            let state = room_state::load(&client, reads, &RetentionCache::default(), all).await;
             state.invites[0].name.clone()
         };
         assert_eq!(name(&mut reads).await, "Tea");
@@ -2873,6 +2894,7 @@ mod tests {
         assert_eq!(name(&mut reads).await, "Tea");
         forget_rooms(
             &mut reads,
+            &Default::default(),
             &Default::default(),
             &Default::default(),
             &updates.recv().await.unwrap(),

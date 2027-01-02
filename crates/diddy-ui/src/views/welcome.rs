@@ -91,7 +91,8 @@ impl HomePage {
             StateChange::RoomTyping
             | StateChange::Toasts
             | StateChange::CallActivity
-            | StateChange::AccountUnread => false,
+            | StateChange::AccountUnread
+            | StateChange::RoomThreads { .. } => false,
         });
         Self {
             state,

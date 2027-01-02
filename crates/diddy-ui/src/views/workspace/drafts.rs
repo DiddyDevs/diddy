@@ -693,18 +693,14 @@ impl Workspace {
     }
 
     fn write_drafts_soon(&mut self, cx: &mut Context<Self>) {
-        self.drafts_generation += 1;
-        let generation = self.drafts_generation;
-        cx.spawn(async move |this, cx| {
+        self.drafts_write_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WRITE_DELAY).await;
             this.update(cx, |this, cx| {
-                if this.drafts_generation == generation {
-                    this.write_drafts(cx);
-                }
+                this.drafts_write_task = None;
+                this.write_drafts(cx);
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     fn write_drafts(&mut self, cx: &mut Context<Self>) {

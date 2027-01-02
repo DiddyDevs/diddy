@@ -419,6 +419,9 @@ struct SpellingCache {
     /// `all_misspelled` on the next read.
     content_version: Option<u64>,
     generation: u64,
+    /// Word touching the caret that was skipped while typing; moving the caret
+    /// off its end invalidates the cached list so it gets checked.
+    skipped_cursor_word: Option<Range<usize>>,
     /// All misspelled ranges in `content`, independent of cursor position so
     /// moving the cursor never re-tokenizes or re-queries the memo.
     all_misspelled: Rc<Vec<Range<usize>>>,
@@ -2170,8 +2173,10 @@ impl Render for TextInput {
         // them. A restored draft counts as typed, and so does turning
         // "Spell Checking" on later. An unchanged draft whose underlines are
         // already cached does not force unloaded dictionaries back into RAM.
+        let cursor = self.selected_range.is_empty().then(|| self.cursor_offset());
         let cached = self.spelling_cache.borrow().as_ref().is_some_and(|cache| {
             cache.content_version == Some(self.content_version)
+                && still_skipped(cache.skipped_cursor_word.as_ref(), cursor)
                 && (spelling::current_generation(cx) == Some(cache.generation)
                     || spelling::reloading(cx) == Some(cache.generation))
         });
@@ -2452,6 +2457,7 @@ impl TextInput {
         // dictionaries from unloading after 5 minutes.
         if let Some(cache) = slot.as_ref()
             && cache.content_version == Some(self.content_version)
+            && still_skipped(cache.skipped_cursor_word.as_ref(), cursor)
             && (spelling::current_generation(cx) == Some(cache.generation)
                 || spelling::reloading(cx) == Some(cache.generation))
         {
@@ -2470,7 +2476,15 @@ impl TextInput {
         let checkable = diddy_spell::words::checkable(&self.content);
         let mut uncached: Vec<String> = Vec::new();
         let mut seen_uncached: HashSet<&str> = HashSet::new();
+        let mut skipped_cursor_word = None;
         for range in &checkable {
+            // Do not spell-check the half-typed word touching the caret; it is
+            // hidden by `filter_cursor_word` anyway and would otherwise query
+            // the dictionary on every single keystroke.
+            if Some(range.end) == cursor {
+                skipped_cursor_word = Some(range.clone());
+                continue;
+            }
             let word = &self.content[range.clone()];
             if !memo.contains(word) && seen_uncached.insert(word) {
                 uncached.push(word.to_owned());
@@ -2500,11 +2514,18 @@ impl TextInput {
         *slot = Some(SpellingCache {
             content_version: Some(self.content_version),
             generation: checker.generation,
+            skipped_cursor_word,
             all_misspelled,
             memo,
         });
         (filtered, pending)
     }
+}
+
+/// Whether the word that was not checked, because the caret was at its end, is still being typed.
+/// Once the caret is elsewhere it has to be checked.
+fn still_skipped(skipped: Option<&Range<usize>>, cursor: Option<usize>) -> bool {
+    skipped.is_none_or(|word| Some(word.end) == cursor)
 }
 
 /// Drops the misspelled word the caret is currently at the end of without
@@ -3098,6 +3119,15 @@ fn unmasked_offset(text: &str, masked: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_checked_once_the_caret_left_its_end() {
+        assert!(still_skipped(None, Some(3)));
+        assert!(still_skipped(Some(&(0..4)), Some(4)));
+        assert!(!still_skipped(Some(&(0..4)), Some(2)));
+        // Something is selected.
+        assert!(!still_skipped(Some(&(0..4)), None));
+    }
 
     #[test]
     fn navigation_before_repaint_rejects_a_row_start_inside_an_emoji() {

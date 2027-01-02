@@ -42,9 +42,32 @@ impl Core {
         let sync_members = room.sync_members();
         tokio::pin!(sync_members);
         let mut members_pending = !room.are_members_synced();
+        let cache = self.inner.timelines.room_cache(room.room_id());
+        let mut forgotten = cache.as_ref().map(|cache| cache.forgotten());
+        let mut kept = cache.as_ref().and_then(|cache| cache.senders().get());
         loop {
             let (tags, bots) = (updates.tags(), updates.bots());
-            let senders = senders_with(&room, &tags, &bots).await;
+            // What was kept is for the first report: each after that is because of a change.
+            let known = (kept.take())
+                .filter(|(with_tags, with_bots, _)| *with_tags == tags && *with_bots == bots)
+                .map(|(_, _, senders)| RoomSenders {
+                    // From the account, so no change of the room tells of it.
+                    direct: !room.direct_targets().is_empty(),
+                    ..senders
+                });
+            let from_kept = known.is_some();
+            let senders = match known {
+                Some(senders) => senders,
+                None => {
+                    let ticket = cache.as_ref().map(|cache| cache.senders().ticket());
+                    let senders = senders_with(&room, &tags, &bots).await;
+                    if let (Some(cache), Some(ticket)) = (&cache, ticket) {
+                        let keep = (tags, bots, senders.clone());
+                        cache.senders().keep(ticket, keep);
+                    }
+                    senders
+                }
+            };
             self.emit(CoreEvent::RoomSenders {
                 room_id: room.room_id().to_string(),
                 senders,
@@ -57,6 +80,13 @@ impl Core {
                             break;
                         }
                     }
+                    // A change from before the room was opened, which the updates do not tell of.
+                    Some(Ok(())) = async {
+                        match &mut forgotten {
+                            Some(forgotten) => Some(forgotten.changed().await),
+                            None => std::future::pending().await,
+                        }
+                    }, if from_kept => break,
                     changed = updates.changed() => {
                         if !changed {
                             return;
@@ -88,15 +118,14 @@ pub(super) async fn load_senders(room: &Room, bots: &RoomBots) -> RoomSenders {
 
 async fn senders_with(room: &Room, tags: &Value, bots: &RoomBots) -> RoomSenders {
     // Routing only needs the ID index. Loading full members also decrypts
-    // every member event and profile each time the room is opened. Run all four
+    // every member event and profile each time the room is opened. Run all
     // local store lookups side by side instead of waiting on them one by one.
     let client = room.client();
     let state_store = client.state_store();
-    let (levels, create, members, direct) = tokio::join!(
+    let (levels, create, members) = tokio::join!(
         state_values(room, "m.room.power_levels"),
         state_values(room, "m.room.create"),
         state_store.get_user_ids(room.room_id(), RoomMemberships::JOIN),
-        room.is_direct(),
     );
     let levels = levels.first().map_or(Value::Null, |e| e["content"].clone());
     let create = create.first().cloned().unwrap_or(Value::Null);
@@ -104,6 +133,6 @@ async fn senders_with(room: &Room, tags: &Value, bots: &RoomBots) -> RoomSenders
     let members = members.unwrap_or_default();
     let via = via_servers(&levels, &creators, create["sender"].as_str(), &members);
     let mut senders = RoomSenders::new(&levels, tags, creators, bots.users(), via);
-    senders.direct = direct.unwrap_or(false);
+    senders.direct = !room.direct_targets().is_empty();
     senders
 }

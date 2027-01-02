@@ -244,6 +244,8 @@ pub struct TimelineView {
     open_runs: HashSet<String>,
     /// Creator, predecessor and invite permission, for the room intro.
     intro: Option<diddy_core::RoomIntroInfo>,
+    /// Whether that was asked for since the room was opened.
+    intro_asked: bool,
     joining_old_room: bool,
     /// Which events the timeline settings hide, and the room's retention time.
     filter: TimelineFilter,
@@ -431,6 +433,7 @@ impl TimelineView {
             runs: Rc::default(),
             open_runs: HashSet::new(),
             intro: None,
+            intro_asked: false,
             joining_old_room: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
             hide_after: None,
@@ -505,7 +508,7 @@ impl TimelineView {
         cx.spawn(async move |this, cx| match request.await {
             Ok(permissions) => {
                 this.update(cx, |this, cx| {
-                    if this.is_current(&room_id) {
+                    if this.is_current(&room_id) && this.permissions != permissions {
                         this.permissions = permissions;
                         cx.notify();
                     }
@@ -1475,6 +1478,7 @@ impl TimelineView {
         self.runs = Rc::default();
         self.open_runs.clear();
         self.intro = None;
+        self.intro_asked = false;
         self.joining_old_room = false;
         self.pinned.clear();
         self.hide_after = None;
@@ -1483,7 +1487,6 @@ impl TimelineView {
         self.room_id = selected.clone();
         if let Some(new) = selected {
             self.opening.start();
-            self.load_intro(new.clone(), cx);
             // Opened to show an event (a search result, a notification…):
             // start at that event rather than at the newest messages.
             let target = self
@@ -1510,6 +1513,7 @@ impl TimelineView {
                     self.expire(cx);
                 }
             }
+            self.want_intro(cx);
             self.load_permissions(new, cx);
             self.return_to_edit(window, cx);
         }
@@ -1541,12 +1545,16 @@ impl TimelineView {
                 self.mark_read(window.is_window_active(), cx);
             }
             CoreEvent::RoomSenders { room_id, senders } if self.is_current(room_id) => {
-                self.senders = senders.clone();
-                cx.notify();
+                if self.senders != *senders {
+                    self.senders = senders.clone();
+                    cx.notify();
+                }
             }
             CoreEvent::Pins { room_id, ids } if self.is_current(room_id) => {
-                self.pinned = ids.clone();
-                cx.notify();
+                if self.pinned != *ids {
+                    self.pinned = ids.clone();
+                    cx.notify();
+                }
             }
             CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
                 self.typing
@@ -1566,15 +1574,23 @@ impl TimelineView {
         window_active: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot { .. });
+        let load = self.load.clone();
+        let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot { .. }) && !load.is_kept();
+        // Whether what is drawn did; messages kept from an earlier visit are mostly still the same.
+        let mut changed = true;
         match update {
-            TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
+            TimelineUpdate::Retention(hide_after) => {
+                if self.hide_after == *hide_after {
+                    return;
+                }
+                self.hide_after = *hide_after;
+            }
             // Of the stream that ended when the room was left, or when the user
             // went back to its newest messages.
             TimelineUpdate::Snapshot { around: true, .. } if !self.load.is_around() => return,
             TimelineUpdate::Diffs(_) if !self.load.takes_changes() => return,
             TimelineUpdate::Snapshot { items, .. } if self.load.is_kept() => {
-                self.take_over(items, cx)
+                changed = self.take_over(items, cx);
             }
             TimelineUpdate::Snapshot { items, around, .. } => {
                 self.items = items.clone();
@@ -1679,34 +1695,43 @@ impl TimelineView {
                 self.stay_at_target(moved, cx);
             }
         }
+        let before_expired = self.filter.expired_before_ms;
         self.expire(cx);
+        changed |= self.filter.expired_before_ms != before_expired;
         self.follow_edited(cx);
         if let TimelineUpdate::Snapshot { read_up_to, .. } = update
             && self.load.is_open()
         {
             // Nothing is marked read before this, so the count is still the one from before.
             self.had_unread = self.has_unread(cx);
-            (self.unread_line).open(
+            let there = (self.unread_line).open(
                 read_up_to.as_deref(),
                 self.had_unread,
                 &self.items,
                 &self.index,
                 &self.filter,
             );
+            if there {
+                // Folded updates end at the line, and its row is higher than without it.
+                refresh_runs = true;
+                self.remeasure_event(self.unread_line.line());
+            }
         }
-        refresh_runs |= self.look_for_unread(window_active, cx);
+        let unread_moved = self.look_for_unread(window_active, cx);
+        refresh_runs |= unread_moved;
         if refresh_runs {
             self.refresh_runs();
+            changed = true;
         }
         self.look_below();
-        if matches!(
-            self.items.first().map(|item| &item.kind),
-            Some(ItemKind::TimelineStart)
-        ) {
+        if self.shows_start() {
             self.load.saw_start();
+            self.want_intro(cx);
         }
         self.fill(cx);
-        cx.notify();
+        if changed || !self.load.looks_as(&load) {
+            cx.notify();
+        }
     }
 
     /// Takes note of which rows moved or must be measured again. The list hears of
@@ -1802,10 +1827,8 @@ impl TimelineView {
             .paginate_backwards(room_id.clone(), self.load.page_size());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| {
-                this.pagination_done(room_id, visit, result, cx)
-            })
-            .ok();
+            this.update(cx, |this, cx| this.pagination_done(visit, result, cx))
+                .ok();
         })
         .detach();
     }
@@ -1845,12 +1868,10 @@ impl TimelineView {
 
     fn pagination_done(
         &mut self,
-        room_id: String,
         visit: Visit,
         result: anyhow::Result<bool>,
         cx: &mut Context<Self>,
     ) {
-        let had_start = self.load.reached_start();
         let outcome = result.as_ref().map(|start| *start).map_err(|_| ());
         if !self.load.older_done(visit, outcome) {
             return;
@@ -1858,8 +1879,8 @@ impl TimelineView {
         self.remeasure_first();
         if let Err(err) = result {
             tracing::warn!("loading older messages failed: {err:#}");
-        } else if self.load.reached_start() && !had_start {
-            self.load_intro(room_id, cx);
+        } else {
+            self.want_intro(cx);
         }
         self.fill(cx);
         cx.notify();

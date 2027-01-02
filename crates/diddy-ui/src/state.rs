@@ -351,12 +351,19 @@ fn member_group_changed(previous: Option<&UserPresence>, next: &UserPresence) ->
 
 const MAX_STATE_BATCH: usize = 64;
 
-/// Only these events change display state without forwarding events or
-/// triggering actions. Observers can read the final state once per batch.
+/// Only these events update display or room-stream state without changing the
+/// session or navigation. Observers can read the final state once per batch.
 fn can_batch(event: &CoreEvent) -> bool {
     matches!(
         event,
-        CoreEvent::Presence(_) | CoreEvent::Profile { .. } | CoreEvent::RoomTyping { .. }
+        CoreEvent::Presence(_)
+            | CoreEvent::Profile { .. }
+            | CoreEvent::RoomTyping { .. }
+            | CoreEvent::Timeline { .. }
+            | CoreEvent::RoomSenders { .. }
+            | CoreEvent::Pins { .. }
+            | CoreEvent::Typing { .. }
+            | CoreEvent::RoomThreads { .. }
     )
 }
 
@@ -438,6 +445,9 @@ pub enum StateChange {
     RoomActivity,
     /// The unread counts of an account in the background.
     AccountUnread,
+    /// The threads of the selected room; `unread_changed` tells whether the
+    /// header badge count or highlight changed.
+    RoomThreads { unread_changed: bool },
 }
 
 impl EventEmitter<StateChange> for AppState {}
@@ -2649,7 +2659,25 @@ impl AppState {
                 if self.selected_room.as_ref() != Some(&room_id) {
                     return;
                 }
+                if self
+                    .threads
+                    .as_ref()
+                    .is_some_and(|(id, current)| id == &room_id && **current == threads)
+                {
+                    return;
+                }
+                let before_unread = self
+                    .threads
+                    .as_ref()
+                    .filter(|(id, _)| id == &room_id)
+                    .map(|(_, current)| diddy_core::total_unread(current.unread.values()))
+                    .unwrap_or_default();
+                let after_unread = diddy_core::total_unread(threads.unread.values());
                 self.threads = Some((room_id, Rc::new(threads)));
+                cx.emit(StateChange::RoomThreads {
+                    unread_changed: before_unread != after_unread,
+                });
+                return;
             }
             CoreEvent::Profile {
                 user_id,
@@ -3013,6 +3041,41 @@ mod tests {
             ]
         ));
         assert_eq!(rx.len(), 1);
+    }
+
+    #[test]
+    fn room_stream_events_batch_together_and_stop_before_rooms() {
+        let (tx, rx) = async_channel::unbounded();
+        tx.try_send(CoreEvent::Pins {
+            room_id: "!r:x".into(),
+            ids: Vec::new(),
+        })
+        .expect("pins");
+        tx.try_send(CoreEvent::RoomSenders {
+            room_id: "!r:x".into(),
+            senders: diddy_core::RoomSenders::default(),
+        })
+        .expect("senders");
+        tx.try_send(CoreEvent::RoomThreads {
+            room_id: "!r:x".into(),
+            threads: diddy_core::RoomThreads::default(),
+        })
+        .expect("threads");
+        tx.try_send(CoreEvent::Rooms(Vec::new())).expect("rooms");
+        drop(tx);
+
+        let mut pending = None;
+        let mut seen = Vec::new();
+        let first = CoreEvent::Timeline {
+            room_id: "!r:x".into(),
+            update: diddy_core::TimelineUpdate::Retention(None),
+        };
+        assert!(route_batch(first, &rx, &mut pending, |event| {
+            seen.push(event);
+            true
+        }));
+        assert_eq!(seen.len(), 4);
+        assert!(matches!(pending, Some(CoreEvent::Rooms(_))));
     }
 
     #[test]

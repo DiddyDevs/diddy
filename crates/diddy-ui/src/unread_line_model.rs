@@ -75,7 +75,8 @@ pub fn answers(items: &[TimelineItem]) -> bool {
 
 impl UnreadLine {
     /// The first messages of a visit: the room was read up to `read_up_to`, and `has_unread`
-    /// says that the server counts messages after it. Later calls change nothing.
+    /// says that the server counts messages after it. Later calls change nothing. Returns whether
+    /// there is a line now, or one further up than what is loaded.
     pub fn open(
         &mut self,
         read_up_to: Option<&str>,
@@ -83,9 +84,9 @@ impl UnreadLine {
         items: &[TimelineItem],
         index: &TimelineIndex,
         filter: &TimelineFilter,
-    ) {
+    ) -> bool {
         if std::mem::replace(&mut self.opened, true) {
-            return;
+            return false;
         }
         self.read = read_up_to.map(str::to_owned);
         let after = read_up_to.and_then(|read| index.event_at(read));
@@ -95,6 +96,7 @@ impl UnreadLine {
             None if has_unread => self.far = self.read.clone(),
             None => {}
         }
+        self.line.is_some() || self.far.is_some()
     }
 
     /// Looks at the messages after they changed. `watching`: the newest ones are on screen with
@@ -314,6 +316,21 @@ mod tests {
         let mut line = UnreadLine::default();
         line.open(Some(read), has_unread, items, &index(items), ALL);
         line
+    }
+
+    #[test]
+    fn opening_tells_whether_there_is_something_to_draw() {
+        let items = messages(1, 5);
+        let open = |line: &mut UnreadLine, read, has_unread| {
+            line.open(Some(read), has_unread, &items, &index(&items), ALL)
+        };
+        let mut line = UnreadLine::default();
+        assert!(open(&mut line, "$3", true));
+        // Only the first answer after the room was opened counts.
+        assert!(!open(&mut line, "$2", true));
+        // Further up than what is loaded: "Jump to Unread".
+        assert!(open(&mut UnreadLine::default(), "$0", true));
+        assert!(!open(&mut UnreadLine::default(), "$5", false));
     }
 
     fn look(line: &mut UnreadLine, items: &[TimelineItem], watching: bool) -> bool {

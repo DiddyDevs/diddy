@@ -340,6 +340,15 @@ impl Loading {
         Some((page, None))
     }
 
+    /// Whether the room is drawn as it was `before`, with the same messages. That those of an
+    /// earlier visit are now the ones of the core does not show.
+    pub fn looks_as(&self, before: &Self) -> bool {
+        let drawn = |loading: &Self| (loading.body(false), loading.loads_older(), loading.around);
+        drawn(self) == drawn(before)
+            && self.failure() == before.failure()
+            && self.missed == before.missed
+    }
+
     /// What to show, with or without a `visible` message.
     pub fn body(&self, visible: bool) -> Body {
         if visible || self.stage == Stage::Closed {
@@ -391,6 +400,35 @@ mod tests {
         assert!(loading.older_done(visit, Ok(true)));
         assert_eq!(loading.body(false), Body::Rows);
         assert_eq!(loading.fill(0), None);
+    }
+
+    #[test]
+    fn what_was_kept_looks_the_same_once_the_core_has_sent_it() {
+        let mut loading = Loading::default();
+        loading.open(true);
+        let kept = loading.clone();
+        loading.snapshot(false);
+        assert!(loading.looks_as(&kept));
+        // The spinner over the messages.
+        assert!(loading.start_older().is_some());
+        assert!(!loading.looks_as(&kept));
+
+        let mut loading = Loading::default();
+        let visit = loading.open(true);
+        let kept = loading.clone();
+        loading.open_failed(visit, "offline".into());
+        let failed = loading.clone();
+        assert!(!loading.looks_as(&kept));
+        loading.snapshot(false);
+        assert!(!loading.looks_as(&failed));
+
+        // A room without messages: its start takes the place of the placeholders.
+        let mut loading = Loading::default();
+        loading.open(true);
+        let kept = loading.clone();
+        loading.snapshot(false);
+        loading.saw_start();
+        assert!(!loading.looks_as(&kept));
     }
 
     #[test]
