@@ -22,6 +22,7 @@ publish = false
 diddy-audio = { path = "crates/diddy-audio" }
 diddy-call = { path = "crates/diddy-call", default-features = false }
 diddy-core = { path = "crates/diddy-core" }
+diddy-cpu-profiler = { path = "crates/diddy-cpu-profiler" }
 diddy-rtc = { path = "crates/diddy-rtc" }
 diddy-plugins = { path = "crates/diddy-plugins" }
 diddy-idle = { path = "crates/diddy-idle" }
@@ -91,6 +92,15 @@ opt-level = 2
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# For scripts/perf: optimised like a release, but built in minutes and with the names and lines
+# that flame graphs need.
+[profile.profiling]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+debug = "line-tables-only"
+strip = false
 
 # The plugins that ship with Diddy (`cargo xtask plugins`): small, and the same bytes from
 # every checkout.

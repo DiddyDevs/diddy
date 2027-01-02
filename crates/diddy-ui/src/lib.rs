@@ -118,6 +118,8 @@ mod picture_retry_model;
 mod picture_turn;
 mod presence_watch;
 mod profile_cache_model;
+#[cfg(feature = "profiling")]
+pub mod profiling;
 mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
@@ -330,6 +332,8 @@ pub fn init(
     save_places_on_quit(cx);
     #[cfg(feature = "test-control")]
     test_control::init(cx);
+    #[cfg(feature = "profiling")]
+    profiling::init(cx);
 }
 
 /// A key the system reports while Diddy is in the background.

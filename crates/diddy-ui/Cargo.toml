@@ -15,6 +15,9 @@ workspace = true
 # The remote-control and audio-metering hook for automated call tests (see
 # crates/diddy/TEST_CONTROL.md). Off by default and never in release builds.
 test-control = ["diddy-core/test-control"]
+# Frame times and CPU samples through test control, for `scripts/perf` ("Profiling" in the same
+# file). Off by default and never in release builds.
+profiling = ["test-control", "gpui/profiler", "dep:diddy-cpu-profiler"]
 
 [dependencies]
 # Searches the texts of invites for all bad words in one pass. In the tree through `regex`.
@@ -65,6 +68,9 @@ gpui_platform_linux = "0.3.0"
 wry = { version = "0.58", default-features = false, features = ["os-webview", "x11"] }
 notify-rust = "4"
 zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+diddy-cpu-profiler = { workspace = true, optional = true }
 
 # WebView2 and WKWebView also host Watch together (#89). On Linux and
 # iOS only the chat player uses the native webview.
