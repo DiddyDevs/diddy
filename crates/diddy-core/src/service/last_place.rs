@@ -3,6 +3,7 @@
 //! a switch of accounts: a session writes it before it ends, and reading it writes it first.
 
 use std::io;
+use std::path::Path;
 
 use matrix_sdk_ui::room_list_service::RoomListLoadingState;
 
@@ -129,7 +130,7 @@ impl Core {
 
     pub(super) async fn write_last_place_now(&self) {
         let written =
-            self.write_last_place_with(|path, json| crate::private_file::write(path, json));
+            self.write_last_place_with(crate::private_file::write);
         if let Err(err) = written.await {
             warn!("saving the last place failed: {err}");
         }
