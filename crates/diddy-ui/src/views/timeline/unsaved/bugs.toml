@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "unsaved-edit-found-in-every-room"
+file = "unsaved_edit_model.rs"
+find = "self.place == *place && self.edit.event_id == event_id"
+plant = "self.edit.event_id == event_id"
+rule = "an edit stays with its message and its room"
+
+[[bug]]
+name = "unsaved-edit-comes-back-after-its-save"
+file = "unsaved_edit_model.rs"
+find = "kept.edit.changes_message()"
+plant = "true"
+rule = "what was saved or cancelled does not come back"
+
+[[bug]]
+name = "unsaved-edit-ignores-a-change-elsewhere"
+file = "unsaved_edit_model.rs"
+find = "Some(self.rebased(&now)).filter(Self::changes_message)"
+plant = "Some(self)"
+rule = "an edit that came back starts from what the message says"
+
+[[bug]]
+name = "unsaved-edit-set-aside-outlives-its-message"
+file = "unsaved_edit_model.rs"
+find = "gone.contains(&kept.edit.event_id)"
+plant = "false"
+rule = "nothing of a deleted message stays once its room is open"

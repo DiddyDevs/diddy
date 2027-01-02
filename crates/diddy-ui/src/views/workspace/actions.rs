@@ -509,8 +509,9 @@ impl Workspace {
         self.state
             .update(cx, |state, cx| state.set_show_members(false, cx));
         let permissions = RoomPermissions::default();
+        let (room, edits) = (room_id.clone(), self.edits.clone());
         let panel =
-            cx.new(|cx| ThreadPanel::new(room_id.clone(), root_event_id, permissions, window, cx));
+            cx.new(|cx| ThreadPanel::new(room, root_event_id, permissions, edits, window, cx));
         cx.subscribe_in(
             &panel,
             window,
@@ -622,6 +623,7 @@ impl Workspace {
         };
         panel.update(cx, ThreadPanel::dismiss_selection);
         // What was written in it stays for when the thread opens again.
+        panel.update(cx, |panel, cx| panel.keep_edit(cx));
         self.keep_thread_draft(&panel, cx);
         let files = panel.update(cx, |panel, cx| panel.take_files(cx));
         let held = files.iter().map(|file| held_bytes(&file.source)).sum();

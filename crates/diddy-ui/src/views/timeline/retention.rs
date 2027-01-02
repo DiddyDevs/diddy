@@ -1,6 +1,5 @@
 //! Messages leave the open room once they are past its retention time.
 
-use diddy_core::ItemKind;
 use diddy_core::retention::now_ms;
 use gpui::Context;
 
@@ -34,16 +33,7 @@ impl TimelineView {
         {
             self.menu_selection = None;
         }
-        let edit_gone = self
-            .editing
-            .as_ref()
-            .and_then(|edit| self.index.event_at(&edit.event_id))
-            .is_some_and(|ix| {
-                matches!(&self.items[ix].kind, ItemKind::Event(event) if event.expired(cutoff))
-            });
-        if edit_gone {
-            self.editing = None;
-        }
+        self.follow_edited(cx);
         cx.notify();
     }
 }
