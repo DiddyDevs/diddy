@@ -318,6 +318,31 @@ pub fn spacer_for(width: f32, units: &[(char, f32)]) -> String {
     spacer
 }
 
+/// Whether the flow of `runs` is the same whatever the [`FlowContext`], so it
+/// can be built once: names, revealed spoilers, pictures and the room for notes
+/// change from frame to frame, the text does not.
+pub fn is_fixed(runs: &[InlineRun]) -> bool {
+    runs.iter().all(|run| {
+        !run.style.spoiler
+            && !run.style.muted
+            && run.image.is_none()
+            && !matches!(run.link, Some(LinkTarget::Mention(_)))
+    })
+}
+
+/// Builds the flow of `runs` that are [fixed](is_fixed).
+pub fn build_fixed(runs: &[InlineRun]) -> Flow {
+    build(
+        runs,
+        &FlowContext {
+            mentions: &MentionContext::default(),
+            revealed: &|_| false,
+            reserve: &|_| String::new(),
+            failed: &|_| false,
+        },
+    )
+}
+
 /// Builds the flow of `runs`.
 pub fn build(runs: &[InlineRun], context: &FlowContext) -> Flow {
     let mut builder = Builder {
@@ -801,6 +826,34 @@ mod tests {
         assert_eq!(slice(&flow, &chip.range), format!("{PAD}code{PAD}"));
         let code = flow.parts.iter().find(|part| part.look.code).expect("code");
         assert_eq!(slice(&flow, &code.range), "code");
+    }
+
+    #[test]
+    fn a_fixed_flow_does_not_depend_on_the_context() {
+        let html = "<p>a <b>b</b> <code>c</code> <a href=\"https://a.org\">d</a><br>\
+                    <span data-mx-color=\"#ff0000\">e</span></p>";
+        let runs = runs_of(html);
+        assert!(is_fixed(&runs));
+        let context = MentionContext {
+            own_user: Some("@ava:a.org".into()),
+            label: Some(Rc::new(|_| Some("Ava".into()))),
+            ..MentionContext::default()
+        };
+        assert_eq!(build_fixed(&runs), flow_with(&runs, &context, &[0, 1]));
+    }
+
+    #[test]
+    fn what_changes_between_frames_is_not_fixed() {
+        for html in [
+            "<p>a <span data-mx-spoiler>b</span></p>",
+            "<p>a <a href=\"https://matrix.to/#/@ava:a.org\">Ava</a></p>",
+            "<p>a <img data-mx-emoticon src=\"mxc://a.org/b\" alt=\":b:\"></p>",
+        ] {
+            assert!(!is_fixed(&runs_of(html)), "{html}");
+        }
+        let mut edited = runs_of("<p>a</p>");
+        edited[0].style.muted = true;
+        assert!(!is_fixed(&edited));
     }
 
     #[test]

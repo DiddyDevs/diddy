@@ -99,6 +99,13 @@ pub fn floor_boundary(text: &str, offset: usize) -> usize {
     offset
 }
 
+/// What of `range` is in `part` of a text, counted from where the part starts.
+pub fn within(range: &Range<usize>, part: &Range<usize>) -> Option<Range<usize>> {
+    let start = range.start.max(part.start);
+    let end = range.end.min(part.end);
+    (start < end).then(|| start - part.start..end - part.start)
+}
+
 /// The selected part of a message: where the press went down and where the
 /// pointer is now. The focus may come before the anchor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -359,6 +366,17 @@ mod tests {
             }
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_part_shows_its_share_of_the_selection() {
+        // Selected before, over and after the part.
+        assert_eq!(within(&(0..100), &(20..50)), Some(0..30));
+        assert_eq!(within(&(30..40), &(20..50)), Some(10..20));
+        assert_eq!(within(&(0..25), &(20..50)), Some(0..5));
+        assert_eq!(within(&(45..90), &(20..50)), Some(25..30));
+        assert_eq!(within(&(0..20), &(20..50)), None);
+        assert_eq!(within(&(50..60), &(20..50)), None);
     }
 
     #[test]

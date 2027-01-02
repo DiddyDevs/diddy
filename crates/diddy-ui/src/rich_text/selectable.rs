@@ -19,6 +19,7 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Style, TextLayout, Window, actions,
 };
 
+use super::code::Lines;
 use super::flow::{self, Flow};
 use super::select::{
     self, Edit, Granularity, Pos, Rect, Selection, dragged, extract, granularity_of, join_units,
@@ -50,20 +51,26 @@ pub fn bind_keys(cx: &mut App) {
 pub enum UnitText {
     Flow(Rc<Flow>),
     Code(SharedString),
+    /// A code block of which only the lines `rows` were laid out.
+    CodeInView {
+        text: SharedString,
+        lines: Rc<Lines>,
+        rows: Range<usize>,
+    },
 }
 
 impl UnitText {
     fn text(&self) -> &str {
         match self {
             Self::Flow(flow) => &flow.text,
-            Self::Code(text) => text,
+            Self::Code(text) | Self::CodeInView { text, .. } => text,
         }
     }
 
     fn edits(&self) -> Vec<Edit> {
         match self {
             Self::Flow(flow) => flow::copy_edits(flow),
-            Self::Code(_) => Vec::new(),
+            Self::Code(_) | Self::CodeInView { .. } => Vec::new(),
         }
     }
 }
@@ -174,10 +181,20 @@ fn rect_of(bounds: Bounds<Pixels>) -> Rect {
 impl Unit {
     /// The byte offset of the text under `position`, or the closest one.
     fn offset_at(&self, position: Point<Pixels>) -> usize {
-        let at = self
-            .layout
-            .index_for_position(position)
-            .unwrap_or_else(|closest| closest);
+        let laid_out = || {
+            self.layout
+                .index_for_position(position)
+                .unwrap_or_else(|closest| closest)
+        };
+        let at = match &self.text {
+            UnitText::CodeInView { lines, rows, .. } => {
+                let y = f32::from(position.y) - self.bounds.top;
+                lines
+                    .off_screen(rows, y, f32::from(self.layout.line_height()))
+                    .unwrap_or_else(|| lines.bytes(rows).start + laid_out())
+            }
+            UnitText::Flow(_) | UnitText::Code(_) => laid_out(),
+        };
         select::floor_boundary(self.text.text(), at)
     }
 }
