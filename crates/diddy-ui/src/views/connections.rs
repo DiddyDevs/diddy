@@ -18,7 +18,7 @@ use crate::components::{
 };
 use crate::icons::Icon;
 use crate::native::FieldKind;
-use crate::state::AppState;
+use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, radius};
 
 actions!(diddy, [OpenConnections, OpenConnectionsMenu]);
@@ -64,6 +64,10 @@ impl ConnectionsView {
             },
         )
         .detach();
+        // The badges of the other accounts. On the sign-in screen nothing else follows them.
+        redraw_on(&AppState::global(cx), cx, |_, change, _| {
+            *change == StateChange::AccountUnread
+        });
         // Whoever comes here without the menu wants to add an account.
         if !menu {
             focus::offer(&server.focus_handle(cx), window, cx);

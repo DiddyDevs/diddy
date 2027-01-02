@@ -335,7 +335,7 @@ fn answer(status: StatusCode, body: String) -> Response<Full<Bytes>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::cell::RefCell;
 
     use p256::ecdsa::VerifyingKey;
@@ -361,7 +361,7 @@ mod tests {
         })
     }
 
-    fn gateway() -> Gateway {
+    pub(crate) fn gateway() -> Gateway {
         let keys = new_keys();
         let value = |name: &str| {
             keys.lines()

@@ -442,7 +442,7 @@ impl HomePage {
                 .seed(partner.unwrap_or(&room.id).clone())
                 .image(picture)
                 .tinted()
-                .presence_ring(theme.card)
+                .presence_ring(theme.solid(theme.card))
                 .size(px(AVATAR));
             match presence {
                 Some(presence) => avatar.presence(presence),

@@ -296,9 +296,10 @@ impl Connection {
     }
 }
 
-/// The answer of a wait that ended with its process: go on from the same cursor, which the next
-/// process answers with all it has. Without one any cursor of another process does that.
-fn cut_short(input: &Value) -> Value {
+/// The answer of a wait that ended with its process, or with this program: go on from the same
+/// cursor, which the next process answers with all it has. Without one any cursor of another
+/// process does that.
+pub(crate) fn cut_short(input: &Value) -> Value {
     let cursor = input.get("after").filter(|cursor| cursor.is_string());
     json!({
         "events": [],

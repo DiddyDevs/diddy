@@ -1,5 +1,6 @@
 //! The process without a window ends when it should and finishes what it began, in every order in
-//! which clients come and go, commands take their time, timers run out and the desktop app starts.
+//! which clients come and go, commands take their time, several clients ask it to stop, timers run
+//! out and the desktop app starts.
 
 use diddy_spec::{Model, Rule, check};
 
@@ -9,6 +10,8 @@ use super::*;
 const VISITS: u8 = 3;
 /// How many commands there are.
 const COMMANDS: u8 = 2;
+/// How often somebody asks it to stop.
+const STOPS: u8 = 2;
 
 struct Process;
 
@@ -18,7 +21,10 @@ struct State {
     visits: u8,
     connected: u8,
     commands: u8,
-    /// Commands that were taken and have no answer yet.
+    /// Commands that were not refused.
+    begun: u8,
+    stops: u8,
+    /// Commands, refused ones too, and stops whose answer is not written yet.
     unanswered: u8,
     /// The timers that run.
     timers: Vec<u32>,
@@ -30,6 +36,8 @@ enum Action {
     Connect,
     Disconnect,
     Command,
+    Stop,
+    /// An answer is written, or its client is gone.
     Answer,
     Timer(u32),
     AppStarts,
@@ -55,6 +63,8 @@ impl Model for Process {
             visits: 0,
             connected: 0,
             commands: 0,
+            begun: 0,
+            stops: 0,
             unanswered: 0,
             timers: Vec::new(),
             app_wants_it: false,
@@ -72,6 +82,7 @@ impl Model for Process {
         actions.extend((s.visits < VISITS).then_some(Action::Connect));
         actions.extend((s.connected > 0).then_some(Action::Disconnect));
         actions.extend((s.connected > 0 && s.commands < COMMANDS).then_some(Action::Command));
+        actions.extend((s.connected > 0 && s.stops < STOPS).then_some(Action::Stop));
         actions.extend((s.unanswered > 0).then_some(Action::Answer));
         actions.extend((!s.app_wants_it).then_some(Action::AppStarts));
         actions
@@ -93,7 +104,14 @@ impl Model for Process {
             }
             Action::Command => {
                 s.commands += 1;
-                s.unanswered += u8::from(s.life.begin());
+                s.unanswered += 1;
+                s.begun += u8::from(s.life.begin());
+            }
+            Action::Stop => {
+                s.stops += 1;
+                s.unanswered += 1;
+                s.life.begin();
+                s.life.leave();
             }
             Action::Answer => {
                 s.unanswered -= 1;
@@ -114,7 +132,7 @@ impl Model for Process {
     fn rules(&self) -> Vec<Rule<Self>> {
         vec![
             Rule::always(
-                "what has begun is answered before the end",
+                "every request is answered before the end",
                 "□ (over ⇒ unanswered = 0)",
                 |_, s: &State| !s.life.is_over() || s.unanswered == 0,
             ),
@@ -142,17 +160,22 @@ impl Model for Process {
             ),
             Rule::step(
                 "nothing begins once it is leaving",
-                "□ (command ∧ leaving ⇒ unanswered′ = unanswered)",
+                "□ (command ∧ leaving ⇒ begun′ = begun)",
                 |_, before: &State, action, after: &State| {
                     *action != Action::Command
                         || !before.life.is_leaving()
-                        || after.unanswered == before.unanswered
+                        || after.begun == before.begun
                 },
             ),
             Rule::settled(
                 "it makes room for the app",
                 "◇□ (app wants it ⇒ over)",
                 |_, s: &State| !s.app_wants_it || s.life.is_over(),
+            ),
+            Rule::settled(
+                "it stops when asked to",
+                "◇□ (stops > 0 ⇒ over)",
+                |_, s: &State| s.stops == 0 || s.life.is_over(),
             ),
             Rule::settled(
                 "it does not stay for nobody",
@@ -163,6 +186,11 @@ impl Model for Process {
                 "the app comes while a command runs",
                 "∃◇ (app wants it ∧ unanswered > 0)",
                 |_, s: &State| s.app_wants_it && s.unanswered > 0,
+            ),
+            Rule::possible(
+                "several ask it to stop at once",
+                "∃◇ (commands = 0 ∧ unanswered > 1)",
+                |_, s: &State| s.commands == 0 && s.unanswered > 1,
             ),
         ]
     }

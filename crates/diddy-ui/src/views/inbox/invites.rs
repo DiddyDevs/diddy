@@ -299,7 +299,7 @@ impl InvitesView {
                     // The fill of a chip can be see-through: as a text it
                     // would vanish.
                     let (fill, text) = tone.colors(theme);
-                    (text, theme.card.blend(fill))
+                    (text, theme.solid(theme.card).blend(fill))
                 } else {
                     (theme.secondary, theme.foreground)
                 };

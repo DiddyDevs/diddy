@@ -7,8 +7,8 @@ use web_time::{Duration, Instant};
 use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
-    DismissEvent, DispatchPhase, Edges, Entity, FocusHandle, Focusable as _, MouseButton,
-    MouseDownEvent, NavigationDirection, Task, Window, canvas, div, px,
+    App, DismissEvent, DispatchPhase, Edges, Entity, FocusHandle, Focusable as _, MouseButton,
+    MouseDownEvent, NavigationDirection, Task, Window, WindowBackgroundAppearance, canvas, div, px,
 };
 
 use super::backdrop::BackdropView;
@@ -73,6 +73,8 @@ pub struct DiddyRoot {
     backdrop: Entity<BackdropView>,
     /// The in-app notification toasts.
     toasts: Entity<ToastHost>,
+    /// Whether the system was asked to blur what is behind the window.
+    sees_through: bool,
     /// The window title last set, so it is only set again when it changes.
     window_title: String,
     /// Whether the connection card is due, see [`Recovery`].
@@ -219,12 +221,16 @@ impl DiddyRoot {
             }
         })
         .detach();
+        cx.observe_global_in::<theme::Theme>(window, |this, window, cx| {
+            this.follow_theme(window, cx);
+        })
+        .detach();
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let intro = (!prefs::get(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
         cx.set_global(IntroOpen(intro.is_some()));
         #[cfg(target_family = "wasm")]
         let browser_back = browser_back::BrowserBack::start(window, cx);
-        Self {
+        let mut root = Self {
             state,
             focus: cx.focus_handle(),
             workspace_shown: false,
@@ -243,11 +249,27 @@ impl DiddyRoot {
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
             toasts: cx.new(|cx| ToastHost::new(window, cx)),
+            sees_through: false,
             window_title: crate::desktop::current_window_title(cx),
             recovery: Recovery::new(Instant::now()),
             was_logged_in: false,
             #[cfg(target_family = "wasm")]
             browser_back,
+        };
+        root.follow_theme(window, cx);
+        root
+    }
+
+    /// Has the system blur what is behind the window while the theme lets it show through.
+    fn follow_theme(&mut self, window: &Window, cx: &App) {
+        let through = cx.theme().sees_through();
+        if self.sees_through != through {
+            self.sees_through = through;
+            window.set_background_appearance(if through {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
         }
     }
 
@@ -820,7 +842,9 @@ impl Render for DiddyRoot {
             .when(!narrow, |app| {
                 app.child(div().absolute().size_0().track_focus(&self.focus))
             })
-            .bg(theme.window_bg)
+            // Otherwise the element around it has the colour already, and a translucent one must
+            // not be painted twice.
+            .when(narrow, |app| app.bg(theme.window_bg))
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
             // Emoji are drawn from the system's colour emoji font.
@@ -908,7 +932,7 @@ impl Render for DiddyRoot {
                         .px(px(6.))
                         .py(px(2.))
                         .rounded(px(4.))
-                        .bg(theme.window_bg.opacity(0.7))
+                        .bg(theme.solid(theme.window_bg).opacity(0.7))
                         .text_size(gpui::rems(11. / 16.))
                         .text_color(theme.muted_foreground)
                         .child(text),

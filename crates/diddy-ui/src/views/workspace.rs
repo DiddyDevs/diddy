@@ -972,7 +972,7 @@ impl Workspace {
                         .top_0()
                         .max_w_full()
                         .rounded_r(radius::CARD_INNER)
-                        .bg(theme.card)
+                        .bg(theme.solid(theme.card))
                         .occlude()
                 })
                 .flex_none()
@@ -1258,7 +1258,8 @@ impl Workspace {
             .rounded(radius::CARD)
             .border_1()
             .border_color(theme.border)
-            .shadow(theme.shadow_2())
+            // A shadow is also painted under its card, where it would darken the desktop.
+            .when(!theme.sees_through(), |card| card.shadow(theme.shadow_2()))
             .relative()
             .child(super::sidebar::cached(&self.sidebar))
             .map(|row| match page {
@@ -1273,7 +1274,7 @@ impl Workspace {
                                 .right_0()
                                 .h_full()
                                 .rounded_r(radius::CARD_INNER)
-                                .bg(theme.card)
+                                .bg(theme.solid(theme.card))
                                 .occlude()
                                 .child(panel)
                                 .into_any_element()

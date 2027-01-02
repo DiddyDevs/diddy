@@ -91,6 +91,10 @@ pub(super) fn render(sync: &SyncState, expired: bool, cx: &App) -> Option<Div> {
             .min_h(fs(28.))
             .border_b_1()
             .border_color(theme.border)
+            // It lies on the window's own colour, which lets the most of the desktop through.
+            .when(theme.sees_through(), |bar| {
+                bar.bg(theme.solid(theme.window_bg))
+            })
             .text_color(theme.muted_foreground)
             .text_size(fs(font_size::CAPTION))
             .line_height(fs(16.))

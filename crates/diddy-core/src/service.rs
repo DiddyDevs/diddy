@@ -45,6 +45,7 @@ use crate::room_notifications::NotificationRules;
 use crate::room_state;
 use crate::session::{self, StoredAuth, StoredSession};
 use crate::session_end::server_ended_session;
+use crate::slots::{Order, Slots};
 use crate::space_hierarchy::SpaceListings;
 use crate::sync_state::SyncControl;
 use crate::update::{self, UpdateAsset, UpdateOutcome};
@@ -310,7 +311,7 @@ struct Inner {
     /// `m.room.retention` per room, which sync does not bring.
     retention: retention::RetentionCache,
     /// Caps concurrent reply-quote fetches when opening or paginating timelines.
-    reply_fetches: Arc<tokio::sync::Semaphore>,
+    reply_fetches: Slots,
     /// Changes whenever the sync runs again: what failed without a connection
     /// can be asked for once more.
     connected: tokio::sync::watch::Sender<()>,
@@ -702,7 +703,7 @@ impl Core {
                 bots: Default::default(),
                 packs: Default::default(),
                 retention: Default::default(),
-                reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
+                reply_fetches: Slots::new(4, Order::NewestFirst),
                 connected: tokio::sync::watch::Sender::new(()),
                 stale_counts: Default::default(),
                 local_reads: Default::default(),
