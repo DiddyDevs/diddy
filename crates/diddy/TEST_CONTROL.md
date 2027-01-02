@@ -19,6 +19,7 @@ cargo build --profile ci -p diddy --features test-control
 | `DIDDY_TEST_HOMESERVER=<url>` | The homeserver the sign-in of the app for iPhone starts with. |
 | `DIDDY_TEST_SETTINGS=<json>` | The app for iPhone starts with these settings, if it has none yet, and without the introductions of a first start. |
 | `DIDDY_TEST_LOG=<file>` | The app for iPhone writes its log there. |
+| `DIDDY_TEST_CPU_PROFILE=1` | Samples the processor from the start of the program on, until `cpu_profile_stop` (feature `profiling`). |
 | `DIDDY_PROFILE_DIR=<dir>` | A separate profile (existing). |
 | `DIDDY_LOG_DIR=<dir>` | A separate log folder (not feature-gated). |
 
@@ -30,7 +31,7 @@ Newline-delimited JSON over TCP. A request is one line `{"cmd": "<name>", ...arg
 
 | `cmd` | Arguments | Result |
 | --- | --- | --- |
-| `ping` | | `{"pong": true}` (use it to wait for the port) |
+| `ping` | | `{"pong": true, "pid": N}` (use it to wait for the port) |
 | `status` | | `session`, `sync`, `encryption`, `selected_room`, `in_call`, `rooms[]` (`id`, `name`, `is_dm`, `is_encrypted`, `call: {active, members}`) |
 | `login` | `homeserver`, `user`, `password` | `Core::login` like the login page, then waits for the session and the first key query. Replies like `status` without rooms, plus `crypto_settled`. |
 | `setup_recovery` | `password?`, `passphrase?` | What Settings, Security does: creates cross-signing and the recovery key. Returns `recovery_key` (test accounts only) and `encryption`. |
@@ -53,6 +54,12 @@ Newline-delimited JSON over TCP. A request is one line `{"cmd": "<name>", ...arg
 | `open_settings` | `page?` (as `notifications`) | Opens the settings. |
 | `change_settings` | `values` | Changes settings by their names in `settings.json`, for example `{"stay_connected": false}`. |
 | `choose_icon` | `id` | What a press on an app icon in Settings, Appearance does. Returns the `app_icon` that is marked at once; `status` has it once the system took it. Needs open settings. |
+| `scroll` | `x`, `y`, `dy`, `steps` (default 1), `every_ms` (default 16) | Moves the mouse there and turns the wheel: `steps` times by `dy` px, up if positive. |
+| `type` | `text`, `every_ms` (default 16) | Types into whatever has the keyboard, one character at a time. |
+| `key` | `keystroke` (`ctrl-k`, `escape`) | Presses a key or a shortcut. Replies whether something `claimed` it. |
+| `members` | `show` | Shows or hides the list of members beside the room. |
+| `frames` | | Feature `profiling`: what the main thread did since the last `frames`, see "Profiling". |
+| `cpu_profile_start`, `cpu_profile_stop` | stop: `path` | Feature `profiling`: samples the processor and writes the samples to a file. |
 | `quit` | | Replies, then quits (leaving the call). |
 
 `encryption` has `own_device_cross_signed` (this device is verified by the account's cross-signing), `device`, `cross_signing {master, self_signing, user_signing, complete}`, `has_identity`, `recovery`, `backup`. Media keys are only accepted from cross-signed devices, so a call between two devices where one has `own_device_cross_signed: false` is expected to be silent.
@@ -83,6 +90,41 @@ Each meter is `{rms_dbfs, peak_dbfs, window_samples, frames, samples}`: RMS and 
 - `published_mic`: frames handed to LiveKit for publishing, after noise suppression and the soundboard mix (`diddy-call/src/microphone.rs`, `forward`). A muted microphone sends nothing, so `frames` stops growing.
 - `remote[]` and `participants[].audio_meter`: decoded PCM of each remote audio track after E2EE decryption (`session.rs`, receiving task of `start_receiving`). A meter exists only while the track is subscribed (`audio_track_subscribed`); frames that cannot be decrypted show up as no frames or silence.
 - `playback_mix`: what the playback callback hands to the output device (`audio.rs`, `MixSource::refill`).
+
+## Profiling
+
+The feature `profiling` (Linux; it includes `test-control` and is off by default as well) measures the running app without `perf`:
+
+- **Frames**: GPUI's own journal of the main thread. `frames` replies with every frame (`at`, `draw_us` with its phases `layout_us`, `prepaint_us` and `paint_us`, `present_us`, `shown`), the tasks by where they were spawned, the views and the actions that took long, and `marks`: when a room was opened, a key pressed, and the rooms, messages and members first drawn. Times are microseconds since the program started. `skipped` counts the frames the display offered that needed no drawing; `lost` should be 0.
+- **CPU samples** of all threads with their whole stacks (`crates/diddy-cpu-profiler`), one per millisecond of processor time at most. Waiting is not in them.
+
+`draw_us` is the work of Diddy and GPUI. `present_us` hands the frame to the graphics driver; with software Vulkan (lavapipe) it also waits for threads that do the work of the graphics card, so compare it only with itself.
+
+`scripts/perf` runs whole scenarios with it: start, initial sync, idle, switching rooms, scrolling, typing, quick search, a large member list, and 50 messages a second.
+
+```
+# The program: optimised, with names, lines and frame pointers.
+RUSTFLAGS="-C force-frame-pointers=yes" CFLAGS=-fno-omit-frame-pointer CXXFLAGS=-fno-omit-frame-pointer \
+  cargo build --workspace --bin diddy --features diddy/profiling --profile profiling
+
+# Once: a homeserver with one heavy account (400 rooms, 3000 members, 5200 messages in one room).
+python3 -m venv venv && venv/bin/pip install matrix-synapse
+venv/bin/python scripts/perf/homeserver.py seed init
+venv/bin/python scripts/perf/homeserver.py seed run &
+venv/bin/python scripts/perf/homeserver.py seed seed
+
+# Three initial syncs, which leave the state that all other runs start from in out/state.
+venv/bin/python scripts/perf/run.py prepare --binary target/profiling/diddy --seed seed --out out
+# Three runs of every scenario, with samples and again without, then metrics.json and the graphs.
+venv/bin/python scripts/perf/run.py measure --binary target/profiling/diddy --out out
+venv/bin/python scripts/perf/run.py report --out out
+```
+
+Let nothing else run meanwhile, and do not run two at once: both change the times. `machine_cores_busy` in `metrics.json` tells a disturbed run, as it counts the whole machine next to `app_cores_busy`. Keep a binary under a name of its own, since `report` reads its symbols. `--only switch type` measures some of the scenarios, `--first 3` adds runs to those that are there.
+
+What the numbers are not: there is no graphics card, no network delay and no keyboard or display in them. Keys and the wheel are handed to GPUI directly, and the 50 messages a second come from `flood.py`, as Synapse with SQLite cannot store so many; the server refuses the read receipts for them, so the open room stays unread.
+
+To compare another binary, copy `out/state` into a new folder and run `measure` and `report` with that. Stop the `homeserver.py seed run` of the seeding first, as the runs use its port. `report` needs `llvm-symbolizer`, and the binary where it was when it ran.
 
 ## iPhone
 

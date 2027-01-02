@@ -6,7 +6,9 @@
 //!
 //! - What is on screen stays, whatever it takes: evicting visible pictures
 //!   makes them reload each other for ever.
-//! - Past [`MAX_BYTES`] the pictures drawn longest ago make way.
+//! - Past a budget the pictures drawn longest ago make way. It is [`MAX_BYTES`]
+//!   on a 1× screen and grows with the pixels of a preview on sharper ones, up
+//!   to [`MAX_SCALED_BYTES`].
 //! - Pictures up to [`SMALL_BYTES`] (avatars, emoji) have a shelf of their own,
 //!   [`MAX_SMALL_BYTES`]: they sit in lists that do not draw again for hours,
 //!   so a long scroll past photos must not push them out.
@@ -26,17 +28,20 @@ use gpui::{App, Context, EntityId, Global, RenderImage, Task};
 
 use crate::animations::Reel;
 
-/// Room for the photos of the current and previous room so switching back shows
-/// them at once without hoarding megabytes of off-screen pixels.
-const MAX_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SMALL_BYTES: usize = 4 * 1024 * 1024;
+/// Room for some 50 photos on a 1× screen: those of the last few rooms, so that going back to one
+/// shows them at once instead of reading and decoding them again.
+const MAX_BYTES: usize = 24 * 1024 * 1024;
+/// The most the budget grows to on a sharper screen: a 2× photo takes four times the bytes, and
+/// keeping 50 of them would take 96 MB.
+const MAX_SCALED_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SMALL_BYTES: usize = 8 * 1024 * 1024;
 /// An avatar of 128 × 128 pixels.
 const SMALL_BYTES: usize = 64 * 1024;
 /// Not every view says what it shows ([`begin`]): a picture drawn this
 /// recently counts as visible.
 const DRAWN_NOW: Duration = Duration::from_secs(2);
 const KEEP_TEXTURE: Duration = Duration::from_secs(5);
-const KEEP_PIXELS: Duration = Duration::from_secs(20);
+const KEEP_PIXELS: Duration = Duration::from_secs(60);
 
 pub type Source = (MediaSourceRef, FetchFormat);
 
@@ -72,6 +77,14 @@ impl Entry {
     }
 }
 
+/// The budget for the large pictures where previews are at most `side` pixels long
+/// ([`crate::preview_shrink::side`]).
+fn budget(side: u32) -> usize {
+    let at_1x = crate::media_model::IMAGE_MAX.0 as u64;
+    let scaled = MAX_BYTES as u64 * u64::from(side).pow(2) / at_1x.pow(2);
+    scaled.clamp(MAX_BYTES as u64, MAX_SCALED_BYTES as u64) as usize
+}
+
 /// What to free.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Freed<K> {
@@ -86,6 +99,8 @@ struct Ledger<K, V> {
     entries: HashMap<K, Entry>,
     bytes: usize,
     small_bytes: usize,
+    /// What the large pictures may take ([`Self::fit`]).
+    max_bytes: usize,
     seq: u64,
     /// What each view that tells ([`begin`]) shows, requested pictures too.
     visible: HashMap<V, HashSet<K>>,
@@ -98,6 +113,7 @@ impl<K, V> Default for Ledger<K, V> {
             entries: HashMap::new(),
             bytes: 0,
             small_bytes: 0,
+            max_bytes: MAX_BYTES,
             seq: 0,
             visible: HashMap::new(),
             hidden: false,
@@ -117,6 +133,11 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
         if let Some(keys) = view.and_then(|v| self.visible.get_mut(&v)) {
             keys.insert(key.clone());
         }
+    }
+
+    /// Previews are decoded to at most `side` pixels from here on.
+    fn fit(&mut self, side: u32) {
+        self.max_bytes = budget(side);
     }
 
     /// `key` was decoded to `bytes`, now or again.
@@ -177,7 +198,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
     }
 
     fn over_budget(&self) -> bool {
-        self.bytes > MAX_BYTES || self.small_bytes > MAX_SMALL_BYTES
+        self.bytes > self.max_bytes || self.small_bytes > MAX_SMALL_BYTES
     }
 
     fn by_kind(&self, kind: impl Fn(&K) -> &'static str) -> Vec<Usage> {
@@ -208,7 +229,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
     /// Takes out what has to go for the budget, the longest unseen first.
     fn trim(&mut self, now: Duration) -> Vec<K> {
         let mut freed = Vec::new();
-        for (small, limit) in [(false, MAX_BYTES), (true, MAX_SMALL_BYTES)] {
+        for (small, limit) in [(false, self.max_bytes), (true, MAX_SMALL_BYTES)] {
             if *self.shelf(small) <= limit {
                 continue;
             }
@@ -272,7 +293,7 @@ impl<K: Clone + Eq + Hash, V: Eq + Hash> Ledger<K, V> {
                 let over = if entry.small() {
                     self.small_bytes > MAX_SMALL_BYTES
                 } else {
-                    self.bytes > MAX_BYTES
+                    self.bytes > self.max_bytes
                 };
                 if over {
                     return Some((entry.drawn + DRAWN_NOW).saturating_sub(now));
@@ -409,6 +430,7 @@ pub fn ready(key: Key, images: Vec<Arc<RenderImage>>, extra: usize, cx: &mut App
     let bytes = images.iter().map(|image| pixel_bytes(image)).sum::<usize>() + extra;
     let media = cx.default_global::<Media>();
     let now = media.now();
+    media.ledger.fit(crate::preview_shrink::side());
     media.ledger.insert(key.clone(), bytes, now);
     let replaced = media.images.insert(key, images);
     drop_images(replaced, cx);
@@ -647,6 +669,30 @@ mod tests {
                     Freed::Texture(key) | Freed::Pixels(key) => *key >= 1000,
                 })
         );
+    }
+
+    #[test]
+    fn a_sharper_screen_gets_more_room_up_to_a_ceiling() {
+        assert_eq!(budget(400), MAX_BYTES);
+        assert_eq!(budget(500), MAX_BYTES / 16 * 25);
+        assert_eq!(budget(800), MAX_SCALED_BYTES);
+        assert_eq!(budget(1200), MAX_SCALED_BYTES);
+    }
+
+    #[test]
+    fn a_2x_screen_still_keeps_dozens_of_photos() {
+        // 4:3 photos as `preview_shrink` makes them at 1× and 2×.
+        let kept = |side: u32| {
+            let mut ledger = Ledger::<usize, usize>::default();
+            ledger.fit(side);
+            let photo = (side * (side * 3 / 4) * 4) as usize;
+            for key in 0..100 {
+                ledger.insert(key, photo, NOW);
+            }
+            ledger.trim(later(5));
+            ledger.entries.len()
+        };
+        assert_eq!((kept(400), kept(800)), (52, 34));
     }
 
     #[test]

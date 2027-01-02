@@ -259,7 +259,7 @@ async fn share_memory() {
     tokio::time::sleep(Duration::from_secs(phase_secs)).await;
     report("publishing only");
 
-    // The viewer: decode, copy, convert and a slot polled like the call view.
+    // The viewer: decode, convert and a slot polled like the call view.
     let slot = FrameSlot::new();
     let shown = Arc::new(AtomicU64::new(0));
     let polling = std::env::var("LK_UI").map_or(true, |v| v != "0");
@@ -294,11 +294,7 @@ async fn share_memory() {
             height: width * 9 / 16,
             fills: false,
         };
-        let open = move || {
-            let frames = NativeVideoStream::new(track.rtc_track());
-            let frames = frames.map(|frame| frames::from_native(&frame));
-            Some(frames.boxed())
-        };
+        let open = move || Some(NativeVideoStream::new(track.rtc_track()).boxed());
         // The session's own loop: it converts only while the slot is asked for frames.
         tokio::spawn(crate::session::receive_video(
             open,

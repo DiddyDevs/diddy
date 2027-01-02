@@ -1,5 +1,7 @@
 use diddy_core::RoomLink;
+use emojis::SkinTone;
 
+use crate::emoji::with_tone;
 use crate::icons::Icon;
 use crate::message_model::Available;
 
@@ -171,8 +173,8 @@ pub fn phone_groups(available: Available, has_reactions: bool) -> Vec<Vec<MenuIt
 const PHONE_REACTIONS: usize = 6;
 
 /// The emojis used most, filled up with common ones.
-pub fn phone_reactions(ranked: &[String]) -> Vec<String> {
-    let common = ["👍", "❤️", "😂", "😮", "😢", "🔥"].map(str::to_owned);
+pub fn phone_reactions(ranked: &[String], tone: SkinTone) -> Vec<String> {
+    let common = ["👍", "❤️", "😂", "😮", "😢", "🔥"].map(|emoji| with_tone(emoji, tone));
     let mut reactions: Vec<String> = Vec::new();
     for emoji in ranked.iter().take(PHONE_REACTIONS).chain(&common) {
         if reactions.len() < PHONE_REACTIONS && !reactions.contains(emoji) {
@@ -193,12 +195,12 @@ pub fn quick_reactions(ranked: &[String], can_react: bool) -> Vec<String> {
 pub const BAR_REACTIONS: usize = 3;
 
 /// The quick reactions of the action bar: the emojis used most, filled up with
-/// common ones so that there are always [`BAR_REACTIONS`].
-pub fn bar_reactions(ranked: &[String]) -> Vec<String> {
+/// common ones, in `tone`, so that there are always [`BAR_REACTIONS`].
+pub fn bar_reactions(ranked: &[String], tone: SkinTone) -> Vec<String> {
     let mut reactions: Vec<String> = ranked.iter().take(BAR_REACTIONS).cloned().collect();
-    for common in ["👍", "❤️", "😂"] {
-        if reactions.len() < BAR_REACTIONS && !reactions.iter().any(|used| used == common) {
-            reactions.push(common.to_owned());
+    for common in ["👍", "❤️", "😂"].map(|emoji| with_tone(emoji, tone)) {
+        if reactions.len() < BAR_REACTIONS && !reactions.contains(&common) {
+            reactions.push(common);
         }
     }
     reactions
@@ -266,8 +268,11 @@ mod tests {
         assert_eq!(groups.concat().len() + 1, rows);
 
         let own = ["😂".to_owned(), "🦀".to_owned()];
-        assert_eq!(phone_reactions(&own), ["😂", "🦀", "👍", "❤️", "😮", "😢"]);
-        assert_eq!(phone_reactions(&[]).len(), 6);
+        assert_eq!(
+            phone_reactions(&own, SkinTone::Default),
+            ["😂", "🦀", "👍", "❤️", "😮", "😢"]
+        );
+        assert_eq!(phone_reactions(&[], SkinTone::Default).len(), 6);
     }
 
     fn everything() -> Available {
@@ -482,11 +487,17 @@ mod tests {
 
     #[test]
     fn the_bar_always_offers_three_reactions() {
-        assert_eq!(bar_reactions(&[]), ["👍", "❤️", "😂"]);
-        assert_eq!(bar_reactions(&["🎉".into()]), ["🎉", "👍", "❤️"]);
-        assert_eq!(bar_reactions(&["❤️".into()]), ["❤️", "👍", "😂"]);
+        let bar = |ranked: &[String]| bar_reactions(ranked, SkinTone::Default);
+        assert_eq!(bar(&[]), ["👍", "❤️", "😂"]);
+        assert_eq!(bar(&["🎉".into()]), ["🎉", "👍", "❤️"]);
+        assert_eq!(bar(&["❤️".into()]), ["❤️", "👍", "😂"]);
         let many = ["1", "2", "3", "4"].map(str::to_owned);
-        assert_eq!(bar_reactions(&many), ["1", "2", "3"]);
+        assert_eq!(bar(&many), ["1", "2", "3"]);
+        // The common ones have the chosen tone, and none stands there twice.
+        assert_eq!(
+            bar_reactions(&["👍🏽".into()], SkinTone::Medium),
+            ["👍🏽", "❤️", "😂"]
+        );
     }
 
     #[test]

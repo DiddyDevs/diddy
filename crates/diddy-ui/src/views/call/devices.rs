@@ -13,6 +13,71 @@ use crate::state::AppState;
 use crate::theme::{ActiveTheme as _, font_size, fs};
 use crate::views::settings::controls::slider;
 
+fn select_device(
+    kind: CallDeviceKind,
+    id: Option<String>,
+    cx: &mut gpui::App,
+) -> gpui::Task<anyhow::Result<()>> {
+    let switching = AppState::global(cx)
+        .read(cx)
+        .core()
+        .set_call_device(kind, id.clone());
+    cx.spawn(async move |cx| {
+        switching.await?;
+        cx.update(|cx| {
+            if kind == CallDeviceKind::Camera {
+                AppState::global(cx).update(cx, |state, cx| {
+                    state.calls.clear_camera_error();
+                    cx.notify();
+                });
+            }
+            prefs::edit(cx, |settings| settings.call_devices.set_device(kind, id));
+            crate::audio::device_changed(kind, cx);
+        });
+        Ok(())
+    })
+}
+
+pub(in crate::views) fn switch_camera(cx: &mut gpui::App) {
+    let state = AppState::global(cx);
+    let room = super::command_room(state.read(cx));
+    let list = state.read(cx).core().call_camera_devices();
+    state.update(cx, |state, cx| {
+        state.calls.clear_camera_error();
+        cx.notify();
+    });
+    cx.spawn(async move |cx| {
+        let result = async {
+            let devices = list.await?;
+            let switching = cx.update(|cx| {
+                if state.read(cx).calls.active_room() != Some(&room) {
+                    return None;
+                }
+                let kind = CallDeviceKind::Camera;
+                let id = crate::call_state::next_camera(
+                    &devices,
+                    prefs::get(cx).call_devices.device(kind),
+                )?;
+                Some(select_device(kind, Some(id), cx))
+            });
+            if let Some(switching) = switching {
+                switching.await?;
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(error) = result {
+            state.update(cx, |state, cx| {
+                state
+                    .calls
+                    .camera_failed(&room, crate::call_state::error_text(&error));
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
 pub struct DeviceMenu {
     kind: CallDeviceKind,
     routes: Option<gpui::Entity<Routes>>,
@@ -75,20 +140,11 @@ impl DeviceMenu {
         if self.switching || prefs::get(cx).call_devices.device(kind) == id.as_deref() {
             return;
         }
-        let switching = AppState::global(cx)
-            .read(cx)
-            .core()
-            .set_call_device(kind, id.clone());
+        let switching = select_device(kind, id, cx);
         self.switching = true;
         self.error = None;
         cx.spawn(async move |this, cx| {
             let result = switching.await;
-            if result.is_ok() {
-                cx.update(|cx| {
-                    prefs::edit(cx, |settings| settings.call_devices.set_device(kind, id));
-                    crate::audio::device_changed(kind, cx);
-                });
-            }
             let _ = this.update(cx, |this, cx| {
                 this.switching = false;
                 this.error = result
@@ -99,6 +155,14 @@ impl DeviceMenu {
         })
         .detach();
         cx.notify();
+    }
+
+    /// None while they are still being listed.
+    pub(super) fn device_count(&self) -> usize {
+        match &self.devices {
+            Some(Ok(devices)) => devices.len(),
+            _ => 0,
+        }
     }
 
     fn title(&self) -> &'static str {

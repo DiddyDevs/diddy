@@ -6,6 +6,7 @@ import "./background.js";
 import "./login.js";
 import "./sounds.js";
 import "./video.js";
+import "./pictures.js";
 import {preparePlugins} from "./plugins.js";
 import "./calls.js";
 // Loads the app and says in words what went wrong when it cannot. A module of
@@ -46,9 +47,26 @@ if (!navigator.clipboard) {
   });
 }
 
+// The smallest module with a SIMD instruction: valid only where the client, which is compiled
+// with SIMD, can load.
+const simd = new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0,
+  10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11,
+]);
+
+async function loadConfig() {
+  const response = await fetch("./config.json", { cache: "no-store" });
+  if (!response.ok) throw new Error("Cannot load config.json");
+  return response.json();
+}
+
 async function start(release) {
   if (typeof WebAssembly !== "object") {
     fail("This browser cannot run Diddy: it has no WebAssembly.");
+    return;
+  }
+  if (!WebAssembly.validate(simd)) {
+    fail("This browser cannot run Diddy: it has no WebAssembly SIMD. Update it and try again.");
     return;
   }
   const probe = document.createElement("canvas");
@@ -77,10 +95,11 @@ async function start(release) {
 
   try {
     const { default: init, start: run } = await import("./diddy.js");
-    const response = await fetch("./config.json", { cache: "no-store" });
-    if (!response.ok) throw new Error("Cannot load config.json");
-    const { homeserver } = await response.json();
-    await Promise.all([init(), preparePlugins().catch(() => console.warn("Bundled plugins unavailable"))]);
+    const [{ homeserver }] = await Promise.all([
+      loadConfig(),
+      init(),
+      preparePlugins().catch(() => console.warn("Bundled plugins unavailable")),
+    ]);
     run(homeserver);
     return true;
   } catch (error) {

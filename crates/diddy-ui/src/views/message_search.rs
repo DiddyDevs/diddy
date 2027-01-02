@@ -1,42 +1,45 @@
 //! Message search: a page with a search field, one row of filters (Home or a
 //! space, Global, picked rooms, order) and the results grouped by room; a
 //! click on a result shows the message in its room. An encrypted room on its
-//! own is searched on this device, stretch by stretch of its history. The rules
-//! are in [`crate::search_model`]; this view sends the queries and draws the
-//! answers.
+//! own is searched on this device, stretch by stretch of its history; each shows
+//! its results before the next is there. The rules are in
+//! [`crate::search_model`]; this view sends the queries and draws the answers.
 
 use std::collections::HashMap;
 
+use diddy_core::search::HistoryTrail;
 use diddy_core::{RoomSenders, RoomSummary, SearchHit, SearchOrder};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, Focusable, FontWeight, Global, HighlightStyle,
-    Pixels, Point, ScrollHandle, StyledText, Window, anchored, deferred, div, px,
+    AnyElement, App, ClickEvent, ElementId, Entity, FocusHandle, Focusable, FontWeight, Global,
+    HighlightStyle, ListAlignment, ListOffset, ListState, Pixels, Point, ScrollHandle, StyledText,
+    Task, Window, anchored, canvas, deferred, div, list, px,
 };
 
 use super::page_kit::{
-    Tone, chip, error_state, field_label, list_card, list_row, note, page_body, page_column,
+    Tone, chip, error_state, field_label, list_card_slice, list_row, note, page_column, page_foot,
     page_header, pill, room_avatar, search_field, section_title, skeleton_rows,
 };
 use super::trust_mark;
-use crate::components::bounce::bounce;
+use crate::components::bounce::{Scrolls, bounce, list_room};
 use crate::components::sheet::PopoverSheet;
 use crate::components::{
     Avatar, Button, ContextMenu, EmptyState, IconButton, IconButtonSize, InputEvent, TextInput,
-    h_flex, icon, kbd, v_flex, virtual_rows,
+    focus, h_flex, icon, kbd, v_flex, virtual_rows,
 };
 use crate::icons::Icon;
-use crate::load_more_model::{Paging, remaining_below, should_load_more};
+use crate::load_more_model::{LOAD_WITHIN, Paging, should_load_more};
 use crate::name_search::folded;
 use crate::native::FieldKind;
 use crate::search_model::{
-    ENCRYPTED_NOTE, Handoff, NO_ROOMS_TEXT, PRIVATE_NOTE, SearchFilter, SearchList, SearchRequest,
-    SearchScope, SearchStatus, base_label, escape_clears, is_private, match_ranges,
-    no_results_text, order_label, picker_rows, results_title, rooms_to_search, searched_back_to,
-    undecrypted_text,
+    ENCRYPTED_NOTE, Handoff, ListEnd, NO_ROOMS_TEXT, PRIVATE_NOTE, SearchFilter, SearchList,
+    SearchRequest, SearchRow, SearchScope, SearchStatus, base_label, escape_clears, is_private,
+    list_end, match_ranges, no_results_text, order_label, picker_rows, place_of, results_title,
+    rooms_to_search, search_rows, searched_back_to, undecrypted_text,
 };
 use crate::sender_model::sender_color;
 use crate::settings;
+use crate::space_model::changed_rows;
 use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 use crate::timeline_model::{local_date_label, local_header_time_label};
@@ -56,6 +59,15 @@ fn retry_request(input: &str, list: &mut SearchList) -> Option<SearchRequest> {
 
 /// Height of a row of "Select Rooms".
 const PICK_ROW: f32 = 36.;
+
+/// How far outside the view the rows are measured ahead. More than where the next page loads: the
+/// end of the results is known by the time it comes that near.
+const OVERDRAW: f32 = 600.;
+const _: () = assert!(OVERDRAW > LOAD_WITHIN);
+
+/// What stays in view around the result the keyboard is on: a piece of the next one, behind the
+/// header of a room if need be, as Tab only reaches what is built.
+const AROUND_FOCUS: f32 = 72.;
 
 /// A term to search everywhere for, left for the page of Home by the quick
 /// switcher.
@@ -77,7 +89,19 @@ pub struct MessageSearchView {
     term: Entity<TextInput>,
     filter: SearchFilter,
     list: SearchList,
-    scroll: ScrollHandle,
+    /// The private search under way. Dropping it ends its requests.
+    history: Option<Task<()>>,
+    /// Looks through the messages stored on this device for it, beside the requests.
+    stored: Option<Task<()>>,
+    /// What its rounds hand on to the next, also after a click on "Search older messages".
+    trail: HistoryTrail,
+    /// The whole page below its header, with a row for each of `rows`.
+    results: ListState,
+    rows: Vec<SearchRow>,
+    /// The revision of the hits and the end that `rows` are for.
+    rows_of: Option<(u64, Option<ListEnd>)>,
+    /// The root font size the rows were measured with.
+    rem: Pixels,
     /// Only one menu can cover the results at a time.
     menu: Option<(FilterMenu, Point<Pixels>)>,
     /// The "Select Rooms" popover, while open.
@@ -110,6 +134,21 @@ fn sort_title(order: SearchOrder, phone: bool) -> &'static str {
     } else {
         order_label(order)
     }
+}
+
+/// Inside the result with `focus`: scrolls it into view while the keyboard is on it.
+fn reveal_focused(focus: &FocusHandle, window: &Window) -> Option<impl IntoElement + use<>> {
+    (focus.is_focused(window) && window.last_input_was_keyboard()).then(|| {
+        canvas(
+            |bounds, window, _| {
+                let around = fs(AROUND_FOCUS).to_pixels(window.rem_size());
+                window.request_autoscroll(bounds.dilate(around));
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .inset_0()
+    })
 }
 
 /// The rooms being picked before "Save" applies them.
@@ -175,7 +214,11 @@ impl MessageSearchView {
             this.take_pending(window, cx)
         })
         .detach();
-        term.focus_handle(cx).focus(window, cx);
+        let focus = term.focus_handle(cx);
+        focus.focus(window, cx);
+        let results = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+        // Typing goes on while the field is scrolled out of view.
+        results.splice_focusable(0..0, [Some(focus)]);
         let mut view = Self {
             timeline,
             state,
@@ -183,7 +226,13 @@ impl MessageSearchView {
             term,
             filter,
             list: SearchList::default(),
-            scroll: ScrollHandle::new(),
+            history: None,
+            stored: None,
+            trail: HistoryTrail::default(),
+            results,
+            rows: vec![SearchRow::Controls],
+            rows_of: None,
+            rem: window.rem_size(),
             menu: None,
             picker: None,
             senders: HashMap::new(),
@@ -230,11 +279,20 @@ impl MessageSearchView {
         let term = self.term.read(cx).value().to_owned();
         let all = &self.state.read(cx).rooms;
         let request = self.list.search(&term, rooms, self.filter.order, all);
-        self.scroll.set_offset(Point::default());
+        self.results.scroll_to(ListOffset::default());
         match request {
             Some(request) => self.send(request, cx),
-            None => cx.notify(),
+            None => {
+                self.stop_history();
+                cx.notify();
+            }
         }
+    }
+
+    /// Nobody waits for the private search any more.
+    fn stop_history(&mut self) {
+        self.history = None;
+        self.stored = None;
     }
 
     fn change_scope(&mut self, global: bool, cx: &mut Context<Self>) {
@@ -265,9 +323,10 @@ impl MessageSearchView {
 
     fn finish_refresh(&mut self, request: Option<SearchRequest>, cx: &mut Context<Self>) {
         if let Some(request) = request {
-            self.scroll.set_offset(Point::default());
+            self.results.scroll_to(ListOffset::default());
             self.send(request, cx);
         } else {
+            self.stop_history();
             cx.notify();
         }
     }
@@ -276,6 +335,7 @@ impl MessageSearchView {
         self.term
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.list.search("", None, self.filter.order, &[]);
+        self.stop_history();
         cx.notify();
     }
 
@@ -304,6 +364,7 @@ impl MessageSearchView {
             self.search_history(request, cx);
             return;
         }
+        self.stop_history();
         let response = self.state.read(cx).core().search_messages(request.query);
         let generation = request.generation;
         cx.spawn(async move |this, cx| {
@@ -323,8 +384,9 @@ impl MessageSearchView {
         cx.notify();
     }
 
-    /// Searches the history of an encrypted room on this device. The first page shows what
-    /// the loaded messages have while the older ones are fetched.
+    /// Searches the history of an encrypted room on this device, in place of the search under
+    /// way. What the loaded messages have shows at once, then what the stored ones have, both
+    /// while the older ones are fetched, and then what each round of them has.
     fn search_history(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
         let SearchRequest {
             generation, query, ..
@@ -333,6 +395,7 @@ impl MessageSearchView {
             return;
         };
         if query.next_batch.is_none() {
+            self.trail = HistoryTrail::default();
             let (items, filter) = self.timeline.read(cx).loaded_messages(&room);
             let loaded = diddy_core::search::search_loaded(
                 &room,
@@ -344,24 +407,57 @@ impl MessageSearchView {
             if self.list.preview(generation, loaded.hits) {
                 self.load_senders(cx);
             }
+            self.search_stored(generation, room.clone(), query.term.clone(), cx);
         }
-        let response =
-            self.state
-                .read(cx)
-                .core()
-                .search_room_history(room, query.term, query.next_batch);
-        cx.spawn(async move |this, cx| {
-            let result = response.await.map_err(|err| format!("{err:#}"));
-            this.update(cx, |this, cx| {
-                if this.list.apply_history(generation, result) {
+        let core = self.state.read(cx).core().clone();
+        let trail = self.trail.clone();
+        let (term, first) = (query.term, query.next_batch);
+        self.history = Some(cx.spawn(async move |this, cx| {
+            let mut from = first;
+            loop {
+                let round =
+                    core.search_history_round(room.clone(), term.clone(), from, trail.clone());
+                let result = round.await.map_err(|err| format!("{err:#}"));
+                let next = this.update(cx, |this, cx| {
+                    if !this.list.apply_history(generation, result) {
+                        return None;
+                    }
                     this.load_senders(cx);
                     cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+                    this.list.next_round()
+                });
+                let Ok(Some(next)) = next else {
+                    return;
+                };
+                from = next.query.next_batch;
+            }
+        }));
         cx.notify();
+    }
+
+    /// Lists what the messages stored on this device have for the private search `generation`.
+    fn search_stored(
+        &mut self,
+        generation: u64,
+        room: String,
+        term: String,
+        cx: &mut Context<Self>,
+    ) {
+        let core = self.state.read(cx).core();
+        let stored = core.search_stored_history(room, term);
+        self.stored = Some(cx.spawn(async move |this, cx| match stored.await {
+            Ok(hits) => {
+                this.update(cx, |this, cx| {
+                    if this.list.preview(generation, hits) {
+                        this.load_senders(cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            // The rounds find the same.
+            Err(err) => tracing::warn!("searching the stored messages failed: {err:#}"),
+        }));
     }
 
     /// Asks once for the power tags of every room in the results.
@@ -463,6 +559,29 @@ impl MessageSearchView {
             kbd("Enter", theme).into_any_element()
         };
         search_field(&self.term, Some(trailing), theme).into_any_element()
+    }
+
+    /// The top of the page: the search field, the filters and who gets to see the term.
+    fn render_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let note = if self.private_search(cx) {
+            PRIVATE_NOTE
+        } else {
+            ENCRYPTED_NOTE
+        };
+        v_flex()
+            .pt(px(16.))
+            .gap(px(if theme.cell.is_some() { 5. } else { 12. }))
+            .child(self.render_search_field(theme, cx))
+            .child(self.render_filters(theme, cx))
+            .child(
+                h_flex()
+                    .gap(px(6.))
+                    .text_size(fs(font_size::CAPTION))
+                    .text_color(theme.muted_foreground)
+                    .child(icon(Icon::Lock, px(12.)))
+                    .child(div().flex_1().min_w_0().child(diddy_i18n::text(note))),
+            )
+            .into_any_element()
     }
 
     fn render_filters(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -602,130 +721,196 @@ impl MessageSearchView {
             .into_any_element()
     }
 
-    fn render_group(
+    /// Brings `rows` up to date, and tells the list which of them changed.
+    fn sync_rows(&mut self) {
+        let of = (self.list.revision(), list_end(&self.list));
+        if self.rows_of == Some(of) {
+            return;
+        }
+        self.rows_of = Some(of);
+        let rows = search_rows(&self.list);
+        let keys = |rows: &[SearchRow]| rows.iter().map(SearchRow::key).collect::<Vec<_>>();
+        if let Some((range, count)) = changed_rows(&keys(&self.rows), &keys(&rows)) {
+            let top = self.results.logical_scroll_top();
+            self.results.splice(range, count);
+            if let Some(item_ix) = place_of(&self.rows, top.item_ix, &rows) {
+                self.results.scroll_to(ListOffset { item_ix, ..top });
+            }
+        }
+        self.rows = rows;
+    }
+
+    fn render_row(
         &self,
         index: usize,
-        room_id: &str,
-        hits: &[SearchHit],
-        marks: &[&str],
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let Some(row) = self.rows.get(index) else {
+            return div().into_any_element();
+        };
+        let content = match row {
+            SearchRow::Controls => self.render_controls(theme, cx),
+            SearchRow::NoHits => div()
+                .pt(px(20.))
+                .child(self.render_no_hits(theme, cx))
+                .into_any_element(),
+            SearchRow::Title => div()
+                .pt(px(20.))
+                .text_size(fs(font_size::CAPTION))
+                .text_color(theme.muted_foreground)
+                .child(results_title(self.list.term()))
+                .into_any_element(),
+            SearchRow::Room { hit, .. } => match self.list.hits().get(*hit) {
+                Some(hit) => self.render_room(&hit.room_id, theme, cx),
+                None => div().into_any_element(),
+            },
+            SearchRow::Hit {
+                hit, top, bottom, ..
+            } => match self.list.hits().get(*hit) {
+                Some(hit) => list_card_slice(theme, *top, *bottom)
+                    .child(self.render_hit(hit, theme, window, cx))
+                    .into_any_element(),
+                None => div().into_any_element(),
+            },
+            SearchRow::End(end) => div()
+                .pt(px(20.))
+                .child(self.render_end(*end, theme, cx))
+                .into_any_element(),
+            // Not padding of the list: that shows the search field again, which the list keeps
+            // under its last row while it has the focus and is out of view.
+            SearchRow::Foot => div().h(page_foot()).into_any_element(),
+        };
+        div()
+            .w_full()
+            .px(px(16.))
+            .child(page_column().child(content))
+            .into_any_element()
+    }
+
+    /// The room above its results.
+    fn render_room(&self, room_id: &str, theme: &Theme, cx: &Context<Self>) -> AnyElement {
+        let state = self.state.read(cx);
+        let room = state.rooms.iter().find(|room| room.id == room_id);
+        let name = room.map_or(room_id, RoomSummary::title);
+        h_flex()
+            .pt(px(20.))
+            .pb(px(8.))
+            .gap(px(8.))
+            .child(room_avatar(room, name, room_id, 20., theme))
+            .child(section_title(name.to_owned()))
+            .into_any_element()
+    }
+
+    fn render_hit(
+        &self,
+        hit: &SearchHit,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = |name: &str| ElementId::Name(format!("{name}-{}", hit.event_id).into());
+        let focus = window
+            .use_keyed_state(id("search-hit-focus"), cx, |_, cx| {
+                cx.focus_handle().tab_index(0).tab_stop(true)
+            })
+            .read(cx)
+            .clone();
         let legacy = settings::store(cx)
             .read(cx)
             .settings()
             .legacy_username_color;
-        let senders = self.senders.get(room_id);
         let state = self.state.read(cx);
-        let room = state.rooms.iter().find(|room| room.id == room_id);
-        let name = room.map_or(room_id, RoomSummary::title);
         let mark = HighlightStyle {
             background_color: Some(theme.primary.opacity(0.28)),
             font_weight: Some(FontWeight::SEMIBOLD),
             ..Default::default()
         };
-        let rows: Vec<AnyElement> = hits
-            .iter()
-            .enumerate()
-            .map(|(row, hit)| {
-                let ranges = match_ranges(&hit.snippet, marks.iter().copied());
-                let text = StyledText::new(hit.snippet.clone())
-                    .with_highlights(ranges.into_iter().map(|range| (range, mark)));
-                let tag = senders.map(|senders| senders.tag_of(&hit.sender_id));
-                let color = sender_color(
-                    &hit.sender_id,
-                    state.profile(&hit.sender_id),
-                    tag.as_ref().and_then(|tag| tag.color.as_deref()),
-                    legacy,
-                    theme,
-                )
-                .unwrap_or(theme.foreground);
-                let room_id = hit.room_id.clone();
-                let event_id = hit.event_id.clone();
-                let jump = h_flex()
-                    .flex_none()
-                    .gap(px(4.))
-                    .invisible()
-                    .group_hover("search-hit", |el| el.visible())
-                    .text_size(fs(font_size::CAPTION))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.muted_foreground)
-                    .child(diddy_i18n::t!("Jump"))
-                    .child(icon(Icon::ArrowRight, px(14.)));
-                list_row(
-                    ElementId::NamedInteger("search-hit".into(), (index * 1000 + row) as u64),
-                    theme,
-                )
-                .group("search-hit")
-                .items_start()
-                .child(
-                    Avatar::new(hit.sender_name.clone())
-                        .seed(hit.sender_id.clone())
-                        .place(crate::avatar_motion_model::AvatarPlace::Chat)
-                        .image(
-                            state
-                                .profile(&hit.sender_id)
-                                .and_then(|profile| profile.avatar_url.clone()),
-                        )
-                        .size(px(32.)),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap(px(2.))
-                        .child(
-                            h_flex()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(fs(font_size::BODY))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(color)
-                                        .child(hit.sender_name.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(fs(font_size::CAPTION))
-                                        .text_color(theme.muted_foreground)
-                                        .child(local_header_time_label(hit.timestamp_ms)),
-                                )
-                                .children(trust_mark::sign(
-                                    ElementId::NamedInteger(
-                                        "search-hit-trust".into(),
-                                        (index * 1000 + row) as u64,
-                                    ),
-                                    hit.trust,
-                                    theme,
-                                ))
-                                .child(div().flex_1())
-                                .child(jump),
-                        )
-                        .child(
-                            div()
-                                .text_size(fs(font_size::BODY))
-                                .line_height(fs(19.))
-                                .child(text),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.open_hit(room_id.clone(), event_id.clone(), cx)
-                }))
-                .into_any_element()
-            })
-            .collect();
-        v_flex()
-            .gap(px(8.))
+        let ranges = match_ranges(&hit.snippet, self.list.marks());
+        let text = StyledText::new(hit.snippet.clone())
+            .with_highlights(ranges.into_iter().map(|range| (range, mark)));
+        let tag = self
+            .senders
+            .get(&hit.room_id)
+            .map(|senders| senders.tag_of(&hit.sender_id));
+        let color = sender_color(
+            &hit.sender_id,
+            state.profile(&hit.sender_id),
+            tag.as_ref().and_then(|tag| tag.color.as_deref()),
+            legacy,
+            theme,
+        )
+        .unwrap_or(theme.foreground);
+        let room_id = hit.room_id.clone();
+        let event_id = hit.event_id.clone();
+        let jump = h_flex()
+            .flex_none()
+            .gap(px(4.))
+            .invisible()
+            .group_hover("search-hit", |el| el.visible())
+            .text_size(fs(font_size::CAPTION))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.muted_foreground)
+            .child(diddy_i18n::t!("Jump"))
+            .child(icon(Icon::ArrowRight, px(14.)));
+        let ring = focus::inner_ring(theme);
+        list_row(id("search-hit"), theme)
+            .track_focus(&focus)
+            .focus_visible(move |el| el.shadow(ring))
+            .group("search-hit")
+            .relative()
+            .items_start()
+            .children(reveal_focused(&focus, window))
             .child(
-                h_flex()
-                    .gap(px(8.))
-                    .child(room_avatar(room, name, room_id, 20., theme))
-                    .child(section_title(name.to_owned())),
+                Avatar::new(hit.sender_name.clone())
+                    .seed(hit.sender_id.clone())
+                    .place(crate::avatar_motion_model::AvatarPlace::Chat)
+                    .image(
+                        state
+                            .profile(&hit.sender_id)
+                            .and_then(|profile| profile.avatar_url.clone()),
+                    )
+                    .size(px(32.)),
             )
-            .child(list_card(theme).children(rows))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(px(2.))
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(fs(font_size::BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(color)
+                                    .child(hit.sender_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(fs(font_size::CAPTION))
+                                    .text_color(theme.muted_foreground)
+                                    .child(local_header_time_label(hit.timestamp_ms)),
+                            )
+                            .children(trust_mark::sign(id("search-hit-trust"), hit.trust, theme))
+                            .child(div().flex_1())
+                            .child(jump),
+                    )
+                    .child(
+                        div()
+                            .text_size(fs(font_size::BODY))
+                            .line_height(fs(19.))
+                            .child(text),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_hit(room_id.clone(), event_id.clone(), cx)
+            }))
             .into_any_element()
     }
 
@@ -765,14 +950,15 @@ impl MessageSearchView {
             return None;
         }
         let more = *self.list.status() == SearchStatus::More;
+        // Also between the rounds of a search that reads on.
         let searched_to = self
             .list
             .searched_to_ms()
-            .filter(|_| more)
+            .filter(|_| more || *self.list.status() == SearchStatus::Loading)
             .map(|sent| searched_back_to(&local_date_label(sent)));
         let count = self.list.unreadable();
         let unreadable = (count > 0).then(|| undecrypted_text(count));
-        if !more && unreadable.is_none() {
+        if !more && searched_to.is_none() && unreadable.is_none() {
             return None;
         }
         let older = more.then(|| {
@@ -794,92 +980,97 @@ impl MessageSearchView {
         )
     }
 
-    fn render_results(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let term = self.list.term().to_owned();
-        let show_retry = retry_matches(self.term.read(cx).value(), &self.list);
-        let retry = |cx: &mut Context<Self>| {
+    /// While results are on their way: how far a private search got, and placeholders.
+    fn render_loading(&self, rows: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .gap(px(12.))
+            .children(self.render_history(theme, cx))
+            .child(skeleton_rows(rows, theme))
+            .into_any_element()
+    }
+
+    /// Asks again for what failed, unless the field has another term by now.
+    fn render_retry(&self, cx: &mut Context<Self>) -> Option<Button> {
+        retry_matches(self.term.read(cx).value(), &self.list).then(|| {
             Button::new("search-retry", diddy_i18n::t!("Retry"))
                 .secondary()
                 .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
-        };
-        if self.list.hits().is_empty() {
-            match self.list.status() {
-                SearchStatus::Idle if theme.cell.is_some() => return div().into_any_element(),
-                SearchStatus::Idle => {
-                    return EmptyState::new(Icon::Search, diddy_i18n::t!("Search Messages"))
-                        .text(diddy_i18n::t!("Type a keyword to find messages."))
-                        .compact()
-                        .into_any_element();
-                }
-                SearchStatus::End => {
-                    return v_flex()
-                        .gap(px(12.))
-                        .child(self.render_nothing(cx))
-                        .children(self.render_history(theme, cx))
-                        .into_any_element();
-                }
-                SearchStatus::Loading => return skeleton_rows(5, theme).into_any_element(),
-                SearchStatus::More => {
-                    return self
-                        .render_history(theme, cx)
-                        .unwrap_or_else(|| skeleton_rows(5, theme).into_any_element());
-                }
-                SearchStatus::Failed(error) => {
-                    let title = diddy_i18n::t!("Search failed");
-                    return if show_retry {
-                        error_state(title, error.clone(), retry(cx))
-                    } else {
-                        EmptyState::new(Icon::Warning, title)
-                            .text(error.clone())
-                            .into_any_element()
-                    };
+        })
+    }
+
+    /// In place of results while there are none.
+    fn render_no_hits(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match self.list.status() {
+            SearchStatus::Idle if theme.cell.is_some() => div().into_any_element(),
+            SearchStatus::Idle => EmptyState::new(Icon::Search, diddy_i18n::t!("Search Messages"))
+                .text(diddy_i18n::t!("Type a keyword to find messages."))
+                .compact()
+                .into_any_element(),
+            SearchStatus::End => v_flex()
+                .gap(px(12.))
+                .child(self.render_nothing(cx))
+                .children(self.render_history(theme, cx))
+                .into_any_element(),
+            SearchStatus::Loading => self.render_loading(5, theme, cx),
+            SearchStatus::More => self
+                .render_history(theme, cx)
+                .unwrap_or_else(|| skeleton_rows(5, theme).into_any_element()),
+            SearchStatus::Failed(error) => {
+                let title = diddy_i18n::t!("Search failed");
+                match self.render_retry(cx) {
+                    Some(retry) => error_state(title, error.clone(), retry),
+                    None => EmptyState::new(Icon::Warning, title)
+                        .text(error.clone())
+                        .into_any_element(),
                 }
             }
         }
-        let hits = self.list.hits();
-        let marks = self.list.marks();
-        let groups: Vec<AnyElement> = self
-            .list
-            .groups()
-            .into_iter()
-            .enumerate()
-            .map(|(index, group)| {
-                self.render_group(index, &group.room_id, &hits[group.hits], &marks, theme, cx)
-            })
-            .collect();
-        let end: Option<AnyElement> = match self.list.status() {
-            // More results load as the end of the list comes near, but in a private search
-            // only on a click.
-            SearchStatus::Loading => Some(skeleton_rows(2, theme).into_any_element()),
-            SearchStatus::More => Some(
-                self.render_history(theme, cx)
-                    .unwrap_or_else(|| skeleton_rows(2, theme).into_any_element()),
-            ),
-            SearchStatus::Failed(error) => Some(
-                note(Tone::Critical, theme)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(diddy_i18n::t!("Search failed")),
-                    )
-                    .child(error.clone())
-                    .when(show_retry, |note| note.child(h_flex().child(retry(cx))))
-                    .into_any_element(),
-            ),
-            SearchStatus::End => self.render_history(theme, cx),
-            SearchStatus::Idle => None,
+    }
+
+    /// Under the results. More of them load as this comes near, but in a private search only a
+    /// few rounds per click.
+    fn render_end(&self, end: ListEnd, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        match (end, self.list.status()) {
+            (ListEnd::Skeleton, _) => self.render_loading(2, theme, cx),
+            (ListEnd::History, _) => div()
+                .children(self.render_history(theme, cx))
+                .into_any_element(),
+            (ListEnd::Failed, SearchStatus::Failed(error)) => note(Tone::Critical, theme)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(diddy_i18n::t!("Search failed")),
+                )
+                .child(error.clone())
+                .children(self.render_retry(cx).map(|retry| h_flex().child(retry)))
+                .into_any_element(),
+            (ListEnd::Failed, _) => div().into_any_element(),
+        }
+    }
+
+    /// Asks for the next page near the end of the results. Goes after the list, which has
+    /// measured its rows by then.
+    fn load_near_end(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let status = self.list.status();
+        let paging = Paging {
+            has_more: self.list.loads_on_scroll(),
+            loading: status == &SearchStatus::Loading,
+            failed: matches!(status, SearchStatus::Failed(_)),
         };
-        v_flex()
-            .gap(px(20.))
-            .child(
-                div()
-                    .text_size(fs(font_size::CAPTION))
-                    .text_color(theme.muted_foreground)
-                    .child(results_title(&term)),
-            )
-            .children(groups)
-            .children(end)
-            .into_any_element()
+        let results = self.results.clone();
+        let view = cx.weak_entity();
+        canvas(
+            move |_, _, cx| {
+                if should_load_more(list_room(&results, px(0.)).down, paging) {
+                    cx.defer(move |cx| {
+                        view.update(cx, |this, cx| this.load_more(cx)).ok();
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_0()
     }
 
     fn render_filter_menu(&self, cx: &mut Context<Self>) -> Option<ContextMenu> {
@@ -1161,56 +1352,36 @@ impl Render for MessageSearchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         let theme = cx.theme().clone();
-        // Near the end of the results the next page is asked for.
-        let status = self.list.status();
-        let paging = Paging {
-            has_more: self.list.loads_on_scroll(),
-            loading: status == &SearchStatus::Loading,
-            failed: matches!(status, SearchStatus::Failed(_)),
-        };
-        let remaining = remaining_below(
-            f32::from(self.scroll.offset().y),
-            f32::from(self.scroll.max_offset().y),
-        );
-        if should_load_more(remaining, paging) {
-            cx.defer_in(window, |this, _, cx| this.load_more(cx));
+        let rem = window.rem_size();
+        if std::mem::replace(&mut self.rem, rem) != rem {
+            self.results.remeasure();
         }
+        self.sync_rows();
         self.update_choices(cx);
-        let note = if self.private_search(cx) {
-            PRIVATE_NOTE
-        } else {
-            ENCRYPTED_NOTE
-        };
         let header = page_header(Icon::Search, diddy_i18n::t!("Message Search"), None, cx);
-        let column = page_column()
-            .gap(px(20.))
-            .child(
-                v_flex()
-                    .gap(px(if theme.cell.is_some() { 5. } else { 12. }))
-                    .child(self.render_search_field(&theme, cx))
-                    .child(self.render_filters(&theme, cx))
-                    .child(
-                        h_flex()
-                            .gap(px(6.))
-                            .text_size(fs(font_size::CAPTION))
-                            .text_color(theme.muted_foreground)
-                            .child(icon(Icon::Lock, px(12.)))
-                            .child(div().flex_1().min_w_0().child(diddy_i18n::text(note))),
-                    ),
+        let rows = {
+            let theme = theme.clone();
+            list(
+                self.results.clone(),
+                cx.processor(move |this, index, window, cx| {
+                    this.render_row(index, &theme, window, cx)
+                }),
             )
-            .child(self.render_results(&theme, cx));
+            .flex_1()
+            .w_full()
+        };
         v_flex()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(header)
             .child(bounce(
                 "message-search-body-ends",
-                self.scroll.clone(),
-                page_body("message-search-body")
-                    .track_scroll(&self.scroll)
-                    .child(column),
+                Scrolls::list(self.results.clone(), px(0.)),
+                rows,
             ))
+            .child(self.load_near_end(cx))
             .children(self.render_filter_menu(cx))
             .children(self.render_picker(&theme, window, cx))
     }

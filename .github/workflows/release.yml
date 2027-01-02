@@ -585,7 +585,8 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -am "chore(release): bump to v$NEXT_VERSION"
-          bump="release/bump-v$NEXT_VERSION"
+          # The release branch already occupies refs/heads/release.
+          bump="release-bump-v$NEXT_VERSION"
           git push --force origin "HEAD:refs/heads/$bump"
           url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BRANCH...$bump?expand=1"
           echo "::notice title=Open the version bump::$url"

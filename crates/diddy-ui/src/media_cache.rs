@@ -42,7 +42,7 @@ pub use crate::media_model::SaveState;
 
 /// The most the frames of one picture of a profile frame or effect may take.
 /// GPUI plays them, each effect from its own start, so it needs them all.
-const LAYER_FRAME_BUDGET: usize = 6 * 1024 * 1024;
+const LAYER_FRAME_BUDGET: usize = 12 * 1024 * 1024;
 /// The longest side of such a picture: twice what a profile card shows.
 const LAYER_SIDE: u32 = 800;
 /// How often a save looks how far its download is.
@@ -66,7 +66,7 @@ pub enum PlayState {
 
 /// Maximum blurhash stand-ins kept in GPU atlas at once; unbounded blurhashes
 /// can permanently pin 4 MiB GPU atlas pages.
-const MAX_BLURS: usize = 32;
+const MAX_BLURS: usize = 128;
 
 #[derive(Default)]
 struct MediaUi {
@@ -172,11 +172,9 @@ fn still(
             return;
         }
         let decoded = match (result, decoder) {
-            (Ok(bytes), Some(worker)) => Some(
-                worker
-                    .run(move || crate::preview_shrink::decode(&bytes, side))
-                    .await,
-            ),
+            (Ok(bytes), Some(worker)) => {
+                Some(worker.still(bytes, side).await.map(|(frame, _)| frame))
+            }
             (Ok(_), None) => None,
             (Err(err), _) => {
                 tracing::debug!("loading preview failed: {err:#}");

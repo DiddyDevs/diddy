@@ -9,6 +9,10 @@ commands in `diddy-core`. The JavaScript in `web/` connects the shared code to b
 
 ## Browser setup
 
+The browser needs WebAssembly SIMD, and WebGPU or WebGL 2. SIMD came with Chrome and Edge 91,
+Firefox 89 and Safari 16.4; on iPhone and iPad every browser needs iOS or iPadOS 16.4. An older
+one is told that it cannot run Diddy. There is no second build without SIMD.
+
 Use a homeserver that supports sliding sync and accepts requests from the browser's origin.
 The first login creates several IndexedDB databases. Allow time for the SDK to finish,
 particularly on machines with software rendering. Password, SSO and OAuth discovery use
@@ -62,6 +66,10 @@ Alt+Shift+D, or the first Tab stop of the page, opens plain HTML controls instea
 rooms, the last 50 messages, sending text, the microphone and sound of a call, and the
 notifications that arrive while Diddy is closed. Everything else needs the canvas.
 
+Still pictures are decoded by the browser in a worker (`web/pictures.js`). On that one thread, and
+so in the way of everything else, are still moving pictures, backgrounds, profile frames, HEIC
+photos, and all pictures in a browser that falsifies what a page reads from a canvas.
+
 Link and music previews come straight from the linked site, so that an encrypted room's links
 stay between the browser and that site. Most sites do not allow such requests: their links
 have no preview.
@@ -84,7 +92,9 @@ the same Rust as on the other systems (`crates/diddy-rtc`). They differ in this:
 - iPhones ignore the volume of a person or of the whole call: there only silence works.
 - The names of devices are known once the browser may use one of them. Not every browser lets a
   page choose the speakers.
-- Pictures are copied to the canvas at up to 1920 x 1200 pixels.
+- Pictures are copied to the canvas at up to 1920 x 1200 pixels. The browser does that itself
+  (`web/frames.js`), as for other videos. One whose WebGPU has no `copyExternalImageToTexture`
+  hands the pixels to Rust instead, which takes longer on the only thread.
 
 Updates come with the image.
 

@@ -16,12 +16,13 @@ use gpui::{App, Global, Task};
 
 use crate::audio::Audio;
 use crate::audio_model::{
-    at_fraction, decode_hint, known_length, next_rate, start_position, start_target, track_length,
+    Gauge, Shown, at_fraction, decode_hint, known_length, next_rate, shown, start_position,
+    start_target, track_length,
 };
 use crate::state::AppState;
 use crate::watchers::{self, Watched};
 
-/// How often the position on screen is refreshed while playing.
+/// How often the player looks whether the position on screen has changed.
 const TICK: Duration = Duration::from_millis(100);
 /// How often a starting track looks whether enough sound is decoded.
 const START_POLL: Duration = Duration::from_millis(20);
@@ -41,6 +42,8 @@ pub struct Track {
     hint: String,
     /// The length the message says, while the sound is not decoded yet.
     length: Option<Duration>,
+    /// A voice message, which shows bars instead of a slider.
+    voice: bool,
     /// The file's size as the message says, see `Core::stream_media`. Not part
     /// of the key: it does not tell one track from another.
     #[cfg(not(target_family = "wasm"))]
@@ -54,6 +57,7 @@ impl Track {
             key: TrackKey::Media(media.source.clone()),
             hint: decode_hint(&media.filename, media.mimetype.as_deref()),
             length: media.duration_ms.map(Duration::from_millis),
+            voice: media.voice.is_some(),
             #[cfg(not(target_family = "wasm"))]
             size: media.size,
         }
@@ -65,6 +69,7 @@ impl Track {
             key: TrackKey::Preview(url.to_owned()),
             hint: preview_extension(url).to_owned(),
             length: None,
+            voice: false,
             #[cfg(not(target_family = "wasm"))]
             size: None,
         }
@@ -82,6 +87,11 @@ struct Current {
     /// Keeps the download of a message's file going, and says whether the
     /// file turned out to be tampered with.
     download: Option<diddy_core::media_stream::MediaStream>,
+    /// How the players draw the position, as far as they were painted.
+    gauge: Gauge,
+    /// What they showed when last redrawn; `None` after anything else redrew
+    /// them.
+    drawn: Option<Shown>,
 }
 
 impl Current {
@@ -219,6 +229,41 @@ impl TrackUi {
         if self.muted { 0. } else { self.volume }
     }
 
+    /// Whether the players of the current track show something else than when
+    /// they were last redrawn for it, and remembers what they show now.
+    fn changed(&mut self) -> bool {
+        let Some(current) = &mut self.current else {
+            return false;
+        };
+        let scrub = self
+            .scrub
+            .as_ref()
+            .filter(|(source, _)| *source == current.source)
+            .map(|(_, fraction)| *fraction);
+        let now = Some(shown(
+            current.gauge,
+            current.handle.position(),
+            current.duration(),
+            scrub,
+            current.handle.starting() && !current.handle.paused(),
+        ));
+        if current.drawn == now {
+            return false;
+        }
+        current.drawn = now;
+        true
+    }
+
+    /// Call when the players are redrawn for another reason than [`changed`],
+    /// which then may not compare with what they showed before.
+    ///
+    /// [`changed`]: Self::changed
+    fn forget_drawn(&mut self) {
+        if let Some(current) = &mut self.current {
+            current.drawn = None;
+        }
+    }
+
     /// The current track if it is `source` and has not ended.
     fn active(&self, source: &TrackKey) -> Option<&Current> {
         self.current
@@ -286,8 +331,26 @@ pub fn scrubbing(source: &TrackKey, cx: &mut App) -> Option<f32> {
         .map(|(_, fraction)| *fraction)
 }
 
+/// Notes that a player painted the slider, ring or bars of `track`, `length`
+/// device pixels long.
+pub fn painted(track: &Track, length: f32, cx: &mut App) {
+    let ui = cx.default_global::<TrackUi>();
+    if let Some(current) = ui.current.as_mut().filter(|c| c.source == track.key) {
+        current.gauge = match current.gauge {
+            _ if track.voice => Gauge::Bars,
+            Gauge::Bars => Gauge::Bars,
+            // The widest of the places that show it.
+            Gauge::Line { pixels } => Gauge::Line {
+                pixels: pixels.max(length.ceil() as u32),
+            },
+        };
+    }
+}
+
 pub fn begin_scrub(source: &TrackKey, fraction: f32, cx: &mut App) {
-    cx.default_global::<TrackUi>().scrub = Some((source.clone(), fraction));
+    let ui = cx.default_global::<TrackUi>();
+    ui.scrub = Some((source.clone(), fraction));
+    ui.forget_drawn();
     cx.refresh_windows();
 }
 
@@ -295,9 +358,13 @@ pub fn move_scrub(source: &TrackKey, fraction: f32, cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
     if let Some((scrubbed, position)) = &mut ui.scrub
         && scrubbed == source
+        && *position != fraction
     {
         *position = fraction;
-        watchers::redraw(Watched::Track, cx);
+        // A track that does not play has nothing to compare with.
+        if ui.active(source).is_none() || ui.changed() {
+            watchers::redraw(Watched::Track, cx);
+        }
     }
 }
 
@@ -326,6 +393,7 @@ pub fn toggle(track: &Track, cx: &mut App) {
             current.handle.pause();
             put_away_later(cx);
         }
+        cx.default_global::<TrackUi>().forget_drawn();
         cx.refresh_windows();
         return;
     }
@@ -345,6 +413,7 @@ pub fn seek(track: &Track, fraction: f32, cx: &mut App) {
             if resumed {
                 ensure_ticker(cx);
             }
+            cx.default_global::<TrackUi>().forget_drawn();
             cx.refresh_windows();
             return;
         }
@@ -537,12 +606,14 @@ fn play(
         feed,
         length,
         download,
+        gauge: Gauge::Line { pixels: 0 },
+        drawn: None,
     });
     ensure_ticker(cx);
     cx.refresh_windows();
 }
 
-/// Keeps redrawing while the track plays, so the position moves.
+/// Redraws the players while the track plays, when the position on screen moves.
 fn ensure_ticker(cx: &mut App) {
     let ui = cx.default_global::<TrackUi>();
     if std::mem::replace(&mut ui.ticking, true) {
@@ -577,7 +648,7 @@ fn ensure_ticker(cx: &mut App) {
                             ui.ticking = false;
                             return false;
                         }
-                        if !current.handle.paused() {
+                        if !current.handle.paused() && ui.changed() {
                             watchers::redraw(Watched::Track, cx);
                         }
                         true
@@ -616,9 +687,23 @@ mod tests {
                 feed: PcmFeed::decode(std::io::Cursor::new(Vec::new()), None, ""),
                 length: None,
                 download: None,
+                gauge: Gauge::Bars,
+                drawn: None,
             }),
             ..TrackUi::default()
         }
+    }
+
+    #[test]
+    fn a_track_is_redrawn_when_what_it_shows_changes() {
+        let key = TrackKey::Preview("https://example.org/a.mp3".into());
+        let mut ui = playing(&key);
+        assert!(ui.changed());
+        assert!(!ui.changed());
+        // A drag that ends where the last redraw was, after `begin_scrub` drew
+        // another place in between.
+        ui.forget_drawn();
+        assert!(ui.changed());
     }
 
     #[test]

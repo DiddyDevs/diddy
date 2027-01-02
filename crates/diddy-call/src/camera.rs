@@ -21,10 +21,13 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SOURCE_DIMENSION: u32 = 4096;
 
 pub async fn list_devices() -> Result<Vec<MediaDevice>> {
-    Ok(CameraSystem::new()
+    let devices = CameraSystem::new()
         .devices()
         .await
-        .context(CallFailure::CameraList)?
+        .context(CallFailure::CameraList)?;
+    #[cfg(target_os = "ios")]
+    let devices = phone::ordered(devices);
+    Ok(devices
         .into_iter()
         .map(|device| MediaDevice {
             id: device.id.to_persistent_string(),
@@ -35,15 +38,15 @@ pub async fn list_devices() -> Result<Vec<MediaDevice>> {
 
 /// Only called when the user turns video on. Enumeration never prompts.
 pub async fn request_permission() -> Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         use camera::{BackendId, PermissionStatus};
 
-        let system = CameraSystem::new();
-        let backend = BackendId::AV_FOUNDATION;
-        let granted = match system.permission_status(&backend)? {
+        // `camera-rs` would wait for the answer on the thread that asks.
+        static QUESTION: permission::Question = permission::Question::new();
+        let granted = match CameraSystem::new().permission_status(&BackendId::AV_FOUNDATION)? {
             PermissionStatus::Authorized => true,
-            PermissionStatus::NotDetermined => system.request_permission(&backend).await?,
+            PermissionStatus::NotDetermined => QUESTION.ask(permission::system).await,
             _ => false,
         };
         ensure!(granted, CallFailure::CameraPermission);
@@ -61,7 +64,16 @@ fn start_error(error: CameraError) -> anyhow::Error {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+mod permission;
+#[cfg(any(target_os = "ios", test))]
+mod phone;
+#[cfg(target_os = "ios")]
+pub use phone::{Held, set_held};
+
 pub struct CameraInput {
+    #[cfg(target_os = "ios")]
+    front: bool,
     capture: Capture,
     converter: Converter,
     started: Instant,
@@ -73,6 +85,12 @@ impl CameraInput {
             Some(id) => {
                 DeviceSelector::Id(DeviceId::parse(id).context(CallFailure::CameraSelection)?)
             }
+            #[cfg(target_os = "ios")]
+            None => {
+                let id = phone::default_camera(list_devices().await?)?;
+                DeviceSelector::Id(DeviceId::parse(&id).context(CallFailure::CameraSelection)?)
+            }
+            #[cfg(not(target_os = "ios"))]
             None => DeviceSelector::Default,
         };
         let request = CaptureRequest::builder()
@@ -94,6 +112,8 @@ impl CameraInput {
             .await
             .map_err(start_error)?;
         Ok(Self {
+            #[cfg(target_os = "ios")]
+            front: capture.session().device().facing == camera::CameraFacing::Front,
             capture,
             converter: Converter::default(),
             started: Instant::now(),
@@ -101,20 +121,25 @@ impl CameraInput {
     }
 
     pub async fn next_frame(&mut self) -> Result<VideoFrame> {
-        tokio::time::timeout(FRAME_TIMEOUT, async {
+        let next = async {
             loop {
                 let frame = self.capture.next_frame().await?;
                 match self.converter.convert(frame.layout(), frame.bytes()) {
                     Ok(mut frame) => {
+                        #[cfg(target_os = "ios")]
+                        {
+                            frame.rotation = phone::turn(phone::held(), self.front);
+                        }
                         frame.timestamp_us = i64::try_from(self.started.elapsed().as_micros())?;
                         return Ok(frame);
                     }
                     Err(err) => tracing::debug!("dropping unusable camera frame: {err:#}"),
                 }
             }
-        })
-        .await
-        .context(CallFailure::CameraVideo)?
+        };
+        crate::away::wait(next, crate::away::follow(), FRAME_TIMEOUT)
+            .await
+            .context(CallFailure::CameraVideo)?
     }
 
     pub async fn close(&self) {

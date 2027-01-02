@@ -11,7 +11,7 @@ use diddy_core::bot_commands::{
 };
 use diddy_core::slash_commands::{COMMANDS, SHRUG, TABLEFLIP, UNFLIP};
 use diddy_core::{
-    MemberSummary, Mention, Outgoing, PrivateQuote, ROOM_MENTION, RoomPermissions, TextKind,
+    MemberSummary, Mention, Outgoing, PrivateQuote, ROOM_MENTION, RoomMembers, TextKind,
     mention_spans,
 };
 use gpui::Focusable as _;
@@ -22,7 +22,7 @@ use gpui::{
 use web_time::{Duration, Instant};
 
 use super::Workspace;
-use super::custom_emoji::{self, CustomEmoji};
+use super::custom_emoji::{self, CustomEmoji, Hit};
 use crate::components::{Avatar, TextInput, h_flex, kbd, motion, v_flex};
 use crate::emoji;
 use crate::membership_model::searched_id;
@@ -33,6 +33,10 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 /// Most entries shown; the list scrolls inside.
 const MAX_ITEMS: usize = 30;
 
+/// How many standard emoji are searched for `:`, before the history and the
+/// custom ones are sorted in.
+const EMOJI_SEARCH: usize = 200;
+
 /// How long the emoji offered for `:` are not read again. A change that is
 /// noticed comes at once; this is for one that was missed.
 const EMOJI_FRESH: Duration = Duration::from_secs(30);
@@ -40,6 +44,10 @@ const EMOJI_FRESH: Duration = Duration::from_secs(30);
 /// How long the announced bot commands of a room are trusted before the next
 /// `!` asks again.
 const BOT_COMMANDS_FRESH: Duration = Duration::from_secs(5);
+
+/// How long the members of a room are not loaded again for `@`: in a big room
+/// each time may bring all of them from the server.
+const MEMBERS_FRESH: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
@@ -312,6 +320,28 @@ fn ranked<T>(mut items: Vec<(u8, T)>) -> Vec<T> {
     items.into_iter().map(|(_, item)| item).collect()
 }
 
+/// Which entry is selected when `menu` is built anew with `items` for `now`. The
+/// same one while what was typed stays (names that arrive late): whoever it
+/// names, also if others came or went before them. Else the first.
+fn kept_selection(menu: &Menu, now: &Query, items: &[Candidate]) -> usize {
+    if menu.query.text != now.text {
+        return 0;
+    }
+    let picked = menu
+        .items
+        .get(menu.selected)
+        .and_then(|item| item.mention.as_ref());
+    picked
+        .and_then(|picked| {
+            items.iter().position(|item| {
+                item.mention
+                    .as_ref()
+                    .is_some_and(|mention| mention.target == picked.target)
+            })
+        })
+        .unwrap_or_else(|| menu.selected.min(items.len().saturating_sub(1)))
+}
+
 /// What `insert` replaces: `range`, and the space after it if it brings its own.
 /// The cursor then stands behind that space, ready for the next word.
 fn with_space(range: Range<usize>, text: &str, insert: &str) -> Range<usize> {
@@ -434,37 +464,31 @@ impl MentionMember {
     }
 }
 
+/// Who of `list` can be mentioned.
+fn mention_members(list: RoomMembers) -> Vec<MentionMember> {
+    list.members
+        .into_iter()
+        .filter(|member| member.membership == diddy_core::Membership::Joined)
+        .map(MentionMember::new)
+        .collect()
+}
+
 /// What the menu of one composer offers and where it stands. Everything here is
 /// about one room: another one starts over with the default.
 #[derive(Default)]
 pub struct Completion {
     pub menu: Option<Menu>,
-    /// Members of the room, for `@`, once loaded.
-    members: Vec<MentionMember>,
-    load: mention_load::Load,
+    /// Members of the room, for `@`, once loaded, and whether the user may
+    /// notify all of them.
+    load: mention_load::Load<MentionMember>,
     /// Also true when the current query has no matches yet.
     searching_members: bool,
-    /// What the user may do in the room, for `@room`.
-    permissions: Option<RoomPermissions>,
     /// Custom emoji of the room's packs, for `:`.
     emoji: Vec<CustomEmoji>,
     emoji_read: Option<Instant>,
     /// The commands bots announced in the room.
     bots: Vec<BotCommandList>,
     bots_read: Option<Instant>,
-}
-
-impl Completion {
-    /// Discard both halves of the request. Only a mention menu needs closing.
-    fn member_load_failed(&mut self) -> bool {
-        self.load = Default::default();
-        self.members.clear();
-        self.permissions = None;
-        self.searching_members = false;
-        self.menu
-            .as_ref()
-            .is_some_and(|menu| menu.query.trigger == Trigger::Mention)
-    }
 }
 
 impl Workspace {
@@ -474,6 +498,14 @@ impl Workspace {
         self.mentions.clear();
         self.mentions_aside.clear();
     }
+}
+
+/// Whose members a composer offers now.
+fn mention_place<T: Completes>(view: &T, cx: &App) -> Option<mention_load::Place> {
+    Some(mention_load::Place {
+        account: AppState::global(cx).read(cx).core().account_id(),
+        room: view.room(cx)?,
+    })
 }
 
 /// A view with a composer and the menu above it.
@@ -542,7 +574,7 @@ pub trait Completes: Sized + 'static {
         }
         let (selected, scroll) = match &self.completion().menu {
             Some(menu) if menu.query.trigger == query.trigger => {
-                (menu.selected.min(items.len() - 1), menu.scroll.clone())
+                (kept_selection(menu, &query, &items), menu.scroll.clone())
             }
             _ => (0, ScrollHandle::new()),
         };
@@ -577,11 +609,7 @@ pub trait Completes: Sized + 'static {
         match query.trigger {
             Trigger::Mention => {
                 let completion = self.completion();
-                let can_notify = completion
-                    .permissions
-                    .as_ref()
-                    .is_some_and(|permissions| permissions.can_notify_room);
-                if offers_room_mention(&query.text, can_notify) {
+                if offers_room_mention(&query.text, completion.load.can_notify_room()) {
                     items.push((
                         0,
                         Candidate {
@@ -598,7 +626,8 @@ pub trait Completes: Sized + 'static {
                 }
                 let typed = folded_word(&query.text);
                 let matches = completion
-                    .members
+                    .load
+                    .members()
                     .iter()
                     .filter_map(|entry| entry.rank(&typed).map(|rank| (rank, &entry.member)));
                 for (rank, member) in best(matches, MAX_ITEMS) {
@@ -661,30 +690,29 @@ pub trait Completes: Sized + 'static {
                 }
             }
             Trigger::Emoji => {
-                for emoji in custom_emoji::search(&self.completion().emoji, &query.text, MAX_ITEMS)
-                {
-                    items.push((
-                        0,
-                        Candidate {
+                let recents = state.core().data_dir().join("emoji-recents.json");
+                let used = emoji::loaded_recents(recents, cx).unwrap_or_default();
+                let standard =
+                    emoji::search_with_skin_tone(&query.text, EMOJI_SEARCH, emoji::tone(cx));
+                let custom = &self.completion().emoji;
+                for hit in custom_emoji::merge(&query.text, custom, standard, &used, MAX_ITEMS) {
+                    let candidate = match hit {
+                        Hit::Custom(emoji) => Candidate {
                             label: emoji.label(),
                             detail: Some(emoji.pack.clone()),
                             insert: format!("{} ", emoji.label()),
                             mention: Some(emoji.mention()),
                             visual: Visual::Image(emoji.mxc_uri.clone()),
                         },
-                    ));
-                }
-                for hit in emoji::search(&query.text, MAX_ITEMS) {
-                    items.push((
-                        0,
-                        Candidate {
+                        Hit::Standard(hit) => Candidate {
                             label: format!(":{}:", hit.shortcode),
                             detail: None,
                             insert: format!("{} ", hit.emoji.as_str()),
                             mention: None,
                             visual: Visual::Glyph(hit.emoji.as_str().to_owned()),
                         },
-                    ));
+                    };
+                    items.push((0, candidate));
                 }
             }
             // An edit does not run commands, so none are offered for it.
@@ -719,86 +747,95 @@ pub trait Completes: Sized + 'static {
         items
     }
 
+    /// Sync changed members or permissions of `rooms`, or of any room. The menu
+    /// stays as it is until the new ones are here.
     fn invalidate_mentions(
         &mut self,
         rooms: Option<&[String]>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(room) = self.room(cx) else {
-            return;
-        };
         let completion = self.completion_mut();
-        if !completion.load.invalidate(&room, rooms) {
-            return;
-        }
-        completion.members.clear();
-        completion.permissions = None;
-        if completion.searching_members {
+        if completion.load.invalidate(rooms) && completion.searching_members {
             self.update_autocomplete(window, cx);
         }
     }
 
-    /// The SDK only fetches members if its local list is not synchronized.
+    /// Loads the members if none are here or they are out of date. The SDK
+    /// only fetches them if its local list is not synchronized; the names it
+    /// has are shown meanwhile.
     fn load_members(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(room_id) = self.room(cx) else {
+        let Some(place) = mention_place(self, cx) else {
+            return;
+        };
+        let room_id = place.room.clone();
+        let Some(request_id) = self.completion_mut().load.begin(place) else {
             return;
         };
         let core = AppState::global(cx).read(cx).core().clone();
-        let Some(request_id) = self.completion_mut().load.begin(core.account_id()) else {
-            return;
-        };
-        self.completion_mut().members.clear();
-        self.completion_mut().permissions = None;
         let permission_id = request_id.clone();
         // Whether `@room` may be offered.
         let permissions = core.room_permissions(room_id.clone());
-        let permissions_room = room_id.clone();
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(permissions) = permissions.await {
                 this.update_in(cx, |this, window, cx| {
-                    let account = AppState::global(cx).read(cx).core().account_id();
-                    if this.room(cx).as_ref() == Some(&permissions_room)
-                        && this.completion().load.accepts(&permission_id, &account)
+                    let here = mention_place(this, cx);
+                    let completion = this.completion_mut();
+                    if completion.load.permit(
+                        &permission_id,
+                        here.as_ref(),
+                        permissions.can_notify_room,
+                    ) && completion.searching_members
                     {
-                        this.completion_mut().permissions = Some(permissions);
-                        if this.completion().searching_members {
-                            this.update_autocomplete(window, cx);
-                        }
+                        this.update_autocomplete(window, cx);
                     }
                 })
                 .ok();
             }
         })
         .detach();
-        let request = core.room_members(room_id.clone());
-        cx.spawn_in(window, async move |this, cx| {
-            let members = request.await;
-            this.update_in(cx, |this, window, cx| {
-                let account = AppState::global(cx).read(cx).core().account_id();
-                if this.room(cx).as_ref() != Some(&room_id)
-                    || !this.completion().load.accepts(&request_id, &account)
-                {
+        if self.completion().load.members().is_empty() {
+            let stored = core.room_members_stored(room_id.clone());
+            let stored_id = request_id.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(Some(members)) = stored.await else {
                     return;
+                };
+                let members = mention_members(members);
+                this.update_in(cx, |this, window, cx| {
+                    let here = mention_place(this, cx);
+                    let completion = this.completion_mut();
+                    if completion.load.stored(&stored_id, here.as_ref(), members)
+                        && completion.searching_members
+                    {
+                        this.update_autocomplete(window, cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let request = core.room_members(room_id);
+        cx.spawn_in(window, async move |this, cx| {
+            let members = request.await.ok().map(mention_members);
+            let shown = this.update_in(cx, |this, window, cx| {
+                let here = mention_place(this, cx);
+                let completion = this.completion_mut();
+                let shown = completion.load.answer(&request_id, here.as_ref(), members);
+                // Not after a failure: that would start another request at once.
+                if shown && completion.searching_members {
+                    this.update_autocomplete(window, cx);
                 }
-                match members {
-                    Ok(members) => {
-                        this.completion_mut().members = members
-                            .members
-                            .into_iter()
-                            .filter(|member| member.membership == diddy_core::Membership::Joined)
-                            .map(MentionMember::new)
-                            .collect();
-                        if this.completion().searching_members {
-                            this.update_autocomplete(window, cx);
-                        }
-                    }
-                    Err(_) => {
-                        // Recomputing here would immediately start another request.
-                        if this.completion_mut().member_load_failed() {
-                            this.close_autocomplete(cx);
-                        }
-                    }
+                shown
+            });
+            if !shown.unwrap_or(false) {
+                return;
+            }
+            cx.background_executor().timer(MEMBERS_FRESH).await;
+            this.update_in(cx, |this, window, cx| {
+                let completion = this.completion_mut();
+                if completion.load.rested(&request_id) && completion.searching_members {
+                    this.update_autocomplete(window, cx);
                 }
             })
             .ok();
@@ -913,6 +950,18 @@ pub trait Completes: Sized + 'static {
             return false;
         }
         if let Some(item) = menu.items.get(menu.selected) {
+            // What is picked here counts for "Recent" as on the board.
+            if menu.query.trigger == Trigger::Emoji {
+                let used = match (&item.mention, &item.visual) {
+                    (Some(mention), _) => Some(mention.target.as_str()),
+                    (None, Visual::Glyph(glyph)) => Some(glyph.as_str()),
+                    _ => None,
+                };
+                if let Some(used) = used {
+                    let data_dir = AppState::global(cx).read(cx).core().data_dir();
+                    emoji::record_recent(data_dir.join("emoji-recents.json"), used, cx);
+                }
+            }
             if let Some(mention) = &item.mention {
                 // One label names one target: the one chosen last.
                 let mentions = self.mentions_mut();
@@ -1114,6 +1163,55 @@ pub trait Completes: Sized + 'static {
 mod tests {
     use super::*;
 
+    fn menu(text: &str, items: Vec<Candidate>, selected: usize) -> Menu {
+        Menu {
+            query: detect(text).unwrap(),
+            items,
+            selected,
+            header: None,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    fn entry(target: Option<&str>) -> Candidate {
+        Candidate {
+            label: String::new(),
+            detail: None,
+            insert: String::new(),
+            mention: target.map(|target| Mention {
+                label: String::new(),
+                target: target.to_owned(),
+            }),
+            visual: Visual::Glyph(String::new()),
+        }
+    }
+
+    #[test]
+    fn the_selection_stays_only_while_the_same_is_typed() {
+        let entries = |len| (0..len).map(|_| entry(None)).collect::<Vec<_>>();
+        let kept = |selected, now: &str, len| {
+            let was = menu(":smi", entries(5), selected);
+            kept_selection(&was, &detect(now).unwrap(), &entries(len))
+        };
+        assert_eq!(kept(2, ":smi", 5), 2);
+        assert_eq!(kept(4, ":smi", 2), 1);
+        assert_eq!(kept(2, ":smil", 5), 0);
+    }
+
+    #[test]
+    fn the_selected_person_stays_selected_when_the_members_change() {
+        let people = |ids: &[&str]| ids.iter().map(|id| entry(Some(id))).collect::<Vec<_>>();
+        let was = menu("@a", people(&["@al:x", "@bo:x", "@cy:x"]), 1);
+        let kept =
+            |now: &str, ids: &[&str]| kept_selection(&was, &detect(now).unwrap(), &people(ids));
+        assert_eq!(kept("@a", &["@aa:x", "@al:x", "@bo:x", "@cy:x"]), 2);
+        assert_eq!(kept("@a", &["@bo:x", "@cy:x"]), 0);
+        // Who was selected has left.
+        assert_eq!(kept("@a", &["@al:x", "@cy:x"]), 1);
+        assert_eq!(kept("@a", &["@al:x"]), 0);
+        assert_eq!(kept("@al", &["@al:x", "@bo:x"]), 0);
+    }
+
     #[test]
     fn a_long_message_goes_as_a_file_and_a_command_stays() {
         let needs = |text: &str, caption| {
@@ -1127,34 +1225,6 @@ mod tests {
         assert!(needs(&format!("/me {long}"), true));
         // A path is no command.
         assert!(needs(&format!("/var/log: {long}"), false));
-    }
-
-    #[test]
-    fn member_failure_discards_early_permissions_and_closes_only_mentions() {
-        for (text, close) in [("@ro", true), (":wave", false)] {
-            let mut completion = Completion {
-                menu: Some(Menu {
-                    query: detect(text).unwrap(),
-                    items: Vec::new(),
-                    selected: 0,
-                    header: None,
-                    scroll: ScrollHandle::new(),
-                }),
-                searching_members: close,
-                ..Default::default()
-            };
-            let request = completion.load.begin("me".into()).unwrap();
-            completion.permissions = Some(RoomPermissions {
-                can_notify_room: true,
-                ..Default::default()
-            });
-
-            assert_eq!(completion.member_load_failed(), close);
-            assert!(completion.permissions.is_none());
-            assert!(!completion.searching_members);
-            assert!(!completion.load.accepts(&request, "me"));
-            assert!(completion.load.begin("me".into()).is_some());
-        }
     }
 
     #[test]

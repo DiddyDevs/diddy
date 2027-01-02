@@ -2247,7 +2247,7 @@ dependencies = [
 
 [[package]]
 name = "diddy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2283,7 +2283,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-audio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2306,7 +2306,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-browser"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "diddy-core",
  "diddy-ui",
@@ -2322,7 +2322,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-browser-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2344,10 +2344,11 @@ dependencies = [
 
 [[package]]
 name = "diddy-call"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
+ "block2 0.6.2",
  "camera-rs",
  "diddy-audio",
  "diddy-rtc",
@@ -2389,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2424,7 +2425,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aes",
  "anyhow",
@@ -2456,6 +2457,7 @@ dependencies = [
  "matrix-sdk-base",
  "matrix-sdk-common",
  "matrix-sdk-indexeddb",
+ "matrix-sdk-sqlite",
  "matrix-sdk-ui",
  "mime",
  "mime_guess",
@@ -2480,8 +2482,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "diddy-cpu-profiler"
+version = "0.1.1"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "diddy-games"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "diddy-spec",
  "serde",
@@ -2490,7 +2499,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-games-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "diddy-games",
  "getrandom 0.4.4",
@@ -2499,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-i18n"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -2508,7 +2517,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-idle"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "objc2 0.6.5",
  "objc2-core-graphics",
@@ -2523,7 +2532,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-ios"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
@@ -2547,7 +2556,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-keychain"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "apple-native-keyring-store",
@@ -2560,7 +2569,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-plugins"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "diddy-i18n",
@@ -2582,7 +2591,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-rtc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "diddy-spec",
@@ -2592,11 +2601,11 @@ dependencies = [
 
 [[package]]
 name = "diddy-spec"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "diddy-spell"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "hex",
  "reqwest 0.13.5",
@@ -2608,7 +2617,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-to-device"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "matrix-sdk",
  "matrix-sdk-base",
@@ -2619,7 +2628,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-ui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -2627,6 +2636,7 @@ dependencies = [
  "blurhash",
  "diddy-audio",
  "diddy-core",
+ "diddy-cpu-profiler",
  "diddy-i18n",
  "diddy-idle",
  "diddy-keychain",
@@ -2635,10 +2645,12 @@ dependencies = [
  "diddy-spell",
  "diddy-video",
  "emojis",
+ "futures-channel",
  "futures-util",
  "global-hotkey",
  "gpui",
  "gpui_platform_linux",
+ "gpui_renderer_wgpu",
  "gtk",
  "hayro",
  "image",
@@ -2648,6 +2660,7 @@ dependencies = [
  "ruma-html",
  "serde",
  "serde_json",
+ "smallvec",
  "syntect",
  "sysinfo 0.40.5",
  "tempfile",
@@ -2664,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-video"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "mp4-atom",
@@ -2676,7 +2689,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-watch-together"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "diddy-spec",
  "hex",
@@ -2688,7 +2701,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-watch-together-plugin"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "diddy-watch-together",
  "wit-bindgen 0.64.1",
@@ -2696,7 +2709,7 @@ dependencies = [
 
 [[package]]
 name = "diddy-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "brotli 9.1.6",
@@ -4161,6 +4174,7 @@ dependencies = [
  "gpui_shared_string",
  "gpui_sum_tree",
  "gpui_util",
+ "hdrhistogram",
  "heapless",
  "icu_segmenter",
  "image",
@@ -4864,6 +4878,16 @@ dependencies = [
  "smallvec",
  "zlib-rs",
  "zune-jpeg",
+]
+
+[[package]]
+name = "hdrhistogram"
+version = "7.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f49d1053f4708f0af3cf9fc5bffc7e68a914a3c45becb231c80068c9c3f78bea"
+dependencies = [
+ "byteorder",
+ "num-traits",
 ]
 
 [[package]]
@@ -13678,7 +13702,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "diddy-i18n",

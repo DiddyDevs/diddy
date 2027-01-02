@@ -224,7 +224,8 @@ impl SettingsView {
             .detach();
         let state = AppState::global(cx);
         redraw_on(&state, cx, |_, change, _| {
-            matches!(change, StateChange::Profile(_))
+            // The account page lists what is unread in the other accounts.
+            matches!(change, StateChange::Profile(_) | StateChange::AccountUnread)
         });
         cx.observe(&state, |this, state, cx| {
             // A session transition invalidates the settings on screen.

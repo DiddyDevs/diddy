@@ -167,6 +167,56 @@ async fn a_transport_that_does_not_parse_does_not_hide_the_others() {
     assert_eq!(found[0].url.as_deref(), Some("wss://sfu"));
 }
 
+async fn asked_for_transports(server: &MatrixMockServer) -> bool {
+    let requests = server.server().received_requests().await;
+    let mut paths = requests.iter().flatten().map(|it| it.url.path());
+    paths.any(|path| path.ends_with("/rtc/transports"))
+}
+
+#[tokio::test]
+async fn the_media_servers_are_asked_for_while_the_slots_are() {
+    let (server, matrix) = setup().await;
+    let slow = ResponseTemplate::new(404).set_delay(Duration::from_secs(10));
+    Mock::given(method("GET"))
+        .and(path_regex("/state/.*rtc[.]slot/"))
+        .respond_with(slow)
+        .mount(server.server())
+        .await;
+    let asked = async {
+        while !asked_for_transports(&server).await {
+            matrix_sdk::sleep::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = matrix.listen(true) => panic!("the slots were waited for first"),
+        () = asked => {}
+    }
+}
+
+#[tokio::test]
+async fn what_was_asked_ahead_answers_only_the_first_question() {
+    let (server, matrix) = setup().await;
+    let list = json!({"rtc_transports": [{"type": "m.livekit", "url": "wss://sfu"}]});
+    Mock::given(method("GET"))
+        .and(path_regex("/rtc/transports$"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .mount(server.server())
+        .await;
+    mount(&server, "GET", "/rtc/transports$", 200, list).await;
+    let (_listener, _) = matrix.listen(true).await.unwrap();
+
+    // Its failure is the answer, as if it had been asked for now.
+    let first = matrix.run(Request::Transports).await;
+    assert!(first.is_err(), "{first:?}");
+    let second = matrix.run(Request::Transports).await;
+    let Ok(Reply::Transports(found)) = second else {
+        panic!("no transports: {second:?}");
+    };
+    assert_eq!(found.len(), 1);
+}
+
 async fn next_room(listener: &Listener) -> diddy_rtc::port::CallRoom {
     loop {
         let input = matrix_sdk::timeout::timeout(listener.inputs.recv(), Duration::from_secs(10))

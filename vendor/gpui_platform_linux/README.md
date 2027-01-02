@@ -23,6 +23,13 @@ The changes, each marked "Diddy patch":
   start. The test is in `crates/diddy/tests/icon_pixels.rs`.
 - `src/linux/x11/client.rs` logs the errors from loading cursor icons and distinguishes them
   from icons that simply were not found.
+- `src/linux/x11/monitor.rs`, `client.rs` and `window.rs`: a window on X11 draws at the rate of
+  the monitor that shows most of it, also after it moves or the monitors change. Upstream takes the
+  rate of the first monitor, once. It also asks for Mailbox as on Wayland, so that a timer that runs
+  ahead of the display does not block the UI thread. The test is in
+  `crates/diddy/tests/x11_monitor.rs`.
+- `src/linux/dispatcher.rs`: two to four threads for background work instead of one per core of
+  the processor. Each keeps its stack and a heap of its own.
 - `Cargo.toml` asks for `ashpd` 0.14, which the tree has already through `oo7`, instead of 0.13.
   Its inhibit flags need no `enumflags2` (`platform.rs`), and with it comes zbus 6, whose builder
   methods give no `Result` any more (`power.rs`).

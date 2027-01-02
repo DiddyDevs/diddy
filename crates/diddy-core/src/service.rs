@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 #[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 use std::sync::{
@@ -92,6 +93,7 @@ pub use devices::{DeviceAccountAction, device_account_url};
 mod homeserver;
 mod ignored_users;
 mod keep_presence;
+mod last_place;
 mod member_moderation;
 mod members;
 pub use members::RoomPerson;
@@ -260,6 +262,7 @@ struct Inner {
     browser_base: std::cell::RefCell<Option<matrix_sdk_base::BaseClient>>,
     encryption: EncryptionRuntime,
     notifications: Arc<Notifications>,
+    last_place: last_place::LastPlace,
     registration: Mutex<Option<register::PendingRegistration>>,
     /// Held while the session is opened from the stores or left for another
     /// account, so that neither overtakes the other and leaves a second client
@@ -304,6 +307,8 @@ struct Inner {
     connected: tokio::sync::watch::Sender<()>,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
+    /// Rooms read here whose counts do not show it yet.
+    local_reads: std::sync::Mutex<room_state::LocalReads>,
     /// Cached DM partners and space children shared across sync and ad-hoc
     /// room-list rebuilds.
     room_reads: Mutex<room_state::RoomReads>,
@@ -398,16 +403,43 @@ const BACKGROUND_STORE_CONNECTIONS: usize = 2;
 const BACKGROUND_STORE_CACHE: u32 = 64_000;
 
 /// The store configuration every client of this process opens (#594): the
-/// SDK's low-memory defaults with a smaller connection pool and page cache —
-/// row-level Rust encryption means a larger SQLite page cache gives negligible
-/// speedup while multiplying memory across four databases. The path, the
-/// passphrase and the encryption settings stay as they were.
+/// SDK's low-memory defaults, among them a 2 MB journal limit, with a smaller
+/// connection pool and page cache. Values are encrypted one by one, so a larger
+/// page cache speeds up little and is there once per connection.
+///
+/// A random passphrase is used as a key. The SDK still opens a store that was
+/// written with it as a passphrase, and rewrites its cipher for the key then,
+/// after which versions of Diddy before that cannot open the store any more.
 #[cfg(not(target_family = "wasm"))]
 fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
-    matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
+    let config = matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
         .pool_max_size(STORE_CONNECTIONS)
-        .cache_size(STORE_CACHE)
-        .passphrase(Some(passphrase))
+        .cache_size(STORE_CACHE);
+    match random_store_key(passphrase) {
+        Some(key) => config.high_entropy_passphrase(
+            Some(&key),
+            // How the SDK gets back from the key to the passphrase.
+            matrix_sdk_sqlite::Base64Variant::Unpadded,
+        ),
+        None => config.passphrase(Some(passphrase)),
+    }
+}
+
+/// The key in a passphrase made by `random_string(32)`: 32 letters and digits
+/// are also the base64 of 24 bytes, and those encode to the same text again.
+/// Too random to guess, it needs none of the slow hashing that protects a
+/// passphrase someone chose. `None` for any other shape, which keeps it.
+#[cfg(not(target_family = "wasm"))]
+fn random_store_key(passphrase: &str) -> Option<[u8; 24]> {
+    use base64::Engine as _;
+    if !passphrase.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(passphrase)
+        .ok()?
+        .try_into()
+        .ok()
 }
 
 /// Which of an account's four SQLite stores is being configured.
@@ -536,10 +568,10 @@ impl Core {
 }
 
 /// Opens the stores of a session as the SDK's builder does, but all at the same
-/// time. Each derives its key from the passphrase first, with 200,000 rounds of
-/// hashing that take a few hundred milliseconds of computing; the builder
-/// opens them in one task, where one waits for the other, and nothing shows
-/// until the last one is open.
+/// time: the builder opens them in one task, where one waits for the other, and
+/// nothing shows until the last one is open. A store from before
+/// [`random_store_key`] takes 200,000 rounds of hashing the first time, a few
+/// hundred milliseconds of computing.
 #[cfg(not(target_family = "wasm"))]
 async fn open_stores(
     path: &Path,
@@ -547,8 +579,8 @@ async fn open_stores(
     on_screen: bool,
     lock: CrossProcessLockConfig,
 ) -> Result<StoreConfig> {
-    /// Runs `open` on a thread of its own: the key takes too long for the
-    /// threads that serve everything else.
+    /// Runs `open` on a thread of its own: the key of an old store takes too
+    /// long for the threads that serve everything else.
     async fn elsewhere<S: Send + 'static, E: Into<anyhow::Error> + Send + 'static>(
         open: impl Future<Output = Result<S, E>> + Send + 'static,
     ) -> Result<S> {
@@ -640,6 +672,7 @@ impl Core {
                 browser_base: Default::default(),
                 encryption: EncryptionRuntime::default(),
                 notifications: Arc::new(Notifications::new()),
+                last_place: Default::default(),
                 registration: Mutex::new(None),
                 session_change: Arc::new(Mutex::new(())),
                 #[cfg(not(target_family = "wasm"))]
@@ -663,6 +696,7 @@ impl Core {
                 reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
                 connected: tokio::sync::watch::Sender::new(()),
                 stale_counts: Default::default(),
+                local_reads: Default::default(),
                 room_reads: Default::default(),
                 room_state_echo: Default::default(),
                 account_lists: Default::default(),
@@ -958,7 +992,8 @@ impl Core {
         self.inner.bots.drop_unwatched();
         self.inner.packs.drop_unwatched();
         self.inner.profiles.release_memory();
-        self.inner.thread_watch.release_memory();
+        self.inner.thread_watch.invalidate_lists();
+        self.inner.members.release_memory();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
     }
@@ -1489,10 +1524,9 @@ impl Core {
         let sync = Arc::new(
             SyncService::builder(client.clone())
                 .with_offline_mode()
-                // Enough for a burst of messages or reactions between sync
-                // responses without caching 20 full events for every room in
-                // large accounts.
-                .with_room_list_timeline_limit(4)
+                // A burst of messages can arrive between sync responses. What is
+                // past the limit is in no response, and nobody is notified of it.
+                .with_room_list_timeline_limit(20)
                 .build()
                 .await
                 .map_err(crate::tasks::error)?,
@@ -1534,6 +1568,10 @@ impl Core {
                 }
             }),
             self.spawn(self.clone().watch_rooms(client.clone())),
+            self.spawn(
+                self.clone()
+                    .watch_rooms_listed(client.clone(), sync.clone()),
+            ),
             self.spawn(
                 self.clone()
                     .ask_for_own_profile(stored.session.meta().user_id.to_string()),
@@ -1604,7 +1642,7 @@ impl Core {
         let mut infos = client.room_info_notable_update_receiver();
         // Before the last messages are read, or a change in between is lost.
         let mut trust_changes = std::pin::pin!(crate::trust::refresh::changes(&client).await);
-        self.emit_room_state(&client).await;
+        self.emit_first_room_state(&client).await;
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
@@ -1657,11 +1695,14 @@ impl Core {
             // and the first sync brings hundreds of responses: the room list
             // is rebuilt once for all of them, not once per room.
             crate::tasks::time::sleep(COUNT_UPDATE_DELAY).await;
+            // The updates taken here need telling as much as the one above.
+            let mut mentions = MentionChanges::default();
             {
                 let mut reads = self.inner.room_reads.lock().await;
                 loop {
                     match updates.try_recv() {
                         Ok(update) => {
+                            mentions.take(&update);
                             self.inner.bots.synced(&update);
                             self.packs_synced(&client, &update);
                             forget_rooms(
@@ -1672,6 +1713,7 @@ impl Core {
                             );
                         }
                         Err(TryRecvError::Lagged(_)) => {
+                            mentions.missed();
                             reads.clear();
                             self.inner.role_tags.clear();
                             self.inner.bots.missed_updates();
@@ -1689,6 +1731,9 @@ impl Core {
                     }
                 }
             }
+            if let Some(changed) = mentions.into_event() {
+                self.emit(changed);
+            }
             self.ask_for_missed_bots(&client);
             self.emit_room_state(&client).await;
         }
@@ -1698,13 +1743,30 @@ impl Core {
     /// Reuses cached DM partners and space children for unchanged rooms.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
         let mut reads = self.inner.room_reads.lock().await;
-        self.emit_room_state_with(client, &mut reads).await;
+        self.emit_room_state_with(client, &mut reads, room_state::Previews::All)
+            .await;
+    }
+
+    /// The first room state of a session: sent without the last messages of
+    /// the rooms that are no direct chats, then again with them. The lock is
+    /// held throughout, so no other rebuild comes in between.
+    async fn emit_first_room_state(&self, client: &Client) {
+        let mut reads = self.inner.room_reads.lock().await;
+        for previews in [room_state::Previews::DirectChats, room_state::Previews::All] {
+            self.emit_room_state_with(client, &mut reads, previews)
+                .await;
+        }
     }
 
     /// [`Self::emit_room_state`], reading again only what `reads` does not
     /// hold.
-    async fn emit_room_state_with(&self, client: &Client, reads: &mut room_state::RoomReads) {
-        let mut state = room_state::load(client, &self.inner.stale_counts, reads).await;
+    async fn emit_room_state_with(
+        &self,
+        client: &Client,
+        reads: &mut room_state::RoomReads,
+        previews: room_state::Previews,
+    ) {
+        let mut state = room_state::load(client, reads, previews).await;
         let closed = self.closed_dms(client).await;
         crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
@@ -1714,9 +1776,31 @@ impl Core {
             .room_state_echo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Not before: see `emit_counts`.
+        self.count_unread(client, &mut state.rooms);
         for event in echo.changes(state) {
             self.emit(event);
         }
+    }
+
+    /// Sends the room list again if the unread counts changed, without loading it.
+    fn emit_counts(&self, client: &Client) {
+        let mut echo = self.room_state_echo();
+        if let Some(event) = echo.recount(|rooms| self.count_unread(client, rooms)) {
+            self.emit(event);
+        }
+    }
+
+    fn count_unread(&self, client: &Client, rooms: &mut [RoomSummary]) {
+        let (stale, local) = (&self.inner.stale_counts, &self.inner.local_reads);
+        room_state::count_unread(client, stale, local, rooms);
+    }
+
+    fn local_reads(&self) -> std::sync::MutexGuard<'_, room_state::LocalReads> {
+        self.inner
+            .local_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Sends empty room lists, on sign-out or before the caches are rebuilt.
@@ -1803,6 +1887,8 @@ impl Core {
         self.stop_phone_worker();
         #[cfg(not(target_family = "wasm"))]
         self.discard_preload().await;
+        // While there is still a session to check it against.
+        self.write_last_place_now().await;
         let active = self.inner.active.lock().await.take()?;
         #[cfg(target_family = "wasm")]
         self.inner.browser_base.take();
@@ -1814,11 +1900,12 @@ impl Core {
         self.inner.packs.clear();
         self.inner.retention.clear();
         self.inner.stale_counts.clear();
+        self.local_reads().clear();
         self.inner.room_reads.lock().await.clear();
         self.inner.closed_dms.clear();
         self.inner.account_lists.clear().await;
         crate::link_preview::clear_cache();
-        self.inner.members.close();
+        self.inner.members.clear();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
         self.inner.scheduled.clear();
@@ -1946,6 +2033,7 @@ impl Core {
             retries -= 1;
             crate::tasks::time::sleep(Duration::from_millis(100)).await;
         }
+        let _last_place = self.stop_saving_last_place().await;
         for path in self.inner.paths.personal_files() {
             match crate::tasks::fs::remove_file(&path).await {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
@@ -1972,10 +2060,13 @@ impl Core {
         })
     }
 
-    pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
+    pub fn edit_onboarding(
+        &self,
+        change: impl FnOnce(&mut crate::Onboarding) + Send + 'static,
+    ) -> CoreFuture<()> {
         let path = self.inner.paths.onboarding_file();
         self.run(async move {
-            crate::tasks::task::spawn_blocking(move || state.save(&path))
+            crate::tasks::task::spawn_blocking(move || crate::Onboarding::edit(&path, change))
                 .await
                 .map_err(crate::tasks::error)
                 .context("saving the welcome guide state was interrupted")??;
@@ -2108,6 +2199,37 @@ fn changed_mention_rooms(update: &matrix_sdk::sync::RoomUpdates) -> Vec<String> 
     rooms
 }
 
+/// The mention data changed by updates that are taken in one go: told in one
+/// event, not one per update.
+#[derive(Default)]
+struct MentionChanges {
+    rooms: BTreeSet<String>,
+    /// Updates were missed, so any room may have changed.
+    all: bool,
+}
+
+impl MentionChanges {
+    fn take(&mut self, update: &matrix_sdk::sync::RoomUpdates) {
+        self.rooms.extend(changed_mention_rooms(update));
+    }
+
+    fn missed(&mut self) {
+        self.all = true;
+    }
+
+    /// `None` when there is nothing to tell.
+    fn into_event(self) -> Option<CoreEvent> {
+        let rooms = if self.all {
+            None
+        } else if self.rooms.is_empty() {
+            return None;
+        } else {
+            Some(self.rooms.into_iter().collect())
+        };
+        Some(CoreEvent::MentionDataChanged(rooms))
+    }
+}
+
 /// Makes `reads` read the rooms again whose state a sync response may have
 /// changed, and drops cached role tags / thread lists touched by the update.
 fn forget_rooms(
@@ -2189,27 +2311,202 @@ mod tests {
         assert_eq!(changed_mention_rooms(&updates), [a.as_str()]);
     }
 
+    #[test]
+    fn mention_changes_of_several_updates_are_one_event() {
+        use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+        use matrix_sdk::sync::RoomUpdates;
+
+        let limited = |room: &str| {
+            let mut updates = RoomUpdates::default();
+            let room: OwnedRoomId = RoomId::parse(room).unwrap();
+            updates.joined.entry(room).or_default().timeline.limited = true;
+            updates
+        };
+        let told = |changes: MentionChanges| match changes.into_event() {
+            Some(CoreEvent::MentionDataChanged(rooms)) => Some(rooms),
+            None => None,
+            Some(_) => panic!("another event"),
+        };
+
+        let mut changes = MentionChanges::default();
+        changes.take(&RoomUpdates::default());
+        assert_eq!(told(changes), None);
+
+        let mut changes = MentionChanges::default();
+        for room in ["!b:x", "!a:x", "!b:x"] {
+            changes.take(&limited(room));
+        }
+        assert_eq!(
+            told(changes),
+            Some(Some(vec!["!a:x".to_owned(), "!b:x".to_owned()]))
+        );
+
+        // Any room may have been in a missed update, whatever came around it.
+        let mut changes = MentionChanges::default();
+        changes.take(&limited("!a:x"));
+        changes.missed();
+        changes.take(&limited("!b:x"));
+        assert_eq!(told(changes), Some(None));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn updates_taken_after_the_wait_change_mentions_too() {
+        use serde_json::json;
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        let watcher = core.spawn(core.clone().watch_rooms(client.clone()));
+        let next = async || {
+            tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("mention changes missing")
+                .unwrap()
+        };
+        // The watcher listens once it sends the room list.
+        while !matches!(next().await, CoreEvent::Rooms(_)) {}
+
+        let rooms = ["!a:localhost", "!b:localhost", "!c:localhost"];
+        // The watcher needs this lock for every update, so it cannot take all
+        // three one by one: at least two are left for after its wait.
+        let reads = core.inner.room_reads.lock().await;
+        for (batch, room) in rooms.iter().enumerate() {
+            let response = json!({"next_batch": batch.to_string(), "rooms": {"join": {
+                *room: {"timeline": {"events": [{
+                    "type": "m.room.member", "state_key": "@ann:localhost",
+                    "sender": "@ann:localhost", "event_id": format!("$join{batch}"),
+                    "origin_server_ts": 1, "content": {"membership": "join"}
+                }]}}
+            }}});
+            sync_once(&server, &client, response).await;
+        }
+        drop(reads);
+
+        let mut missing = BTreeSet::from(rooms.map(str::to_owned));
+        while !missing.is_empty() {
+            if let CoreEvent::MentionDataChanged(changed) = next().await {
+                for room in changed.expect("nothing was missed") {
+                    missing.remove(&room);
+                }
+            }
+        }
+        watcher.abort();
+    }
+
+    /// Passphrases of the shape `random_string(32)` makes.
+    const STORE_PASSPHRASE: &str = "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3uPi";
+    const OTHER_PASSPHRASE: &str = "Hk2WvN8rXeB5yTq1ZsMj7CgUo4DaLf9P";
+
+    #[test]
+    fn random_store_passphrases_are_keys() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD_NO_PAD;
+
+        let random = (0..1_000).map(|_| session::random_string(32));
+        for passphrase in random.chain([STORE_PASSPHRASE.into(), OTHER_PASSPHRASE.into()]) {
+            let key = random_store_key(&passphrase).unwrap();
+            // The SDK opens an old store with this text.
+            assert_eq!(STANDARD_NO_PAD.encode(key), passphrase);
+        }
+    }
+
+    #[test]
+    fn other_store_passphrases_stay_passphrases() {
+        for passphrase in [
+            "",
+            "pass",
+            "right",
+            "correct horse battery staple",
+            // 31, 33 and 36 characters.
+            &STORE_PASSPHRASE[1..],
+            &format!("{STORE_PASSPHRASE}A"),
+            &format!("{STORE_PASSPHRASE}AAAA"),
+            // 32, but not only letters and digits.
+            "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3u+/",
+            "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3u==",
+            "q7ZbT0xKc4VnR2mY-E9sLhJ6dGfA3u_i",
+            "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3uä",
+        ] {
+            assert_eq!(random_store_key(passphrase), None, "{passphrase}");
+        }
+    }
+
     #[allow(clippy::disallowed_methods)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn stores_open_for_the_builder_and_for_us_with_the_same_passphrase() {
+    async fn stores_of_previous_versions_open_and_then_take_the_key() {
         let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
         // Written by the SDK's builder, as in previous versions.
+        let old_config =
+            || matrix_sdk::SqliteStoreConfig::new(path).passphrase(Some(STORE_PASSPHRASE));
         Client::builder()
             .homeserver_url("http://127.0.0.1:1")
-            .sqlite_store_with_config_and_cache_path(
-                store_config(dir.path(), "right"),
-                None::<&Path>,
-            )
+            .sqlite_store_with_config_and_cache_path(old_config(), None::<&Path>)
             .build()
             .await
             .unwrap();
-        let lock = CrossProcessLockConfig::SingleProcess;
-        assert!(
-            open_stores(dir.path(), "right", true, lock.clone())
-                .await
-                .is_ok()
-        );
-        assert!(open_stores(dir.path(), "wrong", true, lock).await.is_err());
+        let open = |passphrase| {
+            open_stores(
+                path,
+                passphrase,
+                true,
+                CrossProcessLockConfig::SingleProcess,
+            )
+        };
+        // The wrong one neither opens the stores nor changes them.
+        assert!(open(OTHER_PASSPHRASE).await.is_err());
+        // The first time rewrites the ciphers, the second finds them rewritten.
+        for _ in 0..2 {
+            drop(open(STORE_PASSPHRASE).await.unwrap());
+        }
+        assert!(open(OTHER_PASSPHRASE).await.is_err());
+        // None of the four is left that still takes the passphrase, and its hashing.
+        let old = old_config();
+        assert!(SqliteStateStore::open_with_config(&old).await.is_err());
+        assert!(SqliteCryptoStore::open_with_config(&old).await.is_err());
+        assert!(SqliteEventCacheStore::open_with_config(&old).await.is_err());
+        assert!(SqliteMediaStore::open_with_config(&old).await.is_err());
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stores_with_another_kind_of_passphrase_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |passphrase| {
+            open_stores(
+                dir.path(),
+                passphrase,
+                true,
+                CrossProcessLockConfig::SingleProcess,
+            )
+        };
+        drop(open("right").await.unwrap());
+        assert!(open("right").await.is_ok());
+        assert!(open("wrong").await.is_err());
+    }
+
+    /// Every store is opened on a blocking thread that waits for other blocking threads. With
+    /// too few of them all accounts wait for each other, and the app never gets past its start.
+    #[test]
+    fn all_accounts_open_their_stores_at_the_same_time() {
+        let accounts = 1 + crate::accounts::MAX_BACKGROUND_ACCOUNTS;
+        let dirs: Vec<_> = (0..accounts)
+            .map(|_| tempfile::tempdir().unwrap())
+            .collect();
+        let runtime = SharedRuntime::new(Some(crate::accounts::FOREGROUND_WORKERS)).unwrap();
+        let (opened, results) = std::sync::mpsc::channel();
+        for dir in &dirs {
+            let (path, opened) = (dir.path().to_owned(), opened.clone());
+            runtime.spawn(async move {
+                let lock = CrossProcessLockConfig::SingleProcess;
+                let stores = open_stores(&path, STORE_PASSPHRASE, false, lock).await;
+                let _ = opened.send(stores.map(drop));
+            });
+        }
+        for _ in 0..accounts {
+            let stores = results.recv_timeout(std::time::Duration::from_secs(60));
+            stores.expect("the accounts wait for each other").unwrap();
+        }
     }
 
     #[allow(clippy::disallowed_methods)]
@@ -2218,7 +2515,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lock = CrossProcessLockConfig::SingleProcess;
         drop(
-            open_stores(dir.path(), "right", true, lock.clone())
+            open_stores(dir.path(), STORE_PASSPHRASE, true, lock.clone())
                 .await
                 .unwrap(),
         );
@@ -2226,7 +2523,7 @@ mod tests {
             .cross_process_store_config(lock)
             .homeserver_url("http://127.0.0.1:1")
             .sqlite_store_with_config_and_cache_path(
-                store_config(dir.path(), "right"),
+                store_config(dir.path(), STORE_PASSPHRASE),
                 None::<&Path>,
             )
             .build()
@@ -2481,6 +2778,48 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_list_has_the_times_and_the_next_one_the_words() {
+        use matrix_sdk::latest_events::LatestEventValue;
+        use serde_json::json;
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = matrix_sdk::ruma::room_id!("!group:localhost");
+        let synced = |batch: &str, events: serde_json::Value| {
+            json!({"next_batch": batch, "rooms": {"join":
+                {"!group:localhost": {"timeline": {"events": events}}}}})
+        };
+        sync_once(&server, &client, synced("1", json!([]))).await;
+        let latest_events = client.latest_events().await.unwrap();
+        latest_events.listen_to_room(room_id).await.unwrap();
+        let message = json!([{"type": "m.room.message", "event_id": "$1",
+            "sender": "@ann:localhost", "origin_server_ts": 120_000,
+            "content": {"msgtype": "m.text", "body": "hello"}}]);
+        sync_once(&server, &client, synced("2", message)).await;
+        let room = client.get_room(room_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while matches!(room.latest_event(), LatestEventValue::None) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no latest event");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        core.emit_first_room_state(&client).await;
+        let lists: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                CoreEvent::Rooms(rooms) => rooms[0].latest.clone(),
+                _ => None,
+            })
+            .map(|latest| (latest.at_ms, latest.text.clone()))
+            .collect();
+        // The same time in both, so a phone orders its rows the same.
+        let text = |text: &str| crate::PreviewText::Written(text.into());
+        assert_eq!(lists, [(120_000, text("")), (120_000, text("hello"))]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_invite_is_read_once_until_an_update_forgets_it() {
         let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
@@ -2490,10 +2829,10 @@ mod tests {
             invited("@ann:localhost", Some("Tea"), "Ann"),
         )
         .await;
-        let stale = room_state::StaleServerCounts::default();
         let mut reads = room_state::RoomReads::default();
         let name = async |reads: &mut room_state::RoomReads| {
-            let state = room_state::load(&client, &stale, reads).await;
+            let all = room_state::Previews::All;
+            let state = room_state::load(&client, reads, all).await;
             state.invites[0].name.clone()
         };
         assert_eq!(name(&mut reads).await, "Tea");

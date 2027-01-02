@@ -130,6 +130,9 @@ impl fmt::Display for CallFailure {
             Self::CameraVideo => "The camera stopped delivering usable video",
             Self::CameraPublish => "Could not publish camera video",
             Self::CameraSend => "Could not send camera video",
+            #[cfg(target_os = "ios")]
+            Self::CameraPermission => "Allow Diddy to use the camera in the Settings app.",
+            #[cfg(not(target_os = "ios"))]
             Self::CameraPermission => {
                 "Allow Diddy to use the camera in System Settings → Privacy & Security → Camera."
             }

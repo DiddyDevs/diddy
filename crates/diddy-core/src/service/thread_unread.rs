@@ -37,8 +37,10 @@ use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::event_cache::{RoomEventCache, RoomEventCacheUpdate, ThreadEventCache};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as SendReceiptType;
+use matrix_sdk::ruma::events::AnySyncTimelineEvent;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::RelationType;
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
 use matrix_sdk::serde_helpers::extract_thread_root;
 use matrix_sdk::sync::RoomUpdate;
@@ -61,8 +63,10 @@ use crate::threads::{
 use crate::timeline::{NameCache, distinct_users};
 use crate::trust;
 use list::{Message, Thread, ThreadList};
+use reads::{News, ReadUpTo, StoreReads};
 
 mod list;
+mod reads;
 
 /// How often the list of a room with a retention time is looked over.
 const EXPIRY_CHECK: Duration = Duration::from_secs(60);
@@ -72,8 +76,8 @@ const EXPIRY_CHECK: Duration = Duration::from_secs(60);
 const SETTLE: Duration = Duration::from_millis(150);
 /// Keep recent rooms' thread lists warm across room switches so hopping back
 /// and forth does not re-issue `GET /threads` every time.
-const THREAD_LIST_CACHE_LIMIT: usize = 3;
-const THREAD_LIST_TTL: Duration = Duration::from_secs(60);
+const THREAD_LIST_CACHE_LIMIT: usize = 10;
+const THREAD_LIST_TTL: Duration = Duration::from_secs(5 * 60);
 
 struct CachedThreadList {
     list: Arc<ThreadList>,
@@ -94,6 +98,9 @@ enum Command {
     /// We just sent a receipt for this thread; do not wait for sync to echo
     /// it before dropping the marker.
     MarkedRead(OwnedEventId, u64),
+    /// Older replies were loaded in an open thread. They are stored, and the
+    /// room's events say nothing of them.
+    Paginated,
 }
 
 impl ThreadWatch {
@@ -103,10 +110,6 @@ impl ThreadWatch {
 
     fn lists(&self) -> MutexGuard<'_, HashMap<OwnedRoomId, CachedThreadList>> {
         self.lists.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn release_memory(&self) {
-        self.lists().clear();
     }
 
     fn start(
@@ -177,7 +180,8 @@ impl ThreadWatch {
         self.lists().remove(room_id);
     }
 
-    /// Drops all cached thread lists (e.g. after a lagged sync stream).
+    /// Drops all cached thread lists (e.g. after a lagged sync stream, or when
+    /// nobody looks at Diddy).
     pub(super) fn invalidate_lists(&self) {
         self.lists().clear();
     }
@@ -234,6 +238,12 @@ impl Core {
         self.inner
             .thread_watch
             .send(&room_id, Command::MarkedRead(root, timestamp_ms));
+    }
+
+    pub(super) fn thread_paginated(&self, room_id: &str) {
+        if let Ok(room_id) = RoomId::parse(room_id) {
+            self.inner.thread_watch.send(&room_id, Command::Paginated);
+        }
     }
 
     async fn run_thread_watch(
@@ -311,11 +321,21 @@ impl Core {
             tokio::select! {
                 update = event_changes.recv() => match update {
                     Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
-                        if !list.update(update).await {
+                        let forgotten = watch.hear(&News::of_diffs(&update));
+                        if !list.update(update).await && !forgotten {
                             continue;
                         }
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    // Also comes when replies were decrypted late.
+                    Ok(RoomEventCacheUpdate::UpdateThreadSummary { thread_root, .. }) => {
+                        if !watch.hear(&[News::of_thread(thread_root)]) {
+                            continue;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(_)) => {
+                        watch.hear(&[News::Everything]);
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 Some(changed) = trust_changes.next() => {
@@ -330,6 +350,7 @@ impl Core {
                 }
                 update = sync.recv() => match update {
                     Ok(RoomUpdate::Joined { updates, .. }) => {
+                        watch.hear(&News::of_sync(&updates, watch.room.own_user_id()));
                         for event in &updates.timeline.events {
                             let Some(root) = extract_thread_root(event.raw()) else {
                                 continue;
@@ -340,7 +361,9 @@ impl Core {
                             replied.insert(root);
                         }
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        watch.hear(&[News::Everything]);
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 info = infos.recv() => match info {
@@ -363,10 +386,14 @@ impl Core {
                         }
                     }
                     Some(Command::MarkedRead(root, timestamp_ms)) => {
+                        watch.hear(&[News::Receipt(Some(root.clone()))]);
                         if let Some(thread) = watch.track(&root).await {
                             thread.marked_ms = marked_through(thread.marked_ms, timestamp_ms);
                         }
                         read_thread = true;
+                    }
+                    Some(Command::Paginated) => {
+                        watch.hear(&[News::Everything]);
                     }
                     None => break,
                 },
@@ -471,15 +498,17 @@ fn thread_root_of(item: &TimelineItem) -> Option<OwnedEventId> {
     }
 }
 
+fn is_redacted(raw: &Raw<AnySyncTimelineEvent>) -> bool {
+    raw.get_field::<serde_json::Value>("unsigned")
+        .ok()
+        .flatten()
+        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some())
+}
+
 /// A new message or a notification; edits and redacted messages are neither.
 fn counts_towards_badge(event: &TimelineEvent) -> bool {
     let raw = event.raw();
-    let redacted = raw
-        .get_field::<serde_json::Value>("unsigned")
-        .ok()
-        .flatten()
-        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
-    if redacted || matches!(extract_relation(raw), Some((RelationType::Replacement, _))) {
+    if is_redacted(raw) || matches!(extract_relation(raw), Some((RelationType::Replacement, _))) {
         return false;
     }
     let is_message = raw
@@ -560,6 +589,9 @@ struct Watch {
     counts: mpsc::UnboundedSender<BoxStream<'static, ()>>,
     counts_changed: Arc<Notify>,
     names: NameCache,
+    /// What was read of the receipts and replies. Never locked for longer
+    /// than it takes to look.
+    reads: Mutex<StoreReads>,
     /// The reply the last receipt of [`Watch::clear_badge`] went to, so it is
     /// not sent again while sync has not echoed it.
     caught_up: Option<OwnedEventId>,
@@ -587,8 +619,24 @@ impl Watch {
             threads: BTreeMap::new(),
             counts,
             counts_changed,
+            reads: Mutex::default(),
             caught_up: None,
         })
+    }
+
+    fn reads(&self) -> MutexGuard<'_, StoreReads> {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the stores asked again for what may be different now. Returns
+    /// whether that is anything known so far.
+    fn hear(&self, news: &[News]) -> bool {
+        let mut reads = self.reads();
+        let mut forgotten = false;
+        for news in news {
+            forgotten |= reads.hear(news);
+        }
+        forgotten
     }
 
     async fn track(&mut self, root: &EventId) -> Option<&mut Tracked> {
@@ -638,40 +686,68 @@ impl Watch {
     }
 
     /// The replies of a thread that are in the local store.
-    async fn stored_replies(&self, root: &EventId) -> Vec<ReplyInfo> {
+    async fn stored_replies(&self, root: &EventId) -> Arc<[ReplyInfo]> {
+        let known = self.reads().replies(root);
+        if let Some(replies) = known {
+            return replies;
+        }
         let relations = self
             .room_cache
             .find_event_relations(root, Some(vec![RelationType::Thread]))
             .await;
         match relations {
-            Ok(events) => events.iter().filter_map(|e| self.reply_info(e)).collect(),
+            Ok(events) => {
+                let replies: Arc<[_]> = events.iter().filter_map(|e| self.reply_info(e)).collect();
+                self.reads().keep_replies(root.to_owned(), replies.clone());
+                replies
+            }
             Err(err) => {
                 warn!(%root, "reading a thread failed: {err:#}");
-                Vec::new()
+                Arc::default()
             }
         }
     }
 
-    /// Time of the newest event our receipts in `thread` cover.
-    async fn receipt_time(&self, thread: &ReceiptThread) -> Option<u64> {
+    /// Time of the newest event our receipts for the thread `root` cover, or
+    /// our unthreaded ones.
+    async fn receipt_time(&self, root: Option<&EventId>) -> Option<u64> {
+        let root = root.map(ToOwned::to_owned);
+        let known = self.reads().receipt(&root).map(ReadUpTo::ms);
+        if let Some(time) = known {
+            return time;
+        }
+        let thread = &root
+            .clone()
+            .map_or(ReceiptThread::Unthreaded, ReceiptThread::Thread);
         let own = self.room.own_user_id();
         let (public, private) = tokio::join!(
             self.room.load_user_receipt(ReceiptType::Read, thread, own),
             self.room
                 .load_user_receipt(ReceiptType::ReadPrivate, thread, own),
         );
-        let mut newest = None;
+        let mut read = ReadUpTo::default();
+        let mut failed = false;
         for loaded in [public, private] {
-            let Ok(Some((event_id, receipt))) = loaded else {
-                continue;
+            let (event_id, receipt) = match loaded {
+                Ok(Some(receipt)) => receipt,
+                Ok(None) => continue,
+                Err(_) => {
+                    failed = true;
+                    continue;
+                }
             };
-            let event = self.room_cache.find_event(&event_id).await.ok().flatten();
-            // Without the event, the time the receipt was sent is the best
-            // guess: it covers nothing that came later.
-            let time = event.and_then(|e| e.timestamp()).or(receipt.ts);
-            newest = newest.max(time.map(|time| u64::from(time.0)));
+            let event = self.room_cache.find_event(&event_id).await;
+            failed |= event.is_err();
+            let event_time = event.ok().flatten().and_then(|event| event.timestamp());
+            let [event_ms, sent_ms] =
+                [event_time, receipt.ts].map(|time| time.map(|time| u64::from(time.0)));
+            read.add(event_id, event_ms, sent_ms);
         }
-        newest
+        let time = read.ms();
+        if !failed {
+            self.reads().keep_receipt(root, read);
+        }
+        time
     }
 
     /// Events our unthreaded and main-timeline receipts point at.
@@ -704,49 +780,68 @@ impl Watch {
     /// Only receipts that came back from sync count here: something that is
     /// merely assumed to be read must not end up marked as read.
     async fn clear_badge(&mut self, kind: SendReceiptType) {
-        if self.read_entirely() {
+        // Without a tracked thread there is no reply to clear the badge of.
+        if self.threads.is_empty() || self.read_entirely() {
             return;
         }
-        let events = match self.room_cache.events().await {
-            Ok(events) => events,
-            Err(err) => {
-                warn!("reading the room's events failed: {err:#}");
+        let targets = self.room_receipt_targets().await;
+        let own = self.room.own_user_id();
+        // Newest first: what `catch_up_target` needs, with the id of each event
+        // and, for a reply, its thread and time.
+        let mut seen = Vec::new();
+        // Looks at the loaded events where they are: a copy of all of them is
+        // large.
+        let walked = self
+            .room_cache
+            .rfind_map_event_in_memory_by(|event| {
+                let root = extract_thread_root(event.raw());
+                let event_id = event.event_id();
+                let badge_event = BadgeEvent {
+                    is_receipt_target: event_id.is_some_and(|id| targets.contains(id)),
+                    is_own: event.sender().as_deref() == Some(own),
+                    counts: counts_towards_badge(event),
+                    // Unread until the thread's receipt says otherwise.
+                    reply_read: root.as_ref().map(|_| false),
+                };
+                if badge_event.counts || badge_event.is_read_position() {
+                    let time = event.timestamp().map(|time| u64::from(time.0));
+                    let reply = root.map(|root| (root, time));
+                    seen.push((badge_event, event_id.map(ToOwned::to_owned), reply));
+                }
+                badge_event.ends_catch_up().then_some(())
+            })
+            .await;
+        if let Err(err) = walked {
+            warn!("reading the room's events failed: {err:#}");
+            return;
+        }
+        // Something in the main timeline is unread, or the read position is not
+        // loaded: no receipt of a thread can change that.
+        if !seen
+            .last()
+            .is_some_and(|(event, ..)| event.is_read_position())
+        {
+            return;
+        }
+        let mut read_up_to = HashMap::new();
+        for (badge_event, _, reply) in &mut seen {
+            if badge_event.is_read_position() {
+                continue;
+            }
+            let Some((root, time)) = reply.as_ref() else {
+                continue;
+            };
+            if !read_up_to.contains_key(root) {
+                let receipt = self.receipt_time(Some(root)).await;
+                read_up_to.insert(root.clone(), receipt);
+            }
+            if time.is_none() || read_up_to[root] < *time {
                 return;
             }
-        };
-        let targets = self.room_receipt_targets().await;
-        let mut read_up_to = HashMap::new();
-        let mut seen = Vec::new();
-        let mut ids = Vec::new();
-        for event in events.iter().rev() {
-            let reply_read = match extract_thread_root(event.raw()) {
-                Some(root) => {
-                    if !read_up_to.contains_key(&root) {
-                        let time = self
-                            .receipt_time(&ReceiptThread::Thread(root.clone()))
-                            .await;
-                        read_up_to.insert(root.clone(), time);
-                    }
-                    let time = event.timestamp().map(|time| u64::from(time.0));
-                    Some(time.is_some() && read_up_to[&root] >= time)
-                }
-                None => None,
-            };
-            let event_id = event.event_id();
-            let badge_event = BadgeEvent {
-                is_receipt_target: event_id.is_some_and(|id| targets.contains(id)),
-                is_own: event.sender().as_deref() == Some(self.room.own_user_id()),
-                counts: counts_towards_badge(event),
-                reply_read,
-            };
-            ids.push(event_id.map(ToOwned::to_owned));
-            seen.push(badge_event);
-            // Nothing older matters.
-            if badge_event.is_receipt_target || badge_event.is_own {
-                break;
-            }
+            badge_event.reply_read = Some(true);
         }
-        let Some(target) = catch_up_target(seen).and_then(|position| ids[position].clone()) else {
+        let position = catch_up_target(seen.iter().map(|(event, ..)| *event));
+        let Some(target) = position.and_then(|position| seen[position].1.clone()) else {
             return;
         };
         if self.caught_up.as_ref() == Some(&target) {
@@ -794,21 +889,20 @@ impl Watch {
             messages: receipts.num_unread,
             mentions: receipts.num_mentions,
         };
-        let own_thread = self
-            .receipt_time(&ReceiptThread::Thread(root.to_owned()))
-            .await;
+        let own_thread = self.receipt_time(Some(root)).await;
         let read_up_to_ms = own_thread.max(unthreaded_ms).max(thread.marked_ms);
         let mut latest = thread.latest;
         let mut after_read = None;
         if counted.messages > 0 {
             let replies = self.stored_replies(root).await;
-            for reply in &replies {
+            for reply in replies.iter() {
                 latest = Some(newer(latest, *reply));
             }
             // Without any receipt of ours everything is after the read
             // position; the SDK also counts the root message then, which is
             // not a reply.
             if !replies.is_empty() {
+                let replies = replies.iter().copied();
                 after_read = Some(count_replies_after(replies, read_up_to_ms.unwrap_or(0)));
             }
         }
@@ -845,7 +939,7 @@ impl Watch {
             }
         }
 
-        let unthreaded_ms = self.receipt_time(&ReceiptThread::Unthreaded).await;
+        let unthreaded_ms = self.receipt_time(None).await;
         let mut unread = HashMap::new();
         let entries: Vec<(&OwnedEventId, &Tracked)> = self.threads.iter().collect();
         for chunk in entries.chunks(8) {
@@ -943,7 +1037,6 @@ impl Watch {
 mod tests {
     use super::*;
     use matrix_sdk::SharedObservable;
-    use matrix_sdk::ruma::serde::Raw;
     use tokio::time::timeout;
 
     #[test]

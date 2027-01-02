@@ -40,6 +40,8 @@ pub mod view;
 
 #[cfg(feature = "livekit")]
 pub mod audio;
+#[cfg(feature = "livekit")]
+mod away;
 #[cfg(all(
     feature = "livekit",
     any(target_os = "ios", feature = "test-control", test)
@@ -49,12 +51,32 @@ mod broadcast;
 mod browser_rules;
 #[cfg(feature = "livekit")]
 #[cfg_attr(
-    not(any(target_os = "linux", target_os = "macos", target_os = "windows")),
+    not(any(
+        target_os = "ios",
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "windows"
+    )),
     path = "camera_unsupported.rs"
 )]
 mod camera;
+#[cfg(all(feature = "livekit", target_os = "ios"))]
+pub use away::set_away;
+#[cfg(all(feature = "livekit", target_os = "ios"))]
+pub use camera::{Held, set_held};
 #[cfg(feature = "livekit")]
 mod microphone;
+
+/// The camera follows the phone's interface and app lifecycle. Desktop
+/// capture keeps running independently of window activation.
+#[cfg(feature = "livekit")]
+pub mod phone_camera {
+    #[cfg(target_os = "ios")]
+    pub use super::{Held, set_away, set_held};
+
+    #[cfg(not(target_os = "ios"))]
+    pub fn set_away(_away: bool) {}
+}
 #[cfg(any(feature = "livekit", target_family = "wasm"))]
 pub mod observe;
 #[cfg(feature = "livekit")]
@@ -76,6 +98,7 @@ pub const CAMERA_CAPTURE_AVAILABLE: bool = cfg!(target_family = "wasm")
     || cfg!(all(
         feature = "livekit",
         any(
+            target_os = "ios",
             target_os = "linux",
             target_os = "macos",
             target_os = "windows"

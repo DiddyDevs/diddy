@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::{
     cell::{Cell, OnceCell, RefCell},
+    ops::Range,
     rc::Rc,
 };
 use web_time::Instant;
@@ -22,9 +23,9 @@ use crate::media_cache;
 use crate::theme::{Theme, font_size, fs, radius};
 
 use super::code::{self, Token};
-use super::code_text::CodeText;
-use super::flow::{self, MentionContext};
-use super::inline::{EndRoom, Env, InlineFlow, Palette};
+use super::code_text::{CodeText, InView, KeptWidth, Shown};
+use super::flow::{self, Flow, MentionContext};
+use super::inline::{EndRoom, Env, InlineFlow, Palette, Source};
 use super::parse::{
     Block, Document, InlineImage, InlineRun, LinkTarget, Mention, RunStyle, from_html, from_plain,
 };
@@ -44,8 +45,29 @@ pub struct RichText {
     /// The `<details>` the reader opened, or closed if they were open, by scope.
     toggled_details: Rc<RefCell<HashSet<String>>>,
     code: Rc<RefCell<CodeState>>,
+    flows: Flows,
     /// Which text of the message can be selected, and where.
     selection: SelectionHandle,
+}
+
+/// The flows of paragraphs that only depend on the text, built once and kept by
+/// block scope and piece.
+#[derive(Clone, Debug, Default)]
+struct Flows(Rc<RefCell<HashMap<String, Rc<Flow>>>>);
+
+impl Flows {
+    /// What to draw the piece `key`, whose text is `runs`, from.
+    fn source(&self, key: &str, runs: &[InlineRun]) -> Source {
+        if let Some(flow) = self.0.borrow().get(key) {
+            return Source::Fixed(flow.clone());
+        }
+        if !flow::is_fixed(runs) {
+            return Source::Runs(runs.to_vec());
+        }
+        let flow = Rc::new(flow::build_fixed(runs));
+        self.0.borrow_mut().insert(key.to_owned(), flow.clone());
+        Source::Fixed(flow)
+    }
 }
 
 /// What code blocks remember between frames, by block scope.
@@ -65,7 +87,12 @@ struct CodeState {
 #[derive(Clone, Debug)]
 struct CodeBlock {
     text: SharedString,
+    /// What of the text is laid out while the block is collapsed.
+    head: SharedString,
     collapsible: bool,
+    lines: Rc<code::Lines>,
+    /// How wide all of the text is, once it was shown expanded.
+    width: KeptWidth,
     /// `None` until the grammar has run, in the background: reading a grammar
     /// for the first time takes longer than a frame. The code shows in one
     /// colour until then.
@@ -90,6 +117,7 @@ impl RichText {
     /// The text to change; what was worked out from the old one is dropped.
     fn document_mut(&mut self) -> &mut Document {
         self.mentions = Rc::default();
+        self.flows = Flows::default();
         Rc::make_mut(&mut self.document)
     }
 
@@ -250,6 +278,7 @@ pub fn rich_text_element(
         },
         toggled_details: rich_text.toggled_details.clone(),
         code: rich_text.code.clone(),
+        flows: rich_text.flows.clone(),
         units: Cell::new(0),
         end,
     };
@@ -267,6 +296,7 @@ struct Ctx<'a> {
     env: Env,
     toggled_details: Rc<RefCell<HashSet<String>>>,
     code: Rc<RefCell<CodeState>>,
+    flows: Flows,
     /// The text units drawn so far, which numbers the next one in document order.
     units: Cell<usize>,
     /// The room after the last line of the message.
@@ -571,9 +601,19 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             .entry(key.clone())
             .or_insert_with(|| {
                 let text = SharedString::from(text.trim_end().to_owned());
+                let collapsible = code::is_collapsible(&text);
+                let head = code::collapsed_head(&text);
+                let head = if collapsible && head.len() < text.len() {
+                    SharedString::from(head.to_owned())
+                } else {
+                    text.clone()
+                };
                 CodeBlock {
-                    collapsible: code::is_collapsible(&text),
+                    collapsible,
+                    lines: Rc::new(code::Lines::of(&text)),
+                    width: KeptWidth::default(),
                     tokens: (!code::highlights(&text, language)).then(Rc::default),
+                    head,
                     text,
                 }
             })
@@ -582,7 +622,10 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
     };
     let CodeBlock {
         text: code_text,
+        head,
         collapsible,
+        lines,
+        width,
         tokens,
     } = block;
     let collapsed = collapsible && !expanded;
@@ -662,18 +705,39 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             })
     });
 
-    let len = code_text.len();
-    let highlights: Vec<_> = tokens
-        .iter()
-        .flat_map(|tokens| tokens.iter())
-        .map(|(range, token)| (range.clone(), token_style(*token, theme)))
-        .collect();
-    let styled = StyledText::new(code_text.clone())
-        .with_font_family_overrides(vec![(0..len, SharedString::from(crate::assets::MONO_FONT))])
-        .with_highlights(highlights);
+    // Lines below a collapsed block's edge and those of an expanded one outside
+    // the view are neither laid out nor painted. Copying still takes all of them.
+    let styled = {
+        let styles = code::Token::ALL.map(|token| token_style(token, theme));
+        let tokens = tokens.clone();
+        move |shown: SharedString, part: Range<usize>| {
+            let len = shown.len();
+            let highlights: Vec<_> = tokens
+                .iter()
+                .flat_map(|tokens| code::tokens_within(tokens, part.clone()))
+                .map(|(range, token)| (range, styles[token as usize]))
+                .collect();
+            StyledText::new(shown)
+                .with_font_family_overrides(vec![(
+                    0..len,
+                    SharedString::from(crate::assets::MONO_FONT),
+                )])
+                .with_highlights(highlights)
+        }
+    };
+    let shown = if collapsible && expanded {
+        let text = code_text.clone();
+        Shown::InView(InView::new(lines, width, move |part| {
+            styled(SharedString::from(text[part.clone()].to_owned()), part)
+        }))
+    } else {
+        // Short, or the lines that fit.
+        let len = head.len();
+        Shown::Whole(styled(head, 0..len))
+    };
     let content = CodeText::new(
         ElementId::Name(format!("code-text-{key}").into()),
-        styled,
+        shown,
         code_text,
         ctx.env.selection.clone(),
         ctx.next_unit(),
@@ -747,7 +811,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                                 .px(px(12.))
                                 .py(px(8.))
                                 .text_size(fs(13.))
-                                .line_height(fs(19.))
+                                .line_height(fs(code::LINE_HEIGHT))
                                 .whitespace_nowrap()
                                 .child(content),
                         ),
@@ -867,11 +931,13 @@ fn flow_element(
     piece: usize,
     end: Option<EndRoom>,
 ) -> gpui::AnyElement {
+    // Spoilers are counted per flow; pieces keep their own count.
+    let key = format!("{scope}/{piece}");
+    let source = ctx.flows.source(&key, runs);
     InlineFlow::new(
         ElementId::Name(format!("rich-{scope}-{piece}").into()),
-        // Spoilers are counted per flow; pieces keep their own count.
-        format!("{scope}/{piece}"),
-        runs.to_vec(),
+        key,
+        source,
         ctx.palette,
         ctx.env.clone(),
         ctx.next_unit(),
@@ -1120,6 +1186,37 @@ mod tests {
         assert_eq!(runs[1].text, "waves");
         assert!(runs[1].style.italic);
         assert_eq!(RichText::from_plain("😀").emote("Ava").lone_emoji(), 0);
+    }
+
+    #[test]
+    fn a_flow_that_only_depends_on_the_text_is_built_once() {
+        let rich = RichText::from_plain("see https://a.org");
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        let fixed = |rich: &RichText| match rich.flows.source("0/0", runs) {
+            Source::Fixed(flow) => flow,
+            Source::Runs(_) => panic!("expected a kept flow"),
+        };
+        let flow = fixed(&rich);
+        assert_eq!(flow.text, "see https://a.org");
+        assert!(Rc::ptr_eq(&flow, &fixed(&rich.clone())));
+        // Not that of the text before a change.
+        assert!(rich.clone().emote("Ava").flows.0.borrow().is_empty());
+        assert!(Rc::ptr_eq(&flow, &fixed(&rich)));
+    }
+
+    #[test]
+    fn a_flow_with_names_in_it_is_built_anew() {
+        let rich = RichText::from_plain("hi @ava:a.org");
+        let [Block::Paragraph(runs)] = rich.document.blocks.as_slice() else {
+            panic!("expected one paragraph");
+        };
+        assert!(matches!(
+            rich.flows.source("0/0", runs),
+            Source::Runs(all) if all == *runs
+        ));
+        assert!(rich.flows.0.borrow().is_empty());
     }
 
     #[test]

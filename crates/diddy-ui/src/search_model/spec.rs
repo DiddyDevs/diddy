@@ -1,7 +1,9 @@
 //! A term handed from the quick switcher to message search, in every order in
 //! which its page is created, told about it, left or in the middle of picking
 //! rooms. Filter changes also race with edits, search responses and loading
-//! older pages of an encrypted room's history.
+//! older pages of an encrypted room's history. Its rounds follow one another
+//! by themselves, and race with clicks, with the search that replaces them and
+//! with the messages stored on this device, which may be out of date.
 
 use diddy_core::HistoryPage;
 use diddy_spec::{Model, Rule, check};
@@ -327,11 +329,18 @@ impl Model for Broadening {
                 // The first page says there is an older one.
                 let next = request.query.next_batch.is_none().then_some("older");
                 if request.private {
+                    // With so many hits that the older one waits for a click.
+                    let hits = next.map_or(0, |_| HISTORY_HITS);
                     let page = HistoryPage {
+                        hits: (0..hits)
+                            .map(|n| tests::found_at(&format!("$e{n}"), 1))
+                            .collect(),
                         next: next.map(str::to_owned),
                         ..HistoryPage::default()
                     };
                     s.list.apply_history(request.generation, Ok(page));
+                    let round = s.list.next_round();
+                    send(s, round);
                 } else {
                     s.list.apply(request.generation, tests::page(&[], next));
                 }
@@ -388,4 +397,372 @@ impl Model for Broadening {
 #[test]
 fn private_search_scope_changes() {
     check(&Broadening);
+}
+
+/// The rounds of a private search, whose answers may still come after another one replaced it:
+/// the app gives those up, but one can be on its way already.
+struct Rounds;
+
+/// Rounds it takes to the beginning of the room: more than one click reads.
+const HISTORY: usize = HISTORY_ROUNDS + 2;
+
+#[derive(Clone, Debug)]
+struct Reading {
+    list: SearchList,
+    in_flight: Vec<SearchRequest>,
+    /// The searches whose stored messages are still being looked for.
+    storing: Vec<u64>,
+    /// The search shown has read the round of the message deleted since.
+    read_deleted: bool,
+    /// Rounds asked for since the last click, and the messages listed at that time.
+    asked: usize,
+    listed: usize,
+    /// Each happens once at most.
+    full: bool,
+    failed: bool,
+    replaced: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Round {
+    /// The message of this round, and the one of the round before once more.
+    One,
+    /// As many more as are enough for one click.
+    Full,
+    Failure,
+}
+
+#[derive(Clone, Debug)]
+enum RoundAction {
+    /// To the request at this place in `in_flight`.
+    Answer(usize, Round),
+    /// The stored messages of the search at this place in `storing`.
+    Stored(usize),
+    Older,
+    Retry,
+    SearchAgain,
+    Clear,
+}
+
+/// Which round `request` asks for, from 0.
+fn round_of(request: &MessageSearchQuery) -> usize {
+    request
+        .next_batch
+        .as_ref()
+        .map_or(0, |token| token.parse().unwrap())
+}
+
+/// The token after round `n`; none at the beginning of the room.
+fn token_after(n: usize) -> Option<String> {
+    (n + 1 < HISTORY).then(|| (n + 1).to_string())
+}
+
+fn message_of(n: usize) -> SearchHit {
+    tests::found_at(&format!("$r{n}"), 100 - n as u64)
+}
+
+/// The round that has the message of [`deleted`], which is not found there any more.
+const DELETED_IN: usize = 1;
+
+/// A message as it is stored: it was deleted since.
+fn deleted() -> SearchHit {
+    tests::found_at("$deleted", 100 - DELETED_IN as u64)
+}
+
+/// The round of a stored message that is as it was.
+const STORED: usize = 4;
+
+/// What this device has stored: also the newest message, and one that was deleted since.
+fn stored() -> Vec<SearchHit> {
+    vec![message_of(STORED), deleted(), message_of(0)]
+}
+
+fn answer(n: usize, round: Round) -> Result<HistoryPage, String> {
+    if round == Round::Failure {
+        return Err("offline".into());
+    }
+    let mut hits: Vec<SearchHit> = (n.saturating_sub(1)..=n).map(message_of).collect();
+    if round == Round::Full {
+        hits.extend((0..HISTORY_HITS).map(|i| tests::found_at(&format!("$f{i}"), 100 - n as u64)));
+    }
+    let mut read: HashSet<String> = hits.iter().map(|hit| hit.event_id.clone()).collect();
+    if n == DELETED_IN {
+        read.insert(deleted().event_id);
+    }
+    Ok(HistoryPage {
+        hits,
+        read,
+        next: token_after(n),
+        searched_to_ms: Some(100 - n as u64),
+        unreadable: 0,
+    })
+}
+
+impl Reading {
+    /// Sends what a click asks for.
+    fn click(&mut self, request: Option<SearchRequest>) {
+        self.asked = 0;
+        self.listed = self.list.hits().len();
+        self.ask(request);
+    }
+
+    fn ask(&mut self, request: Option<SearchRequest>) {
+        self.asked += usize::from(request.is_some());
+        self.in_flight.extend(request);
+    }
+
+    fn search(&mut self) {
+        let request = self.list.search(
+            "cat",
+            Some(vec!["!dm".into()]),
+            SearchOrder::Recent,
+            &private_rooms(),
+        );
+        // The timeline has loaded a message of the third round, but not those before.
+        self.list.preview(self.list.generation, vec![message_of(2)]);
+        self.storing.push(self.list.generation);
+        self.read_deleted = false;
+        self.click(request);
+    }
+
+    fn wanted(&self, request: &SearchRequest) -> bool {
+        request.generation == self.list.generation
+    }
+
+    fn lists(&self, n: usize) -> bool {
+        let message = message_of(n);
+        self.list.hits().contains(&message)
+    }
+
+    /// The round that `action` answers, unless it failed or is no longer wanted.
+    fn read_by(&self, action: &RoundAction) -> Option<usize> {
+        match action {
+            RoundAction::Answer(at, round) if *round != Round::Failure => {
+                let request = &self.in_flight[*at];
+                self.wanted(request).then(|| round_of(&request.query))
+            }
+            _ => None,
+        }
+    }
+
+    fn found(&self) -> usize {
+        self.list.hits().len() - self.listed
+    }
+}
+
+impl Model for Rounds {
+    type State = Reading;
+    type Action = RoundAction;
+
+    fn start(&self) -> Reading {
+        let mut s = Reading {
+            list: SearchList::default(),
+            in_flight: Vec::new(),
+            storing: Vec::new(),
+            read_deleted: false,
+            asked: 0,
+            listed: 0,
+            full: false,
+            failed: false,
+            replaced: false,
+        };
+        s.search();
+        s
+    }
+
+    fn actions(&self, s: &Reading) -> Vec<RoundAction> {
+        let mut actions = Vec::new();
+        for at in 0..s.in_flight.len() {
+            actions.push(RoundAction::Answer(at, Round::One));
+            if !s.full {
+                actions.push(RoundAction::Answer(at, Round::Full));
+            }
+            if !s.failed {
+                actions.push(RoundAction::Answer(at, Round::Failure));
+            }
+        }
+        actions.extend((0..s.storing.len()).map(RoundAction::Stored));
+        match s.list.status() {
+            SearchStatus::More => actions.push(RoundAction::Older),
+            SearchStatus::Failed(_) => actions.push(RoundAction::Retry),
+            _ => {}
+        }
+        if !s.replaced {
+            actions.extend([RoundAction::SearchAgain, RoundAction::Clear]);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &RoundAction) -> bool {
+        matches!(action, RoundAction::Answer(..) | RoundAction::Stored(_))
+    }
+
+    fn apply(&self, s: &mut Reading, action: &RoundAction) {
+        s.read_deleted |= s.read_by(action) == Some(DELETED_IN);
+        match action {
+            RoundAction::Answer(at, round) => {
+                let request = s.in_flight.remove(*at);
+                s.full |= *round == Round::Full;
+                s.failed |= *round == Round::Failure;
+                let page = answer(round_of(&request.query), *round);
+                if s.list.apply_history(request.generation, page) {
+                    let next = s.list.next_round();
+                    s.ask(next);
+                }
+            }
+            RoundAction::Stored(at) => {
+                let generation = s.storing.remove(*at);
+                s.list.preview(generation, stored());
+            }
+            RoundAction::Older => {
+                let request = s.list.load_more();
+                s.click(request);
+            }
+            RoundAction::Retry => {
+                let request = s.list.retry();
+                s.click(request);
+            }
+            RoundAction::SearchAgain => {
+                s.replaced = true;
+                s.search();
+            }
+            RoundAction::Clear => {
+                s.replaced = true;
+                let request = s
+                    .list
+                    .search("", None, SearchOrder::Recent, &private_rooms());
+                s.click(request);
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::always(
+                "a click reads five rounds at most",
+                "□ (asked ≤ HISTORY_ROUNDS)",
+                |_, s: &Reading| s.asked <= HISTORY_ROUNDS,
+            ),
+            Rule::always(
+                "a search loads exactly while one round of it is on its way",
+                "□ (|{r ∈ in_flight: wanted(r)}| = [loading])",
+                |_, s: &Reading| {
+                    let wanted = s.in_flight.iter().filter(|r| s.wanted(r)).count();
+                    wanted == usize::from(*s.list.status() == SearchStatus::Loading)
+                },
+            ),
+            Rule::always(
+                "the messages are listed once and newest first",
+                "□ (i < j ⇒ idᵢ ≠ idⱼ ∧ sentᵢ ≥ sentⱼ)",
+                |_, s: &Reading| {
+                    let hits = s.list.hits();
+                    let ids: HashSet<&str> = hits.iter().map(|hit| hit.event_id.as_str()).collect();
+                    ids.len() == hits.len()
+                        && hits.is_sorted_by_key(|hit| Reverse(hit.timestamp_ms))
+                },
+            ),
+            Rule::step(
+                "every round lists its messages at once",
+                "□ (read(n) ⇒ messageₙ ∈ hits′)",
+                |_, s: &Reading, action, next: &Reading| {
+                    s.read_by(action).is_none_or(|n| next.lists(n))
+                },
+            ),
+            Rule::step(
+                "stored messages are listed as soon as they are found",
+                "□ (stored(r) ∧ wanted(r) ⇒ messageₛ ∈ hits′)",
+                |_, s: &Reading, action, next: &Reading| {
+                    let RoundAction::Stored(at) = action else {
+                        return true;
+                    };
+                    s.storing[*at] != s.list.generation || next.lists(STORED)
+                },
+            ),
+            Rule::step(
+                "stored messages do not change where the search stands",
+                "□ (stored(r) ⇒ status′ = status ∧ from′ = from ∧ searched_to′ = searched_to)",
+                |_, s: &Reading, action, next: &Reading| {
+                    !matches!(action, RoundAction::Stored(_))
+                        || (next.list.status() == s.list.status()
+                            && next.list.query == s.list.query
+                            && next.list.searched_to_ms() == s.list.searched_to_ms())
+                },
+            ),
+            Rule::always(
+                "what the history has of a message counts",
+                "□ (read(deleted) ⇒ deleted ∉ hits)",
+                |_, s: &Reading| !s.read_deleted || !s.list.hits().contains(&deleted()),
+            ),
+            Rule::step(
+                "the next round starts where the last one ended",
+                "□ (read(n) ∧ n + 1 < HISTORY ⇒ from′ = n + 1)",
+                |_, s: &Reading, action, next: &Reading| {
+                    s.read_by(action)
+                        .and_then(token_after)
+                        .is_none_or(|token| next.list.query.next_batch == Some(token))
+                },
+            ),
+            Rule::step(
+                "the search reads on by itself until it has enough",
+                "□ (read(n) ∧ ¬end′ ⇒ (loading′ ⇔ asked < 5 ∧ found′ < 20))",
+                |_, s: &Reading, action, next: &Reading| {
+                    s.read_by(action).and_then(token_after).is_none_or(|_| {
+                        let goes_on = s.asked < HISTORY_ROUNDS && next.found() < HISTORY_HITS;
+                        goes_on == (*next.list.status() == SearchStatus::Loading)
+                    })
+                },
+            ),
+            Rule::step(
+                "a failed round keeps the messages and its place",
+                "□ (fail ⇒ hits′ = hits ∧ from′ = from)",
+                |_, s: &Reading, action, next: &Reading| {
+                    !matches!(action, RoundAction::Answer(_, Round::Failure))
+                        || (next.list.hits() == s.list.hits() && next.list.query == s.list.query)
+                },
+            ),
+            Rule::step(
+                "the answer to a replaced search changes nothing",
+                "□ ((answer(r) ∨ stored(r)) ∧ ¬wanted(r) ⇒ list′ = list ∧ asked′ = asked)",
+                |_, s: &Reading, action, next: &Reading| {
+                    let wanted = match action {
+                        RoundAction::Answer(at, _) => s.wanted(&s.in_flight[*at]),
+                        RoundAction::Stored(at) => s.storing[*at] == s.list.generation,
+                        _ => return true,
+                    };
+                    wanted
+                        || (next.list.hits() == s.list.hits()
+                            && next.list.status() == s.list.status()
+                            && next.list.query == s.list.query
+                            && next.asked == s.asked)
+                },
+            ),
+            Rule::settled(
+                "a private search comes to rest",
+                "◇□ ¬loading",
+                |_, s: &Reading| *s.list.status() != SearchStatus::Loading,
+            ),
+            Rule::possible(
+                "a message deleted since is listed until the history gets there",
+                "∃◇ (deleted ∈ hits)",
+                |_, s: &Reading| s.list.hits().contains(&deleted()),
+            ),
+            Rule::possible(
+                "a rare word waits for a click before the beginning of the room",
+                "∃◇ (more ∧ asked = HISTORY_ROUNDS)",
+                |_, s: &Reading| {
+                    *s.list.status() == SearchStatus::More && s.asked == HISTORY_ROUNDS
+                },
+            ),
+            Rule::possible(
+                "clicks reach the beginning of the room",
+                "∃◇ (end ∧ messageₙ ∈ hits for the last n)",
+                |_, s: &Reading| *s.list.status() == SearchStatus::End && s.lists(HISTORY - 1),
+            ),
+        ]
+    }
+}
+
+#[test]
+fn a_private_search_reads_round_by_round() {
+    check(&Rounds);
 }

@@ -19,6 +19,7 @@ use crate::call_state::{self, CallOver, CallUiState, SessionChange, over_text};
 use crate::components::IdleTracker;
 use crate::desktop::{self, Alert};
 use crate::idle;
+use crate::last_place_model::{Listing, Restore, SavedPlace};
 use crate::membership_model::{Standing, standing};
 use crate::outside_link_model::OutsideLink;
 use crate::phone_alerts;
@@ -75,8 +76,8 @@ pub struct EventTarget {
 /// Upper bounds for session-wide presence and profile maps so large Matrix
 /// communities cannot grow UI heap memory without limit. Direct-chat partners
 /// are kept beside these, and profiles on screen (see [`ProfileCache`]).
-const MAX_CACHED_PROFILES: usize = 128;
-const MAX_CACHED_PRESENCES: usize = 512;
+const MAX_CACHED_PROFILES: usize = 512;
+const MAX_CACHED_PRESENCES: usize = 2048;
 
 pub struct AppState {
     core: Core,
@@ -145,6 +146,9 @@ pub struct AppState {
     moves: u64,
     /// Where the user has been.
     visits: Visits,
+    restore_place: Restore,
+    /// The sync has told of every room, see [`CoreEvent::RoomsListed`].
+    rooms_listed: bool,
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
@@ -230,6 +234,7 @@ pub struct BackgroundSession {
     pub(crate) session: SessionState,
     pub(crate) sync: SyncState,
     rooms: Vec<RoomSummary>,
+    rooms_listed: bool,
     spaces: Vec<SpaceSummary>,
     invites: Vec<InviteSummary>,
     invites_loaded: bool,
@@ -254,6 +259,7 @@ impl BackgroundSession {
             session: SessionState::Restoring,
             sync: SyncState::Idle,
             rooms: Vec::new(),
+            rooms_listed: false,
             spaces: Vec::new(),
             invites: Vec::new(),
             invites_loaded: false,
@@ -264,6 +270,36 @@ impl BackgroundSession {
             session_expired: false,
             calls: CallUiState::default(),
         }
+    }
+
+    /// The kept state as the reports its core would make, and the calls. An
+    /// expiry follows the session at once: nothing after it may be acted on
+    /// as in a live one.
+    fn replay(self) -> (Vec<CoreEvent>, CallUiState) {
+        let mut events = vec![CoreEvent::Session(self.session)];
+        if self.session_expired {
+            events.push(CoreEvent::SessionExpired);
+        }
+        events.extend([
+            CoreEvent::Sync(self.sync),
+            CoreEvent::Encryption(self.encryption),
+            CoreEvent::OwnPresence(self.own_presence),
+        ]);
+        events.extend(
+            self.notification_defaults
+                .map(CoreEvent::NotificationDefaults),
+        );
+        events.push(CoreEvent::Spaces(self.spaces));
+        // Not yet reported: the first report must not count as news.
+        if self.invites_loaded {
+            events.push(CoreEvent::Invites(self.invites));
+        }
+        events.push(CoreEvent::LeftRooms(self.left_rooms));
+        events.push(CoreEvent::Rooms(self.rooms));
+        if self.rooms_listed {
+            events.push(CoreEvent::RoomsListed);
+        }
+        (events, self.calls)
     }
 
     pub fn account_id(&self) -> String {
@@ -298,6 +334,28 @@ fn invite_notification(count: usize) -> (String, String) {
             count
         ),
     )
+}
+
+/// Which views a new room list of an account in the background wakes.
+#[derive(Debug, PartialEq, Eq)]
+enum Wake {
+    Nothing,
+    /// Those that show what is unread in it, see [`StateChange::AccountUnread`].
+    Unread,
+    /// All of them, by a notify.
+    Everything,
+}
+
+/// Its rooms are not on screen, so activity in them matters only if it changes
+/// what is unread.
+fn background_rooms_wake(before: &[RoomSummary], after: &[RoomSummary]) -> Wake {
+    if !only_activity(before, after, |_| true) {
+        Wake::Everything
+    } else if Unread::of_rooms(before) != Unread::of_rooms(after) {
+        Wake::Unread
+    } else {
+        Wake::Nothing
+    }
 }
 
 /// The first known presence can enable the offline section, even if the
@@ -389,9 +447,12 @@ pub enum StateChange {
     Toasts,
     /// Who speaks or reacts in our call, or its ping.
     CallActivity,
-    /// The last message, its time and the unread counts of [`AppState::rooms`], and nothing else
-    /// about them. It follows each message in any room, so it is not worth a redraw of everything.
+    /// The last message, its time and the unread counts of [`AppState::rooms`], the member count
+    /// and topic of those that are not selected, and nothing else about them. It follows each
+    /// message, join or leave in any room, so it is not worth a redraw of everything.
     RoomActivity,
+    /// The unread counts of an account in the background.
+    AccountUnread,
 }
 
 impl EventEmitter<StateChange> for AppState {}
@@ -417,7 +478,10 @@ pub fn on_unread(state: &Entity<AppState>, cx: &mut App, changed: impl Fn(&mut A
     let again = changed.clone();
     cx.observe(state, move |_, cx| again(cx)).detach();
     cx.subscribe(state, move |_, change: &StateChange, cx| {
-        if *change == StateChange::RoomActivity {
+        if matches!(
+            change,
+            StateChange::RoomActivity | StateChange::AccountUnread
+        ) {
             changed(cx);
         }
     })
@@ -495,6 +559,8 @@ impl AppState {
             last_space: None,
             moves: 0,
             visits: Visits::default(),
+            restore_place: Restore::default(),
+            rooms_listed: false,
             page: None,
             explore: Default::default(),
             encryption: EncryptionStatus::default(),
@@ -910,6 +976,7 @@ impl AppState {
         account.session = std::mem::replace(&mut self.session, SessionState::Restoring);
         account.sync = std::mem::replace(&mut self.sync, SyncState::Idle);
         account.rooms = std::mem::take(&mut self.rooms);
+        account.rooms_listed = self.rooms_listed;
         account.spaces = std::mem::take(&mut self.spaces);
         self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
         account.invites = std::mem::take(&mut self.invites);
@@ -926,37 +993,9 @@ impl AppState {
     /// Shows the state kept for an account that ran in the background, as
     /// if its core had just reported it.
     fn show_background(&mut self, account: BackgroundSession, cx: &mut Context<Self>) {
-        let BackgroundSession {
-            session,
-            sync,
-            rooms,
-            spaces,
-            invites,
-            invites_loaded,
-            left_rooms,
-            encryption,
-            own_presence,
-            notification_defaults,
-            session_expired,
-            calls,
-            ..
-        } = account;
-        self.apply(CoreEvent::Session(session), cx);
-        self.apply(CoreEvent::Sync(sync), cx);
-        self.apply(CoreEvent::Encryption(encryption), cx);
-        self.apply(CoreEvent::OwnPresence(own_presence), cx);
-        if let Some(defaults) = notification_defaults {
-            self.apply(CoreEvent::NotificationDefaults(defaults), cx);
-        }
-        self.apply(CoreEvent::Spaces(spaces), cx);
-        // Not yet reported: the first report must not count as news.
-        if invites_loaded {
-            self.apply(CoreEvent::Invites(invites), cx);
-        }
-        self.apply(CoreEvent::LeftRooms(left_rooms), cx);
-        self.apply(CoreEvent::Rooms(rooms), cx);
-        if session_expired {
-            self.apply(CoreEvent::SessionExpired, cx);
+        let (events, calls) = account.replay();
+        for event in events {
+            self.apply(event, cx);
         }
         self.calls = calls;
         self.sync_ringing(cx);
@@ -975,6 +1014,7 @@ impl AppState {
                 } else {
                     account.sync = SyncState::Idle;
                     account.rooms.clear();
+                    account.rooms_listed = false;
                     account.spaces.clear();
                     account.invites.clear();
                     account.invites_loaded = false;
@@ -994,7 +1034,20 @@ impl AppState {
                         desktop::withdraw_notification(&tag, cx);
                     }
                 }
+                let wake = background_rooms_wake(&account.rooms, &rooms);
                 account.rooms = rooms;
+                match wake {
+                    Wake::Nothing => return,
+                    Wake::Unread => {
+                        cx.emit(StateChange::AccountUnread);
+                        return;
+                    }
+                    Wake::Everything => {}
+                }
+            }
+            CoreEvent::RoomsListed => {
+                account.rooms_listed = true;
+                return;
             }
             CoreEvent::Invites(invites) => {
                 let new = new_invite_count(&account.invites, &invites);
@@ -1017,6 +1070,9 @@ impl AppState {
             }
             CoreEvent::Companion(companion) => account.calls.companion = companion,
             CoreEvent::PhoneRole(role) => account.calls.phone_role = role,
+            CoreEvent::PhoneCameraFailed(room, failure) => account
+                .calls
+                .camera_failed(&room, crate::call_state::failure_text(&failure)),
             CoreEvent::Call(event) => {
                 // No call of its own runs in the background, so no sounds.
                 account.calls.apply(event);
@@ -1051,6 +1107,7 @@ impl AppState {
                 title,
                 body,
                 is_highlight,
+                with_sound,
             } => {
                 if !account.session_expired && account.core.notifications_allowed_in(&room_id) {
                     let account_id = account.account_id();
@@ -1064,13 +1121,15 @@ impl AppState {
                     );
                     let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
-                    let sound = message_sound(is_highlight);
+                    let sound = message_sound(is_highlight, with_sound);
                     let alert = Alert {
-                        sound: Some(sound),
+                        sound,
                         behind: true,
                     };
                     desktop::show_notification(&account_id, room_id, title, body, alert, cx);
-                    phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    if let Some(sound) = sound {
+                        phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    }
                 }
                 return;
             }
@@ -1301,6 +1360,8 @@ impl AppState {
         if self.selected_room.as_ref() == Some(&room_id) {
             self.selected_room = None;
             self.update_focused_room();
+            // Not a move to go back from, but not one to open again either.
+            self.save_last_place();
         }
         cx.notify();
         self.core.close_dm(room_id)
@@ -1477,6 +1538,8 @@ impl AppState {
 
     pub fn show_you(&mut self, cx: &mut Context<Self>) {
         self.you_tab = true;
+        // Nothing may move under the tab the user asked for.
+        self.restore_place.clear();
         cx.notify();
     }
 
@@ -1588,8 +1651,100 @@ impl AppState {
     }
 
     fn note_visit(&mut self) {
-        let place = self.place();
-        self.visits.visited(place);
+        self.visits.visited(self.place());
+        self.save_last_place();
+    }
+
+    /// Keeps what is on screen as where the account opens, see
+    /// [`crate::last_place_model`]. The core writes it a moment later.
+    fn save_last_place(&self) {
+        if !matches!(self.session, SessionState::LoggedIn { .. }) || self.session_expired {
+            return;
+        }
+        let Some(saved) = SavedPlace::from_place(&self.place()) else {
+            return;
+        };
+        if let Ok(json) = serde_json::to_vec(&saved) {
+            self.core.save_last_place(&self.session, json);
+        }
+    }
+
+    /// Writes the places not yet written, for the app to quit.
+    pub(crate) fn flush_last_places(&self) -> Vec<CoreFuture<()>> {
+        std::iter::once(&self.core)
+            .chain(self.background.iter().map(|account| &account.core))
+            .map(Core::flush_last_place)
+            .collect()
+    }
+
+    /// Reads where this account was, off the UI thread, and opens it once it
+    /// is listed.
+    fn read_last_place(&mut self, cx: &mut Context<Self>) {
+        let turn = self.restore_place.start(self.moves);
+        let read = self.core.last_place();
+        cx.spawn(async move |this, cx| {
+            let saved: Option<SavedPlace> = match read.await {
+                Ok(json) => json.and_then(|json| serde_json::from_slice(&json).ok()),
+                Err(err) => {
+                    tracing::warn!("reading the last place failed: {err:#}");
+                    None
+                }
+            };
+            this.update(cx, |state, cx| {
+                state.restore_place.loaded(turn, saved);
+                state.prepare_last_room(turn, cx);
+                state.try_restore_place(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Builds the timeline of the room about to be restored while the room list is still under
+    /// way. Opening the room then takes it over.
+    fn prepare_last_room(&self, turn: u64, cx: &App) {
+        let Some(room_id) = self.restore_place.room_to_prepare(turn, self.phone) else {
+            return;
+        };
+        let request = self.core.prepare_room(room_id.to_owned());
+        crate::spawn_request(cx, async move {
+            // The room may have been left since.
+            if let Err(err) = request.await {
+                tracing::debug!("preparing the last room failed: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    fn try_restore_place(&mut self, cx: &mut Context<Self>) {
+        if !self.restore_place.is_pending() {
+            return;
+        }
+        let here = self.place();
+        let listing = Listing {
+            rooms: &self.rooms,
+            spaces: &self.spaces,
+            whole: self.rooms_listed,
+        };
+        let Some(place) = self.restore_place.take(
+            listing,
+            self.moves,
+            &here,
+            !self.waiting_room.is_idle(),
+            self.outside_link.is_waiting(),
+            self.phone,
+        ) else {
+            return;
+        };
+        if let RailSelection::Space(id) = &place.rail {
+            self.last_space = Some(id.clone());
+        }
+        self.visits.restored(place.clone());
+        self.rail = place.rail;
+        self.selected_room = place.room;
+        self.page = place.page;
+        self.update_focused_room();
+        cx.notify();
     }
 
     /// Goes to where the user was before, or forward again from there.
@@ -1720,8 +1875,13 @@ impl AppState {
     /// The link to follow now, once. `uncovered`: the rooms are on screen with nothing over them.
     pub fn take_outside_link(&mut self, uncovered: bool) -> Option<MatrixLink> {
         let ready = uncovered && !self.session_expired;
-        self.outside_link
-            .take(&self.core.account_id(), &self.session, ready)
+        let link = self
+            .outside_link
+            .take(&self.core.account_id(), &self.session, ready);
+        if link.is_some() {
+            self.restore_place.clear();
+        }
+        link
     }
 
     /// Notifications can arrive before the restored account's first room list.
@@ -2146,6 +2306,7 @@ impl AppState {
                     self.selected_room = None;
                     self.update_focused_room();
                     self.sync = SyncState::Idle;
+                    self.rooms_listed = false;
                     self.toasts.clear();
                     self.spaces.clear();
                     self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
@@ -2191,6 +2352,12 @@ impl AppState {
                 }
                 // The signed-in user has their own grouping rule.
                 self.presence_generation += 1;
+                if self.session != session {
+                    self.restore_place.clear();
+                    if matches!(session, SessionState::LoggedIn { .. }) {
+                        self.read_last_place(cx);
+                    }
+                }
                 self.session = session;
                 self.listen_for_computer(cx);
                 self.report_idle(Instant::now(), cx);
@@ -2228,6 +2395,7 @@ impl AppState {
                     self.note_visit();
                     self.update_focused_room();
                 }
+                self.try_restore_place(cx);
             }
             CoreEvent::Refused { what, reason } => {
                 self.show_notice("refused", what.title().to_owned(), reason, cx);
@@ -2295,13 +2463,16 @@ impl AppState {
                     self.update_focused_room();
                     moved = true;
                 }
-                let activity = !moved && only_activity(&self.rooms, &rooms);
+                let selected = self.selected_room.as_deref();
+                let activity =
+                    !moved && only_activity(&self.rooms, &rooms, |id| selected == Some(id));
                 let read: Vec<String> = withdraw_model::newly_read(&self.rooms, &rooms)
                     .into_iter()
                     .map(str::to_owned)
                     .collect();
                 self.rooms = rooms;
                 self.follow_notification(cx);
+                self.try_restore_place(cx);
                 self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 for room_id in read {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
@@ -2312,8 +2483,14 @@ impl AppState {
                     return;
                 }
             }
+            CoreEvent::RoomsListed => {
+                self.rooms_listed = true;
+                self.try_restore_place(cx);
+                return;
+            }
             CoreEvent::SessionExpired => {
                 self.waiting_room.left();
+                self.restore_place.clear();
                 self.session_expired = true;
                 self.sync_ringing(cx);
             }
@@ -2339,6 +2516,9 @@ impl AppState {
             }
             CoreEvent::Companion(companion) => self.calls.companion = companion,
             CoreEvent::PhoneRole(role) => self.calls.phone_role = role,
+            CoreEvent::PhoneCameraFailed(room, failure) => self
+                .calls
+                .camera_failed(&room, crate::call_state::failure_text(&failure)),
             CoreEvent::Call(event) => {
                 let change = self.calls.change(&event);
                 let screen = self.calls.screen().is_some();
@@ -2386,9 +2566,10 @@ impl AppState {
                 title,
                 body,
                 is_highlight,
+                with_sound,
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
-                    let sound = message_sound(is_highlight);
+                    let sound = message_sound(is_highlight, with_sound);
                     let tag = desktop::notification_tag(&self.core.account_id(), &room_id);
                     self.notified.note_message(
                         tag.clone(),
@@ -2418,13 +2599,15 @@ impl AppState {
                             title,
                             body,
                             Alert {
-                                sound: Some(sound),
+                                sound,
                                 behind: false,
                             },
                             cx,
                         );
                     }
-                    phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    if let Some(sound) = sound {
+                        phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    }
                 }
                 return;
             }
@@ -2592,12 +2775,12 @@ fn announce_incoming_call(
     }
 }
 
-fn message_sound(is_highlight: bool) -> AppSound {
-    if is_highlight {
+fn message_sound(is_highlight: bool, with_sound: bool) -> Option<AppSound> {
+    with_sound.then_some(if is_highlight {
         AppSound::Mention
     } else {
         AppSound::Message
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2605,6 +2788,79 @@ mod tests {
     use diddy_core::InviteKind;
 
     use super::*;
+
+    #[test]
+    fn highlight_selects_the_tone_only_when_sound_is_requested() {
+        assert_eq!(message_sound(false, false), None);
+        assert_eq!(message_sound(true, false), None);
+        assert_eq!(message_sound(false, true), Some(AppSound::Message));
+        assert_eq!(message_sound(true, true), Some(AppSound::Mention));
+    }
+
+    #[test]
+    fn an_expired_account_is_replayed_as_expired_before_its_rooms() {
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = Core::new(diddy_core::AppPaths::in_dir(dir.path())).unwrap();
+        let mut account = BackgroundSession::new(1, core, "account".into());
+        account.session_expired = true;
+        account.rooms_listed = true;
+        let (events, _) = account.replay();
+        assert!(matches!(
+            events[..2],
+            [CoreEvent::Session(_), CoreEvent::SessionExpired]
+        ));
+        assert!(matches!(
+            events[events.len() - 2..],
+            [CoreEvent::Rooms(_), CoreEvent::RoomsListed]
+        ));
+    }
+
+    fn listed(id: &str) -> RoomSummary {
+        RoomSummary {
+            id: id.to_owned(),
+            recency: Some(1),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn activity_in_the_background_wakes_nothing_while_unread_stays() {
+        let before = [listed("!a:x"), listed("!b:x")];
+        assert_eq!(background_rooms_wake(&before, &before), Wake::Nothing);
+        // A message: its room moves to the top.
+        let mut after = [listed("!b:x"), listed("!a:x")];
+        after[0].recency = Some(9);
+        assert_eq!(background_rooms_wake(&before, &after), Wake::Nothing);
+        // A muted room counts only its mentions.
+        let mut before = before;
+        before[1].notification_level = diddy_core::NotificationLevel::Mute;
+        after[0].notification_level = diddy_core::NotificationLevel::Mute;
+        after[0].unread_notifications = 3;
+        assert_eq!(background_rooms_wake(&before, &after), Wake::Nothing);
+    }
+
+    #[test]
+    fn other_unread_counts_in_the_background_wake_their_badges() {
+        let read = [listed("!a:x")];
+        let mut unread = [listed("!a:x")];
+        unread[0].unread_notifications = 1;
+        assert_eq!(background_rooms_wake(&read, &unread), Wake::Unread);
+        assert_eq!(background_rooms_wake(&unread, &read), Wake::Unread);
+        // The same count, now with a mention among it.
+        let mut mentioned = unread.clone();
+        mentioned[0].unread_highlights = 1;
+        assert_eq!(background_rooms_wake(&unread, &mentioned), Wake::Unread);
+    }
+
+    #[test]
+    fn more_than_activity_in_the_background_wakes_everything() {
+        let before = [listed("!a:x")];
+        let mut renamed = before.clone();
+        renamed[0].name = "New".into();
+        assert_eq!(background_rooms_wake(&before, &renamed), Wake::Everything);
+        assert_eq!(background_rooms_wake(&[], &before), Wake::Everything);
+        assert_eq!(background_rooms_wake(&before, &[]), Wake::Everything);
+    }
 
     #[test]
     fn reopening_stops_at_the_selected_room_even_when_open() {

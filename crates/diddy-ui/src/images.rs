@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, EntityId, Global, ImageFormat, RenderImage};
+use gpui::{App, EntityId, Global, ImageFormat, RenderImage};
 
 use crate::animations::{self, Moving, Reel};
 use crate::media_budget;
@@ -184,10 +184,7 @@ fn load(
     cx.spawn(async move |cx| {
         // Whatever the server sent: one frame, no bigger than asked for.
         let decoded = match request.await {
-            Ok(bytes) => Some(
-                cx.background_spawn(async move { crate::preview_shrink::decode(&bytes, side) })
-                    .await,
-            ),
+            Ok(bytes) => Some(crate::media_decoder::still(bytes, side, cx).await),
             Err(err) => {
                 tracing::debug!("loading {} failed: {err:#}", key.0);
                 None

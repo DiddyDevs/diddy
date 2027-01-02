@@ -1,6 +1,7 @@
 //! The sticker board, built like the emoji picker: search, a button for each
 //! pack, one virtualized list of all packs and the name under the pointer.
 
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use crate::native::FieldKind;
@@ -9,11 +10,11 @@ use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FontWeight, ImageSource, KeyDownEvent,
-    ListAlignment, ListOffset, ListState, Render, WeakEntity, Window, div, list, px,
+    ListAlignment, ListOffset, ListState, Render, SharedString, WeakEntity, Window, div, list, px,
 };
 
 use super::grid::{self, Direction, Row};
-use super::ui;
+use super::{loaded_recents, prepare_recents, record_recent, ui};
 use crate::components::{
     Button, EmptyState, IconButton, IconButtonSize, InputDown, InputEvent, InputLeft, InputRight,
     InputUp, TextInput, h_flex, skeleton, v_flex,
@@ -27,10 +28,13 @@ const PICTURE: f32 = 92.;
 const TITLE: f32 = 28.;
 /// Under the search field and the pack buttons, as high as the emoji list.
 const LIST: f32 = 300.;
+/// "Recent" is this many stickers at most: two full rows.
+const RECENT_LIMIT: usize = 2 * COLUMNS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StickerPickerEvent {
-    Picked(StickerRef),
+    /// `more`: chosen with Shift, so the board stays.
+    Picked { sticker: StickerRef, more: bool },
 }
 
 /// The packs the sticker board shows: those with at least one sticker (the
@@ -61,25 +65,71 @@ fn matching(packs: &[StickerPack], query: &str) -> Vec<Vec<usize>> {
         .collect()
 }
 
+/// The stickers of the history `keys` that one of `packs` has, as pack and
+/// sticker.
+fn recent_stickers(packs: &[StickerPack], keys: &[String]) -> Vec<(usize, usize)> {
+    keys.iter()
+        .filter_map(|key| {
+            packs.iter().enumerate().find_map(|(pack, known)| {
+                let at = known
+                    .stickers
+                    .iter()
+                    .position(|sticker| sticker.mxc_uri == *key)?;
+                Some((pack, at))
+            })
+        })
+        .take(RECENT_LIMIT)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Recent,
+    Pack(usize),
+}
+
 #[derive(Default)]
 struct Grid {
+    sections: Vec<Kind>,
     /// Pack and sticker.
     cells: Vec<(usize, usize)>,
     rows: Vec<Row>,
 }
 
 impl Grid {
-    fn build(packs: &[StickerPack], query: &str) -> Self {
-        let found = matching(packs, query);
-        let lens: Vec<usize> = found.iter().map(Vec::len).collect();
-        Grid {
-            rows: grid::rows(&lens, COLUMNS, true),
-            cells: found
+    /// "Recent" from the history `recents`, if not searching, then the packs.
+    fn build(packs: &[StickerPack], query: &str, recents: &[String]) -> Self {
+        let mut sections = Vec::new();
+        if query.trim().is_empty() {
+            let recent = recent_stickers(packs, recents);
+            if !recent.is_empty() {
+                sections.push((Kind::Recent, recent));
+            }
+        }
+        sections.extend(
+            matching(packs, query)
                 .into_iter()
                 .enumerate()
-                .flat_map(|(pack, stickers)| stickers.into_iter().map(move |at| (pack, at)))
-                .collect(),
+                .map(|(pack, stickers)| {
+                    let cells: Vec<_> = stickers.into_iter().map(|at| (pack, at)).collect();
+                    (Kind::Pack(pack), cells)
+                }),
+        );
+        let lens: Vec<usize> = sections.iter().map(|(_, cells)| cells.len()).collect();
+        let mut grid = Grid {
+            rows: grid::rows(&lens, COLUMNS, true),
+            ..Grid::default()
+        };
+        for (kind, cells) in sections {
+            grid.sections.push(kind);
+            grid.cells.extend(cells);
         }
+        grid
+    }
+
+    fn section_of(&self, kind: Kind) -> Option<(usize, usize)> {
+        let section = self.sections.iter().position(|other| *other == kind)?;
+        Some((section, grid::title_row(&self.rows, section)?))
     }
 }
 
@@ -87,6 +137,12 @@ pub struct StickerPicker {
     packs: Rc<Vec<StickerPack>>,
     search_input: Entity<TextInput>,
     query: String,
+    recents_path: PathBuf,
+    /// The history as it was when first read, kept while the board is open:
+    /// a pick must not move the list under the pointer.
+    recents: Option<Vec<String>>,
+    /// Whether "Recent" has anything in it.
+    has_recent: bool,
     grid: Option<Rc<Grid>>,
     list: ListState,
     selected: Option<usize>,
@@ -102,7 +158,11 @@ impl EventEmitter<StickerPickerEvent> for StickerPicker {}
 
 impl StickerPicker {
     /// A board whose packs arrive later, see [`StickerPicker::set_packs`].
-    pub fn loading(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn loading(
+        recents: impl Into<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search_input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .kind(FieldKind::Search)
@@ -116,15 +176,20 @@ impl StickerPicker {
                     this.query = this.search_input.read(cx).value().to_owned();
                     this.rebuild(cx);
                 }
-                InputEvent::PressEnter { .. } => this.pick_selected(cx),
+                InputEvent::PressEnter { shift, .. } => this.pick_selected(*shift, cx),
                 _ => {}
             },
         )
         .detach();
+        let recents_path = recents.into();
+        prepare_recents(recents_path.clone(), cx);
         Self {
             packs: Rc::default(),
             search_input,
             query: String::new(),
+            recents_path,
+            recents: None,
+            has_recent: false,
             grid: None,
             list: ListState::new(0, ListAlignment::Top, px(110.)),
             selected: None,
@@ -161,11 +226,24 @@ impl StickerPicker {
         cx.notify();
     }
 
-    fn grid(&mut self) -> Rc<Grid> {
+    fn grid(&mut self, cx: &mut Context<Self>) -> Rc<Grid> {
+        if self.recents.is_none()
+            && let Some(recents) = loaded_recents(self.recents_path.clone(), cx)
+        {
+            self.recents = Some(recents);
+            // A search has no "Recent", and keeps its selection.
+            if self.query.trim().is_empty() {
+                self.rebuild(cx);
+            }
+        }
         if let Some(grid) = &self.grid {
             return grid.clone();
         }
-        let grid = Rc::new(Grid::build(&self.packs, &self.query));
+        let recents = self.recents.as_deref().unwrap_or_default();
+        let grid = Rc::new(Grid::build(&self.packs, &self.query, recents));
+        if self.query.trim().is_empty() {
+            self.has_recent = grid.sections.first() == Some(&Kind::Recent);
+        }
         // Enter picks the first hit of a search.
         self.selected = (!self.query.trim().is_empty() && !grid.cells.is_empty()).then_some(0);
         self.list.reset(grid.rows.len());
@@ -173,25 +251,27 @@ impl StickerPicker {
         grid
     }
 
-    fn pick(&mut self, cell: usize, cx: &mut Context<Self>) {
+    fn pick(&mut self, cell: usize, more: bool, cx: &mut Context<Self>) {
         let sticker = self
             .grid
             .as_ref()
             .and_then(|grid| grid.cells.get(cell))
-            .and_then(|(pack, at)| self.packs.get(*pack)?.stickers.get(*at));
+            .and_then(|(pack, at)| self.packs.get(*pack)?.stickers.get(*at))
+            .cloned();
         if let Some(sticker) = sticker {
-            cx.emit(StickerPickerEvent::Picked(sticker.clone()));
+            record_recent(self.recents_path.clone(), &sticker.mxc_uri, cx);
+            cx.emit(StickerPickerEvent::Picked { sticker, more });
         }
     }
 
-    fn pick_selected(&mut self, cx: &mut Context<Self>) {
+    fn pick_selected(&mut self, more: bool, cx: &mut Context<Self>) {
         if let Some(cell) = self.selected {
-            self.pick(cell, cx);
+            self.pick(cell, more, cx);
         }
     }
 
     fn step(&mut self, direction: Direction, cx: &mut Context<Self>) {
-        let grid = self.grid();
+        let grid = self.grid(cx);
         if grid.cells.is_empty() {
             return;
         }
@@ -210,9 +290,13 @@ impl StickerPicker {
         cx.notify();
     }
 
-    fn jump(&mut self, pack: usize, cx: &mut Context<Self>) {
-        let grid = self.grid();
-        let Some(row) = grid::title_row(&grid.rows, pack) else {
+    fn jump(&mut self, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        // The results of a search have no "Recent".
+        if kind == Kind::Recent && !self.query.is_empty() {
+            self.clear_search(window, cx);
+        }
+        let grid = self.grid(cx);
+        let Some((section, row)) = grid.section_of(kind) else {
             return;
         };
         self.list.scroll_to(ListOffset {
@@ -221,7 +305,7 @@ impl StickerPicker {
         });
         self.selected = None;
         self.hovered = None;
-        self.jumped = Some(pack);
+        self.jumped = Some(section);
         cx.notify();
     }
 
@@ -258,26 +342,42 @@ impl StickerPicker {
             self.list.logical_scroll_top().item_ix,
             at_end,
             self.jumped,
-        );
-        let buttons = self
-            .packs
-            .iter()
-            .enumerate()
-            .map(|(index, pack)| {
-                let picture = pack
-                    .avatar_for_stickers()
-                    .and_then(|uri| crate::images::thumbnail(uri, 20, view, cx));
-                ui::picture_button(
-                    ("sticker-pack", index),
-                    picture,
-                    Icon::Sticker,
-                    pack.label().to_owned(),
-                    shown == Some(index),
-                    cx.theme(),
-                    cx.listener(move |this, _, _, cx| this.jump(index, cx)),
+        )
+        .and_then(|section| grid.sections.get(section).copied());
+        let mut buttons = Vec::new();
+        if self.has_recent {
+            buttons.push(
+                IconButton::new(
+                    "sticker-recent",
+                    Icon::RecentClock,
+                    diddy_i18n::t!("Recent"),
                 )
-            })
-            .collect();
+                .active(shown == Some(Kind::Recent))
+                .on_click({
+                    let this = cx.weak_entity();
+                    move |_, window, cx| {
+                        this.update(cx, |this, cx| this.jump(Kind::Recent, window, cx))
+                            .ok();
+                    }
+                })
+                .into_any_element(),
+            );
+        }
+        for (index, pack) in self.packs.iter().enumerate() {
+            let kind = Kind::Pack(index);
+            let picture = pack
+                .avatar_for_stickers()
+                .and_then(|uri| crate::images::thumbnail(uri, 20, view, cx));
+            buttons.push(ui::picture_button(
+                ("sticker-pack", index),
+                picture,
+                Icon::Sticker,
+                pack.label().to_owned(),
+                shown == Some(kind),
+                cx.theme(),
+                cx.listener(move |this, _, window, cx| this.jump(kind, window, cx)),
+            ));
+        }
         ui::button_row("sticker-packs", buttons, cx.theme())
     }
 
@@ -288,11 +388,13 @@ impl StickerPicker {
         let view = cx.entity_id();
         list(self.list.clone(), move |index, _window, cx| {
             match grid.rows.get(index) {
-                Some(Row::Title(pack)) => ui::section_title(
-                    packs[*pack].label().to_owned().into(),
-                    fs(TITLE),
-                    cx.theme(),
-                ),
+                Some(Row::Title(section)) => {
+                    let title: SharedString = match grid.sections[*section] {
+                        Kind::Recent => diddy_i18n::t!("Recent").into(),
+                        Kind::Pack(pack) => packs[pack].label().to_owned().into(),
+                    };
+                    ui::section_title(title, fs(TITLE), cx.theme())
+                }
                 Some(Row::Cells(cells)) => {
                     let mut row = h_flex().h(px(CELL)).w_full().px(px(8.));
                     for at in cells.clone() {
@@ -361,7 +463,9 @@ impl StickerPicker {
                     div()
                         .text_size(fs(font_size::CAPTION))
                         .text_color(theme.muted_foreground)
-                        .child(diddy_i18n::t!("Pick a sticker to send it")),
+                        .child(diddy_i18n::t!(
+                            "Pick a sticker to send it. Shift+click for several."
+                        )),
                 ),
             })
     }
@@ -408,8 +512,9 @@ fn cell(
                 })
                 .ok();
         })
-        .on_click(move |_, _, cx| {
-            picker.update(cx, |this, cx| this.pick(at, cx)).ok();
+        .on_click(move |event, _, cx| {
+            let more = event.modifiers().shift;
+            picker.update(cx, |this, cx| this.pick(at, more, cx)).ok();
         })
         .into_any_element()
 }
@@ -417,7 +522,7 @@ fn cell(
 impl Render for StickerPicker {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
-        let grid = self.grid();
+        let grid = self.grid(cx);
         let theme = cx.theme().clone();
         let height = px(grid::list_height(
             window.viewport_size().height.into(),
@@ -567,8 +672,42 @@ mod tests {
         ];
         assert_eq!(matching(&packs, "sleep"), [vec![1], vec![0]]);
         assert_eq!(matching(&packs, "cats"), [vec![0, 1], vec![]]);
-        let grid = Grid::build(&packs, "run");
+        // A search has no "Recent".
+        let recents = ["mxc://s/x".to_owned()];
+        let grid = Grid::build(&packs, "run", &recents);
         assert_eq!(grid.cells, [(1, 1)]);
         assert_eq!(grid.rows, [Row::Title(1), Row::Cells(0..1)]);
+    }
+
+    #[test]
+    fn recent_comes_first_and_its_buttons_still_jump_to_their_section() {
+        let with = |codes: &[&str]| StickerPack {
+            stickers: codes
+                .iter()
+                .map(|code| StickerRef {
+                    mxc_uri: format!("mxc://s/{code}"),
+                    ..StickerRef::default()
+                })
+                .collect(),
+            ..StickerPack::default()
+        };
+        let packs = [with(&["a", "b"]), with(&["c", "d", "e", "f", "g", "h"])];
+        let keys: Vec<String> = ["gone", "c", "a", "d", "e", "f", "g", "h"]
+            .into_iter()
+            .map(|code| format!("mxc://s/{code}"))
+            .collect();
+        let grid = Grid::build(&packs, "", &keys);
+        // Those of no pack here do not count towards the two rows.
+        assert_eq!(
+            grid.cells[..RECENT_LIMIT],
+            [(1, 0), (0, 0), (1, 1), (1, 2), (1, 3), (1, 4)]
+        );
+        assert_eq!(grid.sections, [Kind::Recent, Kind::Pack(0), Kind::Pack(1)]);
+        assert_eq!(grid.section_of(Kind::Recent), Some((0, 0)));
+        assert_eq!(grid.section_of(Kind::Pack(0)), Some((1, 3)));
+        assert_eq!(grid.section_of(Kind::Pack(1)), Some((2, 5)));
+        let grid = Grid::build(&packs, "", &[]);
+        assert_eq!(grid.section_of(Kind::Recent), None);
+        assert_eq!(grid.section_of(Kind::Pack(0)), Some((0, 0)));
     }
 }

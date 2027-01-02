@@ -15,6 +15,9 @@ workspace = true
 # The remote-control and audio-metering hook for automated call tests (see
 # crates/diddy/TEST_CONTROL.md). Off by default and never in release builds.
 test-control = ["diddy-core/test-control"]
+# Frame times and CPU samples through test control, for `scripts/perf` ("Profiling" in the same
+# file). Off by default and never in release builds.
+profiling = ["test-control", "gpui/profiler", "dep:diddy-cpu-profiler"]
 
 [dependencies]
 # Searches the texts of invites for all bad words in one pass. In the tree through `regex`.
@@ -62,14 +65,24 @@ blurhash = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 gpui_platform_linux = "0.3.0"
+# Has the graphics card convert the videos of calls.
+gpui_renderer_wgpu = "0.3.0"
 wry = { version = "0.58", default-features = false, features = ["os-webview", "x11"] }
 notify-rust = "4"
 zbus = { version = "6.9.0", default-features = false, features = ["default-rt"] }
+
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+diddy-cpu-profiler = { workspace = true, optional = true }
 
 # WebView2 and WKWebView also host Watch together (#89). On Linux and
 # iOS only the chat player uses the native webview.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "0.58", default-features = false }
+
+# What the signatures of GPUI's `Platform` name, which `kept_lines` passes on.
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "ios"))'.dependencies]
+futures-channel = "0.3"
+smallvec = "1"
 
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 diddy-core.workspace = true
@@ -85,11 +98,13 @@ wry = { version = "0.58", default-features = false }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 diddy-core = { path = "../diddy-core", default-features = false }
+# Copies the canvases of videos to the window.
+gpui_renderer_wgpu = "0.3.0"
 # The browser tells the time zone and the time.
 jiff = { version = "1.1", default-features = false, features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["DataTransfer", "DragEvent", "FileList", "Window"] }
+web-sys = { version = "0.3", features = ["DataTransfer", "DragEvent", "FileList", "HtmlCanvasElement", "Window"] }
 
 [dev-dependencies]
 diddy-spec.workspace = true

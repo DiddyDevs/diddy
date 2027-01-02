@@ -21,7 +21,7 @@ use super::phone::{self, Insets};
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
-use super::security::{AskToLogOut, VerifySession};
+use super::security::{AskToLogOut, SetUpRecovery, VerifySession};
 use super::settings::{
     OpenDevicesSettings, OpenProfileSettings, OpenSettings, OpenShortcuts, Page, SettingsEvent,
     SettingsView,
@@ -165,7 +165,10 @@ impl DiddyRoot {
             &state,
             window,
             |this, _, change: &StateChange, window, cx| {
-                if *change == StateChange::RoomActivity {
+                if matches!(
+                    change,
+                    StateChange::RoomActivity | StateChange::AccountUnread
+                ) {
                     this.update_title(window, cx);
                 }
             },
@@ -840,6 +843,10 @@ impl Render for DiddyRoot {
             .on_action(cx.listener(|this, _: &VerifySession, window, cx| {
                 let security = this.workspace.read(cx).security();
                 security.update(cx, |security, cx| security.open_verify(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SetUpRecovery, window, cx| {
+                let security = this.workspace.read(cx).security();
+                security.update(cx, |security, cx| security.open_setup_recovery(window, cx));
             }))
             .on_action(cx.listener(|this, _: &AskToLogOut, _, cx| {
                 let security = this.workspace.read(cx).security();

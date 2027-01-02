@@ -31,7 +31,7 @@ const MAX_AGE_MS: u64 = 5 * 60 * 1000;
 /// startup looks as if it was sent before it.
 const CLOCK_SKEW_MS: u64 = 30 * 1000;
 /// Event ids remembered so that no message is delivered twice.
-const REMEMBERED_EVENTS: usize = 512;
+const REMEMBERED_EVENTS: usize = 2048;
 
 /// The id of the watch together plugin that ships with Diddy.
 pub(crate) const WATCH_TOGETHER: &str = "watch-together";

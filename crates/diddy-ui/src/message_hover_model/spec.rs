@@ -17,6 +17,9 @@ struct State {
     rows: Vec<char>,
     hover: MessageHover,
     pointer: Spot,
+    /// The parts that last said the pointer is on them. A row whose bar came up under a pointer
+    /// that stands still stays here until the pointer moves or the rows are drawn again.
+    told: Vec<(char, Part)>,
     /// What GPUI has yet to report: a part and whether the pointer is on it.
     reports: Vec<(char, Part, bool)>,
     moves: u8,
@@ -26,6 +29,8 @@ struct State {
 #[derive(Clone, Copy, Debug)]
 enum Action {
     Move(Spot),
+    /// The bar comes up under the pointer.
+    Cover(char),
     Report(usize),
     Prepend,
     RemoveFirst,
@@ -34,6 +39,29 @@ enum Action {
 impl State {
     fn shown(&self) -> Option<char> {
         self.hover.row().and_then(|row| self.rows.get(row)).copied()
+    }
+
+    /// The parts for which `gone` holds say that the pointer left them.
+    fn leave(&mut self, gone: impl Fn((char, Part)) -> bool) {
+        let (left, told): (Vec<_>, Vec<_>) = std::mem::take(&mut self.told)
+            .into_iter()
+            .partition(|part| gone(*part));
+        self.told = told;
+        self.reports
+            .extend(left.into_iter().map(|(row, part)| (row, part, false)));
+    }
+
+    fn enter(&mut self, (row, part): (char, Part)) {
+        if !self.told.contains(&(row, part)) {
+            self.told.push((row, part));
+            self.reports.push((row, part, true));
+        }
+    }
+
+    /// The rows are drawn again, and notice that the bar covers them.
+    fn redraw(&mut self) {
+        let pointer = self.pointer;
+        self.leave(|part| part.1 == Part::Row && Some(part) != pointer);
     }
 }
 
@@ -46,6 +74,7 @@ impl Model for Pointer {
             rows: vec!['x', 'a', 'b'],
             hover: MessageHover::default(),
             pointer: None,
+            told: Vec::new(),
             reports: Vec::new(),
             moves: 0,
             changes: 0,
@@ -67,6 +96,9 @@ impl Model for Pointer {
                     .filter(|spot| *spot != s.pointer)
                     .map(Action::Move),
             );
+            if let Some((row, Part::Row)) = s.pointer {
+                actions.push(Action::Cover(row));
+            }
         }
         if s.changes < 2 {
             actions.push(Action::Prepend);
@@ -85,10 +117,16 @@ impl Model for Pointer {
         match *action {
             Action::Move(to) => {
                 s.moves += 1;
-                let left = s.pointer.map(|(row, part)| (row, part, false));
-                let entered = to.map(|(row, part)| (row, part, true));
-                s.reports.extend(left.into_iter().chain(entered));
                 s.pointer = to;
+                s.leave(|part| Some(part) != to);
+                if let Some(part) = to {
+                    s.enter(part);
+                }
+            }
+            Action::Cover(row) => {
+                s.moves += 1;
+                s.pointer = Some((row, Part::Bar));
+                s.enter((row, Part::Bar));
             }
             Action::Report(ix) => {
                 let (name, part, over) = s.reports.remove(ix);
@@ -103,6 +141,7 @@ impl Model for Pointer {
                     range: 0..0,
                     count: 1,
                 });
+                s.redraw();
             }
             Action::RemoveFirst => {
                 s.changes += 1;
@@ -111,6 +150,7 @@ impl Model for Pointer {
                     range: 0..1,
                     count: 0,
                 });
+                s.redraw();
             }
         }
     }

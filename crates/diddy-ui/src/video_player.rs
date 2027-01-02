@@ -24,7 +24,7 @@ use crate::audio_model::{at_fraction, decode_hint};
 use crate::media_budget::{self, Key};
 use crate::state::AppState;
 use crate::video_model::{
-    FRAME_TICK, POSITION_REFRESH, VideoFailure, decode_size, merged_size, ready_until, sound_lost,
+    FRAME_TICK, Redraw, VideoFailure, decode_size, merged_size, ready_until, refreshed, sound_lost,
     sound_until, waits,
 };
 use crate::watchers::{self, Watched};
@@ -268,7 +268,7 @@ pub fn move_scrub(source: &MediaSourceRef, fraction: f32, cx: &mut App) {
         && scrubbed == source
     {
         *position = fraction;
-        watchers::redraw(Watched::Video, cx);
+        redraw(Redraw::All, cx);
     }
 }
 
@@ -610,15 +610,26 @@ pub(crate) fn to_image(frame: VideoFrame) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
 }
 
+/// Redraws the views that show what changed of the video that plays.
+fn redraw(what: Redraw, cx: &mut App) {
+    if what == Redraw::Nothing {
+        return;
+    }
+    watchers::redraw(Watched::Video, cx);
+    if what == Redraw::All {
+        watchers::redraw(Watched::VideoState, cx);
+    }
+}
+
 /// One step of the current video: follows the download, the sound or the
-/// clock, takes the frame that is due and notices the end. Returns whether
-/// something changed on screen (a new frame, waiting started or stopped,
-/// the video stopped) and whether it still plays.
-fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, bool) {
+/// clock, takes the frame that is due and notices the end. Returns what
+/// changed on screen (a new frame; the first one, waiting started or stopped
+/// or the video stopped) and whether it still plays.
+fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (Redraw, bool) {
     let wanted = ui.wanted.take();
     let muted = ui.muted;
     let Some(current) = ui.current.as_mut() else {
-        return (false, false);
+        return (Redraw::Nothing, false);
     };
     if let Some(size) = wanted
         && size != current.size
@@ -631,7 +642,7 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         let source = current.source.clone();
         ui.stop_current();
         ui.failed.insert(source, VideoFailure::Other(error));
-        return (true, false);
+        return (Redraw::All, false);
     }
     // The sound sets the pace while it plays; the clock carries on after it
     // ends (a shorter sound track) or when there is no audio output.
@@ -651,14 +662,15 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
     if lost {
         // Another track (a voice message) took the speakers.
         ui.stop_current();
-        return (true, false);
+        return (Redraw::All, false);
     }
     current.no_output |= player.is_none();
     let position = current.position(now);
     current.stream.set_playing(position);
     let waiting = waits(current.waiting, position, current.ready(), current.duration);
-    let mut changed = waiting != current.waiting;
-    if changed {
+    let mut changed = Redraw::Nothing;
+    if waiting != current.waiting {
+        changed = Redraw::All;
         current.waiting = waiting;
         current.apply_halt(now);
     }
@@ -691,7 +703,10 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         && let Some(image) = to_image(frame)
     {
         let old = current.image.replace(image);
+        changed = changed.max(Redraw::Frame);
         if old.is_none() {
+            // What shows the video has to make room for its picture.
+            changed = Redraw::All;
             tracing::debug!(
                 ms = current.requested.elapsed().as_millis(),
                 "first frame of a video"
@@ -699,7 +714,6 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
         }
         retired = Some((old, std::mem::replace(&mut current.painted, false)));
         current.pending_seek = false;
-        changed = true;
     }
     if current.stream.decoded_all() && current.queue.is_empty() {
         current.pending_seek = false;
@@ -711,7 +725,7 @@ fn step(ui: &mut VideoUi, player: Option<&AudioPlayer>, now: Instant) -> (bool, 
     }
     if ended {
         ui.stop_current();
-        return (true, false);
+        return (Redraw::All, false);
     }
     (changed, true)
 }
@@ -732,7 +746,7 @@ fn ensure_ticker(cx: &mut App) {
                 let now = Instant::now();
                 let (changed, playing) = step(ui, player.as_ref(), now);
                 let paused_idle = playing
-                    && !changed
+                    && changed == Redraw::Nothing
                     && ui
                         .current
                         .as_ref()
@@ -756,10 +770,11 @@ fn ensure_ticker(cx: &mut App) {
                 for image in std::mem::take(&mut ui.stale) {
                     cx.drop_image(image, None);
                 }
-                if changed || (running && now - last_refresh >= POSITION_REFRESH) {
+                let what = refreshed(changed, running, now - last_refresh);
+                if what == Redraw::All {
                     last_refresh = now;
-                    watchers::redraw(Watched::Video, cx);
                 }
+                redraw(what, cx);
                 keep
             });
             if !keep_going {

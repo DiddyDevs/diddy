@@ -167,6 +167,10 @@ pub enum CoreEvent {
     Sync(SyncState),
     /// The complete, sorted list of joined rooms, without spaces.
     Rooms(Vec<RoomSummary>),
+    /// The sync has told of every room, so what the last [`CoreEvent::Rooms`] and
+    /// [`CoreEvent::Spaces`] lack is not there. Once per session: on empty caches, as after
+    /// signing in or clearing them, the lists before it grow a batch at a time.
+    RoomsListed,
     /// All joined spaces, sorted by name. Sent right before the matching
     /// [`CoreEvent::Rooms`].
     Spaces(Vec<SpaceSummary>),
@@ -177,6 +181,8 @@ pub enum CoreEvent {
     Companion(Option<CompanionView>),
     /// This device as camera and microphone of the user's computer.
     PhoneRole(crate::companion_phone::PhoneRoleView),
+    /// The phone's camera could not follow a request from its computer.
+    PhoneCameraFailed(String, crate::CallFailure),
     /// End-to-end encryption state of this session changed.
     Encryption(EncryptionStatus),
     /// The user signed in on another device, or one of theirs was verified.
@@ -195,6 +201,8 @@ pub enum CoreEvent {
         title: String,
         body: String,
         is_highlight: bool,
+        /// The push rules ask for a sound.
+        with_sound: bool,
     },
     /// The user has seen messages of a room, here or on another device.
     Seen {

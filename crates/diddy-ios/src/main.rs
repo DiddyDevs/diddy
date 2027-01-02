@@ -14,6 +14,8 @@ mod form_fields;
 mod glass;
 #[cfg(any(target_os = "ios", test))]
 mod keep_alive;
+#[cfg(target_os = "ios")]
+mod orientation;
 #[cfg(any(target_os = "ios", test))]
 mod routing;
 #[cfg(target_os = "ios")]

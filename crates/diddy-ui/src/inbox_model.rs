@@ -1,7 +1,7 @@
 //! The rules of the inbox pages (Notifications, Invites, Saved) as plain data
 //! and functions, so they can be tested without GPUI.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -46,35 +46,24 @@ pub struct NotificationGroup {
     pub unread: bool,
 }
 
-/// Resolve headers against the current account's room list in one pass.
-/// Keep the first match, just like a separate search for each group.
-pub fn notification_room_indices<'a>(
-    groups: &[NotificationGroup],
-    mut room_ids: impl Iterator<Item = &'a str>,
-) -> Vec<Option<usize>> {
-    if groups.is_empty() {
-        return Vec::new();
-    }
-    if let [group] = groups {
-        return vec![room_ids.position(|id| id == group.room_id)];
-    }
-    let mut wanted = HashMap::new();
-    for group in groups {
-        wanted.insert(group.room_id.as_str(), None);
-    }
-    let mut remaining = wanted.len();
-    for (index, id) in room_ids.enumerate() {
-        if let Some(slot) = wanted.get_mut(id)
-            && slot.is_none()
-        {
-            *slot = Some(index);
-            remaining -= 1;
-            if remaining == 0 {
-                break;
-            }
-        }
-    }
-    groups.iter().map(|g| wanted[g.room_id.as_str()]).collect()
+/// One row of the Notifications list. A room's card is a row for each of its messages, so that
+/// only what is on screen is built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FeedRow {
+    /// What is above the first room.
+    Top,
+    /// The room's name and "Mark as Read", above its card.
+    Header(NotificationGroup),
+    Message {
+        /// Index into [`NotificationList::items`].
+        index: usize,
+        /// The top of its card.
+        first: bool,
+        /// The bottom of its card.
+        last: bool,
+    },
+    /// What [`NotificationList::status`] says: loading, nothing there or an error.
+    End,
 }
 
 /// A server that keeps answering with nothing new is not asked forever.
@@ -331,6 +320,32 @@ impl NotificationList {
             }
         }
         groups
+    }
+
+    /// The rows of the list, top to bottom, and for each what tells it apart after a change,
+    /// so that the list keeps its place.
+    pub fn rows(&self) -> (Vec<String>, Vec<FeedRow>) {
+        let mut keys = vec!["top".to_owned()];
+        let mut rows = vec![FeedRow::Top];
+        for group in self.groups() {
+            let items = group.items.clone();
+            keys.push(format!("room {}", self.items[items.start].event_id));
+            rows.push(FeedRow::Header(group));
+            for index in items.clone() {
+                keys.push(format!("message {}", self.items[index].event_id));
+                rows.push(FeedRow::Message {
+                    index,
+                    first: index == items.start,
+                    last: index + 1 == items.end,
+                });
+            }
+        }
+        // Another row after each page: a list scrolled to it shows what came, instead of
+        // staying with the end and asking for page after page.
+        let last = self.items.last().map_or("", |item| item.event_id.as_str());
+        keys.push(format!("end {last}"));
+        rows.push(FeedRow::End);
+        (keys, rows)
     }
 }
 
@@ -748,6 +763,7 @@ mod spec;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::space_model::changed_rows;
 
     fn notification(room: &str, event: &str, read: bool) -> InboxNotification {
         InboxNotification {
@@ -772,34 +788,6 @@ mod tests {
                 .collect(),
             next_token: next.map(str::to_owned),
         })
-    }
-
-    #[test]
-    fn notification_headers_share_one_scan_and_keep_group_order() {
-        let mut list = NotificationList::default();
-        let request = list.reload(false);
-        assert!(list.apply(
-            request.generation,
-            feed(
-                &[("!b", "$1", false), ("!a", "$2", true), ("!b", "$3", true)],
-                None
-            )
-        ));
-        let groups = list.groups();
-        let mut visits = 0;
-        let rooms = ["!a", "!a", "!b", "!other"]
-            .into_iter()
-            .inspect(|_| visits += 1);
-        assert_eq!(
-            notification_room_indices(&groups, rooms),
-            [Some(2), Some(0), Some(2)]
-        );
-        assert_eq!(visits, 3);
-        assert_eq!(
-            notification_room_indices(&groups, ["!b"].into_iter()),
-            [Some(0), None, Some(0)]
-        );
-        assert!(notification_room_indices(&[], std::iter::from_fn(|| panic!())).is_empty());
     }
 
     #[test]
@@ -832,6 +820,66 @@ mod tests {
 
         list.mark_room_read("!a");
         assert!(list.groups().iter().all(|group| !group.unread));
+    }
+
+    #[test]
+    fn each_message_is_a_row_of_its_own_between_the_header_and_the_end() {
+        let mut list = NotificationList::default();
+        let request = list.reload(false);
+        assert!(list.apply(
+            request.generation,
+            feed(
+                &[("!a", "$1", true), ("!a", "$2", true), ("!b", "$3", true)],
+                None
+            )
+        ));
+        let (keys, rows) = list.rows();
+        let groups = list.groups();
+        let message = |index, first, last| FeedRow::Message { index, first, last };
+        assert_eq!(
+            rows,
+            [
+                FeedRow::Top,
+                FeedRow::Header(groups[0].clone()),
+                message(0, true, false),
+                message(1, false, true),
+                FeedRow::Header(groups[1].clone()),
+                message(2, true, true),
+                FeedRow::End,
+            ]
+        );
+        assert_eq!(keys.len(), rows.len());
+    }
+
+    #[test]
+    fn a_page_takes_the_place_of_the_end_and_leaves_the_rows_above() {
+        let mut list = NotificationList::default();
+        let first = list.reload(false);
+        assert!(list.apply(first.generation, feed(&[("!a", "$1", true)], Some("t1"))));
+        let (before, _) = list.rows();
+        let second = list.load_more().unwrap();
+        assert!(list.apply(
+            second.generation,
+            feed(&[("!a", "$2", true), ("!b", "$3", true)], None)
+        ));
+        let (after, _) = list.rows();
+        // "$1" is not the bottom of its card any more and stays the same row. The end goes.
+        assert_eq!(changed_rows(&before, &after), Some((3..4, 4)));
+    }
+
+    #[test]
+    fn what_is_new_comes_in_without_replacing_a_row() {
+        let mut list = loaded();
+        let (before, _) = list.rows();
+        let refresh = list.refresh().unwrap();
+        list.apply_refresh(
+            refresh.generation,
+            feed(&[("!b", "$3", false), ("!a", "$2", false)], None),
+            true,
+        );
+        // The header and the row of "$3", between the top and the rows that were there.
+        let (after, _) = list.rows();
+        assert_eq!(changed_rows(&before, &after), Some((1..1, 2)));
     }
 
     #[test]

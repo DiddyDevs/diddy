@@ -12,10 +12,11 @@ use gpui::{
     StyledText, canvas, div, px,
 };
 
+use super::layers::{self, BarSide, HoverRow};
 use super::{MessageIntent, TimelineView, dividers, full_time_tooltip};
 use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
 use crate::failed_action::FailedAction;
-use crate::message_hover_model::Part;
+use crate::message_hover_model::{Part, Spot};
 use crate::message_model::Available;
 use crate::messenger_model;
 use crate::state_rows_model::{self as rows, UpdateRun};
@@ -24,39 +25,39 @@ use crate::timeline_model as model;
 use diddy_i18n::t;
 
 impl TimelineView {
-    /// Finds the runs of updates again after the items changed and tells the
-    /// list which rows now look different.
+    /// Finds the runs of updates again after the items changed, and tells the
+    /// list which rows there are now.
     pub(super) fn refresh_runs(&mut self) {
         let runs = rows::find_update_runs(&self.items, &self.filter, self.line_row());
-        if runs == self.runs {
-            return;
+        if runs != *self.runs {
+            self.runs = Rc::new(runs);
         }
-        for run in self.runs.iter().chain(runs.iter()) {
-            let end = run.range.end.min(self.items.len());
-            if run.range.start < end {
-                self.list.remeasure_items(run.range.start..end);
-            }
-        }
-        self.runs = runs;
+        self.sync_rows();
     }
 
-    /// Renders row `ix`: items in a folded run are hidden but for the summary
-    /// on top; the first row also carries the skeleton while history loads,
-    /// and the last one the room above the composer.
-    pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let row = match self.run_row(ix) {
+    /// Renders row `row` of the list: an item, or the summary of a folded run.
+    /// The first row also carries the skeleton while history loads, and the
+    /// last one the room above the composer.
+    pub(super) fn render_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ix) = self.rows.item_at(row) else {
+            return gpui::Empty.into_any_element();
+        };
+        let (is_first, bottom) = (row == 0, rows::row_bottom_padding(row, self.rows.len()));
+        // Held apart from `self`, which drawing the row changes.
+        let runs = Rc::clone(&self.runs);
+        let row = match rows::run_row(&runs, &self.open_runs, ix) {
             Some((run, open)) => {
-                let first = ix == run.range.start;
-                let summary = first.then(|| {
+                let summary = (ix == run.range.start).then(|| {
                     let ts = match self.items.get(ix).map(|item| &item.kind) {
                         Some(diddy_core::ItemKind::Event(event)) => event.timestamp_ms,
                         _ => 0,
                     };
-                    self.render_run_summary(ix, &run, open, ts, cx)
+                    self.render_run_summary(ix, run, open, ts, cx)
                 });
                 match (open, summary) {
                     (false, Some(summary)) => summary,
-                    (false, None) => div().into_any_element(),
+                    // Has no row.
+                    (false, None) => gpui::Empty.into_any_element(),
                     (true, Some(summary)) => v_flex()
                         .w_full()
                         .child(summary)
@@ -76,7 +77,7 @@ impl TimelineView {
         } else {
             row
         };
-        let row = if ix == 0 && self.load.loads_older() && self.rows_up_to(1) > 0 {
+        let row = if is_first && self.load.loads_older() && self.rows_up_to(1) > 0 {
             v_flex()
                 .w_full()
                 .child(self.render_skeleton(cx))
@@ -85,7 +86,7 @@ impl TimelineView {
         } else {
             row
         };
-        let row = if ix == 0 && self.under.0 > px(0.) {
+        let row = if is_first && self.under.0 > px(0.) {
             div()
                 .w_full()
                 .pt(self.under.0)
@@ -95,10 +96,9 @@ impl TimelineView {
             row
         };
         // Room between the newest message and the composer. A new last row
-        // remeasures the one above it (`neighbours`), which drops this again.
-        let padding = rows::row_bottom_padding(ix, self.items.len());
-        if padding > 0. {
-            div().w_full().pb(px(padding)).child(row).into_any_element()
+        // remeasures the one above it (`DrawnRows::update`), which drops this again.
+        if bottom > 0. {
+            div().w_full().pb(px(bottom)).child(row).into_any_element()
         } else {
             row
         }
@@ -139,7 +139,7 @@ impl TimelineView {
                 this.update(cx, |this, cx| {
                     if this.is_current(&room_id) {
                         this.intro = Some(info);
-                        this.list.remeasure_items(0..1);
+                        this.remeasure_first();
                         cx.notify();
                     }
                 })
@@ -168,14 +168,14 @@ impl TimelineView {
             return;
         }
         self.joining_old_room = true;
-        self.list.remeasure_items(0..1);
+        self.remeasure_first();
         cx.notify();
         let request = self.state.read(cx).core().join_room(old_id.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.joining_old_room = false;
-                this.list.remeasure_items(0..1);
+                this.remeasure_first();
                 match result {
                     Ok(_) => {
                         if let Some(intro) = this
@@ -195,13 +195,13 @@ impl TimelineView {
         .detach();
     }
 
-    /// Unfolds the run row `ix` is in, so a message jumped to is not hidden
+    /// Unfolds the run item `ix` is in, so a message jumped to is not hidden
     /// in a folded run.
     pub(super) fn open_run_at(&mut self, ix: usize) {
         self.refresh_runs();
         if let Some(run) = rows::run_at(&self.runs, ix) {
             self.open_runs.insert(run.key.clone());
-            self.list.remeasure_items(run.range.clone());
+            self.sync_rows();
         }
     }
 
@@ -209,17 +209,8 @@ impl TimelineView {
         if !self.open_runs.remove(key) {
             self.open_runs.insert(key.to_owned());
         }
-        if let Some(run) = self.runs.iter().find(|run| run.key == key) {
-            self.list.remeasure_items(run.range.clone());
-        }
+        self.sync_rows();
         cx.notify();
-    }
-
-    /// The row at `ix` if it belongs to a folded run: `Some(None)` for a row
-    /// that is hidden, `Some(Some(..))` for the summary row on top.
-    pub(super) fn run_row(&self, ix: usize) -> Option<(UpdateRun, bool)> {
-        let run = rows::run_at(&self.runs, ix)?;
-        Some((run.clone(), self.open_runs.contains(&run.key)))
     }
 
     /// The summary of a run: User icon, the counts and Show/Hide.
@@ -297,16 +288,25 @@ impl TimelineView {
             .into_any_element();
 
         let available = Available::for_event(&event, self.permissions, false);
-        let hovered = self.hover.row() == Some(ix);
-        let bar = (available.any() && self.shows_bar(ix, &event))
-            .then(|| self.render_action_bar(ix, &event, available, false, cx));
-        let time = state_time(
+        let clock = self.time_labels.clock_label(event.timestamp_ms);
+        // What shows while the pointer is on the row is drawn over it, see `layers`.
+        self.hover_rows.built(
             ix,
-            self.time_labels.clock_label(event.timestamp_ms),
-            event.timestamp_ms,
-            &theme,
-        )
-        .when(!hovered, |time| time.invisible());
+            HoverRow {
+                event: event.clone(),
+                available,
+                ground: layers::ground(&theme, false, false, 1.),
+                opacity: 1.,
+                time: Some(clock.clone()),
+                bar: BarSide::Right,
+                reactions: true,
+            },
+        );
+        let bar = available.any().then(|| self.bar_corner(ix, false));
+        let time = state_time(ix, clock, event.timestamp_ms, &theme)
+            .relative()
+            .invisible()
+            .child(self.hover_rows.place(ix, Spot::Time));
         let row = state_row_shell(
             ElementId::named_usize("state-row", ix),
             rows::state_icon(content.kind),
@@ -317,7 +317,6 @@ impl TimelineView {
             &theme,
         )
         .relative()
-        .when(hovered, |row| row.bg(theme.list_hover))
         .on_hover(self.hover_listener(ix, Part::Row, cx))
         .when(available.any(), |row| {
             let context_event = event.clone();
@@ -328,7 +327,8 @@ impl TimelineView {
                 }),
             )
         })
-        .children(bar);
+        .children(bar)
+        .child(self.hover_rows.place(ix, Spot::Row));
         div().w_full().px(px(8.)).child(row).into_any_element()
     }
 
@@ -341,7 +341,7 @@ impl TimelineView {
             .w_full()
             .pt(px(24.))
             .children((0..rows::SKELETON_ROWS).map(|n| {
-                self.skeleton_message(n, &theme, |width, height| {
+                self.skeleton_message(n, self.columns, &theme, |width, height| {
                     div()
                         .flex_none()
                         .w(width)
@@ -355,7 +355,11 @@ impl TimelineView {
     }
 
     /// The room while its first messages load.
-    pub(super) fn render_opening(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_opening(
+        &self,
+        columns: model::Columns,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         v_flex()
             .absolute()
@@ -366,7 +370,9 @@ impl TimelineView {
             .justify_end()
             .pb(px(rows::TIMELINE_END_PADDING))
             .children((0..rows::OPENING_ROWS).map(|n| {
-                self.skeleton_message(n, &theme, |width, height| skeleton(width, height, &theme))
+                self.skeleton_message(n, columns, &theme, |width, height| {
+                    skeleton(width, height, &theme)
+                })
             }))
             .into_any_element()
     }
@@ -376,6 +382,7 @@ impl TimelineView {
     fn skeleton_message(
         &self,
         n: usize,
+        columns: model::Columns,
         theme: &crate::theme::Theme,
         bar: impl Fn(gpui::Pixels, gpui::Pixels) -> AnyElement,
     ) -> AnyElement {
@@ -386,7 +393,7 @@ impl TimelineView {
             let phone = theme.cell.is_some();
             let most = if self.width > 0. {
                 let shape = messenger_model::shape(own, true, true);
-                messenger_model::widest_bubble(self.width, shape, self.columns, phone)
+                messenger_model::widest_bubble(self.width, shape, columns, phone)
             } else {
                 // Not drawn before.
                 f32::MAX
@@ -413,11 +420,11 @@ impl TimelineView {
             .px(px(20.))
             .pt(px(model::group_gap(12., self.spacing) + 6.))
             .pb(px(2.))
-            .gap(px(self.columns.gutter - self.columns.avatar))
+            .gap(px(columns.gutter - columns.avatar))
             .child(
                 div()
                     .flex_none()
-                    .size(px(self.columns.avatar))
+                    .size(px(columns.avatar))
                     .rounded_full()
                     .bg(theme.foreground.opacity(0.07)),
             )

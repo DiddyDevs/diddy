@@ -26,6 +26,54 @@ pub struct I420<'a> {
     pub stride_v: u32,
 }
 
+impl I420<'_> {
+    /// Brightness and colours. `None` for an empty image, or planes that are too short for the
+    /// declared size (a corrupt frame must not panic the media thread).
+    fn planes(&self) -> Option<[Plane<'_>; 3]> {
+        let (width, height) = (self.width, self.height);
+        if width == 0 || height == 0 {
+            return None;
+        }
+        let (chroma_w, chroma_h) = (width.div_ceil(2), height.div_ceil(2));
+        let plane = |data, stride: u32, width: u32, height: u32| {
+            let plane = Plane {
+                data,
+                stride: stride as usize,
+                width: width as usize,
+                height: height as usize,
+            };
+            let needed = plane.stride * (plane.height - 1) + plane.width;
+            (plane.stride >= plane.width && plane.data.len() >= needed).then_some(plane)
+        };
+        Some([
+            plane(self.y, self.stride_y, width, height)?,
+            plane(self.u, self.stride_u, chroma_w, chroma_h)?,
+            plane(self.v, self.stride_v, chroma_w, chroma_h)?,
+        ])
+    }
+
+    /// Whether the planes are as long as the declared size needs.
+    pub fn is_whole(&self) -> bool {
+        self.planes().is_some()
+    }
+}
+
+/// A decoded picture that is kept as it came, for a viewer whose graphics card converts it. It goes
+/// back to the decoder when the last one lets go of it.
+pub trait Planar: std::fmt::Debug + Send + Sync {
+    /// Upright and whole. `None` if it has no such planes.
+    fn planes(&self) -> Option<I420<'_>>;
+}
+
+/// Up to this many pixels on its longer side, a picture is converted by the processor: that is
+/// quickly done, and the graphics card would be sent all pixels of a picture that shows few.
+const SMALL: u32 = 128;
+
+/// Whether a picture shown in this size is worth the graphics card's while.
+pub fn is_for_graphics_card((width, height): (u32, u32)) -> bool {
+    width.max(height) > SMALL
+}
+
 /// BT.601 limited range, which is what WebRTC encodes.
 #[cfg(any(test, not(feature = "livekit")))]
 fn yuv_to_bgra(y: u8, u: u8, v: u8) -> [u8; 4] {
@@ -76,47 +124,24 @@ pub(crate) fn size_on_screen(width: u32, height: u32, drawn: Drawn) -> (u32, u32
 
 /// Converts `image` in `size`, which is not larger than the image.
 ///
-/// Returns `None` for empty images or planes that are too short for the
-/// declared size (a corrupt frame must not panic the media thread).
+/// Returns `None` for an image that is not whole.
 pub fn i420_to_bgra(image: &I420<'_>, size: (u32, u32)) -> Option<VideoFrame> {
-    let (width, height) = (image.width, image.height);
-    if width == 0 || height == 0 || size.0 == 0 || size.1 == 0 {
+    let (out_w, out_h) = size;
+    if out_w == 0 || out_h == 0 {
         return None;
     }
-    let (chroma_w, chroma_h) = (width.div_ceil(2), height.div_ceil(2));
-    let plane = |data, stride: u32, width: u32, height: u32| {
-        let plane = Plane {
-            data,
-            stride: stride as usize,
-            width: width as usize,
-            height: height as usize,
-        };
-        let needed = plane.stride * (plane.height - 1) + plane.width;
-        (plane.stride >= plane.width && data.len() >= needed).then_some(plane)
-    };
-    let y = plane(image.y, image.stride_y, width, height)?;
-    let u = plane(image.u, image.stride_u, chroma_w, chroma_h)?;
-    let v = plane(image.v, image.stride_v, chroma_w, chroma_h)?;
+    let planes = image.planes()?;
 
-    let (out_w, out_h) = size;
     let mut bgra = vec![0u8; out_w as usize * out_h as usize * 4];
     #[cfg(feature = "livekit")]
-    if size == (width, height) && whole_to_bgra(image, &mut bgra) {
-        return Some(VideoFrame {
-            width,
-            height,
-            bgra,
-        });
+    if size == (image.width, image.height) && whole_to_bgra(image, &mut bgra) {
+        return Some(VideoFrame::new(out_w, out_h, bgra));
     }
     // The colours come at half the size: scaled like this, a picture drawn
     // small has a colour of its own for every pixel.
-    let [y, u, v] = [y, u, v].map(|plane| scale(plane, out_w as usize, out_h as usize));
+    let [y, u, v] = planes.map(|plane| scale(plane, out_w as usize, out_h as usize));
     planes_to_bgra(&y, &u, &v, out_w, out_h, &mut bgra);
-    Some(VideoFrame {
-        width: out_w,
-        height: out_h,
-        bgra,
-    })
+    Some(VideoFrame::new(out_w, out_h, bgra))
 }
 
 /// Converts the whole image with libyuv's SIMD code (AVX2, SSE, NEON), whose
@@ -204,11 +229,7 @@ pub fn bgra_subsample(
             bgra.extend_from_slice(&[row[at], row[at + 1], row[at + 2], 255]);
         }
     }
-    Some(VideoFrame {
-        width: out_w,
-        height: out_h,
-        bgra,
-    })
+    Some(VideoFrame::new(out_w, out_h, bgra))
 }
 
 #[cfg(test)]
@@ -330,6 +351,13 @@ mod tests {
     }
 
     #[test]
+    fn a_thumbnail_is_not_for_the_graphics_card() {
+        assert!(!is_for_graphics_card((128, 72)));
+        assert!(is_for_graphics_card((129, 72)));
+        assert!(is_for_graphics_card((72, 129)));
+    }
+
+    #[test]
     fn small_pictures_keep_their_colours() {
         let mut planes = solid(8, 4, 235, 128, 128);
         // The right half is red.
@@ -354,6 +382,7 @@ mod tests {
         let planes = solid(4, 4, 0, 0, 0);
         let mut bad = image(4, 4, &planes);
         bad.width = 100;
+        assert!(!bad.is_whole() && image(4, 4, &planes).is_whole());
         for size in [(100, 4), (10, 2)] {
             assert!(i420_to_bgra(&bad, size).is_none());
         }

@@ -36,7 +36,7 @@ const MAX_POST_BYTES: usize = 1024 * 1024;
 const PAGE_TIMEOUT: Duration = Duration::from_secs(10);
 const POST_TIMEOUT: Duration = Duration::from_secs(6);
 /// Answers kept for the session so scrolling does not fetch again.
-const MAX_KEPT: usize = 80;
+const MAX_KEPT: usize = 300;
 
 /// Where a card's picture lives.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

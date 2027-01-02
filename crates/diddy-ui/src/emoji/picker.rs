@@ -5,6 +5,7 @@ use std::cell::OnceCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use diddy_core::settings::EmojiTone;
 use diddy_core::{Mention, StickerPack};
 use emojis::{Emoji, SkinTone};
 use gpui::prelude::*;
@@ -14,8 +15,8 @@ use gpui::{
 };
 
 use super::grid::{self, Direction, Row};
-use super::{EmojiCategory, cached_recents, group_for_tab, prepare_recents, record_recent};
-use super::{drawn, search_with_skin_tone, ui};
+use super::{EmojiCategory, group_for_tab, loaded_recents, prepare_recents, record_recent};
+use super::{drawn, in_tone, search_with_skin_tone, skin_tone, ui};
 use crate::components::{
     Button, EmptyState, IconButton, IconButtonSize, InputDown, InputEvent, InputLeft, InputRight,
     InputUp, TextInput, Tooltip, h_flex, motion, v_flex,
@@ -31,6 +32,8 @@ const LIST: f32 = 300.;
 /// How high the preview under the grid is.
 const PREVIEW: f32 = 48.;
 const SEARCH_LIMIT: usize = 180;
+/// "Recent" is this many emoji at most: three full rows.
+const RECENT_LIMIT: usize = 3 * COLUMNS;
 
 const GROUPS: [(EmojiCategory, &str, Icon); 9] = [
     (
@@ -76,23 +79,22 @@ const GROUPS: [(EmojiCategory, &str, Icon); 9] = [
     ),
 ];
 
-const TONES: [(SkinTone, &str); 6] = [
-    (SkinTone::Default, diddy_i18n::t_mark!("Default")),
-    (SkinTone::Light, diddy_i18n::t_mark!("Light")),
-    (SkinTone::MediumLight, diddy_i18n::t_mark!("Medium light")),
-    (SkinTone::Medium, diddy_i18n::t_mark!("Medium")),
-    (SkinTone::MediumDark, diddy_i18n::t_mark!("Medium dark")),
-    (SkinTone::Dark, diddy_i18n::t_mark!("Dark")),
+const TONES: [(EmojiTone, &str); 6] = [
+    (EmojiTone::Default, diddy_i18n::t_mark!("Default")),
+    (EmojiTone::Light, diddy_i18n::t_mark!("Light")),
+    (EmojiTone::MediumLight, diddy_i18n::t_mark!("Medium light")),
+    (EmojiTone::Medium, diddy_i18n::t_mark!("Medium")),
+    (EmojiTone::MediumDark, diddy_i18n::t_mark!("Medium dark")),
+    (EmojiTone::Dark, diddy_i18n::t_mark!("Dark")),
 ];
-
-/// The skin tone chosen last, for every picker opened while Diddy runs.
-struct ChosenTone(SkinTone);
-
-impl gpui::Global for ChosenTone {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmojiPickerEvent {
-    Picked(String),
+    /// `more`: chosen with Shift, so whoever opened the picker keeps it open.
+    Picked {
+        emoji: PickedEmoji,
+        more: bool,
+    },
     Dismissed,
 }
 
@@ -194,6 +196,26 @@ enum Cell {
     Custom { pack: usize, index: usize },
 }
 
+/// The cells of "Recent" for the history `keys`: standard emoji in `tone`, and
+/// pictures that one of `packs` has.
+fn recent_cells(keys: &[String], packs: &[CustomPack], tone: SkinTone) -> Vec<Cell> {
+    keys.iter()
+        .filter_map(|key| {
+            if !key.starts_with("mxc://") {
+                return emojis::get(key).map(|emoji| Cell::Emoji(in_tone(emoji, tone)));
+            }
+            packs.iter().enumerate().find_map(|(pack, custom)| {
+                let index = custom
+                    .emoji
+                    .iter()
+                    .position(|image| image.mxc_uri == *key)?;
+                Some(Cell::Custom { pack, index })
+            })
+        })
+        .take(RECENT_LIMIT)
+        .collect()
+}
+
 /// The custom emoji whose shortcode holds `query`, those that start with it
 /// first.
 fn search_custom(packs: &[CustomPack], query: &str) -> Vec<Cell> {
@@ -263,7 +285,13 @@ pub struct EmojiPicker {
     query: String,
     packs: Rc<Vec<CustomPack>>,
     recents_path: PathBuf,
-    recents: Vec<String>,
+    /// The history as it was when first read, kept while the picker is open:
+    /// a pick must not move the list under the pointer.
+    recents: Option<Vec<String>>,
+    /// Whether "Recent" has anything in it.
+    has_recent: bool,
+    /// One emoji is wanted: Shift does not keep the picker open.
+    single: bool,
     /// The sections as last built; `None` once the query, tone, recents or
     /// packs changed.
     grid: Option<Rc<Grid>>,
@@ -279,7 +307,6 @@ pub struct EmojiPicker {
 }
 
 impl EventEmitter<EmojiPickerEvent> for EmojiPicker {}
-impl EventEmitter<CustomEmojiPicked> for EmojiPicker {}
 
 impl EmojiPicker {
     pub fn new(path: impl Into<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -297,7 +324,7 @@ impl EmojiPicker {
                     this.query = this.search_input.read(cx).value().to_owned();
                     this.rebuild(cx);
                 }
-                InputEvent::PressEnter { .. } => this.pick_selected(cx),
+                InputEvent::PressEnter { shift, .. } => this.pick_selected(*shift, cx),
                 _ => {}
             },
         )
@@ -309,7 +336,9 @@ impl EmojiPicker {
             query: String::new(),
             packs: Rc::default(),
             recents_path,
-            recents: Vec::new(),
+            recents: None,
+            has_recent: false,
+            single: false,
             grid: None,
             list: ListState::new(0, ListAlignment::Top, px(72.)),
             selected: None,
@@ -326,6 +355,11 @@ impl EmojiPicker {
         self
     }
 
+    /// For a place that takes one emoji: every pick is the only one.
+    pub fn set_single(&mut self) {
+        self.single = true;
+    }
+
     /// Puts the search field in focus.
     pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
         use gpui::Focusable as _;
@@ -338,11 +372,6 @@ impl EmojiPicker {
         self.rebuild(cx);
     }
 
-    fn tone(cx: &App) -> SkinTone {
-        cx.try_global::<ChosenTone>()
-            .map_or(SkinTone::Default, |tone| tone.0)
-    }
-
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.grid = None;
         self.selected = None;
@@ -353,9 +382,10 @@ impl EmojiPicker {
 
     /// The sections for what is typed, or all of them.
     fn grid(&mut self, cx: &mut Context<Self>) -> Rc<Grid> {
-        let recents = cached_recents(self.recents_path.clone(), cx);
-        if recents != self.recents {
-            self.recents = recents;
+        if self.recents.is_none()
+            && let Some(recents) = loaded_recents(self.recents_path.clone(), cx)
+        {
+            self.recents = Some(recents);
             if rebuild_for_recents(&self.query) {
                 self.rebuild(cx);
             }
@@ -363,21 +393,13 @@ impl EmojiPicker {
         if let Some(grid) = &self.grid {
             return grid.clone();
         }
-        let tone = Self::tone(cx);
-        let toned = |emoji: &'static Emoji| {
-            let toned = (tone != SkinTone::Default)
-                .then(|| emoji.with_skin_tone(tone))
-                .flatten();
-            Cell::Emoji(toned.unwrap_or(emoji))
-        };
+        let tone = super::tone(cx);
+        let toned = |emoji: &'static Emoji| Cell::Emoji(in_tone(emoji, tone));
         let mut sections = Vec::new();
         if self.query.trim().is_empty() {
-            let recent = self
-                .recents
-                .iter()
-                .filter_map(|emoji| emojis::get(emoji))
-                .map(Cell::Emoji)
-                .collect();
+            let recents = self.recents.as_deref().unwrap_or_default();
+            let recent = recent_cells(recents, &self.packs, tone);
+            self.has_recent = !recent.is_empty();
             sections.push((Kind::Recent, diddy_i18n::t!("Recent").into(), recent));
             for (pack, custom) in self.packs.iter().enumerate() {
                 let cells = (0..custom.emoji.len())
@@ -412,7 +434,7 @@ impl EmojiPicker {
         grid
     }
 
-    fn pick(&mut self, cell: usize, cx: &mut Context<Self>) {
+    fn pick(&mut self, cell: usize, more: bool, cx: &mut Context<Self>) {
         let Some(cell) = self
             .grid
             .as_ref()
@@ -420,23 +442,27 @@ impl EmojiPicker {
         else {
             return;
         };
-        match cell {
+        let (emoji, key) = match cell {
             Cell::Emoji(emoji) => {
                 let value = emoji.as_str().to_owned();
-                record_recent(self.recents_path.clone(), &value, cx);
-                cx.emit(EmojiPickerEvent::Picked(value));
+                (PickedEmoji::Standard(value.clone()), value)
             }
             Cell::Custom { pack, index } => {
-                if let Some(image) = self.packs.get(pack).and_then(|pack| pack.emoji.get(index)) {
-                    cx.emit(image.clone());
-                }
+                let Some(image) = self.packs.get(pack).and_then(|pack| pack.emoji.get(index))
+                else {
+                    return;
+                };
+                (PickedEmoji::Custom(image.clone()), image.mxc_uri.clone())
             }
-        }
+        };
+        record_recent(self.recents_path.clone(), &key, cx);
+        let more = more && !self.single;
+        cx.emit(EmojiPickerEvent::Picked { emoji, more });
     }
 
-    fn pick_selected(&mut self, cx: &mut Context<Self>) {
+    fn pick_selected(&mut self, more: bool, cx: &mut Context<Self>) {
         if let Some(cell) = self.selected {
-            self.pick(cell, cx);
+            self.pick(cell, more, cx);
         }
     }
 
@@ -486,8 +512,8 @@ impl EmojiPicker {
         self.focus_search(window, cx);
     }
 
-    fn choose_tone(&mut self, tone: SkinTone, window: &mut Window, cx: &mut Context<Self>) {
-        cx.set_global(ChosenTone(tone));
+    fn choose_tone(&mut self, tone: EmojiTone, window: &mut Window, cx: &mut Context<Self>) {
+        crate::settings::edit(cx, |settings| settings.emoji_skin_tone = tone);
         self.tones_open = false;
         let top = self.list.logical_scroll_top();
         self.rebuild(cx);
@@ -537,7 +563,7 @@ impl EmojiPicker {
         let button = |id: usize, kind: Kind, glyph: Icon, label: &str, cx: &mut Context<Self>| {
             IconButton::new(("emoji-category", id), glyph, label.to_owned())
                 .active(shown == Some(kind))
-                .disabled(kind == Kind::Recent && self.recents.is_empty())
+                .disabled(kind == Kind::Recent && !self.has_recent)
                 .on_click({
                     let this = cx.weak_entity();
                     move |_, window, cx| {
@@ -657,6 +683,11 @@ impl EmojiPicker {
         };
         let tones = self.skin_tones(true, cx);
         let hint = preview.is_none();
+        let ask = if self.single {
+            diddy_i18n::t!("Pick an emoji")
+        } else {
+            diddy_i18n::t!("Pick an emoji. Shift+click for several.")
+        };
         h_flex()
             .relative()
             .flex_none()
@@ -672,7 +703,7 @@ impl EmojiPicker {
                         div()
                             .text_size(fs(font_size::CAPTION))
                             .text_color(theme.muted_foreground)
-                            .child(diddy_i18n::t!("Pick an emoji")),
+                            .child(ask),
                     );
                 }
                 el.child(
@@ -698,10 +729,10 @@ impl EmojiPicker {
     /// The hand that shows the skin tone, and the row of tones it opens `above` or below it.
     fn skin_tones(&self, above: bool, cx: &mut Context<Self>) -> gpui::Div {
         let theme = cx.theme().clone();
-        let tone = Self::tone(cx);
-        let hand = |tone: SkinTone| {
+        let tone = crate::settings::get(cx).emoji_skin_tone;
+        let hand = |tone: EmojiTone| {
             emojis::get("\u{270b}")
-                .map(|hand| hand.with_skin_tone(tone).unwrap_or(hand).as_str())
+                .map(|hand| in_tone(hand, skin_tone(tone)).as_str())
                 .unwrap_or("\u{270b}")
         };
         let tone_button = ui::glyph_button("skin-tone", hand(tone), self.tones_open, &theme)
@@ -817,8 +848,9 @@ fn cell(
                 })
                 .ok();
         })
-        .on_click(move |_, _, cx| {
-            picker.update(cx, |this, cx| this.pick(at, cx)).ok();
+        .on_click(move |event, _, cx| {
+            let more = event.modifiers().shift;
+            picker.update(cx, |this, cx| this.pick(at, more, cx)).ok();
         })
         .into_any_element()
 }
@@ -959,6 +991,24 @@ mod tests {
             shortcode: "party".into(),
             mxc_uri: mxc.into(),
         }
+    }
+
+    #[test]
+    fn recent_has_the_pictures_of_these_packs_only_and_three_rows() {
+        let packs = custom_packs(&[pack("A", &["cat"]), pack("B", &["party"])]);
+        // Other rooms' pictures are left out before the rows are counted.
+        let mut keys: Vec<String> = (0..40).map(|at| format!("mxc://other/{at}")).collect();
+        keys.push("mxc://s/party".into());
+        keys.push("👋".into());
+        keys.extend(
+            emojis::iter()
+                .take(40)
+                .map(|emoji| emoji.as_str().to_owned()),
+        );
+        let cells = recent_cells(&keys, &packs, SkinTone::Medium);
+        assert_eq!(cells.len(), RECENT_LIMIT);
+        assert_eq!(cells[0], Cell::Custom { pack: 1, index: 0 });
+        assert_eq!(cells[1], Cell::Emoji(emojis::get("👋🏽").unwrap()));
     }
 
     #[test]

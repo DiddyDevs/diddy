@@ -28,6 +28,8 @@ mod browser_notifications;
 mod call_people_model;
 mod call_state;
 mod call_volume_model;
+#[cfg(any(target_family = "wasm", target_os = "linux", test))]
+mod canvas_image;
 mod companion;
 mod companion_model;
 pub mod components;
@@ -37,6 +39,7 @@ mod custom_theme_model;
 mod decor_picker_model;
 mod desktop;
 mod download_mark;
+mod drawn_rows_model;
 pub mod emoji;
 mod emoji_font_model;
 pub mod explore_model;
@@ -51,9 +54,12 @@ mod image_pos_model;
 mod images;
 pub mod inbox_model;
 pub mod jump_to_time_model;
+mod kept_lines;
 /// The credential store of the system, which the app installs before the first session is read.
 #[cfg(not(target_family = "wasm"))]
 pub use diddy_keychain as keychain;
+pub use kept_lines::keep_text_layouts;
+mod chat_player;
 mod keep_awake;
 mod language_model;
 mod licenses;
@@ -70,18 +76,8 @@ mod media_cache;
 #[cfg(not(target_family = "wasm"))]
 mod media_decoder;
 #[cfg(target_family = "wasm")]
-mod media_decoder {
-    pub struct Decoder;
-    impl Decoder {
-        pub async fn acquire() -> Option<Self> {
-            Some(Self)
-        }
-        pub async fn run<T>(self, decode: impl FnOnce() -> Option<T>) -> Option<T> {
-            decode()
-        }
-    }
-}
-mod chat_player;
+#[path = "browser_media_decoder.rs"]
+mod media_decoder;
 pub mod media_model;
 pub mod members_page_model;
 pub mod membership_model;
@@ -90,6 +86,7 @@ mod message_hover_model;
 mod message_menu_model;
 pub mod message_model;
 mod messenger_model;
+mod moving_layer_model;
 mod myinstants_model;
 mod name_search;
 pub mod name_style_model;
@@ -116,12 +113,15 @@ pub mod profile_model;
 mod profile_sharing_model;
 pub use agent_voice::agent_voice_launch;
 pub use outside_link_model::launch_arguments;
+mod last_place_model;
 mod people_search_model;
 mod picture_retry;
 mod picture_retry_model;
 mod picture_turn;
 mod presence_watch;
 mod profile_cache_model;
+#[cfg(feature = "profiling")]
+pub mod profiling;
 mod push_to_talk;
 mod push_to_talk_model;
 pub mod rail;
@@ -331,8 +331,11 @@ pub fn init(
     soundboard_sync::init(cx);
     settings_sync::init(cx);
     leave_call_on_quit(cx);
+    save_places_on_quit(cx);
     #[cfg(feature = "test-control")]
     test_control::init(cx);
+    #[cfg(feature = "profiling")]
+    profiling::init(cx);
 }
 
 /// A key the system reports while Diddy is in the background.
@@ -487,6 +490,19 @@ fn leave_call_on_quit(cx: &mut App) {
         let leave = AppState::global(cx).read(cx).core().leave_call();
         async move {
             let _ = leave.await;
+        }
+    })
+    .detach();
+}
+
+/// Writes where the accounts are, if the last move was a moment ago.
+fn save_places_on_quit(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let writes = AppState::global(cx).read(cx).flush_last_places();
+        async move {
+            for write in writes {
+                let _ = write.await;
+            }
         }
     })
     .detach();

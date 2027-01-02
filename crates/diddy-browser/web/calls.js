@@ -2,6 +2,7 @@
 // call at a time (crates/diddy-call/src/browser), gets reports as JSON, and draws the pictures.
 // What goes wrong is told in words for the log only.
 
+import {picture} from "./frames.js";
 import {Keys, Link, roundTrip, short} from "./links.js";
 import {Sending} from "./sending.js";
 
@@ -20,6 +21,23 @@ async function faulty(work) {
   }
 }
 
+// Pictures that have arrived, over all videos: no two of them get the same number.
+let arrivals = 0;
+
+// Numbers what `stream` gets. The time of a video runs on while its picture stands still.
+function watch(stream) {
+  const video = stream.element;
+  const arrived = () => {
+    // Below zero, so that it is never one of `played`'s.
+    stream.arrived = -++arrivals;
+    video.requestVideoFrameCallback(arrived);
+  };
+  video.requestVideoFrameCallback?.(arrived);
+}
+
+// The nearest to it where the browser has not told of an arrival.
+const played = video => video.getVideoPlaybackQuality?.().totalVideoFrames || video.currentTime;
+
 // Sound and pictures of the others. Nobody is heard before it is said how loud.
 export class Player {
   streams = new Map(); // By livekit-client's track.
@@ -37,6 +55,7 @@ export class Player {
     track.attach(element);
     const stream = {identity, kind, element, routed:true};
     this.streams.set(track, stream);
+    if (track.kind === "video") watch(stream);
     if (track.kind === "audio" && this.sink) {
       void this.routeStream(track, stream, this.sink).catch(error => {
         console.warn("Routing call audio:", short(error));
@@ -539,6 +558,7 @@ export class BrowserCall {
     element.srcObject = stream;
     void element.play()?.catch(() => {});
     this.own[kind] = {track, stream, element};
+    watch(this.own[kind]);
     if (stopped) {
       track.addEventListener("ended", () => {
         if (this.own[kind]?.track !== track) return;
@@ -571,25 +591,18 @@ export class BrowserCall {
     return identities ? this.player.find(identities, kind) : this.own[kind];
   }
 
-  // When the newest picture is from, and its size.
+  // Which picture is the newest, and its size. The first number stays while the picture does.
   look(identities, screen) {
-    const video = this.stream(identities, screen)?.element;
+    const stream = this.stream(identities, screen);
+    const video = stream?.element;
     if (!video?.videoWidth || !video.videoHeight || video.readyState < 2) return;
-    return [video.currentTime, video.videoWidth, video.videoHeight];
+    return [stream.arrived ?? played(video), video.videoWidth, video.videoHeight];
   }
 
-  // The newest picture in this size, as RGBA.
+  // The newest picture in this size: a canvas, or RGBA (`picture`).
   frame(identities, screen, width, height) {
     const stream = this.stream(identities, screen);
-    if (!stream) return;
-    const canvas = stream.canvas ??= document.createElement("canvas");
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    const context = canvas.getContext("2d", {willReadFrequently:true});
-    context.drawImage(stream.element, 0, 0, width, height);
-    return new Uint8Array(context.getImageData(0, 0, width, height).data.buffer);
+    if (stream) return picture(stream, stream.element, width, height);
   }
 
   async ping() {

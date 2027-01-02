@@ -26,8 +26,7 @@ use crate::components::{
 };
 use crate::copy_picture;
 use crate::emoji::{
-    BoardTab, CustomEmojiPicked, EmojiBoard, EmojiBoardEvent, EmojiPicker, EmojiPickerEvent,
-    PickedEmoji,
+    BoardTab, EmojiBoard, EmojiBoardEvent, EmojiPicker, EmojiPickerEvent, PickedEmoji,
 };
 use crate::failed_action::FailedAction;
 use crate::icons::Icon;
@@ -157,9 +156,10 @@ pub fn sender_link<V: EventEmitter<MessageIntent>>(
         }))
 }
 
-/// The emojis used most for reactions and in the picker, best first.
+/// The standard emojis used most for reactions and in the picker, best first,
+/// in the chosen skin tone.
 pub fn recent_emojis(data_dir: &std::path::Path, cx: &mut App) -> Vec<String> {
-    crate::emoji::cached_recents(data_dir.join("emoji-recents.json"), cx)
+    crate::emoji::standard_recents(data_dir.join("emoji-recents.json"), cx)
 }
 
 pub fn copy_text(text: String, cx: &mut App) {
@@ -376,14 +376,14 @@ pub fn reaction_key_element(key: &str, view: Option<EntityId>, cx: &mut App) -> 
 
 /// Reaction chips under a message: emoji and count, highlighted if ours,
 /// with the names in a tooltip. Clicking toggles our reaction.
-/// An optional "Add Reaction" chip keeps its place even when hidden.
+/// `add` comes after them, see [`add_reaction_room`].
 #[allow(clippy::too_many_arguments)]
 pub fn reaction_row(
     row: usize,
     event: &Rc<EventItem>,
     handler: &ActionHandler,
     interactive: bool,
-    add: Option<bool>,
+    add: Option<AnyElement>,
     theme: &Theme,
     view: Option<EntityId>,
     cx: &mut App,
@@ -457,30 +457,45 @@ pub fn reaction_row(
         )
         .into_any_element()
     });
-    let add = add.filter(|_| interactive).map(|shown| {
-        let handler = handler.clone();
-        let hover = theme.foreground.opacity(0.11);
-        chip_frame(ElementId::NamedInteger("add-reaction".into(), row as u64))
-            .border_color(theme.foreground.opacity(0.10))
-            .bg(theme.foreground.opacity(0.06))
-            .text_color(theme.foreground.opacity(0.8))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .when(!shown, |el| el.invisible())
-            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Add Reaction"), cx))
-            .on_click(move |_, window, cx| handler(MessageAction::OpenPicker, window, cx))
-            .child(icon(Icon::SmilePlus, px(16.)))
-    });
     Some(
         h_flex()
             .flex_wrap()
             .gap(px(4.))
             .pt(px(ATTACHMENT_GAP))
             .children(chips)
-            .children(add)
+            .children(add.filter(|_| interactive))
             .into_any_element(),
     )
 }
+
+/// The button after the reactions of a message under the pointer.
+pub fn add_reaction(row: usize, handler: &ActionHandler, theme: &Theme) -> AnyElement {
+    let handler = handler.clone();
+    let hover = theme.foreground.opacity(0.11);
+    chip_frame(ElementId::NamedInteger("add-reaction".into(), row as u64))
+        .border_color(theme.foreground.opacity(0.10))
+        .bg(theme.foreground.opacity(0.06))
+        .text_color(theme.foreground.opacity(0.8))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Add Reaction"), cx))
+        .on_click(move |_, window, cx| handler(MessageAction::OpenPicker, window, cx))
+        .child(icon(Icon::SmilePlus, px(ADD_ICON)))
+        .into_any_element()
+}
+
+/// The room [`add_reaction`] takes, kept free for it. `place` notes where that is.
+pub fn add_reaction_room(row: usize, place: AnyElement) -> AnyElement {
+    let id = ElementId::NamedInteger("add-reaction-room".into(), row as u64);
+    div()
+        .relative()
+        .flex_none()
+        .child(chip_frame(id).child(div().size(px(ADD_ICON))).invisible())
+        .child(place)
+        .into_any_element()
+}
+
+const ADD_ICON: f32 = 16.;
 
 /// The pill of a reaction: one size for all of them.
 fn chip_frame(id: ElementId) -> Stateful<Div> {
@@ -868,43 +883,35 @@ pub fn thread_unread_badge(unread: ThreadUnread, theme: &Theme) -> AnyElement {
 pub struct ReactionPicker {
     picker: Entity<EmojiPicker>,
     position: Point<Pixels>,
-    _subscriptions: [Subscription; 2],
+    _subscription: Subscription,
 }
 
 impl ReactionPicker {
     /// Offers the standard emoji and the custom ones that `room_id` can use.
-    /// `on_done` is called with the message's event id and what was chosen,
-    /// `None` if nothing was; it should close the picker by dropping `self`.
+    /// `on_done` is called with the message's event id, what was chosen (`None`
+    /// if nothing was) and whether more is to be chosen (Shift); if not, it
+    /// should close the picker by dropping `self`.
     pub fn open<V: 'static>(
         event_id: String,
         core: &Core,
         room_id: String,
         window: &mut Window,
         cx: &mut Context<V>,
-        on_done: impl Fn(&mut V, &str, Option<&PickedEmoji>, &mut Window, &mut Context<V>) + 'static,
+        on_done: impl Fn(&mut V, &str, Option<&PickedEmoji>, bool, &mut Window, &mut Context<V>)
+        + 'static,
     ) -> Self {
         let recents = core.data_dir().join("emoji-recents.json");
         let picker = cx.new(|cx| EmojiPicker::new(recents, window, cx));
         picker.update(cx, |picker, cx| picker.focus_search(window, cx));
-        let target = Rc::new((event_id, on_done));
-        let done = target.clone();
-        let standard = cx.subscribe_in(
+        let subscription = cx.subscribe_in(
             &picker,
             window,
             move |this, _, event: &EmojiPickerEvent, window, cx| {
-                let picked = match event {
-                    EmojiPickerEvent::Picked(emoji) => Some(PickedEmoji::Standard(emoji.clone())),
-                    EmojiPickerEvent::Dismissed => None,
+                let (picked, more) = match event {
+                    EmojiPickerEvent::Picked { emoji, more } => (Some(emoji), *more),
+                    EmojiPickerEvent::Dismissed => (None, false),
                 };
-                (done.1)(this, &done.0, picked.as_ref(), window, cx)
-            },
-        );
-        let custom = cx.subscribe_in(
-            &picker,
-            window,
-            move |this, _, event: &CustomEmojiPicked, window, cx| {
-                let picked = PickedEmoji::Custom(event.clone());
-                (target.1)(this, &target.0, Some(&picked), window, cx)
+                on_done(this, &event_id, picked, more, window, cx)
             },
         );
         let packs = core.sticker_packs(Some(room_id));
@@ -920,8 +927,14 @@ impl ReactionPicker {
         Self {
             picker,
             position: window.mouse_position(),
-            _subscriptions: [standard, custom],
+            _subscription: subscription,
         }
+    }
+
+    /// For a place that takes one emoji: Shift does not keep the picker open.
+    pub fn single(self, cx: &mut App) -> Self {
+        self.picker.update(cx, |picker, _| picker.set_single());
+        self
     }
 
     /// `on_dismiss` runs on a click outside the picker.

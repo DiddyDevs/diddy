@@ -293,7 +293,7 @@ impl Workspace {
             }
             return true;
         };
-        let body = emoji::replace_shortcodes(&text, &written.mentions);
+        let body = emoji::replace_shortcodes(&text, &written.mentions, emoji::tone(cx));
         let core = self.state.read(cx).core().clone();
         let mentions = written.mentions.clone();
         let markdown = crate::settings::get(cx).markdown_formatting;

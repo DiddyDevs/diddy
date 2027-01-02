@@ -147,7 +147,10 @@ pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
 pub use create_space::{CreateSpaceRequest, check_space_request};
 #[cfg(feature = "test-control")]
 pub use diddy_call::meter;
+#[cfg(feature = "livekit")]
+pub use diddy_call::phone_camera::*;
 pub use diddy_call::reactions::REACTIONS as CALL_REACTIONS;
+pub use diddy_call::video::{I420, Planar, i420_to_bgra};
 pub use diddy_call::{
     AudioDevices, CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, Drawn, FrameSlot, KeyProblem,
@@ -256,7 +259,7 @@ pub use timeline::{
     EventCategory, EventContent, EventItem, ItemKind, MessageCard, MessageStyle, SendState,
     TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, Undecryptable, UserRef,
 };
-pub use trust::{TrustReason, TrustSeverity, TrustWarning, warning_at};
+pub use trust::{EncryptionPlaces, TrustReason, TrustSeverity, TrustWarning, warning_at};
 pub use update::{
     DEFAULT_REPOSITORY as DEFAULT_UPDATE_REPOSITORY, UpdateAsset, UpdateChannel, UpdateOutcome,
     effective_repository as effective_update_repository, is_nightly_version,

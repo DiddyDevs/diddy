@@ -161,7 +161,7 @@ struct LoadedFontKey {
 }
 
 /// Diddy patch: how many bytes the lines may take that are kept after they were laid out.
-const KEPT_LINES: usize = 512 << 10;
+const KEPT_LINES: usize = 2 << 20;
 /// Diddy patch: a longer text is not kept. Few of them would push out all the others.
 const LONGEST_KEPT_LINE: usize = 2048;
 

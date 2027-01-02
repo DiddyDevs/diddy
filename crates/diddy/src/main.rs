@@ -30,6 +30,8 @@ fn main() -> Result<ExitCode> {
     }
     // The "Started in" time of the corner indicator counts from here.
     diddy_ui::startup_stats::record_process_start();
+    #[cfg(feature = "profiling")]
+    diddy_ui::profiling::from_start();
     memory::configure_allocator();
     logging::init();
     // GPUI opens and parses every installed font, which nothing before the first text needs.
@@ -83,7 +85,8 @@ fn main() -> Result<ExitCode> {
     core.preload();
 
     let instance_dir = root.root_dir().to_path_buf();
-    let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
+    let platform = diddy_ui::keep_text_layouts(gpui_platform::current_platform(false));
+    let app = gpui::Application::with_platform(platform).with_assets(diddy_ui::DiddyAssets);
     let (starts, received) = async_channel::unbounded();
     #[cfg(target_os = "macos")]
     {

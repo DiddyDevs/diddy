@@ -148,7 +148,7 @@ fn set_app_icon(name: Option<&'static str>, answer: IconAnswer) {
 }
 
 /// Runs `call` on the main thread once what runs there now is done.
-fn later(call: impl FnOnce() + 'static) {
+pub(crate) fn later(call: impl FnOnce() + 'static) {
     let call = Cell::new(Some(call));
     let block = RcBlock::new(move || {
         if let Some(call) = call.take() {

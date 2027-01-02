@@ -11,7 +11,7 @@ use super::*;
 
 const ROOMS: [&str; 2] = ["!a:x", "!b:x"];
 /// Rooms with a long history, enough to leave no room for one that is not open.
-const OTHERS: [&str; MIN_CACHED_TIMELINES] = ["!1:x", "!2:x"];
+const OTHERS: [&str; MIN_CACHED_TIMELINES] = ["!1:x", "!2:x", "!3:x"];
 /// How often the user opens a room, and how often others get into the way.
 const OPENS: usize = 3;
 const DISTURBED: usize = 2;
@@ -200,7 +200,7 @@ fn a_room_that_is_opened_shows_its_messages_whatever_else_happens() {
 }
 
 /// The other rooms that, together with one of [`ROOMS`], fill what is kept.
-const MORE: [&str; KEPT_ROOMS - 1] = ["!4:x", "!5:x"];
+const MORE: [&str; KEPT_ROOMS - 1] = ["!4:x", "!5:x", "!6:x", "!7:x"];
 
 struct Subscriptions;
 

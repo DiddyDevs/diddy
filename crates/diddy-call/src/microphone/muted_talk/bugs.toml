@@ -1,0 +1,29 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "muted-talk-from-before-the-last-switch"
+file = "microphone/muted_talk.rs"
+find = "heard == self.switches"
+plant = "true"
+rule = "a reminder is for speech since the last switch"
+
+[[bug]]
+name = "muted-talk-stays-up-after-unmuting"
+file = "microphone/muted_talk.rs"
+find = "!own_mute(local, agent)"
+plant = "false"
+rule = "a reminder shows only while one muted oneself"
+
+[[bug]]
+name = "muted-talk-goes-up-while-not-muted"
+file = "microphone/muted_talk.rs"
+find = "usable && own_mute(local, agent)"
+plant = "usable"
+rule = "a reminder shows only while one muted oneself"
+
+[[bug]]
+name = "muted-talk-rests-without-a-reminder"
+file = "microphone/muted_talk.rs"
+find = "Some(self.switches)"
+plant = "{ self.reminded(); Some(self.switches) }"
+rule = "the microphone rests for a minute only after a reminder"

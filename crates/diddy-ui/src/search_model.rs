@@ -2,9 +2,10 @@
 //! as plain data and functions so they can be tested without GPUI.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+use diddy_core::search::{HISTORY_HITS, HISTORY_ROUNDS};
 use diddy_core::{
     HistoryPage, MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults,
     SpaceSummary,
@@ -879,25 +880,38 @@ const MAX_EMPTY_PAGES: u32 = 5;
 pub struct SearchList {
     hits: Vec<SearchHit>,
     /// Event IDs in `hits`: the server can list a message again on a later
-    /// page (an edit and its original).
-    seen: HashSet<String>,
+    /// page (an edit and its original). In a private search also those of all
+    /// messages the history had: a preview does not add them any more.
+    seen: BTreeSet<String>,
     highlights: Vec<String>,
     query: MessageSearchQuery,
     status: SearchStatus,
     empty_pages: u32,
     /// Changes with every search, so answers to an older one are dropped.
     generation: u64,
+    /// Changes with the hits.
+    revision: u64,
     /// This search is [`is_private`].
     private: bool,
     /// How far back a private search has looked.
     searched_to_ms: Option<u64>,
     /// Messages a private search could not read.
     unreadable: usize,
+    /// Answered rounds of a private search since the user last asked for messages…
+    rounds: usize,
+    /// …and the messages they added.
+    found: usize,
 }
 
 impl SearchList {
     pub fn hits(&self) -> &[SearchHit] {
         &self.hits
+    }
+
+    /// Another number once the hits may be others, so that what was made of them can be kept
+    /// until then.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn status(&self) -> &SearchStatus {
@@ -991,6 +1005,7 @@ impl SearchList {
         self.searched_to_ms = None;
         self.unreadable = 0;
         self.generation += 1;
+        self.revision += 1;
         let no_rooms = rooms.is_none();
         self.query = MessageSearchQuery {
             term: term.trim().to_owned(),
@@ -1024,7 +1039,24 @@ impl SearchList {
         matches!(self.status, SearchStatus::Failed(_)).then(|| self.request())
     }
 
+    /// The next round of a private search, to send as soon as the last one is listed: a click
+    /// reads on until it has found enough or used up its rounds.
+    pub fn next_round(&mut self) -> Option<SearchRequest> {
+        let goes_on = self.private
+            && self.status == SearchStatus::More
+            && self.rounds < HISTORY_ROUNDS
+            && self.found < HISTORY_HITS;
+        goes_on.then(|| self.ask())
+    }
+
+    /// What the user asked for.
     fn request(&mut self) -> SearchRequest {
+        self.rounds = 0;
+        self.found = 0;
+        self.ask()
+    }
+
+    fn ask(&mut self) -> SearchRequest {
         self.status = SearchStatus::Loading;
         SearchRequest {
             generation: self.generation,
@@ -1033,27 +1065,36 @@ impl SearchList {
         }
     }
 
-    /// Whether the answer to `generation` is still wanted.
-    fn awaits(&self, generation: u64) -> bool {
-        generation == self.generation && self.status == SearchStatus::Loading
+    /// Whether `generation` is the search shown.
+    fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
     }
 
-    /// Shows what the loaded messages of a private search already have, while the first page of
-    /// the history is on its way.
+    /// Whether the answer to `generation` is still wanted.
+    fn awaits(&self, generation: u64) -> bool {
+        self.is_current(generation) && self.status == SearchStatus::Loading
+    }
+
+    /// Shows what this device already has for a private search, loaded or stored, whenever that
+    /// is found: before, between or after the pages of the history. It says nothing about how
+    /// far the search has looked, and what the history had of a message counts more.
     pub fn preview(&mut self, generation: u64, hits: Vec<SearchHit>) -> bool {
-        if !self.awaits(generation) {
+        if !self.is_current(generation) {
             return false;
         }
+        self.revision += 1;
         self.add(hits);
+        self.newest_first();
         true
     }
 
     /// Takes the answer to a private request: the next stretch of the room's history. Returns
-    /// whether it was still wanted.
+    /// whether it was still wanted. If so, [`SearchList::next_round`] says how it goes on.
     pub fn apply_history(&mut self, generation: u64, result: Result<HistoryPage, String>) -> bool {
         if !self.awaits(generation) {
             return false;
         }
+        self.revision += 1;
         let page = match result {
             Ok(page) => page,
             Err(error) => {
@@ -1061,9 +1102,15 @@ impl SearchList {
                 return true;
             }
         };
+        self.rounds += 1;
+        let new = |hit: &&SearchHit| !self.seen.contains(&hit.event_id);
+        self.found += page.hits.iter().filter(new).count();
+        // A preview may not know that a message was edited or deleted.
+        self.hits.retain(|hit| !page.read.contains(&hit.event_id));
+        self.seen.retain(|id| !page.read.contains(id));
         self.add(page.hits);
-        // An older page can have a newer message than the preview: that one had older ones.
-        self.hits.sort_by_key(|hit| Reverse(hit.timestamp_ms));
+        self.seen.extend(page.read);
+        self.newest_first();
         self.unreadable += page.unreadable;
         self.searched_to_ms = self
             .searched_to_ms
@@ -1081,6 +1128,11 @@ impl SearchList {
         true
     }
 
+    /// An older page can have a newer message than a preview, which had older ones.
+    fn newest_first(&mut self) {
+        self.hits.sort_by_key(|hit| Reverse(hit.timestamp_ms));
+    }
+
     /// Appends the hits that are not listed yet.
     fn add(&mut self, hits: Vec<SearchHit>) {
         for hit in hits {
@@ -1095,6 +1147,7 @@ impl SearchList {
         if !self.awaits(generation) {
             return false;
         }
+        self.revision += 1;
         let page = match result {
             Ok(page) => page,
             Err(error) => {
@@ -1131,8 +1184,9 @@ impl SearchList {
         self.loads_on_scroll() && self.empty_pages > 0
     }
 
-    /// Whether the next page may be asked for without a click. Not in a private search, where a
-    /// rare word would read the whole history of the room.
+    /// Whether the next page may be asked for as the end of the list comes near. Not in a private
+    /// search, where a rare word would read the whole history of the room: after the rounds of
+    /// [`SearchList::next_round`] it waits for a click.
     pub fn loads_on_scroll(&self) -> bool {
         self.status == SearchStatus::More && !self.private
     }
@@ -1188,6 +1242,9 @@ pub fn undecrypted_text(count: usize) -> String {
         count
     )
 }
+
+mod rows;
+pub use rows::{ListEnd, SearchRow, list_end, place_of, search_rows};
 
 #[cfg(test)]
 mod spec;
@@ -1318,7 +1375,7 @@ mod tests {
         (list, first)
     }
 
-    fn found_at(event: &str, sent_ms: u64) -> SearchHit {
+    pub(super) fn found_at(event: &str, sent_ms: u64) -> SearchHit {
         SearchHit {
             timestamp_ms: sent_ms,
             ..hit("!dm", event)
@@ -1334,6 +1391,7 @@ mod tests {
             next: next.map(str::to_owned),
             searched_to_ms: Some(to),
             unreadable: 2,
+            read: hits.iter().map(|(event, _)| (*event).to_owned()).collect(),
         })
     }
 
@@ -1374,7 +1432,7 @@ mod tests {
         assert_eq!(listed(&list), ["$new", "$mid", "$old"]);
         assert_eq!(list.status(), &SearchStatus::More);
         assert_eq!((list.searched_to_ms(), list.unreadable()), (Some(20), 2));
-        // Only a click asks for older messages.
+        // Scrolling does not ask for older messages.
         assert!(!list.loads_on_scroll() && !list.wants_more_now());
         let older = list.load_more().unwrap();
         assert!(older.private);
@@ -1386,11 +1444,62 @@ mod tests {
     }
 
     #[test]
-    fn a_page_without_hits_waits_for_a_click() {
+    fn a_rare_word_reads_five_rounds_per_click() {
         let (mut list, first) = private_search();
-        assert!(list.apply_history(first.generation, history(&[], Some("t1"), 5)));
+        let mut request = Some(first);
+        for click in 0..2 {
+            for round in 1..=HISTORY_ROUNDS {
+                let asked = request.take().unwrap();
+                assert!(asked.private);
+                let next = format!("t{}", click * HISTORY_ROUNDS + round);
+                // How far it got shows while it reads on.
+                let to = 100 - (click * HISTORY_ROUNDS + round) as u64;
+                assert!(list.apply_history(asked.generation, history(&[], Some(&next), to)));
+                assert_eq!(list.searched_to_ms(), Some(to));
+                request = list.next_round();
+                if let Some(request) = &request {
+                    assert_eq!(list.status(), &SearchStatus::Loading);
+                    assert_eq!(request.query.next_batch, Some(next));
+                }
+            }
+            assert_eq!(request, None);
+            assert_eq!(list.status(), &SearchStatus::More);
+            assert!(!list.wants_more_now());
+            request = list.load_more();
+        }
+    }
+
+    #[test]
+    fn a_common_word_waits_for_a_click_once_it_has_enough_new_hits() {
+        let ids: Vec<String> = (0..=HISTORY_HITS).map(|n| format!("$e{n}")).collect();
+        let hits: Vec<(&str, u64)> = ids.iter().map(|id| (id.as_str(), 9)).collect();
+        let (mut list, first) = private_search();
+        // What the preview had is not new.
+        list.preview(
+            first.generation,
+            vec![found_at("$e0", 9), found_at("$e1", 9)],
+        );
+        let answer = history(&hits[..HISTORY_HITS], Some("t1"), 9);
+        assert!(list.apply_history(first.generation, answer));
+        let second = list.next_round().unwrap();
+        assert!(list.apply_history(second.generation, history(&hits[1..], Some("t2"), 9)));
+        assert_eq!(list.hits().len(), HISTORY_HITS + 1);
+        // One is missing to the full number, with the two of the preview.
+        let third = list.next_round().unwrap();
+        assert!(list.apply_history(third.generation, history(&[("$last", 1)], Some("t3"), 1)));
+        assert_eq!(list.next_round(), None);
         assert_eq!(list.status(), &SearchStatus::More);
-        assert!(!list.wants_more_now());
+    }
+
+    #[test]
+    fn a_failed_round_keeps_the_ones_before_and_is_asked_again() {
+        let (mut list, first) = private_search();
+        list.apply_history(first.generation, history(&[("$a", 9)], Some("t1"), 9));
+        let second = list.next_round().unwrap();
+        assert!(list.apply_history(second.generation, Err("offline".into())));
+        assert_eq!(list.next_round(), None);
+        assert_eq!(listed(&list), ["$a"]);
+        assert_eq!(list.retry(), Some(second));
     }
 
     #[test]
@@ -1404,11 +1513,71 @@ mod tests {
     }
 
     #[test]
+    fn stored_messages_join_late_and_do_not_say_how_far_the_search_got() {
+        let (mut list, first) = private_search();
+        assert!(list.apply_history(first.generation, history(&[("$new", 30)], Some("t1"), 20)));
+        // The search waits for a click, or has failed.
+        let stored = || vec![found_at("$oldest", 1), found_at("$new", 30)];
+        assert_eq!(list.status(), &SearchStatus::More);
+        assert!(list.preview(first.generation, stored()));
+        assert_eq!(listed(&list), ["$new", "$oldest"]);
+        assert_eq!(list.status(), &SearchStatus::More);
+        assert_eq!(list.searched_to_ms(), Some(20));
+        assert_eq!(
+            list.load_more().unwrap().query.next_batch,
+            Some("t1".into())
+        );
+
+        let (mut list, first) = private_search();
+        list.apply_history(first.generation, Err("offline".into()));
+        assert!(list.preview(first.generation, stored()));
+        assert_eq!(listed(&list), ["$new", "$oldest"]);
+        assert_eq!(list.status(), &SearchStatus::Failed("offline".into()));
+        assert_eq!(list.searched_to_ms(), None);
+    }
+
+    #[test]
+    fn the_history_corrects_what_was_stored() {
+        // "$edited" has other words by now, and "$deleted" none.
+        let stored = || {
+            vec![
+                found_at("$edited", 30),
+                found_at("$deleted", 20),
+                found_at("$kept", 10),
+            ]
+        };
+        let corrected = || SearchHit {
+            snippet: "another cat".into(),
+            ..found_at("$edited", 30)
+        };
+        let page = || {
+            Ok(HistoryPage {
+                hits: vec![corrected()],
+                next: Some("t1".into()),
+                read: ["$edited", "$deleted"].map(str::to_owned).into(),
+                ..HistoryPage::default()
+            })
+        };
+        for stored_first in [true, false] {
+            let (mut list, first) = private_search();
+            if stored_first {
+                list.preview(first.generation, stored());
+            }
+            list.apply_history(first.generation, page());
+            if !stored_first {
+                list.preview(first.generation, stored());
+            }
+            assert_eq!(list.hits(), [corrected(), found_at("$kept", 10)]);
+        }
+    }
+
+    #[test]
     fn a_new_term_drops_the_old_history() {
         let (mut list, first) = private_search();
         list.search("dog", Some(vec!["!dm".into()]), SearchOrder::Recent, &[]);
         assert!(!list.preview(first.generation, vec![found_at("$new", 30)]));
-        assert!(!list.apply_history(first.generation, history(&[("$a", 1)], None, 1)));
+        assert!(!list.apply_history(first.generation, history(&[("$a", 1)], Some("t1"), 1)));
+        assert_eq!(list.next_round(), None);
         assert!(list.hits().is_empty());
     }
 

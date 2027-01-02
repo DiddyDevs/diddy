@@ -4,9 +4,7 @@ use diddy_core::{StickerPack, StickerRef};
 use gpui::prelude::*;
 use gpui::{Context, Entity, EventEmitter, Window, div, px};
 
-use super::{
-    CustomEmojiPicked, EmojiPicker, EmojiPickerEvent, StickerPicker, StickerPickerEvent, ui,
-};
+use super::{EmojiPicker, EmojiPickerEvent, PickedEmoji, StickerPicker, StickerPickerEvent, ui};
 use crate::components::{SegmentedControl, h_flex, motion, v_flex};
 use crate::theme::ActiveTheme as _;
 
@@ -18,9 +16,15 @@ pub enum BoardTab {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmojiBoardEvent {
-    Emoji(String),
-    CustomEmoji(CustomEmojiPicked),
-    Sticker(StickerRef),
+    /// `more`: chosen with Shift, so the board stays.
+    Emoji {
+        emoji: PickedEmoji,
+        more: bool,
+    },
+    Sticker {
+        sticker: StickerRef,
+        more: bool,
+    },
     TabChanged(BoardTab),
     Dismissed,
 }
@@ -42,22 +46,26 @@ impl EmojiBoard {
     ) -> Self {
         // The button that opens the board is under the pointer.
         crate::components::cover_tooltips(window);
+        // The stickers used have a history of their own, beside that of the emoji.
+        let sticker_recents = recents.with_file_name("sticker-recents.json");
         let emoji = cx.new(|cx| EmojiPicker::new(recents, window, cx).unframed());
         cx.subscribe(&emoji, |_, _, event: &EmojiPickerEvent, cx| {
             cx.emit(match event {
-                EmojiPickerEvent::Picked(emoji) => EmojiBoardEvent::Emoji(emoji.clone()),
+                EmojiPickerEvent::Picked { emoji, more } => EmojiBoardEvent::Emoji {
+                    emoji: emoji.clone(),
+                    more: *more,
+                },
                 EmojiPickerEvent::Dismissed => EmojiBoardEvent::Dismissed,
             });
         })
         .detach();
-        cx.subscribe(&emoji, |_, _, event: &CustomEmojiPicked, cx| {
-            cx.emit(EmojiBoardEvent::CustomEmoji(event.clone()));
-        })
-        .detach();
-        let stickers = cx.new(|cx| StickerPicker::loading(window, cx).unframed());
+        let stickers = cx.new(|cx| StickerPicker::loading(sticker_recents, window, cx).unframed());
         cx.subscribe(&stickers, |_, _, event: &StickerPickerEvent, cx| {
-            let StickerPickerEvent::Picked(sticker) = event;
-            cx.emit(EmojiBoardEvent::Sticker(sticker.clone()));
+            let StickerPickerEvent::Picked { sticker, more } = event;
+            cx.emit(EmojiBoardEvent::Sticker {
+                sticker: sticker.clone(),
+                more: *more,
+            });
         })
         .detach();
         let this = Self {

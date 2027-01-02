@@ -37,6 +37,19 @@ impl Sidebar {
             cx.notify();
             return;
         }
+        // The list builds every row from its top row on, also those above the
+        // view. A list put there by pixels from row 0 (see `sync_list`) gets
+        // the first row in view as its top row, at the same place: nothing
+        // moves, so there is nothing to draw again.
+        let top = self.list.logical_scroll_top().item_ix;
+        if let Some(ix) = rows::row_to_start_from(top, &visible, self.to_top.is_some())
+            && let Some(row) = self.list.bounds_for_item(ix)
+        {
+            self.list.scroll_to(ListOffset {
+                item_ix: ix,
+                offset_in_item: self.list.viewport_bounds().top() - row.top(),
+            });
+        }
         let out_of_view = rows::unread_out_of_view(&self.list_rows, visible);
         // Only when it changes: drawing again runs this again.
         if out_of_view != self.out_of_view {

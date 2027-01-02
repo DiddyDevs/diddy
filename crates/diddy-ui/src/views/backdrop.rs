@@ -24,13 +24,11 @@ pub const TILE: u32 = 720;
 const STEP_PX: u32 = 2;
 const STEP: Duration = Duration::from_millis(250);
 
-/// Edge of the picture of the shapes in physical pixels: soft translucent
-/// background motifs do not need high-resolution rasterisation (512 px takes
-/// 1 MiB in RAM + 1 MiB on the GPU, vs 8 MiB each at 2× Retina).
-const TILE_PIXELS: u32 = 512;
-
-fn tile_pixels(_scale_factor: f32) -> u32 {
-    TILE_PIXELS
+/// Edge of the picture of the shapes in physical pixels: as many as the tile
+/// covers on this screen, at most two per logical pixel. `img` would always
+/// rasterise two, 8 MiB in RAM and again on the GPU.
+fn tile_pixels(scale_factor: f32) -> u32 {
+    (TILE as f32 * scale_factor.clamp(1., 2.)).round() as u32
 }
 
 /// `0xRRGGBB` as an SVG colour.
@@ -472,13 +470,13 @@ mod tests {
 
     #[test]
     fn shapes_get_the_pixels_of_the_screen() {
-        assert_eq!(tile_pixels(1.), 512);
-        assert_eq!(tile_pixels(1.25), 512);
-        assert_eq!(tile_pixels(2.), 512);
-        assert_eq!(tile_pixels(3.), 512);
-        assert_eq!(tile_pixels(0.), 512);
+        assert_eq!(tile_pixels(1.), 720);
+        assert_eq!(tile_pixels(1.25), 900);
+        assert_eq!(tile_pixels(2.), 1440);
+        assert_eq!(tile_pixels(3.), 1440);
+        assert_eq!(tile_pixels(0.), 720);
         let svg = shapes_svg(&[], tile_pixels(1.));
-        assert!(svg.contains(r#"width="256" height="256" viewBox="0 0 720 720""#));
+        assert!(svg.contains(r#"width="360" height="360" viewBox="0 0 720 720""#));
     }
 
     #[test]

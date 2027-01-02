@@ -1,14 +1,18 @@
 //! The saved messages of the signed-in account, shared by the message menu
 //! ("Save message" / "Remove from saved") and the Saved page of the inbox.
 //! Loaded on first use and again whenever the Saved page opens, so changes
-//! from other devices show up there.
+//! from other devices show up there. The messages themselves are cached here
+//! between visits of that page, see [`Previews`].
 
-use diddy_core::SavedMessage;
+mod previews;
+
 use diddy_core::saved_messages::SaveError;
+use diddy_core::{MessagePreview, SavedMessage};
 use gpui::{App, AppContext as _, Context, Entity, Global};
 
 use crate::message_model::Available;
 use crate::state::AppState;
+use previews::Previews;
 
 struct GlobalSavedStore(Entity<SavedStore>);
 
@@ -18,12 +22,15 @@ impl Global for GlobalSavedStore {}
 pub struct SavedStore {
     /// [`AppState::core_generation`] the list belongs to.
     generation: u64,
+    /// Signing out keeps the generation, so the user is compared as well.
+    user: Option<String>,
     list: Option<Vec<SavedMessage>>,
     loading: bool,
     error: Option<String>,
     /// Bumped with every request, so an answer that a newer one overtook is
     /// dropped.
     requests: u64,
+    previews: Previews,
 }
 
 /// The store, created on first use.
@@ -31,21 +38,39 @@ pub fn store(cx: &mut App) -> Entity<SavedStore> {
     if let Some(global) = cx.try_global::<GlobalSavedStore>() {
         return global.0.clone();
     }
-    let store = cx.new(|_| SavedStore::default());
+    let state = AppState::global(cx);
+    let store = cx.new(|cx| {
+        // Signing out or switching accounts clears the store at once.
+        cx.observe(&state, |this: &mut SavedStore, _, cx| {
+            if this.follow_account(cx) {
+                cx.notify();
+            }
+        })
+        .detach();
+        SavedStore::default()
+    });
     cx.set_global(GlobalSavedStore(store.clone()));
     store
 }
 
 impl SavedStore {
-    /// Forgets the list of another account.
-    fn follow_account(&mut self, cx: &App) {
-        let generation = AppState::global(cx).read(cx).core_generation();
-        if generation != self.generation {
-            *self = Self {
-                generation,
-                ..Self::default()
-            };
+    /// Forgets what belongs to another account, or to one signed out. Says
+    /// whether it did.
+    fn follow_account(&mut self, cx: &App) -> bool {
+        let state = AppState::global(cx).read(cx);
+        let (generation, user) = (state.core_generation(), state.own_user_id());
+        if generation == self.generation && user == self.user.as_deref() {
+            return false;
         }
+        self.generation = generation;
+        self.user = user.map(str::to_owned);
+        self.list = None;
+        self.loading = false;
+        self.error = None;
+        // Drops the answer of a load that is still on its way.
+        self.requests += 1;
+        self.previews.clear();
+        true
     }
 
     /// Newest first; `None` until loaded.
@@ -83,12 +108,12 @@ impl SavedStore {
         self.loading = true;
         self.requests += 1;
         let request = self.requests;
-        let generation = self.generation;
         let load = AppState::global(cx).read(cx).core().saved_messages();
         cx.spawn(async move |this, cx| {
             let result = load.await;
             this.update(cx, |this, cx| {
-                if this.generation != generation || this.requests != request {
+                this.follow_account(cx);
+                if this.requests != request {
                     return;
                 }
                 this.loading = false;
@@ -105,6 +130,61 @@ impl SavedStore {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The message behind an entry of the list; `None` while on its way.
+    pub fn preview(&self, item: &SavedMessage) -> Option<&MessagePreview> {
+        self.previews
+            .get(&(item.room_id.clone(), item.event_id.clone()))
+    }
+
+    /// The Saved page opens: cached messages show at once and are all checked
+    /// again behind the scenes.
+    pub fn revisit_previews(&mut self, cx: &mut Context<Self>) {
+        self.follow_account(cx);
+        self.previews.visit();
+        self.load_previews(cx);
+    }
+
+    /// Asks for the listed messages not asked for in this visit.
+    pub fn load_previews(&mut self, cx: &mut Context<Self>) {
+        self.follow_account(cx);
+        let Some(list) = &self.list else {
+            return;
+        };
+        self.previews.list(
+            list.iter()
+                .map(|item| (item.room_id.clone(), item.event_id.clone())),
+        );
+        self.fetch_previews(cx);
+    }
+
+    /// Starts as many requests as may run at a time.
+    fn fetch_previews(&mut self, cx: &mut Context<Self>) {
+        while let Some((ticket, key)) = self.previews.start() {
+            let request = AppState::global(cx)
+                .read(cx)
+                .core()
+                .message_preview(key.0.clone(), key.1.clone());
+            cx.spawn(async move |this, cx| {
+                let preview = match request.await {
+                    Ok(preview) => Some(preview),
+                    Err(err) => {
+                        tracing::warn!("loading saved message {} failed: {err:#}", key.1);
+                        None
+                    }
+                };
+                this.update(cx, |this, cx| {
+                    this.follow_account(cx);
+                    if this.previews.answer(ticket, &key, preview) {
+                        cx.notify();
+                    }
+                    this.fetch_previews(cx);
+                })
+                .ok();
+            })
+            .detach();
+        }
     }
 
     /// Saves the message, or removes it if it is saved. Shows the change at

@@ -52,7 +52,7 @@ pub struct CachedBody {
 
 /// Texts kept besides the ones on screen, for scrolling back and forth. One
 /// that was scrolled away longer ago is parsed again.
-const KEPT_OFF_SCREEN: usize = 24;
+const KEPT_OFF_SCREEN: usize = 150;
 
 struct Body {
     source: BodySource,

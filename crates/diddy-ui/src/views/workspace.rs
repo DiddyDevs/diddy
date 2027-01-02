@@ -7,8 +7,8 @@ use diddy_core::CoreEvent;
 use diddy_core::slash_commands::parse_slash_command;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, StyleRefinement,
-    Task, Window, div, px,
+    Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, Task, Window, div,
+    px,
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
@@ -21,7 +21,7 @@ use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::text_viewer::{TextViewer, TextViewerEvent};
-use super::timeline::TimelineView;
+use super::timeline::{TimelineView, with_layers};
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton, notice_after_input};
 use super::{
     CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SidebarEvent, SpaceRail,
@@ -335,7 +335,7 @@ impl Workspace {
                 room.is_some_and(|room| room.dm_user_id.as_ref() == Some(user_id))
             }
             // The badges of a phone's tabs.
-            StateChange::RoomActivity => this.state.read(cx).phone,
+            StateChange::RoomActivity | StateChange::AccountUnread => this.state.read(cx).phone,
             StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
 
@@ -663,16 +663,15 @@ impl Workspace {
             &board,
             window,
             |this, _, event: &EmojiBoardEvent, window, cx| {
-                match event {
+                let more = match event {
                     EmojiBoardEvent::TabChanged(_) => return,
-                    EmojiBoardEvent::Emoji(emoji) => {
+                    EmojiBoardEvent::Emoji { emoji, more } => {
+                        let text = emoji.write(&mut this.mentions);
                         this.composer
-                            .update(cx, |input, cx| input.insert(emoji, window, cx));
+                            .update(cx, |input, cx| input.insert(&text, window, cx));
+                        *more
                     }
-                    EmojiBoardEvent::CustomEmoji(picked) => {
-                        this.insert_custom_emoji(picked, window, cx)
-                    }
-                    EmojiBoardEvent::Sticker(sticker) => {
+                    EmojiBoardEvent::Sticker { sticker, more } => {
                         if let Some(room_id) = this.state.read(cx).selected_room.clone() {
                             let reply_to = this.take_reply_target();
                             let request = this.state.read(cx).core().send_sticker(
@@ -685,11 +684,15 @@ impl Workspace {
                             this.timeline
                                 .update(cx, |timeline, cx| timeline.jump_to_latest(cx));
                         }
+                        *more
                     }
-                    EmojiBoardEvent::Dismissed => {}
+                    EmojiBoardEvent::Dismissed => false,
+                };
+                // With Shift the board stays, and keeps the keyboard.
+                if !more {
+                    this.board = None;
+                    focus::offer(&this.composer.focus_handle(cx), window, cx);
                 }
-                this.board = None;
-                focus::offer(&this.composer.focus_handle(cx), window, cx);
                 cx.notify();
             },
         )
@@ -780,7 +783,11 @@ impl Workspace {
         {
             return;
         }
-        let body = emoji::replace_shortcodes(self.composer.read(cx).value().trim(), &self.mentions);
+        let body = emoji::replace_shortcodes(
+            self.composer.read(cx).value().trim(),
+            &self.mentions,
+            emoji::tone(cx),
+        );
         let Some(room_id) = self.state.read(cx).selected_room.clone() else {
             return;
         };
@@ -826,7 +833,7 @@ impl Workspace {
         let room = self.state.read(cx).mentioned_room(&room_id);
         let encrypted = room.is_some_and(|room| room.is_encrypted);
         if !autocomplete::needs_a_file(
-            emoji::replace_shortcodes(text, &self.mentions),
+            emoji::replace_shortcodes(text, &self.mentions, emoji::tone(cx)),
             self.mentions.clone(),
             crate::settings::markdown(cx),
             quote,
@@ -912,22 +919,7 @@ impl Workspace {
         v_flex()
             .flex_1()
             .min_h_0()
-            // Cached: the composer's blinking cursor and typing redraw
-            // the workspace, but not the messages unless the timeline
-            // itself changed (#533).
-            .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        self.timeline
-                            .clone()
-                            .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
-                    )
-                    .child(self.timeline.read(cx).typing_pill()),
-            )
+            .child(with_layers(&self.timeline, cx).child(self.timeline.read(cx).typing_pill()))
             .child(composer)
     }
 
@@ -952,7 +944,8 @@ impl Workspace {
         let header = self
             .render_header(&room, wide, layout.compact_search, at_edge, cx)
             .into_any_element();
-        let mut messages = Some(self.render_messages(window, cx));
+        // A call with the chat closed shows no messages, and video redraws it every frame.
+        let mut messages = (!call_view || chat).then(|| self.render_messages(window, cx));
         let column = if call_view {
             v_flex()
                 .flex_1()
@@ -1413,7 +1406,8 @@ impl Workspace {
             return false;
         };
         let mut written = self.written(cx);
-        let text = emoji::replace_shortcodes(written.text.trim(), &written.mentions);
+        let text =
+            emoji::replace_shortcodes(written.text.trim(), &written.mentions, emoji::tone(cx));
         let caption = (!text.is_empty()).then_some(text);
         // A file cannot carry the quote of a private reply: it stays for the
         // next text.

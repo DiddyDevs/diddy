@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use diddy_core::{LinkCard, PreviewImage, link_preview::Consent};
-use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
+use gpui::{App, EntityId, Global, RenderImage};
 
 use crate::media_budget::{self, Key};
 use crate::picture_retry;
@@ -20,7 +20,9 @@ use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
 /// Cards kept in memory at once.
-const MAX_CARDS: usize = 80;
+const MAX_CARDS: usize = 300;
+/// Cards kept when nobody looks at Diddy: more than fit on a screen.
+const KEPT_UNWATCHED: usize = 24;
 /// Failed picture keys remembered per session before older ones may retry.
 const MAX_FAILED_PICTURES: usize = 64;
 
@@ -55,11 +57,6 @@ struct LinkUi {
 }
 
 impl LinkUi {
-    fn clear_cards(&mut self) {
-        self.cards.clear();
-        self.card_order.clear();
-    }
-
     fn cached_card(&mut self, key: &(String, bool)) -> Option<CardState> {
         let card = self.cards.get(key)?;
         // Every redraw hits this path, including for links with no preview.
@@ -74,6 +71,11 @@ impl LinkUi {
         self.cards_loading.remove(&key);
         self.card_order.insert(key.clone());
         self.cards.insert(key, card);
+        self.trim_cards(limit);
+    }
+
+    /// Keeps the cards drawn last.
+    fn trim_cards(&mut self, limit: usize) {
         for oldest in self.card_order.evict(limit, |_| false) {
             self.cards.remove(&oldest);
         }
@@ -211,11 +213,7 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
         }
         let decoded = match result {
             Ok(bytes) => {
-                let frame = cx
-                    .background_spawn(async move {
-                        preview_shrink::decode(&bytes, preview_shrink::side())
-                    })
-                    .await;
+                let frame = crate::media_decoder::still(bytes, preview_shrink::side(), cx).await;
                 Some(frame.map(|frame| {
                     let size = frame.buffer().dimensions();
                     Picture {
@@ -262,9 +260,11 @@ pub(crate) fn evict_picture(key: &PreviewImage, cx: &mut App) {
     cx.default_global::<LinkUi>().pictures.remove(key);
 }
 
-pub(crate) fn clear_cards(cx: &mut App) {
+/// Drops the cards that are not on screen, as good as: those that are would be fetched from the
+/// internet again, and the messages around them would jump.
+pub(crate) fn release_unseen(cx: &mut App) {
     if cx.has_global::<LinkUi>() {
-        cx.global_mut::<LinkUi>().clear_cards();
+        cx.global_mut::<LinkUi>().trim_cards(KEPT_UNWATCHED);
     }
 }
 

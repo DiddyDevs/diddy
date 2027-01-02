@@ -4,6 +4,7 @@
 //! supplies pictures when GPUI asks for them. The protocol and all rules are Rust's: a single task
 //! owns the call and serves commands, events and roster changes.
 
+mod canvas;
 mod livekit;
 
 use std::collections::{HashMap, HashSet};
@@ -19,7 +20,7 @@ use matrix_sdk::timeout::timeout;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, oneshot};
 use tracing::{debug, info, warn};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_time::{Duration, Instant};
 
@@ -38,11 +39,30 @@ use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
     ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
+pub use canvas::Canvas;
 use livekit::{BrowserLiveKit, OwnEvent, Page, object, words};
 
 mod soundboard {
     use crate::pcm::{Resampler, SAMPLE_RATE, downmix};
     include!("../session/clip.rs");
+}
+
+/// What the page has made of a picture: a canvas with it, or its pixels as RGBA where the browser
+/// cannot copy a canvas to the window.
+fn to_frame(picture: js_sys::Object, width: u32, height: u32) -> VideoFrame {
+    match picture.dyn_into::<js_sys::Uint8Array>() {
+        Ok(pixels) => {
+            let mut bgra = pixels.to_vec();
+            for pixel in bgra.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            VideoFrame::new(width, height, bgra)
+        }
+        Err(canvas) => VideoFrame {
+            canvas: Some(Canvas::new(canvas)),
+            ..VideoFrame::new(width, height, Vec::new())
+        },
+    }
 }
 
 /// A clip that has started.
@@ -730,32 +750,31 @@ impl Actor {
                 (!is_ours).then(|| view.identities.get(member).cloned().unwrap_or_default());
             let screen = *source == VideoSource::ScreenShare;
             let request = video.slot.request_waiting();
-            if request.is_some()
-                && let Some(newest) = self.page.look(identities.clone(), screen)
-                && newest != video.newest
-                && let [_, width, height] = newest[..]
+            if let Some(request) = request
+                && let Some(mut newest) = self.page.look(identities.clone(), screen)
             {
-                video.demand.arrived((width as u32, height as u32));
-                video.newest = newest;
+                // A viewer who came anew has no picture: the same one is news to it.
+                newest.push(f64::from(request.viewer));
+                if newest != video.newest
+                    && let [_, width, height, _] = newest[..]
+                {
+                    video.demand.arrived((width as u32, height as u32));
+                    video.newest = newest;
+                }
             }
             let step = video.demand.step(request, now);
             if let (Some(size), Some(request)) = (step.convert, request) {
                 let (width, height) = rules::affordable(size);
                 match self.page.frame(identities, screen, width, height) {
-                    Ok(Some(pixels)) => {
-                        let mut bgra = pixels.to_vec();
-                        for pixel in bgra.as_chunks_mut::<4>().0 {
-                            pixel.swap(0, 2);
-                        }
-                        let frame = VideoFrame {
-                            width,
-                            height,
-                            bgra,
-                        };
-                        video.slot.answer(request, frame);
+                    Ok(Some(picture)) => {
+                        video.slot.answer(request, to_frame(picture, width, height));
                     }
-                    Ok(None) => {}
-                    Err(error) => debug!("no picture of {member}: {}", words(&error)),
+                    // A still picture is not new again by itself: look anew next time.
+                    Ok(None) => video.newest.clear(),
+                    Err(error) => {
+                        video.newest.clear();
+                        debug!("no picture of {member}: {}", words(&error));
+                    }
                 }
             }
             video.again_at = step.again_at;
@@ -802,6 +821,7 @@ impl Actor {
             keyed: &self.keyed,
             refused: &self.refused,
             verified_only: self.options.verified_devices_only,
+            talking_muted: false,
             reactions: &self.reactions,
         });
         view.mic_problem = self.own.microphone.as_deref().map(rules::mic_problem);

@@ -68,7 +68,7 @@ extern "C" {
     /// When the newest picture is from, and its size. Without identities our own.
     #[wasm_bindgen(method)]
     pub fn look(this: &Page, identities: Option<Vec<String>>, screen: bool) -> Option<Vec<f64>>;
-    /// That picture in this size, as RGBA.
+    /// That picture in this size: a canvas, or a `Uint8Array` of RGBA.
     #[wasm_bindgen(method, catch)]
     pub fn frame(
         this: &Page,
@@ -76,7 +76,7 @@ extern "C" {
         screen: bool,
         width: u32,
         height: u32,
-    ) -> Result<Option<js_sys::Uint8Array>, JsValue>;
+    ) -> Result<Option<js_sys::Object>, JsValue>;
     #[wasm_bindgen(method)]
     pub async fn ping(this: &Page) -> JsValue;
     /// Lets go of everything. Safe to repeat.

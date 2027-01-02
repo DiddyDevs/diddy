@@ -1,9 +1,10 @@
 //! What we receive from others.
 
-use diddy_rtc::media::{AudioFrame, StreamKind, VideoFrame};
+use diddy_rtc::media::{AudioFrame, StreamKind};
 use futures_util::stream::{BoxStream, Stream, StreamExt as _};
 use livekit::track::RemoteTrack as NativeTrack;
 use livekit::webrtc::audio_stream::native::NativeAudioStream;
+use livekit::webrtc::video_frame::BoxVideoFrame;
 use livekit::webrtc::video_stream::native::NativeVideoStream;
 use tokio::sync::watch;
 
@@ -59,14 +60,14 @@ impl RemoteTrack {
     }
 
     /// Ends when the track goes. `None` if it is gone, or carries sound. A slow reader misses
-    /// pictures and gets the newest one, as libwebrtc keeps only that; the others are not copied.
-    pub fn video_frames(&self) -> Option<BoxStream<'static, VideoFrame>> {
+    /// pictures and gets the newest one, as libwebrtc keeps only that. Each one refers to the
+    /// decoder's buffer: nothing is copied or converted here.
+    pub fn video_frames(&self) -> Option<BoxStream<'static, BoxVideoFrame>> {
         let NativeTrack::Video(track) = &self.track else {
             return None;
         };
         let here = still_here(&self.here)?;
         let pictures = NativeVideoStream::new(track.rtc_track());
-        let pictures = pictures.map(|picture| frames::from_native(&picture));
         Some(until_gone(pictures, here).boxed())
     }
 }

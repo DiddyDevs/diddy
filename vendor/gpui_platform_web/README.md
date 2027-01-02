@@ -10,6 +10,10 @@ access to them. The browser client supplies virtual paths through
 `set_file_paste_handler`, exported in `src/gpui_platform_web.rs`. This needs
 the `FileList` feature of `web-sys`. Image-only pastes keep the upstream path.
 
+`src/platform.rs` names an active window only while the page is visible and has the focus, and
+`activate` in `src/window.rs` no longer claims that it is. Upstream names the window for as long as
+it is open, so GIFs and nameplate videos went on in a background tab (#1502).
+
 `src/canvas_fallback.rs` decides which characters that no loaded font has are drawn with the fonts of the
 browser. The others are empty boxes.
 

@@ -1,0 +1,45 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "local-reads-messages-nobody-saw-are-hidden"
+file = "room_state/local_reads.rs"
+find = "counts.client.without(unseen)"
+plant = "counts.client"
+rule = "a message that was not read counts"
+
+[[bug]]
+name = "local-reads-the-baseline-outlives-the-receipt"
+file = "room_state/local_reads.rs"
+find = "self.counted_from != counts.counted_from"
+plant = "false"
+rule = "a message that was not read counts"
+
+[[bug]]
+name = "local-reads-an-older-read-replaces-a-newer"
+file = "room_state/local_reads.rs"
+find = "last.ticket > ticket"
+plant = "false"
+rule = "once a read is marked only what came after it counts"
+
+# The receipt of the read before comes back while the next one is under way: in an open room the
+# badge would flash with each message.
+[[bug]]
+name = "local-reads-the-receipt-of-an-earlier-read-ends-the-baseline"
+file = "room_state/local_reads.rs"
+find = "self.client.without(done)"
+plant = "ClientCounts::NONE"
+rule = "once a read is marked only what came after it counts"
+
+[[bug]]
+name = "local-reads-a-failed-read-takes-the-next-one-along"
+file = "room_state/local_reads.rs"
+find = "read.ticket != ticket"
+plant = "false"
+rule = "once a read is marked only what came after it counts"
+
+[[bug]]
+name = "local-reads-a-failed-read-stays-read"
+file = "room_state/local_reads.rs"
+find = "read.ticket != ticket"
+plant = "true"
+rule = "in the end the badge says what the server knows"

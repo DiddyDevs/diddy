@@ -5,7 +5,8 @@
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, SharedString, Stateful, div, px,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Stateful, div,
+    px,
 };
 
 use super::settings::cells::{RADIUS, pt};
@@ -83,7 +84,12 @@ pub fn page_body(id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
         .px(px(16.))
         .pt(px(16.))
-        .pb(px(48.) + super::phone::insets().bottom)
+        .pb(page_foot())
+}
+
+/// The room left free under what a page scrolls.
+pub fn page_foot() -> Pixels {
+    px(48.) + super::phone::insets().bottom
 }
 
 /// The column inside [`page_body`]: its full width, up to [`CONTENT_WIDTH`]
@@ -124,6 +130,21 @@ pub fn card(theme: &Theme) -> Div {
 /// A [`card`] around [`list_row`]s.
 pub fn list_card(theme: &Theme) -> Div {
     card(theme).p(px(4.)).gap(px(2.))
+}
+
+/// The part of a [`list_card`] around one of its rows, for a list that builds only the rows on
+/// screen. `first` and `last` say which ends of the card the row is at.
+pub fn list_card_slice(theme: &Theme, first: bool, last: bool) -> Div {
+    let (fill, corner) = match theme.cell {
+        Some(cell) => (cell, px(RADIUS)),
+        None => (theme.surface_variant, radius::ROW),
+    };
+    v_flex()
+        .bg(fill)
+        .px(px(4.))
+        .pb(px(2.))
+        .when(first, |el| el.pt(px(4.)).rounded_t(corner))
+        .when(last, |el| el.pb(px(4.)).rounded_b(corner))
 }
 
 /// One clickable entry of a [`list_card`].

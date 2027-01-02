@@ -6,7 +6,7 @@ use super::clock::CallClock;
 use super::controls::share_label;
 use super::widgets::{Tone, hovered, soft};
 use super::{run_command, set_camera, toggle_share};
-use crate::call_state::{self, CallLock};
+use crate::call_state::{self, CallLock, CallUiState};
 use crate::components::{Tooltip, focus, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -78,6 +78,21 @@ pub(super) fn status_label(status: &CallStatus) -> Option<&'static str> {
     }
 }
 
+/// Whether to say that one talks while muted. The settings are only read while somebody does.
+pub(super) fn muted_hint(session: &CallSessionView, calls: &CallUiState, cx: &gpui::App) -> bool {
+    session.talking_muted
+        && call_state::muted_talk_shown(
+            session,
+            crate::push_to_talk::starts_closed(cx),
+            calls.phone_microphone().is_some(),
+        )
+}
+
+/// What the card and the strips of a phone say then.
+pub(super) fn muted_label() -> &'static str {
+    diddy_i18n::t!("You are muted")
+}
+
 /// The card over the user panel, whose microphone and sound buttons belong to
 /// it, or `None` when we are in no call.
 pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement> {
@@ -95,7 +110,12 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
     let room_id = session.room_id.clone();
     let sharing = session.screen_sharing;
     let camera = app.calls.phone_camera().unwrap_or(session.camera_on);
-    let status = status_label(&session.status);
+    let hint = muted_hint(&session, &app.calls, cx);
+    let status = if hint {
+        Some(muted_label())
+    } else {
+        status_label(&session.status)
+    };
 
     let button = |id: &'static str, glyph: Icon, tone: Tone, tip: String| {
         let (bg, fg) = match tone {
@@ -158,7 +178,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                 h_flex()
                     .gap(px(6.))
                     .text_size(fs(font_size::CAPTION))
-                    .text_color(if session.status == CallStatus::Reconnecting {
+                    .text_color(if hint || session.status == CallStatus::Reconnecting {
                         theme.warning
                     } else {
                         theme.success

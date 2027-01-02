@@ -323,7 +323,70 @@ pub(crate) async fn encrypted_since(room: &Room) -> Option<u64> {
 
 /// The warning of the message at `ix` of a timeline, after what its place in
 /// `items` says about a message without encryption.
+///
+/// This reads through `items`. What draws many rows keeps
+/// [`EncryptionPlaces`] of them instead.
 pub fn warning_at(items: &[TimelineItem], ix: usize) -> Option<TrustWarning> {
+    let any = |items: &[TimelineItem], is: fn(&EventItem) -> bool| {
+        items
+            .iter()
+            .any(|item| matches!(&item.kind, ItemKind::Event(event) if is(event)))
+    };
+    warning_by_place(
+        items,
+        ix,
+        || any(&items[ix + 1..], |e| e.turns_on_encryption),
+        || any(&items[..ix], |e| e.turns_on_encryption || e.encrypted),
+    )
+}
+
+/// Where a list of items turns encryption on, so that the warning of a row is
+/// found without reading through the list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EncryptionPlaces {
+    /// The last row that turns encryption on.
+    last_turned_on: Option<usize>,
+    /// The first row that is encrypted or turns encryption on.
+    first_protected: Option<usize>,
+}
+
+impl EncryptionPlaces {
+    /// Takes note of the event at `ix`. Rows are read from the top down.
+    pub fn read(&mut self, ix: usize, turns_on_encryption: bool, encrypted: bool) {
+        if turns_on_encryption {
+            self.last_turned_on = Some(ix);
+        }
+        if (turns_on_encryption || encrypted) && self.first_protected.is_none() {
+            self.first_protected = Some(ix);
+        }
+    }
+
+    /// Drops what was found at `start` or below, which is to be read again. Of
+    /// the rows that turn encryption on only the last is kept: if one no longer
+    /// does, the whole list has to be read again.
+    pub fn forget_from(&mut self, start: usize) {
+        self.last_turned_on = self.last_turned_on.filter(|&at| at < start);
+        self.first_protected = self.first_protected.filter(|&at| at < start);
+    }
+
+    /// [`warning_at`] for a list whose events were all read into `self`.
+    pub fn warning_at(&self, items: &[TimelineItem], ix: usize) -> Option<TrustWarning> {
+        warning_by_place(
+            items,
+            ix,
+            || self.last_turned_on.is_some_and(|at| at > ix),
+            || self.first_protected.is_some_and(|at| at < ix),
+        )
+    }
+}
+
+/// [`warning_at`], with the two questions about the list answered by the caller.
+fn warning_by_place(
+    items: &[TimelineItem],
+    ix: usize,
+    turned_on_below: impl FnOnce() -> bool,
+    protected_above: impl FnOnce() -> bool,
+) -> Option<TrustWarning> {
     let ItemKind::Event(shown) = &items.get(ix)?.kind else {
         return None;
     };
@@ -334,15 +397,10 @@ pub fn warning_at(items: &[TimelineItem], ix: usize) -> Option<TrustWarning> {
     ) {
         return Some(warning);
     }
-    let any = |items: &[TimelineItem], is: fn(&EventItem) -> bool| {
-        items
-            .iter()
-            .any(|item| matches!(&item.kind, ItemKind::Event(event) if is(event)))
-    };
-    if any(&items[ix + 1..], |e| e.turns_on_encryption) {
+    if turned_on_below() {
         return clear_warning(Sent::BeforeEncryption);
     }
-    if any(&items[..ix], |e| e.turns_on_encryption || e.encrypted) {
+    if protected_above() {
         return clear_warning(Sent::SinceEncryption);
     }
     Some(warning)
@@ -497,9 +555,20 @@ mod tests {
 
     fn reasons(rows: &[Row]) -> Vec<Option<TrustReason>> {
         let items: Vec<_> = rows.iter().copied().map(item).collect();
+        let mut places = EncryptionPlaces::default();
+        for (ix, item) in items.iter().enumerate() {
+            if let ItemKind::Event(event) = &item.kind {
+                places.read(ix, event.turns_on_encryption, event.encrypted);
+            }
+        }
         assert_eq!(warning_at(&items, items.len()), None);
+        assert_eq!(places.warning_at(&items, items.len()), None);
         (0..items.len())
-            .map(|ix| warning_at(&items, ix).map(|warning| warning.reason))
+            .map(|ix| {
+                let warning = warning_at(&items, ix);
+                assert_eq!(places.warning_at(&items, ix), warning, "row {ix}");
+                warning.map(|warning| warning.reason)
+            })
             .collect()
     }
 
@@ -541,6 +610,32 @@ mod tests {
         // An encrypted message below says nothing: it may be years younger.
         assert_eq!(reasons(&[Clear(Unknown), Encrypted]), [MAYBE, None]);
         assert!(!clear_warning(Unknown).unwrap().marks_message());
+    }
+
+    #[test]
+    fn the_places_of_a_list_answer_like_a_search_through_it() {
+        use Row::{Clear, Encrypted, Forged, TurnsOn};
+        use Sent::{SinceEncryption, Unknown};
+        let kinds = [
+            Clear(Unknown),
+            Clear(SinceEncryption),
+            Encrypted,
+            Forged,
+            TurnsOn,
+        ];
+        // Every list of up to five rows; `reasons` compares the two.
+        for len in 0..=5u32 {
+            for mut list in 0..kinds.len().pow(len) {
+                let rows: Vec<_> = (0..len)
+                    .map(|_| {
+                        let row = kinds[list % kinds.len()];
+                        list /= kinds.len();
+                        row
+                    })
+                    .collect();
+                reasons(&rows);
+            }
+        }
     }
 
     #[test]

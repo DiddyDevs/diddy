@@ -1,12 +1,11 @@
 use std::time::Duration;
 
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Div, FontWeight, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Window, div, prelude::*,
-    pulsating_between, px,
+    Animation, AnyElement, App, Div, FontWeight, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Window, div, prelude::*, pulsating_between, px,
 };
 
-use super::{h_flex, icon, v_flex};
+use super::{h_flex, icon, motion, v_flex};
 use crate::icons::Icon;
 use crate::theme::{ActiveTheme as _, Theme, font_size, fs, radius};
 
@@ -134,7 +133,8 @@ pub fn skeleton_circle(size: Pixels, theme: &Theme) -> AnyElement {
 }
 
 /// A grey bar in the place of something that is still loading. All of them
-/// breathe together, and 15 times a second is enough to look smooth.
+/// breathe together, and 15 times a second is enough to look smooth. They rest
+/// while the window is not active.
 pub fn skeleton(width: Pixels, height: Pixels, theme: &Theme) -> AnyElement {
     breathe(
         div()
@@ -147,15 +147,14 @@ pub fn skeleton(width: Pixels, height: Pixels, theme: &Theme) -> AnyElement {
 }
 
 fn breathe(shape: Div, theme: &Theme) -> AnyElement {
-    shape
-        .bg(theme.foreground.opacity(0.10))
-        .with_animation(
-            "skeleton",
-            Animation::new(BREATH)
-                .repeat_synced()
-                .with_max_fps(15.)
-                .with_easing(pulsating_between(0.45, 1.)),
-            |el, strength| el.opacity(strength),
-        )
-        .into_any_element()
+    motion::repeating(
+        shape.bg(theme.foreground.opacity(0.10)),
+        "skeleton",
+        Animation::new(BREATH)
+            .repeat_synced()
+            .with_max_fps(15.)
+            .with_easing(pulsating_between(0.45, 1.)),
+        |el, strength| el.opacity(strength),
+    )
+    .into_any_element()
 }

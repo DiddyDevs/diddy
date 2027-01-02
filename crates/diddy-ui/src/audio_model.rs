@@ -79,6 +79,67 @@ pub fn progress(position: Duration, duration: Duration) -> f32 {
     (position.as_secs_f32() / duration.as_secs_f32()).clamp(0., 1.)
 }
 
+/// Whether bar `index` of a voice message is drawn as played at `fraction` of its length.
+pub fn bar_played(index: usize, fraction: f32) -> bool {
+    (index as f32 + 0.5) / BAR_COUNT as f32 <= fraction
+}
+
+/// How a player draws where a track is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gauge {
+    /// The bars of a voice message, with the time that is left.
+    Bars,
+    /// The slider of an audio file, with the time played, or the ring of a song preview.
+    /// `pixels` is its length on screen in device pixels, 0 while that is not known.
+    Line { pixels: u32 },
+}
+
+/// What a player shows of the track that plays. While it stays equal, drawing the player
+/// again changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shown {
+    /// A spinner stands where the pause button goes.
+    loading: bool,
+    time: String,
+    /// The bars played, or the pixel the line reaches.
+    reached: u32,
+}
+
+/// What `gauge` shows at `position` of `duration`, or where a dragged pointer is (`scrub`).
+pub fn shown(
+    gauge: Gauge,
+    position: Duration,
+    duration: Duration,
+    scrub: Option<f32>,
+    loading: bool,
+) -> Shown {
+    let position = position.min(duration);
+    let fraction = scrub.unwrap_or_else(|| progress(position, duration));
+    let (time, reached) = match gauge {
+        // The time of a voice message does not follow the pointer.
+        Gauge::Bars => (
+            voice_time(position, duration, true),
+            (0..BAR_COUNT)
+                .filter(|index| bar_played(*index, fraction))
+                .count() as u32,
+        ),
+        Gauge::Line { pixels } => {
+            let position = scrub.map_or(position, |scrub| at_fraction(scrub, duration));
+            let reached = match pixels {
+                // Not painted yet: any movement counts.
+                0 => fraction.to_bits(),
+                pixels => (fraction * pixels as f32).round() as u32,
+            };
+            (audio_time(position, duration), reached)
+        }
+    };
+    Shown {
+        loading,
+        time,
+        reached,
+    }
+}
+
 /// The position at `fraction` of the length.
 pub fn at_fraction(fraction: f32, duration: Duration) -> Duration {
     duration.mul_f32(fraction.clamp(0., 1.))
@@ -249,6 +310,88 @@ mod tests {
         assert_eq!(progress(secs(1), Duration::ZERO), 0.);
         assert_eq!(at_fraction(0.5, secs(100)), secs(50));
         assert_eq!(at_fraction(7., secs(100)), secs(100));
+    }
+
+    /// How often the picture changes when a player looks ten times a second.
+    fn redraws(gauge: Gauge, length: Duration) -> usize {
+        let ticks = length.as_millis() as u64 / 100;
+        let at = |tick| {
+            shown(
+                gauge,
+                Duration::from_millis(tick * 100),
+                length,
+                None,
+                false,
+            )
+        };
+        (1..=ticks).filter(|tick| at(*tick) != at(tick - 1)).count()
+    }
+
+    #[test]
+    fn a_player_changes_with_the_second_it_shows() {
+        let ms = Duration::from_millis;
+        let line = Gauge::Line { pixels: 1 };
+        let at = |position| shown(line, ms(position), secs(100), None, false);
+        assert_eq!(at(1000), at(1900));
+        assert_ne!(at(1900), at(2000));
+        // A voice message counts down, so its second turns elsewhere when the
+        // length is no whole number of seconds.
+        let left = |position| shown(Gauge::Bars, ms(position), ms(100_500), None, false);
+        assert_eq!(left(1600), left(2400));
+        assert_ne!(left(2400), left(2600));
+        // The length grows while an unknown track is decoded.
+        assert_ne!(at(1000), shown(line, ms(1000), secs(101), None, false));
+        // The output opening turns the spinner into the pause button.
+        assert_ne!(at(0), shown(line, ms(0), secs(100), None, true));
+    }
+
+    #[test]
+    fn a_player_changes_with_the_next_bar_or_pixel() {
+        let ms = Duration::from_millis;
+        assert!(!bar_played(0, 0.));
+        assert!(bar_played(0, 0.0125));
+        assert!(bar_played(BAR_COUNT - 1, 1.));
+        // Bars of half a second each: the second bar is reached within a second.
+        let voice = |position| shown(Gauge::Bars, ms(position), secs(20), None, false);
+        assert_eq!(voice(300), voice(700));
+        assert_ne!(voice(700), voice(800));
+        // A pixel every 100 ms.
+        let slider = |position| {
+            shown(
+                Gauge::Line { pixels: 200 },
+                ms(position),
+                secs(20),
+                None,
+                false,
+            )
+        };
+        assert_eq!(slider(1020), slider(1040));
+        assert_ne!(slider(1040), slider(1060));
+        // A minute of voice message: a second or a bar, not every tick.
+        assert_eq!(redraws(Gauge::Bars, secs(60)), 100);
+        // A slider: its seconds, and its pixels between them.
+        assert_eq!(redraws(Gauge::Line { pixels: 40 }, secs(200)), 240);
+        assert_eq!(redraws(Gauge::Line { pixels: 400 }, secs(200)), 600);
+        // Not painted yet: every look counts.
+        assert_eq!(redraws(Gauge::Line { pixels: 0 }, secs(200)), 2000);
+    }
+
+    #[test]
+    fn seeking_changes_a_player_only_where_it_shows() {
+        let bars = |position, scrub| shown(Gauge::Bars, secs(position), secs(60), scrub, false);
+        // A jump shows.
+        assert_ne!(bars(10, None), bars(40, None));
+        // A dragged pointer moves the bars, once it reaches the next one.
+        assert_eq!(bars(10, Some(0.50)), bars(10, Some(0.51)));
+        assert_ne!(bars(10, Some(0.50)), bars(10, Some(0.55)));
+        // The slider and the time of a file follow the pointer, not the track.
+        let file = |position, scrub| {
+            let line = Gauge::Line { pixels: 200 };
+            shown(line, secs(position), secs(60), scrub, false)
+        };
+        assert_eq!(file(10, Some(0.5)), file(11, Some(0.5)));
+        assert_eq!(file(10, Some(0.5)), file(30, None));
+        assert_ne!(file(10, Some(0.5)), file(10, Some(0.51)));
     }
 
     #[test]

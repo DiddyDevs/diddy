@@ -7,12 +7,13 @@ use diddy_core::{
     EventContent, EventItem, ItemKind, MediaKind, Mention, MessageStyle, Outgoing, PrivateQuote,
     ReactionGroup, ReplyPreview, ReplyState, RoomPermissions, SendState, TimelineItem,
     TrustWarning, UserRef, can_delete_message, link_mentions, media_summary, parse_matrix_link,
-    strip_reply_fallback, warning_at,
+    strip_reply_fallback,
 };
 
 use crate::copy_picture::COPIES_PICTURES;
 use crate::media_model::SaveState;
 use crate::rich_text::{self, Block, InlineRun, LinkTarget};
+use crate::timeline_model::TimelineIndex;
 
 /// Names listed in a reaction tooltip before "and n others".
 const TOOLTIP_NAMES: usize = 3;
@@ -399,13 +400,14 @@ pub fn thread_panel_reply_count(items: &[TimelineItem], root_event_id: &str) -> 
 /// the one drawn there, which also knows the messages around it.
 pub fn quote_warning(
     items: &[TimelineItem],
+    index: &TimelineIndex,
     original: Option<usize>,
     quote: &ReplyPreview,
 ) -> Option<TrustWarning> {
     let ReplyState::Ready { trust, .. } = &quote.state else {
         return None;
     };
-    original.map_or(*trust, |ix| warning_at(items, ix))
+    original.map_or(*trust, |ix| index.warning_at(items, ix))
 }
 
 pub fn thread_root_quote(
@@ -806,7 +808,7 @@ pub(crate) mod tests {
         );
         let edited = ":fire: :party: :cat: now";
         assert_eq!(
-            crate::emoji::replace_shortcodes(edited, &mentions),
+            crate::emoji::replace_shortcodes(edited, &mentions, emojis::SkinTone::Default),
             ":fire: :party: 🐱 now"
         );
     }
@@ -1512,25 +1514,30 @@ pub(crate) mod tests {
             sent_ms: 0,
             trust: Some(loaded),
         });
-        assert_eq!(quote_warning(&[], None, &ready), Some(loaded));
-        assert_eq!(quote_warning(&[], None, &quote(ReplyState::Loading)), None);
+        let warned = |items: &[TimelineItem], original, quote: &ReplyPreview| {
+            let mut index = TimelineIndex::default();
+            index.rebuild(items);
+            quote_warning(items, &index, original, quote)
+        };
+        assert_eq!(warned(&[], None, &ready), Some(loaded));
+        assert_eq!(warned(&[], None, &quote(ReplyState::Loading)), None);
 
         let mut items = vec![event("root", false, false), event("r", false, false)];
-        assert_eq!(quote_warning(&items, Some(0), &ready), None);
+        assert_eq!(warned(&items, Some(0), &ready), None);
         let clear = warning(TrustReason::SentInClear);
         let ItemKind::Event(root) = &mut items[0].kind else {
             unreachable!()
         };
         root.trust = Some(clear);
-        assert_eq!(quote_warning(&items, Some(0), &ready), Some(clear));
+        assert_eq!(warned(&items, Some(0), &ready), Some(clear));
         let deleted = quote(ReplyState::Unavailable);
-        assert_eq!(quote_warning(&items, Some(0), &deleted), None);
+        assert_eq!(warned(&items, Some(0), &deleted), None);
         // From before the room was encrypted, which only the list can tell.
         let ItemKind::Event(reply) = &mut items[1].kind else {
             unreachable!()
         };
         reply.turns_on_encryption = true;
-        assert_eq!(quote_warning(&items, Some(0), &ready), None);
+        assert_eq!(warned(&items, Some(0), &ready), None);
     }
 
     #[test]

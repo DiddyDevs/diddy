@@ -58,6 +58,46 @@ pub fn picture(bytes: &[u8], side: u32) -> Option<(DynamicImage, (u32, u32))> {
     Some((picture, natural))
 }
 
+/// The size [`picture`] gives one of `natural` size.
+#[cfg(any(target_family = "wasm", test))]
+fn shrunk(natural: (u32, u32), side: u32) -> (u32, u32) {
+    let longer = natural.0.max(natural.1);
+    if longer <= side {
+        return natural;
+    }
+    let ratio = f64::from(side) / f64::from(longer);
+    let scaled = |of: u32| ((f64::from(of) * ratio).round() as u32).max(1);
+    (scaled(natural.0), scaled(natural.1))
+}
+
+/// The most pixels of a canvas on an iPhone; a bigger one stays empty.
+#[cfg(any(target_family = "wasm", test))]
+const MAX_CANVAS: u64 = 4096 * 4096;
+
+/// The size in which the browser is to hand over a picture of `natural` size, or `None` if that
+/// is too big for its canvas.
+#[cfg(any(target_family = "wasm", test))]
+pub fn browser_size(natural: (u32, u32), side: u32) -> Option<(u32, u32)> {
+    let size = shrunk(natural, side);
+    (u64::from(size.0) * u64::from(size.1) <= MAX_CANVAS).then_some(size)
+}
+
+/// The type under which the browser decodes a picture, or `None` if the Rust decoder has to: for
+/// formats not every browser reads, and turned pictures other than JPEG, as not every browser
+/// turns those.
+#[cfg(any(target_family = "wasm", test))]
+pub fn browser_type(picture: &diddy_core::image_limits::Upright) -> Option<&'static str> {
+    use image::ImageFormat::{Gif, Jpeg, Png, WebP};
+    match picture.format {
+        Jpeg => Some("image/jpeg"),
+        _ if picture.turned => None,
+        Png => Some("image/png"),
+        Gif => Some("image/gif"),
+        WebP => Some("image/webp"),
+        _ => None,
+    }
+}
+
 /// Decoded pixels as GPUI paints them.
 pub fn bgra(mut buffer: RgbaImage) -> Frame {
     for pixel in buffer.as_chunks_mut::<4>().0 {
@@ -99,6 +139,42 @@ mod tests {
             let frame = decode(&jpeg(size.0, size.1), 800).expect("photo");
             assert_eq!(frame.buffer().dimensions(), expected);
         }
+    }
+
+    #[test]
+    fn the_browser_scales_to_the_size_the_rust_decoder_does() {
+        for natural in [(1000, 750), (333, 1000), (801, 800), (1999, 1), (640, 480)] {
+            for side in [32, 97, 800, u32::MAX] {
+                let (picture, _) = picture(&jpeg(natural.0, natural.1), side).expect("photo");
+                let size = (picture.width(), picture.height());
+                assert_eq!(
+                    browser_size(natural, side),
+                    Some(size),
+                    "{natural:?} {side}"
+                );
+            }
+        }
+        // A 48-megapixel photo is too big for the canvas of an iPhone, unless scaled.
+        assert_eq!(browser_size((8000, 6000), u32::MAX), None);
+        assert_eq!(browser_size((8000, 6000), 800), Some((800, 600)));
+    }
+
+    #[test]
+    fn the_browser_decodes_what_every_browser_shows_alike() {
+        use image::ImageFormat;
+        let of = |format, turned| {
+            browser_type(&diddy_core::image_limits::Upright {
+                format,
+                width: 4,
+                height: 3,
+                turned,
+            })
+        };
+        assert_eq!(of(ImageFormat::Jpeg, true), Some("image/jpeg"));
+        assert_eq!(of(ImageFormat::WebP, false), Some("image/webp"));
+        assert_eq!(of(ImageFormat::WebP, true), None);
+        assert_eq!(of(ImageFormat::Png, true), None);
+        assert_eq!(of(ImageFormat::Tiff, false), None);
     }
 
     #[test]

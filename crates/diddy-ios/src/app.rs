@@ -76,7 +76,8 @@ pub fn run() {
     diddy_audio::on_capture_release(crate::audio::capture_released);
     diddy_audio::devices::set_microphone_activation(crate::audio::activate);
     background::before_launch();
-    let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
+    let platform = diddy_ui::keep_text_layouts(gpui_platform::current_platform(false));
+    let app = gpui::Application::with_platform(platform).with_assets(diddy_ui::DiddyAssets);
     let (opened, links) = async_channel::unbounded();
     app.on_open_urls(move |urls| {
         let _ = opened.try_send(diddy_ui::launch_arguments(urls));
@@ -97,6 +98,9 @@ pub fn run() {
         }));
         let phone = core.clone();
         cx.on_app_lifecycle(move |phase, _| {
+            if matches!(phase, AppLifecyclePhase::Active) {
+                crate::orientation::look();
+            }
             // The camera pauses there; the computer this phone works for shows it.
             phone.set_in_background(matches!(phase, AppLifecyclePhase::Background));
         })
@@ -114,6 +118,7 @@ pub fn run() {
         );
         background::init(cx);
         diddy_ui::open_main_window(cx);
+        crate::orientation::follow();
         cx.spawn(async move |cx| {
             while let Ok(args) = links.recv().await {
                 cx.update(|cx| diddy_ui::outside_link_launch(&args, cx));

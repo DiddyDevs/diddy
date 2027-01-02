@@ -123,6 +123,18 @@ pub fn ring(theme: &Theme) -> Vec<BoxShadow> {
     vec![line(theme.primary, 4.), line(theme.background, 2.)]
 }
 
+/// The ring of the row the keyboard is on, inside of it because a list
+/// cuts off what is outside and paints the next row over it.
+pub fn inner_ring(theme: &Theme) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: theme.primary,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: true,
+    }]
+}
+
 /// Makes a hand-made control reachable with Tab and shows the ring while it
 /// has the focus. A click leaves the focus where it is, so that the composer
 /// keeps it when one presses a button next to it.

@@ -12,8 +12,8 @@ use jiff::{Timestamp, ZonedDateTime};
 use crate::send_later_model::days_between;
 use diddy_core::settings::{MessageLayout, MessageSpacing};
 use diddy_core::{
-    EventContent, EventItem, ItemKind, ReplyState, TimelineDiff, TimelineFilter, TimelineItem,
-    UserRef,
+    EncryptionPlaces, EventContent, EventItem, ItemKind, ReplyState, TimelineDiff, TimelineFilter,
+    TimelineItem, TrustWarning, UserRef,
 };
 
 use crate::media_model::IMAGE_MAX;
@@ -60,29 +60,43 @@ pub fn replaces_rows(change: &RowChange) -> bool {
     matches!(change, RowChange::Splice { range, .. } if !range.is_empty())
 }
 
-/// Keep every positional edit at its original boundary. Only adjacent
-/// prepends can share a front splice.
+/// Keep every positional edit at its original boundary. Only adjacent prepends,
+/// and inserts that each go right below the one before, can share a splice. A
+/// page of history comes as such inserts, one for each message.
 pub(crate) fn diff_groups(diffs: &[TimelineDiff]) -> impl Iterator<Item = &[TimelineDiff]> {
-    diffs.chunk_by(|a, b| {
-        matches!(a, TimelineDiff::PushFront(_)) && matches!(b, TimelineDiff::PushFront(_))
+    diffs.chunk_by(|a, b| match (a, b) {
+        (TimelineDiff::PushFront(_), TimelineDiff::PushFront(_)) => true,
+        (TimelineDiff::Insert { index: a, .. }, TimelineDiff::Insert { index: b, .. }) => {
+            a.checked_add(1) == Some(*b)
+        }
+        _ => false,
     })
 }
 
-/// Apply one group from [`diff_groups`]. The last prepend becomes row zero.
-pub(crate) fn apply_group(
-    items: &mut Vec<TimelineItem>,
-    group: &[TimelineDiff],
-) -> Option<RowChange> {
+/// Apply one group from [`diff_groups`]. The last prepend becomes row zero,
+/// inserts keep their order.
+fn apply_group(items: &mut Vec<TimelineItem>, group: &[TimelineDiff]) -> Option<RowChange> {
     if let [diff] = group {
         return apply_diff(items, diff.clone());
     }
-    let rows = group.iter().rev().map(|diff| match diff {
-        TimelineDiff::PushFront(item) => item.clone(),
-        _ => unreachable!("only prepends are grouped"),
+    let rows = group.iter().map(|diff| match diff {
+        TimelineDiff::PushFront(item) | TimelineDiff::Insert { item, .. } => item.clone(),
+        _ => unreachable!("only prepends and inserts are grouped"),
     });
-    items.splice(0..0, rows);
+    let at = match group.first()? {
+        TimelineDiff::Insert { index, .. } => {
+            // Past the end, each of them would be clamped to the end in turn.
+            let at = (*index).min(items.len());
+            items.splice(at..at, rows);
+            at
+        }
+        _ => {
+            items.splice(0..0, rows.rev());
+            0
+        }
+    };
     Some(RowChange::Splice {
-        range: 0..0,
+        range: at..at,
         count: group.len(),
     })
 }
@@ -217,6 +231,7 @@ pub struct TimelineIndex {
     reply_senders: HashSet<String>,
     /// The loaded replies of each thread, by the event id of its root.
     threads: HashMap<String, LoadedThread>,
+    encryption: EncryptionPlaces,
 }
 
 /// People shown on the line under a message that started a thread.
@@ -253,26 +268,126 @@ pub struct ThreadLine {
     pub last_ms: Option<u64>,
 }
 
+/// All that a [`TimelineIndex`] reads of a row. Rows that are equal here are the
+/// same to it, whatever else changed: receipts, reactions, the text.
+#[derive(PartialEq)]
+struct Indexed<'a> {
+    event_id: Option<&'a str>,
+    sender_id: &'a str,
+    sender_name: &'a str,
+    quoted_sender: Option<&'a str>,
+    /// The thread this is a reply in, who sent it and when.
+    thread_reply: Option<(&'a str, &'a UserRef, u64)>,
+    turns_on_encryption: bool,
+    /// Lost by an edit, which has its own encryption.
+    encrypted: bool,
+}
+
+impl<'a> Indexed<'a> {
+    /// `None` for rows that are no event: the index has nothing of them.
+    fn of(item: &'a TimelineItem) -> Option<Self> {
+        let ItemKind::Event(event) = &item.kind else {
+            return None;
+        };
+        let quoted = event.relations.in_reply_to.as_ref();
+        let quoted_sender = quoted.and_then(|reply| match &reply.state {
+            ReplyState::Ready { sender_id, .. } => Some(sender_id.as_str()),
+            ReplyState::Loading | ReplyState::Unavailable => None,
+        });
+        let thread_reply = match &event.relations.thread_root {
+            Some(root) if !matches!(event.content, EventContent::Redacted { .. }) => {
+                Some((root.as_str(), &event.sender, event.timestamp_ms))
+            }
+            _ => None,
+        };
+        Some(Self {
+            event_id: event.event_id.as_deref(),
+            sender_id: &event.sender.id,
+            sender_name: &event.sender.name,
+            quoted_sender,
+            thread_reply,
+            turns_on_encryption: event.turns_on_encryption,
+            encrypted: event.encrypted,
+        })
+    }
+
+    /// Whether reading this row again leaves nothing behind of `old`, which was
+    /// in its place. Replies are counted, so they cannot be read twice.
+    fn covers(&self, old: &Self) -> bool {
+        self.sender_id == old.sender_id
+            && (old.event_id.is_none() || self.event_id == old.event_id)
+            && (old.quoted_sender.is_none() || self.quoted_sender == old.quoted_sender)
+            && self.thread_reply == old.thread_reply
+            && (!old.turns_on_encryption || self.turns_on_encryption)
+    }
+}
+
 /// What the changes of one batch leave to do for a [`TimelineIndex`]. Collected
 /// rather than done one by one: a page of history is over a hundred changes, and
-/// each that is not at the end makes the index read every row again.
+/// each makes the index read the rows below it again.
 #[derive(Debug, Default)]
 pub struct IndexBatch {
-    appended_from: Option<usize>,
+    /// The first row that changed for the index or moved.
+    from: Option<usize>,
+    /// How many rows at the end are new to the index.
+    added: usize,
+    /// Something in the index may be gone from the timeline, or a reply came
+    /// between those already counted.
     rebuild: bool,
 }
 
 impl IndexBatch {
-    /// Takes note of `change`, after which there are `len` items.
-    pub fn note(&mut self, change: &RowChange, len: usize) {
-        match change {
-            RowChange::Splice { range, count }
-                if range.start == range.end && range.start + *count == len =>
-            {
-                self.appended_from.get_or_insert(range.start);
-            }
-            _ => self.rebuild = true,
+    /// Applies one group from [`diff_groups`] to `items`, and takes note of what
+    /// it changes for the index.
+    pub(crate) fn apply(
+        &mut self,
+        items: &mut Vec<TimelineItem>,
+        group: &[TimelineDiff],
+    ) -> Option<RowChange> {
+        if self.rebuild {
+            return apply_group(items, group);
         }
+        // Only the rows above this one are in the index.
+        let known = items.len() - self.added;
+        let loses = match group {
+            [TimelineDiff::Set { index, item }] => {
+                let old = Indexed::of(items.get(*index)?);
+                let new = Indexed::of(item);
+                if old == new {
+                    return apply_group(items, group);
+                }
+                match (old, new) {
+                    (Some(old), Some(new)) => !new.covers(&old),
+                    (Some(_), None) => true,
+                    (None, new) => new.is_some_and(|new| new.thread_reply.is_some()),
+                }
+            }
+            [TimelineDiff::Remove { index }] => Indexed::of(items.get(*index)?).is_some(),
+            [
+                TimelineDiff::PopFront
+                | TimelineDiff::PopBack
+                | TimelineDiff::Truncate { .. }
+                | TimelineDiff::Clear
+                | TimelineDiff::Reset(_),
+            ] => true,
+            _ => false,
+        };
+        let change = apply_group(items, group)?;
+        let (range, count) = match &change {
+            RowChange::Splice { range, count } => (range.clone(), *count),
+            RowChange::Update(ix) => (*ix..*ix + 1, 1),
+        };
+        if range.start >= known {
+            self.added = self.added - range.len() + count;
+        } else {
+            let replies = range.is_empty()
+                && items[range.start..range.start + count]
+                    .iter()
+                    .any(|item| Indexed::of(item).is_some_and(|row| row.thread_reply.is_some()));
+            self.rebuild = loses || replies;
+        }
+        self.from = Some(self.from.map_or(range.start, |from| from.min(range.start)));
+        Some(change)
     }
 }
 
@@ -288,58 +403,67 @@ impl TimelineIndex {
         self.sender_names.clear();
         self.reply_senders.clear();
         self.threads.clear();
+        self.encryption = EncryptionPlaces::default();
     }
 
     pub fn rebuild(&mut self, items: &[TimelineItem]) {
         #[cfg(test)]
         REBUILDS.set(REBUILDS.get() + 1);
         self.clear();
-        self.index_range(items, 0);
+        self.index_range(items, 0, 0);
     }
 
-    /// Brings the index up to date once the changes noted in `batch` are all
-    /// applied to `items`. Pure tail appends update incrementally; anything else
-    /// rebuilds in one pass.
+    /// Brings the index up to date once the changes of `batch` are all applied to
+    /// `items`. Reads the rows from the first changed one on, or all of them where
+    /// the index may hold something that is gone.
     pub fn update(&mut self, items: &[TimelineItem], batch: IndexBatch) {
         if batch.rebuild {
             self.rebuild(items);
-        } else if let Some(start) = batch.appended_from {
-            self.index_range(items, start);
+        } else if let Some(from) = batch.from {
+            self.index_range(items, from, items.len() - batch.added);
         }
     }
 
-    fn index_range(&mut self, items: &[TimelineItem], start: usize) {
+    /// Reads the rows from `start` on. The thread replies above `replies_from` are
+    /// counted already.
+    fn index_range(&mut self, items: &[TimelineItem], start: usize, replies_from: usize) {
         let mut previous_sender = None;
+        self.encryption.forget_from(start);
         for (ix, item) in items.iter().enumerate().skip(start) {
-            match &item.kind {
-                ItemKind::Event(event) => {
-                    if let Some(id) = &event.event_id {
-                        self.event_index.insert(id.clone(), ix);
-                    }
-                    // Consecutive messages often share a sender. A name change
-                    // still has to replace the earlier name in timeline order.
-                    let sender = (&event.sender.id, &event.sender.name);
-                    if previous_sender != Some(sender) {
-                        self.sender_names.insert(sender.0.clone(), sender.1.clone());
-                        previous_sender = Some(sender);
-                    }
-                    if let Some(reply) = &event.relations.in_reply_to
-                        && let ReplyState::Ready { sender_id, .. } = &reply.state
-                    {
-                        self.reply_senders.insert(sender_id.clone());
-                    }
-                    if let Some(root) = &event.relations.thread_root
-                        && !matches!(event.content, EventContent::Redacted { .. })
-                    {
-                        self.threads
-                            .entry(root.clone())
-                            .or_default()
-                            .add(&event.sender, event.timestamp_ms);
-                    }
-                }
-                ItemKind::DateDivider { .. } | ItemKind::ReadMarker | ItemKind::TimelineStart => {}
+            let Some(row) = Indexed::of(item) else {
+                continue;
+            };
+            self.encryption
+                .read(ix, row.turns_on_encryption, row.encrypted);
+            if let Some(id) = row.event_id {
+                self.event_index.insert(id.to_owned(), ix);
+            }
+            // Consecutive messages often share a sender. A name change
+            // still has to replace the earlier name in timeline order.
+            let sender = (row.sender_id, row.sender_name);
+            if previous_sender != Some(sender) {
+                self.sender_names
+                    .insert(sender.0.to_owned(), sender.1.to_owned());
+                previous_sender = Some(sender);
+            }
+            if let Some(sender_id) = row.quoted_sender {
+                self.reply_senders.insert(sender_id.to_owned());
+            }
+            if let Some((root, sender, sent_ms)) = row.thread_reply
+                && ix >= replies_from
+            {
+                self.threads
+                    .entry(root.to_owned())
+                    .or_default()
+                    .add(sender, sent_ms);
             }
         }
+    }
+
+    /// [`diddy_core::warning_at`] for the `items` this is the index of, without
+    /// reading through them.
+    pub fn warning_at(&self, items: &[TimelineItem], ix: usize) -> Option<TrustWarning> {
+        self.encryption.warning_at(items, ix)
     }
 
     pub fn event_at(&self, event_id: &str) -> Option<usize> {
@@ -1215,6 +1339,7 @@ pub fn load_failure_text(failure: LoadFailure, thread: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diddy_core::{TrustReason, TrustSeverity};
 
     #[test]
     fn timeline_index_matches_linear_scans_across_diffs() {
@@ -1286,21 +1411,16 @@ mod tests {
         assert!(!index.shows_sender("@b:x"));
 
         // Incremental tail append updates sender name and event index.
-        let change = apply_diff(
-            &mut items,
-            TimelineDiff::PushBack(make("$3", "@a:x", "Latest Alice", None)),
-        )
-        .unwrap();
         let mut batch = IndexBatch::default();
-        batch.note(&change, items.len());
+        let latest = make("$3", "@a:x", "Latest Alice", None);
+        batch.apply(&mut items, &[TimelineDiff::PushBack(latest)]);
         index.update(&items, batch);
         assert_eq!(index.event_at("$3"), Some(3));
         assert_eq!(index.sender_name("@a:x"), Some("Latest Alice"));
 
-        // Removal shifts indices and rebuilds cleanly.
-        let change = apply_diff(&mut items, TimelineDiff::Remove { index: 1 }).unwrap();
+        // Removal shifts indices.
         let mut batch = IndexBatch::default();
-        batch.note(&change, items.len());
+        batch.apply(&mut items, &[TimelineDiff::Remove { index: 1 }]);
         index.update(&items, batch);
         assert_eq!(index.event_at("$2"), Some(1));
         assert_eq!(index.event_at("$3"), Some(2));
@@ -1620,9 +1740,7 @@ mod tests {
     ) {
         let mut batch = IndexBatch::default();
         for group in diff_groups(&diffs) {
-            if let Some(change) = apply_group(items, group) {
-                batch.note(&change, items.len());
-            }
+            batch.apply(items, group);
         }
         index.update(items, batch);
     }
@@ -1676,10 +1794,128 @@ mod tests {
         }
     }
 
+    const CLEAR: TrustWarning = TrustWarning {
+        severity: TrustSeverity::Red,
+        reason: TrustReason::SentInClear,
+    };
+
+    /// The warnings by the index are those a search through the items finds.
+    fn assert_same_warnings(index: &TimelineIndex, items: &[TimelineItem]) {
+        for ix in 0..=items.len() {
+            let searched = diddy_core::warning_at(items, ix);
+            assert_eq!(index.warning_at(items, ix), searched, "row {ix}");
+        }
+    }
+
+    #[test]
+    fn the_marks_of_the_index_follow_the_rows() {
+        let row = |id: &str, turns_on: bool, encrypted: bool| {
+            let mut item = text(id, "al", 0);
+            if let ItemKind::Event(event) = &mut item.kind {
+                event.turns_on_encryption = turns_on;
+                event.encrypted = encrypted;
+                event.trust = (!turns_on && !encrypted).then_some(TrustWarning {
+                    severity: TrustSeverity::Grey,
+                    reason: TrustReason::MaybeBeforeEncryption,
+                });
+            }
+            item
+        };
+        const MAYBE: Option<TrustReason> = Some(TrustReason::MaybeBeforeEncryption);
+        const SENT: Option<TrustReason> = Some(TrustReason::SentInClear);
+        let mut items = Vec::new();
+        let mut index = TimelineIndex::default();
+        let mut step = |diff, expected: &[Option<TrustReason>]| {
+            apply_batch(&mut items, &mut index, vec![diff]);
+            assert_same_warnings(&index, &items);
+            let reasons: Vec<_> = (0..items.len())
+                .map(|ix| index.warning_at(&items, ix).map(|warning| warning.reason))
+                .collect();
+            assert_eq!(reasons, expected);
+        };
+        step(
+            TimelineDiff::Append(vec![row("a", false, false), row("b", false, false)]),
+            &[MAYBE, MAYBE],
+        );
+        step(
+            TimelineDiff::Insert {
+                index: 1,
+                item: row("secret", false, true),
+            },
+            &[MAYBE, None, SENT],
+        );
+        // An edit: the message no longer tells how it was sent.
+        step(
+            TimelineDiff::Set {
+                index: 1,
+                item: row("secret", false, false),
+            },
+            &[MAYBE, MAYBE, MAYBE],
+        );
+        step(
+            TimelineDiff::PushBack(row("on", true, false)),
+            &[None, None, None, None],
+        );
+        step(
+            TimelineDiff::PushBack(row("c", false, false)),
+            &[None, None, None, None, SENT],
+        );
+        step(
+            TimelineDiff::PushFront(row("d", false, false)),
+            &[None, None, None, None, None, SENT],
+        );
+        step(
+            TimelineDiff::Remove { index: 4 },
+            &[MAYBE, MAYBE, MAYBE, MAYBE, MAYBE],
+        );
+    }
+
     fn from_scratch(items: &[TimelineItem]) -> TimelineIndex {
         let mut index = TimelineIndex::default();
         index.rebuild(items);
         index
+    }
+
+    /// Applies `diffs` in groups and one by one, compares the two after each
+    /// group and returns the sizes of the groups.
+    fn compare_with_sequential(mut items: Vec<TimelineItem>, diffs: &[TimelineDiff]) -> Vec<usize> {
+        let mut expected = items.clone();
+        let mut index = from_scratch(&items);
+        let mut batch = IndexBatch::default();
+        let mut sizes = Vec::new();
+        for group in diff_groups(diffs) {
+            sizes.push(group.len());
+            let mut appended = false;
+            let mut changes = Vec::new();
+            for diff in group {
+                let change = apply_diff(&mut expected, diff.clone()).unwrap();
+                appended |= adds_at_end(&change, expected.len());
+                changes.push(change);
+            }
+            let change = batch.apply(&mut items, group).unwrap();
+            assert_eq!(items, expected);
+            assert_eq!(adds_at_end(&change, items.len()), appended);
+            if let [single] = changes.as_slice() {
+                assert_eq!(&change, single);
+            } else {
+                // The rows put in one by one, as one block from the topmost.
+                let top = changes.iter().map(|change| match change {
+                    RowChange::Splice { range, count: 1 } if range.is_empty() => range.start,
+                    other => panic!("grouped {other:?}"),
+                });
+                let top = top.min().unwrap();
+                assert_eq!(
+                    change,
+                    RowChange::Splice {
+                        range: top..top,
+                        count: group.len()
+                    }
+                );
+            }
+        }
+        index.update(&items, batch);
+        assert_eq!(index, from_scratch(&expected));
+        sizes
     }
 
     #[test]
@@ -1700,35 +1936,61 @@ mod tests {
             front("h"),
             front("g"),
         ];
-        for mut items in [vec![], vec![text("old", "al", 2)]] {
-            let mut expected = items.clone();
-            let mut index = from_scratch(&items);
-            let mut batch = IndexBatch::default();
-            let mut sizes = Vec::new();
-            for group in diff_groups(&diffs) {
-                sizes.push(group.len());
-                let mut appended = false;
-                for diff in group {
-                    let change = apply_diff(&mut expected, diff.clone()).unwrap();
-                    appended |= adds_at_end(&change, expected.len());
-                }
-                let change = apply_group(&mut items, group).unwrap();
-                assert_eq!(items, expected);
-                assert_eq!(adds_at_end(&change, items.len()), appended);
-                if group.len() > 1 {
-                    assert_eq!(
-                        change,
-                        RowChange::Splice {
-                            range: 0..0,
-                            count: group.len()
-                        }
-                    );
-                }
-                batch.note(&change, items.len());
-            }
-            assert_eq!(sizes, [2, 1, 2, 1, 1, 1, 2]);
-            index.update(&items, batch);
-            assert_eq!(index, from_scratch(&expected));
+        for items in [vec![], vec![text("old", "al", 2)]] {
+            assert_eq!(
+                compare_with_sequential(items, &diffs),
+                [2, 1, 2, 1, 1, 1, 2]
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_inserts_match_sequential_edits_at_each_boundary() {
+        let insert = |index, id| TimelineDiff::Insert {
+            index,
+            item: text(id, "al", 0),
+        };
+        let diffs = [
+            insert(1, "a"),
+            insert(2, "b"),
+            insert(3, "c"),
+            // The same place again: above the one before, not below it.
+            insert(3, "d"),
+            // Further up, and a run of its own.
+            insert(0, "e"),
+            insert(1, "f"),
+            // A gap.
+            insert(3, "g"),
+            TimelineDiff::Set {
+                index: 4,
+                item: text("set", "bo", 1),
+            },
+            insert(4, "h"),
+            insert(5, "i"),
+            // The next index, but the rows moved in between.
+            TimelineDiff::Remove { index: 2 },
+            insert(6, "j"),
+            // Prepends and inserts do not mix.
+            TimelineDiff::PushFront(text("k", "al", 0)),
+            TimelineDiff::PushFront(text("l", "al", 0)),
+            insert(1, "m"),
+            insert(2, "n"),
+            TimelineDiff::Clear,
+            // Past the end.
+            insert(5, "o"),
+            insert(6, "p"),
+            TimelineDiff::PushBack(text("q", "al", 0)),
+            insert(3, "r"),
+            insert(usize::MAX, "s"),
+            insert(0, "t"),
+        ];
+        let old = ["x", "y", "z"].map(|id| text(id, "al", 2));
+        for loaded in 0..=old.len() {
+            assert_eq!(
+                compare_with_sequential(old[..loaded].to_vec(), &diffs),
+                [3, 1, 2, 1, 1, 2, 1, 1, 2, 2, 1, 2, 1, 1, 1, 1],
+                "{loaded} loaded"
+            );
         }
     }
 
@@ -1742,7 +2004,42 @@ mod tests {
             seed ^= seed << 17;
             (seed % below as u64) as usize
         };
-        let mut next = 0;
+        let quote = |random: &mut dyn FnMut(usize) -> usize| diddy_core::ReplyPreview {
+            event_id: "$quoted".into(),
+            state: match random(4) {
+                0 => ReplyState::Loading,
+                n => ReplyState::Ready {
+                    sender: "quoted".into(),
+                    sender_id: format!("@quoted{n}:example.org"),
+                    sender_avatar: None,
+                    snippet: String::new(),
+                    sent_ms: 0,
+                    trust: None,
+                },
+            },
+            elsewhere: None,
+        };
+        // The same row with one thing about it changed.
+        let change = |random: &mut dyn FnMut(usize) -> usize, item: &TimelineItem| {
+            let mut item = item.clone();
+            if let ItemKind::Event(event) = &mut item.kind {
+                match random(12) {
+                    8 => event.encrypted = !event.encrypted,
+                    9 => event.turns_on_encryption = !event.turns_on_encryption,
+                    0 => event.sender.name = format!("new {}", random(3)),
+                    1 => event.sender.avatar_url = Some(format!("mxc://x/{}", random(3))),
+                    2 => event.timestamp_ms = random(1000) as u64,
+                    3 => event.event_id = Some(format!("$sent{}", random(50))),
+                    4 => event.content = EventContent::Redacted { reason: None },
+                    5 => event.relations.in_reply_to = Some(quote(random)),
+                    6 => event.relations.thread_root = Some(format!("$root{}", random(3))),
+                    7 => event.sender = user("fay"),
+                    _ => event.read_receipts.push(user("gus")),
+                }
+            }
+            item
+        };
+        let mut next = 0_usize;
         let mut make = |random: &mut dyn FnMut(usize) -> usize| {
             next += 1;
             let id = format!("{next}");
@@ -1759,9 +2056,20 @@ mod tests {
                     let sender = ["al", "bea", "cy", "dee", "eve"][random(5)];
                     let mut item = text(&id, sender, random(1000) as u64);
                     if let ItemKind::Event(event) = &mut item.kind {
+                        event.encrypted = next.is_multiple_of(7);
+                        event.turns_on_encryption = next.is_multiple_of(23);
+                        event.trust = next.is_multiple_of(3).then_some(CLEAR);
                         event.sender.name = format!("{sender} {}", random(3));
                         if kind < 4 {
                             event.relations.thread_root = Some(format!("$root{}", random(3)));
+                        }
+                        match random(12) {
+                            // Still being sent.
+                            0 => event.event_id = None,
+                            // Twice in the timeline: the lower one counts.
+                            1 => event.event_id = Some(format!("${}", random(next) + 1)),
+                            2 => event.relations.in_reply_to = Some(quote(random)),
+                            _ => {}
                         }
                     }
                     item
@@ -1770,39 +2078,160 @@ mod tests {
         };
         let mut items = Vec::new();
         let mut index = TimelineIndex::default();
-        for round in 0..2000 {
-            // Every other batch only adds at the end, which is read in part.
-            let tail_only = round % 2 == 0;
-            let diffs = (0..random(8))
-                .map(|changes| {
-                    // Sometimes past the end, which `apply_diff` must stand.
-                    let at = random(items.len() + changes + 2);
-                    let kind = if tail_only { random(2) } else { random(12) };
-                    match kind {
-                        0 => TimelineDiff::PushBack(make(&mut random)),
-                        1 => TimelineDiff::Append(vec![make(&mut random), make(&mut random)]),
-                        2 => TimelineDiff::PushFront(make(&mut random)),
-                        3 | 4 => TimelineDiff::Insert {
-                            index: at,
+        // Batches that changed rows in place or moved them, without a rebuild.
+        let mut read_in_part = 0;
+        for round in 0..3000 {
+            // A third of the batches only adds at the end, and a third is what a
+            // sync brings: few of those need the whole timeline read.
+            let style = round % 3;
+            // Right below the last insert, as in a page of history.
+            let mut below = 0;
+            let mut expected = items.clone();
+            let mut diffs = Vec::new();
+            for _ in 0..random(8) {
+                // Sometimes past the end, which `apply_diff` must stand.
+                let at = random(expected.len() + 2);
+                let kind = match style {
+                    0 => random(2),
+                    1 => 12 + random(5),
+                    _ => random(17),
+                };
+                let diff = match kind {
+                    0 => TimelineDiff::PushBack(make(&mut random)),
+                    1 => TimelineDiff::Append(vec![make(&mut random), make(&mut random)]),
+                    2 => TimelineDiff::PushFront(make(&mut random)),
+                    kind @ (3 | 4) => {
+                        let index = if kind == 3 { at } else { below };
+                        below = index + 1;
+                        TimelineDiff::Insert {
+                            index,
                             item: make(&mut random),
-                        },
-                        5 | 6 => TimelineDiff::Set {
-                            index: at,
-                            item: make(&mut random),
-                        },
-                        7 => TimelineDiff::Remove { index: at },
-                        8 => TimelineDiff::PopFront,
-                        9 => TimelineDiff::PopBack,
-                        10 if random(4) == 0 => TimelineDiff::Truncate { length: at },
-                        11 if random(8) == 0 => TimelineDiff::Clear,
-                        11 if random(8) == 0 => TimelineDiff::Reset(vec![make(&mut random)]),
-                        _ => TimelineDiff::PushBack(make(&mut random)),
+                        }
                     }
-                })
-                .collect();
+                    5 | 6 => TimelineDiff::Set {
+                        index: at,
+                        item: make(&mut random),
+                    },
+                    7 => TimelineDiff::Remove { index: at },
+                    8 => TimelineDiff::PopFront,
+                    9 => TimelineDiff::PopBack,
+                    10 if random(4) == 0 => TimelineDiff::Truncate { length: at },
+                    11 if random(8) == 0 => TimelineDiff::Clear,
+                    11 if random(8) == 0 => TimelineDiff::Reset(vec![make(&mut random)]),
+                    12 | 13 if at < expected.len() => TimelineDiff::Set {
+                        index: at,
+                        item: change(&mut random, &expected[at]),
+                    },
+                    // The read marker moves.
+                    14 => {
+                        let marker = (expected.iter())
+                            .position(|item| matches!(item.kind, ItemKind::ReadMarker));
+                        match marker {
+                            Some(index) => TimelineDiff::Remove { index },
+                            None => TimelineDiff::Insert {
+                                index: at,
+                                item: TimelineItem {
+                                    id: "marker".into(),
+                                    kind: ItemKind::ReadMarker,
+                                },
+                            },
+                        }
+                    }
+                    15 => TimelineDiff::Insert {
+                        index: at,
+                        item: make(&mut random),
+                    },
+                    _ => TimelineDiff::PushBack(make(&mut random)),
+                };
+                apply_diff(&mut expected, diff.clone());
+                diffs.push(diff);
+            }
+            let before = REBUILDS.get();
+            let in_place = diffs.iter().any(|diff| {
+                matches!(
+                    diff,
+                    TimelineDiff::Set { .. }
+                        | TimelineDiff::Insert { .. }
+                        | TimelineDiff::Remove { .. }
+                )
+            });
             apply_batch(&mut items, &mut index, diffs);
+            if in_place && REBUILDS.get() == before {
+                read_in_part += 1;
+            }
+            assert_eq!(items, expected, "round {round}");
             assert_eq!(index, from_scratch(&items), "round {round}");
+            assert_same_warnings(&index, &items);
         }
+        assert!(read_in_part > 200, "only {read_in_part} read in part");
+    }
+
+    #[test]
+    fn what_a_sync_brings_does_not_read_the_whole_timeline() {
+        let event = |item: &TimelineItem, change: &dyn Fn(&mut EventItem)| {
+            let mut item = item.clone();
+            if let ItemKind::Event(event) = &mut item.kind {
+                change(event);
+            }
+            item
+        };
+        let marker = TimelineItem {
+            id: "marker".into(),
+            kind: ItemKind::ReadMarker,
+        };
+        let mut echo = text("echo", "al", 4);
+        if let ItemKind::Event(event) = &mut echo.kind {
+            event.event_id = None;
+        }
+        let mut items = vec![
+            text("a", "al", 0),
+            marker.clone(),
+            reply_in("$a", "b", "bea", 1),
+            text("c", "al", 2),
+        ];
+        let mut index = from_scratch(&items);
+        let mut rebuilds = |diffs: &dyn Fn(&[TimelineItem]) -> Vec<TimelineDiff>| {
+            let before = REBUILDS.get();
+            let diffs = diffs(&items);
+            apply_batch(&mut items, &mut index, diffs);
+            let rebuilds = REBUILDS.get() - before;
+            assert_eq!(index, from_scratch(&items));
+            rebuilds
+        };
+        let set = |index, item| TimelineDiff::Set { index, item };
+        // A receipt on a thread reply goes, a new message has it, and the read
+        // marker moves down.
+        let message = rebuilds(&|items| {
+            vec![
+                set(
+                    2,
+                    event(&items[2], &|event| event.read_receipts.push(user("cy"))),
+                ),
+                TimelineDiff::PushBack(reply_in("$a", "d", "cy", 3)),
+                TimelineDiff::Remove { index: 1 },
+                TimelineDiff::Insert {
+                    index: 3,
+                    item: marker.clone(),
+                },
+            ]
+        });
+        assert_eq!(message, 0);
+        // One's own message is sent: its row gets an event id.
+        assert_eq!(rebuilds(&|_| vec![TimelineDiff::PushBack(echo.clone())]), 0);
+        let sent = rebuilds(&|items| {
+            let last = items.len() - 1;
+            let sent = event(&items[last], &|event| event.event_id = Some("$echo".into()));
+            vec![set(last, sent)]
+        });
+        assert_eq!(sent, 0);
+        // A deleted reply no longer counts for its thread.
+        let deleted = rebuilds(&|items| {
+            let deleted = event(&items[1], &|event| {
+                event.content = EventContent::Redacted { reason: None };
+            });
+            vec![set(1, deleted)]
+        });
+        assert_eq!(deleted, 1);
     }
 
     #[test]
@@ -1825,6 +2254,8 @@ mod tests {
             index: i,
             item: text(&format!("set{i}"), "bea", 0),
         }));
+        // The rows go in together.
+        assert_eq!(diff_groups(&page).count(), 1 + 68);
         assert_eq!(rebuilds(page), 1);
         // New messages are only added.
         let new = vec![

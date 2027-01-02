@@ -13,27 +13,33 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use diddy_rtc::media::AudioFrame;
+use nnnoiseless::DenoiseState;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time;
 use tracing::debug;
 
-use crate::audio::PlaybackMix;
+use crate::audio::{PlaybackMix, Processing};
 use crate::failure::CallFailure;
 use crate::pcm::{FRAME_SAMPLES, SAMPLE_RATE};
 use crate::rtc::livekit::LocalTrack;
 use crate::soundboard::{ClipPlaying, PlayError, SoundboardMix, TrackQueue};
 use crate::view::CallAudio;
+use muted_talk::MutedTalk;
 
 pub(crate) mod access;
 pub(crate) mod diagnosis;
+pub(crate) mod muted_talk;
 
 const FRAME_TIME: Duration = Duration::from_millis(10);
 /// Without a frame for this long, the microphone no longer sets the pace.
 const MIC_STALLED: Duration = Duration::from_millis(100);
 
 pub(crate) enum MicCommand {
-    Mute(bool),
+    /// Muted or not, and the number of the switches, for the reminder.
+    Mute(bool, u64),
+    /// The reminder for talking while muted is up.
+    Reminded,
     Deafen(bool),
     /// The speakers the clip is also played on, which change with the device.
     Playback(Option<PlaybackMix>),
@@ -53,11 +59,17 @@ pub(crate) fn spawn(
     frames: async_channel::Receiver<AudioFrame>,
     playback: Option<PlaybackMix>,
     audio: CallAudio,
+    processing: Processing,
+    heard: async_channel::Sender<u64>,
 ) -> (async_channel::Sender<MicCommand>, JoinHandle<()>) {
     let (commands, receiver) = async_channel::unbounded();
     let task = tokio::spawn(
         Microphone {
             track,
+            processing,
+            heard,
+            talk: MutedTalk::default(),
+            judge: None,
             playback,
             soundboard: SoundboardMix::default(),
             muted: audio.muted,
@@ -73,6 +85,11 @@ pub(crate) fn spawn(
 }
 
 struct Microphone {
+    processing: Processing,
+    /// Where to tell that somebody talks into the muted microphone.
+    heard: async_channel::Sender<u64>,
+    talk: MutedTalk,
+    judge: Option<Box<DenoiseState<'static>>>,
     track: Arc<dyn LocalTrack>,
     playback: Option<PlaybackMix>,
     soundboard: SoundboardMix,
@@ -120,12 +137,17 @@ impl Microphone {
 
     fn command(&mut self, command: MicCommand) {
         match command {
-            MicCommand::Mute(muted) if muted != self.muted => {
-                self.muted = muted;
-                self.restore_mute_at = None;
-                self.mute_track(muted);
+            MicCommand::Mute(muted, switches) => {
+                let changed = muted != self.muted;
+                self.talk.switched(switches, changed);
+                if changed {
+                    self.muted = muted;
+                    self.judge = None;
+                    self.restore_mute_at = None;
+                    self.mute_track(muted);
+                }
             }
-            MicCommand::Mute(_) => {}
+            MicCommand::Reminded => self.talk.reminded(),
             MicCommand::Deafen(deafened) => {
                 self.deafened = deafened;
                 if deafened {
@@ -165,12 +187,37 @@ impl Microphone {
     async fn microphone_frame(&mut self, mut frame: AudioFrame) {
         self.mic_at = Some(Instant::now());
         if self.muted {
+            self.listen_while_muted(&frame.data);
             return;
         }
         if self.soundboard.is_playing() {
             self.mix(&mut frame.data);
         }
         self.forward(frame, true).await;
+    }
+
+    /// Judges whether somebody talks. Nothing of the frame is kept or sent.
+    fn listen_while_muted(&mut self, data: &[i16]) {
+        if data.len() != FRAME_SAMPLES {
+            return;
+        }
+        let listens = !self.deafened && self.processing.cancels_echo();
+        if !listens {
+            // What it heard so far is of no use later.
+            self.judge = None;
+        }
+        let power: f32 = data.iter().map(|&s| f32::from(s).powi(2)).sum();
+        let rms = (power / FRAME_SAMPLES as f32).sqrt();
+        let heard = self.talk.frame(listens, rms, || {
+            let mut input = [0.0; FRAME_SAMPLES];
+            crate::pcm::i16_to_pcm_f32(data, &mut input);
+            self.judge
+                .get_or_insert_with(DenoiseState::new)
+                .process_frame(&mut [0.0; FRAME_SAMPLES], &input)
+        });
+        if let Some(switches) = heard {
+            let _ = self.heard.try_send(switches);
+        }
     }
 
     /// Sends the clip on its own where there is no microphone to mix it into.
@@ -324,11 +371,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loud_muted_frames_never_reach_the_track() {
+        let track = Arc::new(Track::default());
+        let (sender, frames) = async_channel::bounded(8);
+        let processing = Processing::default();
+        assert!(processing.cancels_echo());
+        let (_commands, task) = spawn(
+            track.clone(),
+            frames,
+            None,
+            CallAudio {
+                muted: true,
+                deafened: false,
+            },
+            processing,
+            async_channel::unbounded().0,
+        );
+        for _ in 0..300 {
+            sender
+                .send(AudioFrame {
+                    data: vec![MIC; FRAME_SAMPLES],
+                    sample_rate: SAMPLE_RATE,
+                    num_channels: 1,
+                    samples_per_channel: FRAME_SAMPLES as u32,
+                })
+                .await
+                .unwrap();
+        }
+        drop(sender);
+        task.await.unwrap();
+        assert!(track.sent.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn a_muted_microphone_sends_only_the_clip() {
         let track = Arc::new(Track::default());
         let (frames, input) = live_microphone();
-        let (commands, task) = spawn(track.clone(), frames, None, CallAudio::default());
-        commands.try_send(MicCommand::Mute(true)).unwrap();
+        let (commands, task) = spawn(
+            track.clone(),
+            frames,
+            None,
+            CallAudio::default(),
+            Processing::default(),
+            async_channel::unbounded().0,
+        );
+        commands.try_send(MicCommand::Mute(true, 1)).unwrap();
 
         play(&commands, 5).await;
         eventually(|| track.sent.lock().unwrap().len() == 5 && track.muted.load(Ordering::SeqCst))
@@ -349,6 +436,8 @@ mod tests {
             frames,
             Some(old.clone()),
             CallAudio::default(),
+            Processing::default(),
+            async_channel::unbounded().0,
         );
 
         play(&commands, 300).await;
@@ -376,9 +465,16 @@ mod tests {
     async fn a_clip_right_after_muting_starts_at_once() {
         let track = Arc::new(Track::default());
         let (frames, input) = live_microphone();
-        let (commands, task) = spawn(track.clone(), frames, None, CallAudio::default());
+        let (commands, task) = spawn(
+            track.clone(),
+            frames,
+            None,
+            CallAudio::default(),
+            Processing::default(),
+            async_channel::unbounded().0,
+        );
         time::sleep(Duration::from_millis(200)).await;
-        commands.try_send(MicCommand::Mute(true)).unwrap();
+        commands.try_send(MicCommand::Mute(true, 1)).unwrap();
 
         let started = Instant::now();
         play(&commands, 3).await;
@@ -396,7 +492,14 @@ mod tests {
     async fn without_a_microphone_a_clip_is_sent_whole() {
         let track = Arc::new(Track::default());
         let (frames_tx, frames) = async_channel::bounded(1);
-        let (commands, task) = spawn(track.clone(), frames, None, CallAudio::default());
+        let (commands, task) = spawn(
+            track.clone(),
+            frames,
+            None,
+            CallAudio::default(),
+            Processing::default(),
+            async_channel::unbounded().0,
+        );
 
         play(&commands, 4).await;
         eventually(|| track.sent.lock().unwrap().len() == 4).await;
@@ -416,7 +519,14 @@ mod tests {
             muted: true,
             deafened: false,
         };
-        let (commands, task) = spawn(track.clone(), frames, None, audio);
+        let (commands, task) = spawn(
+            track.clone(),
+            frames,
+            None,
+            audio,
+            Processing::default(),
+            async_channel::unbounded().0,
+        );
 
         let playing = play(&commands, 500).await;
         eventually(|| !track.sent.lock().unwrap().is_empty()).await;
@@ -442,7 +552,14 @@ mod tests {
             muted: true,
             deafened: false,
         };
-        let (commands, task) = spawn(track.clone(), frames, None, audio);
+        let (commands, task) = spawn(
+            track.clone(),
+            frames,
+            None,
+            audio,
+            Processing::default(),
+            async_channel::unbounded().0,
+        );
 
         play(&commands, 500).await;
         eventually(|| !track.sent.lock().unwrap().is_empty()).await;

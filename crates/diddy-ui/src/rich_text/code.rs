@@ -17,6 +17,8 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 pub const COLLAPSE_AFTER_LINES: usize = 14;
 /// The height of a collapsed block's content.
 pub const COLLAPSED_HEIGHT: f32 = 300.;
+/// The height of a line of code.
+pub const LINE_HEIGHT: f32 = 19.;
 /// How long "Copied" stays after copying.
 pub const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 /// Blocks longer than this are not highlighted, so a huge paste stays cheap.
@@ -40,6 +42,96 @@ pub fn is_collapsible(text: &str) -> bool {
     text.trim_end().lines().count() > COLLAPSE_AFTER_LINES
 }
 
+/// The lines of `text` that a collapsed block has room for, the last one maybe
+/// cut off by its edge. Only these are laid out, so a long block costs no more
+/// than a short one in every frame.
+pub fn collapsed_head(text: &str) -> &str {
+    // Enough to fill the height; the padding above them only adds to it.
+    let lines = (COLLAPSED_HEIGHT / LINE_HEIGHT).ceil() as usize;
+    match text.match_indices('\n').nth(lines - 1) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
+/// The `tokens`, which are in order, of the bytes `part` of their text, counted
+/// from where the part starts.
+pub fn tokens_within(
+    tokens: &[(Range<usize>, Token)],
+    part: Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, Token)> + '_ {
+    let first = tokens.partition_point(|(range, _)| range.end <= part.start);
+    tokens[first..]
+        .iter()
+        .take_while(move |(range, _)| range.start < part.end)
+        .map(move |(range, token)| {
+            let start = range.start.max(part.start) - part.start;
+            (start..range.end.min(part.end) - part.start, *token)
+        })
+}
+
+/// How many lines of an expanded block are laid out together. What is laid out
+/// then stays the same for most steps of a scroll.
+const PIECE_LINES: usize = 16;
+
+/// Where the lines of a code block are, to lay out only those in view. Code does
+/// not wrap, so every line is one row.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Lines {
+    /// The byte each line starts at. Never empty: no text is one empty line.
+    starts: Vec<usize>,
+    len: usize,
+}
+
+impl Lines {
+    pub fn of(text: &str) -> Self {
+        let breaks = text.match_indices('\n').map(|(at, _)| at + 1);
+        Self {
+            starts: std::iter::once(0).chain(breaks).collect(),
+            len: text.len(),
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        self.starts.len()
+    }
+
+    /// The bytes of the lines `rows`, without the break after the last one.
+    pub fn bytes(&self, rows: &Range<usize>) -> Range<usize> {
+        let start = self.starts.get(rows.start).copied().unwrap_or(self.len);
+        let end = self.starts.get(rows.end).map_or(self.len, |next| next - 1);
+        start..end.max(start)
+    }
+
+    /// The lines to lay out when `view`, from top to bottom and counted from the
+    /// top of the code, is on screen: whole pieces, and at least one, as a unit
+    /// of the selection always has a layout.
+    pub fn in_view(&self, view: Range<f32>, line_height: f32) -> Range<usize> {
+        let last = self.count() - 1;
+        // Saturates: what is above the code is its first line.
+        let row = |y: f32| ((y / line_height).floor() as usize).min(last);
+        let (first, last) = (row(view.start), row(view.end).max(row(view.start)));
+        let start = first / PIECE_LINES * PIECE_LINES;
+        let end = (last / PIECE_LINES + 1) * PIECE_LINES;
+        start..end.min(self.count())
+    }
+
+    /// Where a selection ends whose pointer is `y` below the top of the code, on
+    /// a line above or below the ones laid out (`rows`): at the far end of that
+    /// line, as nobody sees where on it the pointer is. `None` if the layout
+    /// knows better.
+    pub fn off_screen(&self, rows: &Range<usize>, y: f32, line_height: f32) -> Option<usize> {
+        let row = ((y / line_height).floor() as usize).min(self.count() - 1);
+        if row < rows.start {
+            Some(self.bytes(&(row..row + 1)).start)
+        } else if row >= rows.end {
+            Some(self.bytes(&(row..row + 1)).end)
+        } else {
+            None
+        }
+    }
+}
+
 /// The highlighted pieces of a block: byte ranges and what they are.
 pub type Tokens = Vec<(Range<usize>, Token)>;
 
@@ -59,7 +151,8 @@ pub enum Token {
 }
 
 impl Token {
-    const ALL: [Token; 7] = [
+    /// Every kind, in the order of their numbers (`token as usize`).
+    pub const ALL: [Token; 7] = [
         Token::Comment,
         Token::Keyword,
         Token::String,
@@ -256,6 +349,159 @@ mod tests {
         assert!(is_collapsible(&lines(15)));
         // A trailing newline is no line of its own.
         assert!(!is_collapsible(&format!("{}\n", lines(14))));
+    }
+
+    #[test]
+    fn a_collapsed_block_lays_out_the_lines_that_fit() {
+        let lines = |n: usize| (1..=n).map(|i| i.to_string()).collect::<Vec<_>>();
+        // The 16th line is cut off by the edge, a 17th would be below it.
+        for n in [1, 14, 15, 16] {
+            let text = lines(n).join("\n");
+            assert_eq!(collapsed_head(&text), text, "{n} lines");
+        }
+        for n in [17, 1000] {
+            let text = lines(n).join("\n");
+            assert_eq!(collapsed_head(&text), lines(16).join("\n"), "{n} lines");
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_collapsed_block_fill_its_height() {
+        let head = "x\n".repeat(100);
+        let shown = collapsed_head(&head).split('\n').count() as f32;
+        assert!(shown * LINE_HEIGHT >= COLLAPSED_HEIGHT);
+        assert!((shown - 1.) * LINE_HEIGHT < COLLAPSED_HEIGHT);
+    }
+
+    #[test]
+    fn empty_lines_count_in_a_collapsed_block() {
+        let text = format!("{}end", "\n".repeat(20));
+        // Sixteen empty lines: fifteen breaks between them.
+        assert_eq!(collapsed_head(&text), "\n".repeat(15));
+    }
+
+    #[test]
+    fn tokens_stop_at_the_end_of_the_shown_text() {
+        let tokens = [
+            (0..2, Token::Keyword),
+            (4..9, Token::String),
+            (9..12, Token::Comment),
+        ];
+        let within = |len| tokens_within(&tokens, 0..len).collect::<Vec<_>>();
+        assert_eq!(within(12), tokens);
+        // One that runs past the end is cut, one that starts there is left out.
+        assert_eq!(within(9), tokens[..2]);
+        assert_eq!(within(6), [(0..2, Token::Keyword), (4..6, Token::String)]);
+        assert_eq!(within(4), tokens[..1]);
+        assert!(within(0).is_empty());
+    }
+
+    #[test]
+    fn tokens_of_a_part_count_from_its_start() {
+        let tokens = [
+            (0..2, Token::Keyword),
+            (4..9, Token::String),
+            (9..12, Token::Comment),
+        ];
+        let within = |part| tokens_within(&tokens, part).collect::<Vec<_>>();
+        // A comment or string over many lines is cut at both ends.
+        assert_eq!(within(5..8), [(0..3, Token::String)]);
+        assert_eq!(
+            within(6..11),
+            [(0..3, Token::String), (3..5, Token::Comment)]
+        );
+        // One that ends where the part starts is not in it.
+        assert_eq!(within(9..12), [(0..3, Token::Comment)]);
+        assert!(within(2..4).is_empty());
+        assert!(within(12..20).is_empty());
+    }
+
+    #[test]
+    fn token_kinds_are_numbered_in_order() {
+        for (number, kind) in Token::ALL.into_iter().enumerate() {
+            assert_eq!(kind as usize, number);
+        }
+    }
+
+    fn numbered(lines: usize) -> String {
+        (0..lines)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn lines_are_found_by_their_row() {
+        let text = "ä\n\nlast";
+        let lines = Lines::of(text);
+        assert_eq!(lines.count(), 3);
+        assert_eq!(&text[lines.bytes(&(0..1))], "ä");
+        assert_eq!(&text[lines.bytes(&(1..2))], "");
+        assert_eq!(&text[lines.bytes(&(2..3))], "last");
+        assert_eq!(&text[lines.bytes(&(0..2))], "ä\n");
+        assert_eq!(&text[lines.bytes(&(0..3))], text);
+        assert_eq!(Lines::of("").count(), 1);
+        assert_eq!(Lines::of("").bytes(&(0..1)), 0..0);
+    }
+
+    #[test]
+    fn the_pieces_of_a_block_join_to_its_text() {
+        let text = numbered(100);
+        let lines = Lines::of(&text);
+        let mut pieces = Vec::new();
+        let mut row = 0;
+        while row < lines.count() {
+            let y = row as f32 * LINE_HEIGHT;
+            let rows = lines.in_view(y..y, LINE_HEIGHT);
+            assert_eq!(rows.start, row);
+            pieces.push(&text[lines.bytes(&rows)]);
+            row = rows.end;
+        }
+        assert_eq!(pieces.len(), 100usize.div_ceil(PIECE_LINES));
+        assert_eq!(pieces.join("\n"), text);
+    }
+
+    #[test]
+    fn every_line_in_view_is_laid_out_and_few_others() {
+        let lines = Lines::of(&numbered(1000));
+        let height = 600.;
+        for step in 0..1900 {
+            let top = step as f32 * 10.;
+            let bottom = top + height;
+            let rows = lines.in_view(top..bottom, LINE_HEIGHT);
+            assert!(rows.start as f32 * LINE_HEIGHT <= top, "{top}");
+            let end = rows.end as f32 * LINE_HEIGHT;
+            assert!(end >= bottom || rows.end == lines.count(), "{top}");
+            let shown = (height / LINE_HEIGHT).ceil() as usize;
+            assert!(rows.len() <= shown + 2 * PIECE_LINES, "{top}: {rows:?}");
+        }
+    }
+
+    #[test]
+    fn a_block_out_of_view_still_lays_out_a_piece() {
+        let lines = Lines::of(&numbered(100));
+        assert_eq!(lines.in_view(-900. ..-300., LINE_HEIGHT), 0..PIECE_LINES);
+        assert_eq!(lines.in_view(9000. ..9600., LINE_HEIGHT), 96..100);
+        // A view of no height, as that of a clip that leaves nothing.
+        assert_eq!(lines.in_view(50. ..-50., LINE_HEIGHT), 0..PIECE_LINES);
+    }
+
+    #[test]
+    fn a_drag_past_the_lines_laid_out_takes_whole_lines() {
+        let text = numbered(100);
+        let lines = Lines::of(&text);
+        let rows = 32..64;
+        let at = |row: f32| lines.off_screen(&rows, (row + 0.5) * LINE_HEIGHT, LINE_HEIGHT);
+        assert_eq!(at(32.), None);
+        assert_eq!(at(63.), None);
+        assert_eq!(at(31.), Some(lines.bytes(&(31..32)).start));
+        assert_eq!(at(64.), Some(lines.bytes(&(64..65)).end));
+        // Beyond the block: all of it.
+        assert_eq!(at(-5.), Some(0));
+        assert_eq!(at(500.), Some(text.len()));
+        // At its ends the layout has the answer.
+        assert_eq!(lines.off_screen(&(0..100), -50., LINE_HEIGHT), None);
+        assert_eq!(lines.off_screen(&(0..100), 1e6, LINE_HEIGHT), None);
     }
 
     #[test]

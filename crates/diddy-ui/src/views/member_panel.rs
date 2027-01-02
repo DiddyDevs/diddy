@@ -172,7 +172,8 @@ impl MemberPanel {
             StateChange::RoomTyping
             | StateChange::Toasts
             | StateChange::CallActivity
-            | StateChange::RoomActivity => {}
+            | StateChange::RoomActivity
+            | StateChange::AccountUnread => {}
         })
         .detach();
         // The sort order is a setting.
@@ -1186,6 +1187,10 @@ fn typing_badge(theme: &Theme) -> impl IntoElement {
 impl Render for MemberPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
+        #[cfg(feature = "profiling")]
+        if self.members.is_some() {
+            crate::profiling::mark("members", &self.room_id, self.list.rows.len());
+        }
         if self.one_list != self.state.read(cx).phone {
             self.rebuild_rows(cx);
         }

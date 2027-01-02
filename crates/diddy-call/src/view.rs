@@ -4,6 +4,7 @@
 //! workspace (with or without the `livekit` feature) shares these types.
 
 use crate::failure::{CallBlock, CallFailure, CallNotice};
+use crate::video::Planar;
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use web_time::{Duration, Instant};
@@ -14,6 +15,25 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// What the picture is to be made of instead, in the size above. Only for a viewer that said
+    /// it can, see [`FrameSlot::accept_planes`].
+    pub planes: Option<Arc<dyn Planar>>,
+    /// Where the picture is instead, if the browser copies it to the window itself.
+    #[cfg(target_family = "wasm")]
+    pub canvas: Option<crate::session::Canvas>,
+}
+
+impl VideoFrame {
+    pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            bgra,
+            planes: None,
+            #[cfg(target_family = "wasm")]
+            canvas: None,
+        }
+    }
 }
 
 /// How large a video is on the screen.
@@ -52,6 +72,8 @@ struct SlotState {
     /// Counts the viewers that went away.
     viewer: u32,
     frame: Option<VideoFrame>,
+    /// The viewer converts planes itself.
+    planes: bool,
     /// The frame came after [`FrameSlot::take_news`] was last asked.
     news: bool,
     /// Told about every request.
@@ -120,6 +142,17 @@ impl FrameSlot {
         }
     }
 
+    /// Says whether the viewer's graphics card converts the planes of a picture, so that it can be
+    /// handed over as the decoder made it.
+    pub fn accept_planes(&self, accept: bool) {
+        self.lock().planes = accept;
+    }
+
+    #[cfg(any(feature = "livekit", test))]
+    pub(crate) fn accepts_planes(&self) -> bool {
+        self.lock().planes
+    }
+
     /// Transfer the pixel buffer to the single call stage. It caches the
     /// painted image for redraws, so the slot needs no second copy.
     pub fn take_latest(&self) -> Option<VideoFrame> {
@@ -128,11 +161,12 @@ impl FrameSlot {
 
     /// Drops the stored frame and stops further ones from being prepared until
     /// a viewer asks again. For a viewer that goes away without closing the
-    /// stream: the buffer is megapixels of BGRA.
+    /// stream: the buffer is megapixels of BGRA, or still belongs to the decoder.
     pub fn release(&self) {
         let mut state = self.lock();
         state.requested = None;
         state.frame = None;
+        state.planes = false;
         state.looked = None;
         state.viewer = state.viewer.wrapping_add(1);
     }
@@ -445,6 +479,8 @@ pub struct CallSessionView {
     /// A one-to-one call, which is over as soon as one of the two leaves.
     pub direct: bool,
     pub status: CallStatus,
+    /// A local reminder while speaking into a muted microphone.
+    pub talking_muted: bool,
     pub muted: bool,
     pub deafened: bool,
     pub camera_on: bool,
@@ -511,10 +547,11 @@ pub enum CallEvent {
         room_id: String,
         participants: Vec<String>,
     },
-    /// Why we may not start or join a room's call; `None` once we may.
+    /// Why we may not start or join each of these rooms' calls; `None` once we
+    /// may. One event for everything checked together, as the UI redraws for
+    /// each.
     RoomCallAccess {
-        room_id: String,
-        blocked: Option<CallBlock>,
+        rooms: Vec<(String, Option<CallBlock>)>,
     },
     /// Our active call, or `None` once it is over.
     Session(Option<CallSessionView>),
@@ -525,11 +562,7 @@ mod tests {
     use super::*;
 
     fn frame(width: u32) -> VideoFrame {
-        VideoFrame {
-            width,
-            height: 1,
-            bgra: vec![0; width as usize * 4],
-        }
+        VideoFrame::new(width, 1, vec![0; width as usize * 4])
     }
 
     const TILE: Drawn = Drawn {

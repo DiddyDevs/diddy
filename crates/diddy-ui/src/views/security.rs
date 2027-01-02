@@ -38,6 +38,7 @@ actions!(
     [
         /// Opens the choice of how to verify this session.
         VerifySession,
+        SetUpRecovery,
         /// Asks whether to sign out.
         AskToLogOut
     ]

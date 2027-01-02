@@ -40,6 +40,26 @@ struct Worker {
     handle: JoinHandle<()>,
 }
 
+/// Turns the camera on once the user allows it, if it is still wanted by then. `turn_on` has
+/// to hand over its command before it returns: nothing may come between the check and that, so
+/// that a later "off" stays later.
+async fn allowed_camera<F: Future<Output = Result<()>>>(
+    permission: impl Future<Output = Result<()>>,
+    role: &StdMutex<State>,
+    request_id: &str,
+    turn_on: impl FnOnce() -> F,
+) -> Result<()> {
+    permission.await?;
+    let turning = {
+        let state = role.lock().unwrap_or_else(PoisonError::into_inner);
+        state.role.wants_camera(request_id).then(turn_on)
+    };
+    match turning {
+        Some(turning) => turning.await,
+        None => Ok(()),
+    }
+}
+
 /// The content of the computer's message, if it is one from an own device: only encrypted, so
 /// that the encryption says who sent it.
 fn from_computer(
@@ -101,6 +121,8 @@ impl Core {
 
     /// Whether the system has put the app into the background, where the camera pauses.
     pub fn set_in_background(&self, background: bool) {
+        #[cfg(feature = "livekit")]
+        diddy_call::phone_camera::set_away(background);
         self.update_phone_role(|role| role.set_background(background, Instant::now()));
     }
 
@@ -238,13 +260,53 @@ impl Core {
                 {
                     warn!("the microphone could not be switched: {err:#}");
                 }
-                if let Some(on) = camera
-                    && let Err(err) = self.set_call_camera(on).await
-                {
-                    warn!("the camera could not be switched: {err:#}");
+                match camera {
+                    // The user may be asked for the camera first: microphone, leaving and
+                    // what the computer is told do not wait for the answer.
+                    Some(true) => {
+                        let core = self.clone();
+                        self.spawn(async move { core.start_camera_for_computer().await });
+                    }
+                    Some(false) => {
+                        if let Err(err) = self.set_call_camera(false).await {
+                            warn!("the camera could not be switched off: {err:#}");
+                        }
+                    }
+                    None => {}
                 }
             }
         }
+    }
+
+    async fn start_camera_for_computer(&self) {
+        let Some((request_id, room_id)) = ({
+            let state = self.lock_phone_role();
+            let request_id = state.role.in_call_for().map(str::to_owned);
+            request_id.zip(state.shown.work.as_ref().map(|work| work.room_id.clone()))
+        }) else {
+            return;
+        };
+        let started = allowed_camera(
+            self.camera_permission(),
+            &self.calls().phone_roles.0,
+            &request_id,
+            || self.turn_camera_on(),
+        )
+        .await;
+        if let Err(err) = &started {
+            warn!("the camera could not be switched on: {err:#}");
+            // Nobody wants to hear about a camera that was called off meanwhile.
+            if self.lock_phone_role().role.wants_camera(&request_id) {
+                let failure = err
+                    .downcast_ref::<crate::CallFailure>()
+                    .cloned()
+                    .unwrap_or(crate::CallFailure::CameraStart);
+                self.emit(CoreEvent::PhoneCameraFailed(room_id, failure));
+            }
+        }
+        self.update_phone_role(|role| {
+            role.camera_done(&request_id, started.is_err(), Instant::now())
+        });
     }
 
     /// The call this device is in changed.
@@ -301,6 +363,77 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// A phone that works for its computer, which wants its camera.
+    fn working() -> StdMutex<State> {
+        let now = Instant::now();
+        let request = parse_request(&json!({
+            "v": 1, "request_id": "r1", "room_id": "!r:example.org", "room_name": "",
+            "device_id": "PC", "camera": true, "confirms_join": true,
+        }))
+        .expect("a request");
+        let mut role = PhoneRole::new("PHONE".into());
+        role.ask(request, 0, now);
+        let _ = role.accept(
+            CompanionMedia {
+                camera: true,
+                microphone: false,
+                screen: false,
+            },
+            now,
+        );
+        let _ = role.joined("r1", now);
+        let confirmed = json!({ "v": 1, "request_id": "r1", "confirmed": true });
+        let _ = role.control(parse_control(&confirmed).expect("a control"), now);
+        StdMutex::new(State {
+            role,
+            ..State::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn what_happens_during_the_permission_question_counts() {
+        type Meanwhile = fn(&mut PhoneRole);
+        let cases: [(&str, Meanwhile, bool); 4] = [
+            ("nothing", |_| {}, true),
+            (
+                "called off",
+                |role| {
+                    let off = json!({ "v": 1, "request_id": "r1", "camera": false });
+                    let control = parse_control(&off).expect("a control");
+                    let _ = role.control(control, Instant::now());
+                },
+                false,
+            ),
+            ("disconnected", |role| drop(role.leave()), false),
+            (
+                "in the background",
+                |role| drop(role.set_background(true, Instant::now())),
+                false,
+            ),
+        ];
+        for (what, meanwhile, on) in cases {
+            let role = working();
+            let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+            let mut turned_on = false;
+            let camera = allowed_camera(
+                async { answered.await.context("no answer") },
+                &role,
+                "r1",
+                || {
+                    turned_on = true;
+                    std::future::ready(Ok(()))
+                },
+            );
+            let user = async {
+                meanwhile(&mut role.lock().expect("not poisoned").role);
+                answer.send(()).expect("asked");
+            };
+            let (camera, ()) = tokio::join!(camera, user);
+            camera.expect("no error");
+            assert_eq!(turned_on, on, "{what}");
+        }
+    }
 
     /// Whoever could ask would open the microphone and the camera.
     #[test]

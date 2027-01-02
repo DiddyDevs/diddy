@@ -428,6 +428,13 @@ pub fn reveal_top(ix: usize) -> usize {
     ix.saturating_sub(3)
 }
 
+/// The row that should become the list's top row instead of `top`, which is
+/// above the `visible` ones. None while the list `glides` to its start: that
+/// goes by pixels from row 0 and ends if the list is put elsewhere.
+pub fn row_to_start_from(top: usize, visible: &Range<usize>, glides: bool) -> Option<usize> {
+    (!glides && !visible.is_empty() && visible.start > top).then_some(visible.start)
+}
+
 /// The row to scroll to for the room that was `selected`: the one the
 /// keyboard is on if it is a row of that room, else its first. `None` if the
 /// room is not listed, or one of its rows is `visible` already.
@@ -936,6 +943,18 @@ mod tests {
         assert_eq!(row_to_reveal(&rows, 0..1, "!a", Some(5)), Some(1));
         // Its second row was clicked: the first one stays out of view.
         assert_eq!(row_to_reveal(&rows, 3..6, "!a", None), None);
+    }
+
+    #[test]
+    fn a_list_far_below_its_top_row_starts_from_the_first_row_in_view() {
+        // Another space opened while scrolled: row 0 and all those pixels.
+        assert_eq!(row_to_start_from(0, &(120..140), false), Some(120));
+        // Scrolled by the wheel: the top row is in view.
+        assert_eq!(row_to_start_from(120, &(120..140), false), None);
+        // The way to the start goes by pixels from row 0.
+        assert_eq!(row_to_start_from(0, &(20..40), true), None);
+        // No row shows, so there is none to start from.
+        assert_eq!(row_to_start_from(0, &(9..9), false), None);
     }
 
     #[test]

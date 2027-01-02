@@ -1,4 +1,20 @@
 // Shared by the native and WebRTC session actors.
+/// The answer to a command that the call has, if it got it.
+async fn answered(sent: Result<()>, response: oneshot::Receiver<Result<()>>) -> Result<()> {
+    sent?;
+    response
+        .await
+        .map_err(|_| anyhow::Error::new(CallFailure::CallEnded))?
+}
+
+/// Asks the system for the camera where it has to be asked. A browser does that itself, once
+/// the camera is opened.
+pub async fn camera_permission() -> Result<()> {
+    #[cfg(feature = "livekit")]
+    camera::request_permission().await?;
+    Ok(())
+}
+
 /// Where [`CallEvent`]s go.
 pub type EventSink = async_channel::Sender<CallEvent>;
 
@@ -205,17 +221,28 @@ impl CallHandle {
     }
 
     pub async fn set_camera(&self, on: bool) -> Result<()> {
-        #[cfg(feature = "livekit")]
         if on {
             // The permission dialog must not block other call commands.
-            camera::request_permission().await?;
+            camera_permission().await?;
         }
-        self.request(|reply| Command::Camera { on, reply }).await
+        self.turn_camera(on).await
     }
 
-    pub async fn set_camera_device(&self, id: Option<String>) -> Result<()> {
-        self.request(|reply| Command::CameraDevice { id, reply })
-            .await
+    /// [`Self::set_camera`] without asking for the camera. The call has the command when
+    /// this returns, before whatever is said next; the future is its answer.
+    pub fn turn_camera(&self, on: bool) -> impl Future<Output = Result<()>> + use<> {
+        let (reply, response) = oneshot::channel();
+        answered(self.send(Command::Camera { on, reply }), response)
+    }
+
+    /// As [`Self::turn_camera`], the call has the command when this returns. The answer comes
+    /// once the camera sends, which takes as long as the app is away.
+    pub fn set_camera_device(
+        &self,
+        id: Option<String>,
+    ) -> impl Future<Output = Result<()>> + use<> {
+        let (reply, response) = oneshot::channel();
+        answered(self.send(Command::CameraDevice { id, reply }), response)
     }
 
     /// Plays a soundboard clip into the call, mixed into the microphone,
@@ -291,6 +318,7 @@ fn connecting_view(room_id: &str, direct: bool, audio: CallAudio) -> CallSession
         participants: Vec::new(),
         video: Vec::new(),
         notice: None,
+        talking_muted: false,
         mic_problem: None,
         missing_keys: 0,
         unverified_device: false,

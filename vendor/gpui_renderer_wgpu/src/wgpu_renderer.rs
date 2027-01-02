@@ -71,8 +71,8 @@ struct GlobalParams {
     pad: u32,
 }
 
-/// Diddy patch: 16-bit depth gives 65,535 levels (plenty for UI quads) at half
-/// the memory of Depth32Float.
+/// Diddy patch: half the memory of `Depth32Float`. It tells 32,767 quads of a frame apart
+/// (`quad_depth_scale` rounds up to a power of two), and a full window has a few thousand.
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 
 struct DepthTexture {
@@ -467,7 +467,7 @@ impl WgpuRenderer {
                 .preferred_present_mode
                 .filter(|mode| surface_caps.present_modes.contains(mode))
                 .unwrap_or(wgpu::PresentMode::Fifo),
-            desired_maximum_frame_latency: 1,
+            desired_maximum_frame_latency: 2,
             alpha_mode,
             view_formats: vec![],
         };

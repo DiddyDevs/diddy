@@ -32,6 +32,10 @@ pub struct WaitingRoom {
 }
 
 impl WaitingRoom {
+    pub fn is_idle(&self) -> bool {
+        self.wanted.is_none() && self.notification.is_none()
+    }
+
     /// The user asks for something that ends in a room or space, and the server has to answer
     /// first. Replaces the wait before.
     pub fn ask(&mut self) -> Ticket {

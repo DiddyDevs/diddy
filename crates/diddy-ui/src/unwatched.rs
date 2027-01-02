@@ -50,8 +50,8 @@ pub(crate) fn release_hidden(cx: &mut App) {
         }
         cx.global_mut::<Hooks>().0.extend(hooks);
     }
-    crate::views::media_message::clear_caption_cache(cx);
-    crate::link_cache::clear_cards(cx);
+    crate::views::media_message::release_captions(cx);
+    crate::link_cache::release_unseen(cx);
     spelling::drop_dictionaries(cx);
 }
 
