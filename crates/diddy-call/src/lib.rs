@@ -62,6 +62,17 @@ mod camera;
 pub use camera::{Held, set_away, set_held};
 #[cfg(feature = "livekit")]
 mod microphone;
+
+/// The camera follows the phone's interface and app lifecycle. Desktop
+/// capture keeps running independently of window activation.
+#[cfg(feature = "livekit")]
+pub mod phone_camera {
+    #[cfg(target_os = "ios")]
+    pub use super::{Held, set_away, set_held};
+
+    #[cfg(not(target_os = "ios"))]
+    pub fn set_away(_away: bool) {}
+}
 #[cfg(any(feature = "livekit", target_family = "wasm"))]
 pub mod observe;
 #[cfg(feature = "livekit")]

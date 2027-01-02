@@ -101,8 +101,8 @@ impl Core {
 
     /// Whether the system has put the app into the background, where the camera pauses.
     pub fn set_in_background(&self, background: bool) {
-        #[cfg(all(feature = "livekit", target_os = "ios"))]
-        diddy_call::set_away(background);
+        #[cfg(feature = "livekit")]
+        diddy_call::phone_camera::set_away(background);
         self.update_phone_role(|role| role.set_background(background, Instant::now()));
     }
 

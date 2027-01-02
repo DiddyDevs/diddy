@@ -147,6 +147,8 @@ pub use create_options::{CreateOptions, RoomAccess, RoomVersions};
 pub use create_space::{CreateSpaceRequest, check_space_request};
 #[cfg(feature = "test-control")]
 pub use diddy_call::meter;
+#[cfg(feature = "livekit")]
+pub use diddy_call::phone_camera::*;
 pub use diddy_call::reactions::REACTIONS as CALL_REACTIONS;
 pub use diddy_call::{
     AudioDevices, CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice,
@@ -155,8 +157,6 @@ pub use diddy_call::{
     VoiceSettings,
 };
 pub use diddy_call::{CAMERA_CAPTURE_AVAILABLE, system_audio_supported};
-#[cfg(all(feature = "livekit", target_os = "ios"))]
-pub use diddy_call::{Held, set_held};
 pub use directory::{DirectoryPage, DirectoryQuery, DirectoryRoomType, PublicRoom};
 pub use encryption::{
     BackupStatus, CancelKind, CrossSigningStatus, DeviceVerification, EmojiEntry, EncryptionStatus,
