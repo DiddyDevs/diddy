@@ -35,8 +35,10 @@ type Body = UnsyncBoxBody<Bytes, Infallible>;
 const MAX_BODY: usize = 64 * 1024 * 1024;
 /// How often a stream without events says that it is still there.
 const KEEP_ALIVE: Duration = Duration::from_secs(20);
-/// How long the requests that are being answered may take once the server is stopped. Docker kills
-/// a container after ten seconds, and the process with the profile needs some of them to close it.
+/// How long the requests that are being answered may take once the server is stopped. The process
+/// with the profile ends after that, which takes it up to 12 seconds more if a command hangs
+/// (`LAST_WORDS` and `CLOSING` in host/background.rs). Docker kills a container after ten in all,
+/// so docs/command-line.md recommends to give it more.
 const LAST_ANSWERS: Duration = Duration::from_secs(5);
 
 pub struct Server {
@@ -495,8 +497,13 @@ mod tests {
             assert_eq!(rest(idle).await, "");
             assert_eq!(rest(events).await, "0\r\n\r\n");
             let answer = rest(waiting).await;
-            assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
-            assert!(answer.contains("interrupted"), "{answer}");
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200 "), "{answer}");
+            // It had no cursor, and gets one that misses nothing.
+            assert_eq!(
+                serde_json::from_str::<Value>(body).unwrap(),
+                json!({ "events": [], "cursor": "before-0", "gap": true })
+            );
             // … and what it has begun with is answered before it ends.
             assert!(!listening.is_finished());
             sending.write_all(b"no").await.unwrap();

@@ -8,7 +8,7 @@ use tokio::sync::watch;
 
 use crate::command::{self, Command, Permission};
 use crate::failure::{Code, Failure, Outcome};
-use crate::link::Client;
+use crate::link::{Client, cut_short};
 
 #[derive(Clone)]
 pub struct Gateway {
@@ -109,16 +109,15 @@ impl Gateway {
             input
         };
         let account = account.or_else(|| self.account.clone());
-        let call = self.client.call(command, account, input);
         if !command.waits {
-            return call.await;
+            return self.client.call(command, account, input).await;
         }
+        let unfinished = cut_short(&input);
         tokio::select! {
-            outcome = call => outcome,
-            () = self.left() => Err(Failure::new(
-                Code::Interrupted,
-                "Diddy is being stopped. Wait again from the same cursor once it is back.",
-            )),
+            // What has happened is not thrown away.
+            biased;
+            outcome = self.client.call(command, account, input) => outcome,
+            () = self.left() => Ok(unfinished),
         }
     }
 }
