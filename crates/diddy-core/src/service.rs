@@ -1635,7 +1635,7 @@ impl Core {
         let mut infos = client.room_info_notable_update_receiver();
         // Before the last messages are read, or a change in between is lost.
         let mut trust_changes = std::pin::pin!(crate::trust::refresh::changes(&client).await);
-        self.emit_room_state(&client).await;
+        self.emit_first_room_state(&client).await;
         loop {
             tokio::select! {
                 update = updates.recv() => match update {
@@ -1729,13 +1729,30 @@ impl Core {
     /// Reuses cached DM partners and space children for unchanged rooms.
     pub(crate) async fn emit_room_state(&self, client: &Client) {
         let mut reads = self.inner.room_reads.lock().await;
-        self.emit_room_state_with(client, &mut reads).await;
+        self.emit_room_state_with(client, &mut reads, room_state::Previews::All)
+            .await;
+    }
+
+    /// The first room state of a session: sent without the last messages of
+    /// the rooms that are no direct chats, then again with them. The lock is
+    /// held throughout, so no other rebuild comes in between.
+    async fn emit_first_room_state(&self, client: &Client) {
+        let mut reads = self.inner.room_reads.lock().await;
+        for previews in [room_state::Previews::DirectChats, room_state::Previews::All] {
+            self.emit_room_state_with(client, &mut reads, previews)
+                .await;
+        }
     }
 
     /// [`Self::emit_room_state`], reading again only what `reads` does not
     /// hold.
-    async fn emit_room_state_with(&self, client: &Client, reads: &mut room_state::RoomReads) {
-        let mut state = room_state::load(client, reads).await;
+    async fn emit_room_state_with(
+        &self,
+        client: &Client,
+        reads: &mut room_state::RoomReads,
+        previews: room_state::Previews,
+    ) {
+        let mut state = room_state::load(client, reads, previews).await;
         let closed = self.closed_dms(client).await;
         crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
@@ -2610,6 +2627,49 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_list_has_the_times_and_the_next_one_the_words() {
+        use matrix_sdk::latest_events::LatestEventValue;
+        use serde_json::json;
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        client.event_cache().subscribe().unwrap();
+        let room_id = matrix_sdk::ruma::room_id!("!group:localhost");
+        let synced = |batch: &str, events: serde_json::Value| {
+            json!({"next_batch": batch, "rooms": {"join":
+                {"!group:localhost": {"timeline": {"events": events}}}}})
+        };
+        sync_once(&server, &client, synced("1", json!([]))).await;
+        let latest_events = client.latest_events().await.unwrap();
+        latest_events.listen_to_room(room_id).await.unwrap();
+        let message = json!([{"type": "m.room.message", "event_id": "$1",
+            "sender": "@ann:localhost", "origin_server_ts": 120_000,
+            "content": {"msgtype": "m.text", "body": "hello"}}]);
+        sync_once(&server, &client, synced("2", message)).await;
+        let room = client.get_room(room_id).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while matches!(room.latest_event(), LatestEventValue::None) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("no latest event");
+
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        core.emit_first_room_state(&client).await;
+        let lists: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                CoreEvent::Rooms(rooms) => rooms[0].latest.clone(),
+                _ => None,
+            })
+            .map(|latest| (latest.at_ms, latest.text.clone()))
+            .collect();
+        // The same time in both, so a phone orders its rows the same.
+        let text = |text: &str| crate::PreviewText::Written(text.into());
+        assert_eq!(lists, [(120_000, text("")), (120_000, text("hello"))]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn an_invite_is_read_once_until_an_update_forgets_it() {
         let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
@@ -2621,7 +2681,8 @@ mod tests {
         .await;
         let mut reads = room_state::RoomReads::default();
         let name = async |reads: &mut room_state::RoomReads| {
-            let state = room_state::load(&client, reads).await;
+            let all = room_state::Previews::All;
+            let state = room_state::load(&client, reads, all).await;
             state.invites[0].name.clone()
         };
         assert_eq!(name(&mut reads).await, "Tea");

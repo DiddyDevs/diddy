@@ -16,6 +16,7 @@ use matrix_sdk_base::RoomInfoNotableUpdateReasons;
 use crate::child_order::ChildOrder;
 use crate::direct;
 use crate::events::{CoreEvent, RoomSummary, SpaceSummary};
+use crate::inbox::PreviewText;
 use crate::latest_message::{self, LatestMessage};
 use crate::membership::{InviteKind, InviteSummary, LeftRoomSummary};
 use crate::retention;
@@ -115,10 +116,27 @@ pub(crate) fn is_replaced(client: &Client, room: &Room, joined_ids: &HashSet<Own
     })
 }
 
+/// Whose last messages a build of the room list reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Previews {
+    All,
+    /// For the first list of a start, which must not wait for the others. The
+    /// rows of a computer show the last message of direct chats only. Every
+    /// other room has just its time meanwhile (see [`pending`]); a build with
+    /// [`Previews::All`] has to follow.
+    DirectChats,
+}
+
+impl Previews {
+    fn reads(self, is_direct: bool) -> bool {
+        self == Self::All || is_direct
+    }
+}
+
 /// `reads` holds what earlier calls read of rooms that have not changed
 /// since; pass an empty one to read everything. The unread counts are left to
 /// [`count_unread`].
-pub(crate) async fn load(client: &Client, reads: &mut RoomReads) -> RoomState {
+pub(crate) async fn load(client: &Client, reads: &mut RoomReads, previews: Previews) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
     let mut successors = BTreeMap::new();
@@ -128,7 +146,7 @@ pub(crate) async fn load(client: &Client, reads: &mut RoomReads) -> RoomState {
         .map(|room| room.room_id().to_owned())
         .collect();
     reads.retain(|room_id| joined_ids.contains(room_id));
-    reads.fetch_missing(&joined).await;
+    reads.fetch_missing(&joined, previews).await;
     let now_ms = retention::now_ms();
     for room in joined {
         let name = room_name(&room).await;
@@ -184,7 +202,7 @@ pub(crate) async fn load(client: &Client, reads: &mut RoomReads) -> RoomState {
             // Set by the core, which keeps the closed direct chats.
             is_closed: false,
             is_replaced,
-            latest: reads.latest(room.room_id(), now_ms).map(Box::new),
+            latest: reads.shown_latest(&room, now_ms).map(Box::new),
             alias: room.canonical_alias().map(|alias| alias.to_string()),
         });
     }
@@ -593,6 +611,21 @@ async fn read_latest(room: &Room) -> Latest {
     }
 }
 
+/// What a row holds of a last message that is not read yet: when it was sent,
+/// which orders the rows of a phone, and nothing to show. Its words have to
+/// wait for the retention setting, which may hide the message, and for its
+/// mark.
+fn pending(message: LatestMessage) -> LatestMessage {
+    LatestMessage {
+        own: false,
+        sender_name: None,
+        at_ms: message.at_ms,
+        text: PreviewText::Written(String::new()),
+        failed: false,
+        trust: None,
+    }
+}
+
 /// How many rooms are read from the store at the same time.
 const CONCURRENT_READS: usize = 8;
 
@@ -625,51 +658,56 @@ pub(crate) fn members_may_have_changed(reasons: RoomInfoNotableUpdateReasons) ->
 impl RoomReads {
     /// Reads what is not known of `rooms`, several at a time: at the start
     /// that is every direct chat and every space, and the room list waits for
-    /// all of them.
-    async fn fetch_missing(&mut self, rooms: &[Room]) {
+    /// all of them. Last messages, spaces and partners do not depend on each
+    /// other and are read side by side.
+    async fn fetch_missing(&mut self, rooms: &[Room], previews: Previews) {
+        let mut changed = Vec::new();
         let mut spaces = Vec::new();
         let mut partners = Vec::new();
-        let changed: Vec<Room> = rooms
-            .iter()
-            .filter(|room| !room.is_space() && !self.latest.contains_key(room.room_id()))
-            .cloned()
-            .collect();
-        let latest: Vec<_> = stream::iter(changed)
-            .map(|room| async move { (room.room_id().to_owned(), read_latest(&room).await) })
-            .buffer_unordered(CONCURRENT_READS)
-            .collect()
-            .await;
-        self.latest.extend(latest);
         for room in rooms {
             if room.is_space() {
                 if !self.space_children.contains_key(room.room_id()) {
                     spaces.push(room.clone());
                 }
-            } else if let Some(user) = dm_target(room)
+                continue;
+            }
+            let is_direct = direct::is_direct_chat(
+                !room.direct_targets().is_empty(),
+                room.active_members_count(),
+            );
+            if previews.reads(is_direct) && !self.latest.contains_key(room.room_id()) {
+                changed.push(room.clone());
+            }
+            if let Some(user) = dm_target(room)
                 && self.partner_profile(room.room_id(), &user).is_none()
             {
                 partners.push((room.clone(), user));
             }
         }
+        let latest = stream::iter(changed)
+            .map(|room| async move { (room.room_id().to_owned(), read_latest(&room).await) })
+            .buffer_unordered(CONCURRENT_READS)
+            .collect::<Vec<_>>();
         // A store error is not kept: the next rebuild tries again.
-        let children: Vec<_> = stream::iter(spaces)
+        let children = stream::iter(spaces)
             .map(|space| async move {
                 let children = read_children(&space).await?;
                 Some((space.room_id().to_owned(), children))
             })
             .buffer_unordered(CONCURRENT_READS)
             .filter_map(std::future::ready)
-            .collect()
-            .await;
-        let profiles: Vec<_> = stream::iter(partners)
+            .collect::<Vec<_>>();
+        let profiles = stream::iter(partners)
             .map(|(room, user)| async move {
                 let profile = read_member_profile(&room, &user).await.ok()?;
                 Some((room.room_id().to_owned(), (user, profile)))
             })
             .buffer_unordered(CONCURRENT_READS)
             .filter_map(std::future::ready)
-            .collect()
-            .await;
+            .collect::<Vec<_>>();
+        let (latest, children, profiles) =
+            futures_util::future::join3(latest, children, profiles).await;
+        self.latest.extend(latest);
         self.space_children.extend(children);
         self.dm_partners.extend(profiles);
     }
@@ -702,6 +740,16 @@ impl RoomReads {
                 .is_some_and(|key| changed.concerns(key))
         });
         self.latest.len() < before
+    }
+
+    /// What a row shows of the last message: what was read of it, or, if that
+    /// is still to come, what is [`pending`].
+    fn shown_latest(&self, room: &Room, now_ms: u64) -> Option<LatestMessage> {
+        if self.latest.contains_key(room.room_id()) {
+            return self.latest(room.room_id(), now_ms);
+        }
+        let (message, _) = latest_message::read(&room.latest_event(), room.own_user_id())?;
+        Some(pending(message))
     }
 
     /// The last message of a room, unless it is older than the room keeps
@@ -1024,6 +1072,40 @@ mod tests {
             marked: None,
             hide_after,
         }
+    }
+
+    #[test]
+    fn a_first_list_reads_the_last_messages_of_direct_chats_only() {
+        assert!(Previews::DirectChats.reads(true));
+        assert!(!Previews::DirectChats.reads(false));
+        assert!(Previews::All.reads(true));
+        assert!(Previews::All.reads(false));
+    }
+
+    #[test]
+    fn a_pending_message_has_its_time_and_nothing_to_show() {
+        let read = LatestMessage {
+            own: true,
+            sender_name: Some("Ada".into()),
+            at_ms: 120_000,
+            text: PreviewText::Written("secret".into()),
+            failed: true,
+            trust: Some(trust::TrustWarning {
+                severity: trust::TrustSeverity::Red,
+                reason: trust::TrustReason::UnsignedDevice,
+            }),
+        };
+        assert_eq!(
+            pending(read),
+            LatestMessage {
+                own: false,
+                sender_name: None,
+                at_ms: 120_000,
+                text: PreviewText::Written(String::new()),
+                failed: false,
+                trust: None,
+            }
+        );
     }
 
     #[test]
