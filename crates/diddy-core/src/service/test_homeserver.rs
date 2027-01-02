@@ -252,13 +252,13 @@ impl Respond for Homeserver {
                     return refusal(404, "M_NOT_FOUND");
                 };
                 *asked += 1;
-                let members = rooms.state.iter().filter_map(|(room, event)| {
-                    (event["type"] == "m.room.member").then(|| {
+                let members = (rooms.state.iter())
+                    .filter(|(_, event)| event["type"] == "m.room.member")
+                    .map(|(room, event)| {
                         let mut event = event.clone();
                         event["room_id"] = json!(room);
                         event
-                    })
-                });
+                    });
                 ok(json!({"chunk": members.collect::<Vec<_>>()}))
             }
             "sync" => {
