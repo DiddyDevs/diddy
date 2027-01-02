@@ -958,6 +958,7 @@ impl NameCache {
         &mut self,
         diffs: Vec<VectorDiff<Arc<SdkItem>>>,
     ) -> Vec<TimelineDiff> {
+        let diffs = last_sets(diffs);
         // Batch-prefetch all missing member profiles across the entire diff
         // batch in a single store read instead of once per diff entry.
         let mut wanted = Vec::new();
@@ -1298,6 +1299,27 @@ fn mentions_me(content: &TimelineItemContent, own_user_id: &UserId) -> bool {
     })
 }
 
+/// Drops each `Set` that a later `Set` of the same row replaces before any other
+/// change. A receipt event sends two `Set`s per reader, each with all receipts so
+/// far, and only the last one of a row is seen. Other changes may shift the rows,
+/// so nothing is dropped across them.
+fn last_sets<T>(diffs: Vec<VectorDiff<T>>) -> Vec<VectorDiff<T>> {
+    let mut later = HashSet::new();
+    let mut kept: Vec<_> = diffs
+        .into_iter()
+        .rev()
+        .filter(|diff| match diff {
+            VectorDiff::Set { index, .. } => later.insert(*index),
+            _ => {
+                later.clear();
+                true
+            }
+        })
+        .collect();
+    kept.reverse();
+    kept
+}
+
 /// Whether mentions of `users` (and of the whole room if `room`) include `own`.
 fn names_user<'a>(mut users: impl Iterator<Item = &'a str>, room: bool, own: &str) -> bool {
     room || users.any(|user| user == own)
@@ -1627,6 +1649,85 @@ mod tests {
         ImageMessageEventContent, RoomMessageEventContent,
     };
     use matrix_sdk::ruma::owned_mxc_uri;
+
+    /// Both lists leave a timeline of the items `0..len` the same.
+    fn assert_same_result(len: u32, diffs: &[VectorDiff<u32>]) {
+        let apply = |diffs: &[VectorDiff<u32>]| {
+            let mut items: Vector<u32> = (0..len).collect();
+            for diff in diffs {
+                diff.clone().apply(&mut items);
+            }
+            items
+        };
+        assert_eq!(apply(&last_sets(diffs.to_vec())), apply(diffs));
+    }
+
+    fn set(index: usize, value: u32) -> VectorDiff<u32> {
+        VectorDiff::Set { index, value }
+    }
+
+    #[test]
+    fn a_burst_of_receipts_sets_each_row_once() {
+        // Every reader leaves the one message and arrives at the other.
+        let diffs: Vec<_> = (10..20).flat_map(|v| [set(0, v), set(2, v + 10)]).collect();
+        assert_eq!(last_sets(diffs.clone()), [set(0, 19), set(2, 29)]);
+        assert_same_result(3, &diffs);
+    }
+
+    #[test]
+    fn sets_are_not_dropped_across_other_changes() {
+        let others = [
+            VectorDiff::Append {
+                values: [90, 91].into_iter().collect(),
+            },
+            VectorDiff::Clear,
+            VectorDiff::PushFront { value: 92 },
+            VectorDiff::PushBack { value: 93 },
+            VectorDiff::PopFront,
+            VectorDiff::PopBack,
+            VectorDiff::Insert {
+                index: 1,
+                value: 94,
+            },
+            VectorDiff::Remove { index: 0 },
+            VectorDiff::Truncate { length: 3 },
+            VectorDiff::Reset {
+                values: (50..55).collect(),
+            },
+        ];
+        for other in others {
+            // Row 1 is there after every one of them, except `Clear`.
+            let mut diffs = vec![set(1, 10), set(1, 11), other.clone()];
+            if other != VectorDiff::Clear {
+                diffs.extend([set(1, 12), set(1, 13)]);
+                assert_eq!(last_sets(diffs.clone()), [set(1, 11), other, set(1, 13)]);
+            }
+            assert_same_result(4, &diffs);
+        }
+    }
+
+    #[test]
+    fn dropping_replaced_sets_never_changes_the_result() {
+        // Every list of four changes from these, on a timeline of three.
+        let changes = [
+            set(0, 10),
+            set(0, 11),
+            set(1, 12),
+            VectorDiff::PushFront { value: 13 },
+            VectorDiff::PushBack { value: 14 },
+            VectorDiff::Insert {
+                index: 1,
+                value: 15,
+            },
+        ];
+        let count = changes.len();
+        for number in 0..count.pow(4) {
+            let diffs: Vec<_> = (0..4)
+                .map(|place| changes[number / count.pow(place) % count].clone())
+                .collect();
+            assert_same_result(3, &diffs);
+        }
+    }
 
     #[test]
     fn a_message_that_is_tried_again_waits_and_has_not_failed() {
