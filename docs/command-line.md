@@ -145,6 +145,8 @@ DIDDY_PROFILE_DIR=/data DIDDY_HOMESERVER=matrix.example.org DIDDY_USER=bot \
 
 Keep the profile on a volume, or the container is a new device after every start. `serve` only listens inside of the container; for the outside set `DIDDY_LISTEN=0.0.0.0:7878`. `diddy serve --check` is a health check.
 
+When it is stopped, `serve` takes no more requests, ends the event streams, answers each `event wait` with `"gap": true` and a cursor to go on from, and waits up to five seconds for the other answers it still owes; a second Ctrl-C skips that. Then the accounts are closed. That is usually quick, but can take 17 seconds in all if a command hangs, and Docker kills a container after ten. Give it 20: `docker run --stop-timeout 20`, or `stop_grace_period: 20s` in a compose file.
+
 | Variable | |
 | --- | --- |
 | `DIDDY_PROFILE_DIR` | Where everything is kept |
