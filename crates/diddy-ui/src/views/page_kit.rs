@@ -5,7 +5,8 @@
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, SharedString, Stateful, div, px,
+    AnyElement, App, Div, ElementId, Entity, FontWeight, Hsla, Pixels, SharedString, Stateful, div,
+    px,
 };
 
 use super::settings::cells::{RADIUS, pt};
@@ -83,7 +84,12 @@ pub fn page_body(id: impl Into<ElementId>) -> Stateful<Div> {
         .overflow_y_scroll()
         .px(px(16.))
         .pt(px(16.))
-        .pb(px(48.) + super::phone::insets().bottom)
+        .pb(page_foot())
+}
+
+/// The room left free under what a page scrolls.
+pub fn page_foot() -> Pixels {
+    px(48.) + super::phone::insets().bottom
 }
 
 /// The column inside [`page_body`]: its full width, up to [`CONTENT_WIDTH`]

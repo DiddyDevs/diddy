@@ -7,9 +7,8 @@ use std::rc::Rc;
 use diddy_core::{NotificationLevel, RoomSummary};
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, BoxShadow, ClickEvent, Context, Div, ElementId, FontWeight, Hsla,
-    MouseButton, MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div,
-    point, px,
+    AnyElement, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, Pixels, ScrollEvent, SharedString, Stateful, Window, canvas, div, px,
 };
 
 use super::membership::Menu;
@@ -44,18 +43,6 @@ fn name_strength(unread: Unread, active: bool, muted: bool) -> f32 {
     } else {
         0.7
     }
-}
-
-/// The ring of the row the keyboard is on, inside of it because the list
-/// cuts off what is outside.
-fn inner_ring(theme: &Theme) -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: theme.primary,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-        inset: true,
-    }]
 }
 
 impl Sidebar {
@@ -169,7 +156,7 @@ impl Sidebar {
                 rail::invite_badge(count),
                 theme,
             )
-            .when(focused, |el| el.shadow(inner_ring(theme)))
+            .when(focused, |el| el.shadow(focus::inner_ring(theme)))
             .on_click(cx.listener(|this, _, _, cx| this.open_invites(cx)));
         div().pb(px(12.)).child(row).into_any_element()
     }
@@ -386,7 +373,7 @@ impl Sidebar {
             .text_color(color)
             .when(active, |el| el.bg(theme.list_active))
             .when(!active, |el| el.hover(move |el| el.bg(hover)))
-            .when(focused, |el| el.shadow(inner_ring(theme)))
+            .when(focused, |el| el.shadow(focus::inner_ring(theme)))
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 let on_this = this.hovered_room.as_ref() == Some(&hovered_id);
                 if *hovered == on_this {
@@ -697,7 +684,7 @@ pub(super) fn category_header(
         .cursor_pointer()
         .text_color(rest)
         .hover(move |el| el.text_color(over))
-        .when(focused, |el| el.shadow(inner_ring(theme)))
+        .when(focused, |el| el.shadow(focus::inner_ring(theme)))
         .child(icon(
             if folded {
                 Icon::ChevronRight
