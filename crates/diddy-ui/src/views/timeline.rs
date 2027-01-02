@@ -1609,7 +1609,7 @@ impl TimelineView {
                 // Looked up in the index, so remeasured once it is up to date.
                 let mut thread_roots = HashSet::new();
                 for group in diff_groups(diffs) {
-                    // Every prepend affects runs, so the first diff suffices.
+                    // Every prepend and insert affects runs, so the first diff suffices.
                     if !refresh_runs {
                         refresh_runs = crate::state_rows_model::affects_runs(
                             &self.items,
