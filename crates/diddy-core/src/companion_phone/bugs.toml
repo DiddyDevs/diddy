@@ -52,6 +52,6 @@ rule = "a camera that is asked for and allowed comes on once the app is there"
 [[bug]]
 name = "phone-does-not-try-the-camera-again"
 file = "companion_phone.rs"
-find = "!background && work.started && work.wish.camera && !work.real.camera"
+find = "(work.camera_held || !work.real.camera)"
 plant = "false"
 rule = "a camera that is asked for and allowed comes on once the app is there"
