@@ -27,6 +27,7 @@ use super::pins::RoomPins;
 use super::{Core, CoreEvent, CoreFuture};
 use crate::events::RoomSummary;
 use crate::quotes::Originals;
+use crate::room_state::{self, ClientCounts, RoomCounts};
 use crate::timeline::{
     NameCache, TimelineItem, TimelineUpdate, is_stable_poll_event, is_unknown_message_type,
     shows_in_timeline,
@@ -242,7 +243,7 @@ struct ReadBatch {
 }
 
 impl ReadBatch {
-    fn answer(self, result: &Result<()>) {
+    fn answer<T>(self, result: &Result<T>) {
         for caller in self.waiting {
             let outcome = result
                 .as_ref()
@@ -766,6 +767,7 @@ impl Core {
 
     /// Marks only the events the user actually saw. A message received after
     /// switching rooms or losing focus must not advance a pending receipt.
+    /// The room counts as read at once, the receipt follows.
     pub fn mark_room_read_through(&self, room_id: String, event_id: String) -> CoreFuture<()> {
         // Enqueue in UI order, before spawning tasks on the worker pool.
         let room_id = match RoomId::parse(room_id) {
@@ -779,9 +781,12 @@ impl Core {
             Ok(event) => event,
             Err(err) => return Box::pin(async move { Err(err.into()) }),
         };
-        let (first, outcome) = reads.enqueue(event);
+        let (first, outcome) = reads.enqueue(event.clone());
+        let ticket = self.local_reads().ticket();
         let core = self.clone();
         self.run(async move {
+            let room = timeline.room().clone();
+            core.count_as_read(&room, ticket, event).await;
             if first {
                 crate::tasks::time::sleep(READ_RECEIPT_DEBOUNCE).await;
                 let _guard = reads.sending.lock().await;
@@ -794,11 +799,33 @@ impl Core {
                     batch.answer(&result);
                 }
             }
-            outcome
+            let result = outcome
                 .await
-                .context("the read receipt was not sent")?
-                .map_err(anyhow::Error::msg)
+                .context("the read receipt was not sent")
+                .and_then(|sent| sent.map_err(anyhow::Error::msg));
+            if result.is_err() {
+                core.count_again(&room, ticket);
+            }
+            result
         })
+    }
+
+    /// Takes what the user saw off the room's badge before the server knows, see
+    /// [`room_state::LocalReads`].
+    async fn count_as_read(&self, room: &Room, ticket: u64, target: OwnedEventId) {
+        // Without the event there is no telling what came after it: then the badge waits for
+        // the receipt.
+        if let Some((counts, unseen)) = room_state::counts_at(room, &target).await {
+            self.local_reads()
+                .mark(room.room_id(), ticket, Some(target), &counts, unseen);
+            self.emit_counts(&room.client());
+        }
+    }
+
+    /// The read with this ticket did not reach the server.
+    fn count_again(&self, room: &Room, ticket: u64) {
+        self.local_reads().failed(room.room_id(), ticket);
+        self.emit_counts(&room.client());
     }
 
     /// Explicit "Mark as Read" includes everything in the live timeline,
@@ -810,24 +837,59 @@ impl Core {
     /// Mark every unread room in Home or a space, or a single selected room.
     pub fn mark_rooms_read(&self, room_ids: Vec<String>) -> CoreFuture<()> {
         let core = self.clone();
+        let ticket = self.local_reads().ticket();
         self.run(async move {
             let client = core.client().await?;
-            mark_read_batch(&room_ids, |id| core.mark_one_read(&client, id)).await
+            core.count_all_as_read(&client, ticket, &room_ids);
+            mark_read_batch(&room_ids, |id| core.mark_one_read(&client, id, ticket)).await
         })
     }
 
-    async fn mark_one_read(&self, client: &Client, room_id: &str) -> Result<()> {
+    /// All rooms at once: their receipts go out a few at a time.
+    fn count_all_as_read(&self, client: &Client, ticket: u64, room_ids: &[String]) {
+        for room_id in room_ids {
+            let Some(room) = RoomId::parse(room_id)
+                .ok()
+                .and_then(|id| client.get_room(&id))
+                .filter(|room| room.state() == RoomState::Joined)
+            else {
+                continue;
+            };
+            let counts = RoomCounts::of(&room);
+            self.local_reads()
+                .mark(room.room_id(), ticket, None, &counts, ClientCounts::NONE);
+        }
+        self.emit_counts(client);
+    }
+
+    async fn mark_one_read(&self, client: &Client, room_id: &str, ticket: u64) -> Result<()> {
         let room_id = RoomId::parse(room_id)?;
-        let (timeline, reads) = match self.inner.timelines.read_state(&room_id) {
-            Some(state) => state,
-            None => {
-                let room = client.get_room(&room_id).context("unknown room")?;
-                if room.state() != RoomState::Joined {
-                    return Ok(());
-                }
-                // A temporary timeline must not evict one the user opened.
-                (Arc::new(build_timeline(&room).await?), Arc::default())
-            }
+        let room = client.get_room(&room_id).context("unknown room")?;
+        if room.state() != RoomState::Joined {
+            return Ok(());
+        }
+        let sent = self.send_newest_read(&room).await;
+        if !matches!(sent, Ok(true)) {
+            self.count_again(&room, ticket);
+        }
+        sent.map(|_| ())
+    }
+
+    /// Whether there was an event to send a receipt for.
+    async fn send_newest_read(&self, room: &Room) -> Result<bool> {
+        let Some((timeline, reads)) = self.inner.timelines.read_state(room.room_id()) else {
+            // No timeline only for this: building one reads the room's messages.
+            let public = self.inner.public_receipts.load(Ordering::Relaxed);
+            let Some(target) = room_state::newest_event(room).await else {
+                room.set_unread_flag(false)
+                    .await
+                    .map_err(crate::tasks::error)?;
+                return Ok(false);
+            };
+            room.send_multiple_receipts(read_receipts(target, public))
+                .await
+                .map_err(crate::tasks::error)?;
+            return Ok(true);
         };
         let _guard = reads.sending.lock().await;
         // An explicit read supersedes any queued automatic read.
@@ -1237,7 +1299,7 @@ impl Core {
     }
 }
 
-/// Limit both temporary timelines and concurrent requests to the homeserver.
+/// Limit concurrent requests to the homeserver.
 const MARK_READ_CONCURRENCY: usize = 4;
 
 /// Keep sending even if a room is slow or fails. Report the first failure in
@@ -1381,27 +1443,28 @@ fn read_receipts(target: OwnedEventId, public: bool) -> Receipts {
     }
 }
 
-/// Read receipt and fully-read marker on the latest event. The SDK skips
-/// receipts that would not move forward.
+/// Read receipt and fully-read marker on the latest event, if there is one,
+/// which the result says. The SDK skips receipts that would not move forward.
 ///
 /// The timeline shows the replies of threads too, so its receipt is
 /// unthreaded (MSC3771): reading the room reads the thread replies in it. The
 /// thread watcher counts such a receipt for every thread, see
 /// [`crate::threads::ThreadReadState::read_up_to_ms`].
-async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<()> {
+async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<bool> {
     if let Some(target) = timeline.latest_event_id().await {
         timeline
             .send_multiple_receipts(read_receipts(target, public))
             .await
             .map_err(crate::tasks::error)?;
+        Ok(true)
     } else {
         timeline
             .room()
             .set_unread_flag(false)
             .await
             .map_err(crate::tasks::error)?;
+        Ok(false)
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1696,6 +1759,106 @@ mod tests {
         assert_eq!(rooms_to_keep(&[1, 2, 3], &4, joined), [1, 3, 4]);
         // The one opened is subscribed whatever the user is in it.
         assert_eq!(rooms_to_keep(&[1], &2, joined), [1, 2]);
+    }
+
+    /// A core with a room in which `$1` and `$2` are unread, as the UI was told.
+    async fn two_unread(
+        server: &matrix_sdk::test_utils::mocks::MatrixMockServer,
+    ) -> (tempfile::TempDir, Core, Room) {
+        use serde_json::json;
+
+        let client = server.client_builder().build().await;
+        let own = client.user_id().unwrap().to_string();
+        let message = |id: &str| {
+            json!({
+                "type": "m.room.message", "event_id": id, "sender": "@a:example.org",
+                "origin_server_ts": 1, "content": {"msgtype": "m.text", "body": "hi"},
+            })
+        };
+        let member = json!({
+            "type": "m.room.member", "event_id": "$join", "sender": own, "state_key": own,
+            "origin_server_ts": 1, "content": {"membership": "join"},
+        });
+        let response = json!({"next_batch": "two", "rooms": {"join": {"!r:example.org": {
+            "state": {"events": [member]},
+            "timeline": {"events": [message("$1"), message("$2")]},
+            "unread_notifications": {"notification_count": 2, "highlight_count": 0},
+        }}}});
+        let _sync = server.mock_sync().ok_json(response).mount_as_scoped().await;
+        client.sync_once(Default::default()).await.unwrap();
+        let room = joined_room(&client, &RoomId::parse("!r:example.org").unwrap()).unwrap();
+        // The client counts after the response.
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while room.num_unread_notifications() != 2 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (core, _events) = Core::new(crate::paths::AppPaths::in_dir(dir.path())).unwrap();
+        core.emit_room_state(&client).await;
+        assert_eq!(unread(&core), 2);
+        (dir, core, room)
+    }
+
+    /// What the UI was told last.
+    fn unread(core: &Core) -> u64 {
+        core.known_rooms()[0].unread_notifications
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_room_counts_as_read_before_the_server_knows() {
+        use matrix_sdk::ruma::event_id;
+
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let (_dir, core, room) = two_unread(&server).await;
+        let [first, second, unknown] = std::array::from_fn(|_| core.local_reads().ticket());
+        core.count_as_read(&room, first, event_id!("$1").into())
+            .await;
+        assert_eq!(unread(&core), 1);
+        core.count_as_read(&room, second, event_id!("$2").into())
+            .await;
+        assert_eq!(unread(&core), 0);
+        // A list that is loaded meanwhile does not bring the old counts back.
+        core.emit_room_state(&room.client()).await;
+        assert_eq!(unread(&core), 0);
+        core.count_again(&room, second);
+        assert_eq!(unread(&core), 2);
+        // Nobody can tell how much came after it.
+        core.count_as_read(&room, unknown, event_id!("$gone").into())
+            .await;
+        assert_eq!(unread(&core), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn marking_a_room_read_needs_no_timeline_and_is_undone_if_it_fails() {
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let (_dir, core, room) = two_unread(&server).await;
+        let client = room.client();
+        let ids = [room.room_id().to_string()];
+
+        let ticket = core.local_reads().ticket();
+        core.count_all_as_read(&client, ticket, &ids);
+        assert_eq!(unread(&core), 0);
+        // Nothing is set up yet: 404.
+        let failed = core.mark_one_read(&client, &ids[0], ticket).await;
+        assert!(failed.is_err());
+        assert_eq!(unread(&core), 2);
+
+        let receipts = server.mock_send_read_markers().ok().expect(1);
+        let _receipts = receipts.mount_as_scoped().await;
+        let ticket = core.local_reads().ticket();
+        core.count_all_as_read(&client, ticket, &ids);
+        core.mark_one_read(&client, &ids[0], ticket).await.unwrap();
+        assert_eq!(unread(&core), 0);
+        assert_eq!(core.inner.timelines.size(), (0, 0));
+        let requests = server.server().received_requests().await.unwrap();
+        let sent = (requests.iter().rev())
+            .find(|request| request.url.path().ends_with("/read_markers"))
+            .unwrap();
+        let body: serde_json::Value = sent.body_json().unwrap();
+        assert_eq!(body["m.fully_read"], "$2");
     }
 
     #[test]
