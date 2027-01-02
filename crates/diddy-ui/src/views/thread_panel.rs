@@ -67,7 +67,7 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::thread_composer_model::ThreadComposer;
 use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
-    apply_group, diff_groups, is_group_start, is_shown, neighbours,
+    diff_groups, is_group_start, is_shown, neighbours,
 };
 use crate::unsent_model::{self, Place, Unsent, UnsentFile};
 
@@ -667,10 +667,9 @@ impl ThreadPanel {
             TimelineUpdate::Diffs(diffs) => {
                 let mut batch = IndexBatch::default();
                 for group in diff_groups(diffs) {
-                    if let Some(change) = apply_group(&mut self.items, group) {
+                    if let Some(change) = batch.apply(&mut self.items, group) {
                         self.read_up_to.invalidate();
                         timeline::sync_event_rcs(&mut self.event_rcs, &change);
-                        batch.note(&change, self.items.len());
                         self.hover.rows_changed(&change);
                         match &change {
                             RowChange::Splice { range, count } => {
