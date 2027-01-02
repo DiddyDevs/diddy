@@ -145,6 +145,17 @@ impl Restore {
         self.pending.is_some()
     }
 
+    /// The saved room of the login `turn`, for its timeline to be built while the lists still
+    /// arrive. `None` once that login no longer restores, and where [`Self::take`] would open no
+    /// room: on a phone, and for a lobby.
+    pub fn room_to_prepare(&self, turn: u64, phone: bool) -> Option<&str> {
+        if phone || self.turn != turn {
+            return None;
+        }
+        let saved = self.pending.as_ref()?.saved.as_ref()?;
+        saved.room.as_deref().filter(|_| saved.lobby.is_none())
+    }
+
     pub fn clear(&mut self) {
         self.turn += 1;
         self.pending = None;
@@ -359,6 +370,39 @@ mod tests {
                 ..Default::default()
             })
         );
+    }
+
+    #[test]
+    fn only_the_room_about_to_be_restored_is_prepared() {
+        let saved = SavedPlace {
+            room: Some("!r".into()),
+            ..Default::default()
+        };
+        let mut restore = Restore::default();
+        let turn = restore.start(0);
+        assert_eq!(restore.room_to_prepare(turn, false), None);
+        restore.loaded(turn, Some(saved.clone()));
+        assert_eq!(restore.room_to_prepare(turn, false), Some("!r"));
+        assert_eq!(restore.room_to_prepare(turn, true), None);
+
+        // Another account showed up, and its own file has been read.
+        let next = restore.start(0);
+        restore.loaded(next, Some(saved.clone()));
+        assert_eq!(restore.room_to_prepare(turn, false), None);
+        restore.clear();
+        assert_eq!(restore.room_to_prepare(next, false), None);
+
+        for place in [
+            SavedPlace::default(),
+            SavedPlace {
+                lobby: Some("!s".into()),
+                ..saved
+            },
+        ] {
+            let turn = restore.start(0);
+            restore.loaded(turn, Some(place));
+            assert_eq!(restore.room_to_prepare(turn, false), None);
+        }
     }
 
     #[test]
