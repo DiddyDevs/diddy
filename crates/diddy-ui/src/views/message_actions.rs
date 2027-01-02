@@ -376,14 +376,14 @@ pub fn reaction_key_element(key: &str, view: Option<EntityId>, cx: &mut App) -> 
 
 /// Reaction chips under a message: emoji and count, highlighted if ours,
 /// with the names in a tooltip. Clicking toggles our reaction.
-/// An optional "Add Reaction" chip keeps its place even when hidden.
+/// `add` comes after them, see [`add_reaction_room`].
 #[allow(clippy::too_many_arguments)]
 pub fn reaction_row(
     row: usize,
     event: &Rc<EventItem>,
     handler: &ActionHandler,
     interactive: bool,
-    add: Option<bool>,
+    add: Option<AnyElement>,
     theme: &Theme,
     view: Option<EntityId>,
     cx: &mut App,
@@ -457,30 +457,45 @@ pub fn reaction_row(
         )
         .into_any_element()
     });
-    let add = add.filter(|_| interactive).map(|shown| {
-        let handler = handler.clone();
-        let hover = theme.foreground.opacity(0.11);
-        chip_frame(ElementId::NamedInteger("add-reaction".into(), row as u64))
-            .border_color(theme.foreground.opacity(0.10))
-            .bg(theme.foreground.opacity(0.06))
-            .text_color(theme.foreground.opacity(0.8))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .when(!shown, |el| el.invisible())
-            .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Add Reaction"), cx))
-            .on_click(move |_, window, cx| handler(MessageAction::OpenPicker, window, cx))
-            .child(icon(Icon::SmilePlus, px(16.)))
-    });
     Some(
         h_flex()
             .flex_wrap()
             .gap(px(4.))
             .pt(px(ATTACHMENT_GAP))
             .children(chips)
-            .children(add)
+            .children(add.filter(|_| interactive))
             .into_any_element(),
     )
 }
+
+/// The button after the reactions of a message under the pointer.
+pub fn add_reaction(row: usize, handler: &ActionHandler, theme: &Theme) -> AnyElement {
+    let handler = handler.clone();
+    let hover = theme.foreground.opacity(0.11);
+    chip_frame(ElementId::NamedInteger("add-reaction".into(), row as u64))
+        .border_color(theme.foreground.opacity(0.10))
+        .bg(theme.foreground.opacity(0.06))
+        .text_color(theme.foreground.opacity(0.8))
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .tooltip(|_, cx| Tooltip::text(diddy_i18n::t!("Add Reaction"), cx))
+        .on_click(move |_, window, cx| handler(MessageAction::OpenPicker, window, cx))
+        .child(icon(Icon::SmilePlus, px(ADD_ICON)))
+        .into_any_element()
+}
+
+/// The room [`add_reaction`] takes, kept free for it. `place` notes where that is.
+pub fn add_reaction_room(row: usize, place: AnyElement) -> AnyElement {
+    let id = ElementId::NamedInteger("add-reaction-room".into(), row as u64);
+    div()
+        .relative()
+        .flex_none()
+        .child(chip_frame(id).child(div().size(px(ADD_ICON))).invisible())
+        .child(place)
+        .into_any_element()
+}
+
+const ADD_ICON: f32 = 16.;
 
 /// The pill of a reaction: one size for all of them.
 fn chip_frame(id: ElementId) -> Stateful<Div> {

@@ -7,8 +7,8 @@ use diddy_core::CoreEvent;
 use diddy_core::slash_commands::parse_slash_command;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, StyleRefinement,
-    Task, Window, div, px,
+    Bounds, Entity, ExternalPaths, Focusable, FontWeight, Pixels, SharedString, Task, Window, div,
+    px,
 };
 
 use super::attachments::{Attachments, AttachmentsEvent};
@@ -21,7 +21,7 @@ use super::poll_dialog::PollDialog;
 use super::profile_card::ProfileCard;
 use super::room_menu::RoomMenu;
 use super::text_viewer::{TextViewer, TextViewerEvent};
-use super::timeline::TimelineView;
+use super::timeline::{TimelineView, with_layers};
 use super::voice_recorder::{VoiceEvent, VoiceRecorderButton, notice_after_input};
 use super::{
     CallHeaderButton, CallView, CallViewEvent, SecurityCenter, Sidebar, SidebarEvent, SpaceRail,
@@ -919,22 +919,7 @@ impl Workspace {
         v_flex()
             .flex_1()
             .min_h_0()
-            // Cached: the composer's blinking cursor and typing redraw
-            // the workspace, but not the messages unless the timeline
-            // itself changed (#533).
-            .child(
-                v_flex()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .child(
-                        self.timeline
-                            .clone()
-                            .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
-                    )
-                    .child(self.timeline.read(cx).typing_pill()),
-            )
+            .child(with_layers(&self.timeline, cx).child(self.timeline.read(cx).typing_pill()))
             .child(composer)
     }
 

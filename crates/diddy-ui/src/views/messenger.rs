@@ -327,7 +327,7 @@ pub(super) struct Parts {
     pub stamp: Option<(StampPlace, Stamp)>,
     /// The mark of a message nobody vouches for.
     pub mark: Option<AnyElement>,
-    /// The action bar while the pointer is on the message.
+    /// The action bar, or what notes its place.
     pub bar: Option<AnyElement>,
     /// Reactions, the thread and why it was not sent.
     pub below: Vec<AnyElement>,
