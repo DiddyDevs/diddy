@@ -38,6 +38,6 @@ rule = "an editor says when its message was changed by something else"
 [[bug]]
 name = "unsaved-edit-takes-its-own-save-for-a-change-elsewhere"
 file = "unsaved_edit_model.rs"
-find = "self.seen.push(body);"
-plant = "drop(body);"
+find = "self.seen.push(body)"
+plant = "drop(body)"
 rule = "an editor says when its message was changed by something else"
