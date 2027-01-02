@@ -56,8 +56,8 @@ The changes, each marked "Diddy patch":
 - `src/wgpu_context.rs`, `SHARED_BLOCK`: the memory blocks that small textures
   share stay at 4 MB instead of growing from 8 to 64 MB. The allocator always
   keeps one, and video must not leave a large one behind.
-- `src/wgpu_atlas.rs`: the first page of each kind of tile is 512 × 512 instead
-  of 1024 × 1024 (1 instead of 4 MiB in colour), and images over 128 pixels get
+- `src/wgpu_atlas.rs`: the first page of each kind of tile is 256 × 256 and the
+  others are 512 × 512, instead of 1024 × 1024 for all (4 MiB in colour), and images over 128 pixels get
   a texture of their own, which goes with them. On shared pages they left holes
   that the avatars next to them kept alive.
 - `src/wgpu_atlas.rs`: such an image goes to its texture when it is added and
@@ -78,6 +78,9 @@ The changes, each marked "Diddy patch":
   texture of the image, converted and scaled. Upstream takes only BGRA. Software adapters are left
   out, and after an error the processor converts the pictures again (`converts_planes`). The tests
   are in `crates/diddy/tests/planar_video.rs`.
+- `src/wgpu_renderer.rs`: the depth buffer has 16 instead of 32 bits for a pixel, and the buffer
+  for instances starts with 256 KiB instead of 2 MiB and grows as before.
+- `Cargo.toml`: no Metal and WebGPU backends of `wgpu` on Linux and FreeBSD.
 - `src/wgpu_renderer.rs`: no pipeline for `surfaces`, which this renderer never
   draws. The graphics context goes with the last window (`impl Drop for
   WgpuRenderer`), so an app in the tray keeps no driver memory; the next

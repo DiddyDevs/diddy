@@ -180,6 +180,15 @@ const RUNTIME_THREAD_STACK: usize = 16 << 20;
 #[cfg(not(target_family = "wasm"))]
 const HEADLESS_WORKERS: usize = 2;
 
+/// The most threads for work that blocks. They come when they are needed and go
+/// after ten seconds without work, so a lower limit saves no memory at rest. All
+/// accounts open their four stores at the same time, each on such a thread that
+/// waits for others ([`open_stores`]): with too few, nothing opens any more.
+#[cfg(not(target_family = "wasm"))]
+const BLOCKING_THREADS: usize = 32;
+#[cfg(not(target_family = "wasm"))]
+const _: () = assert!(BLOCKING_THREADS > 4 * (1 + crate::accounts::MAX_BACKGROUND_ACCOUNTS));
+
 /// Shared across all accounts of one process so background accounts do not
 /// spin up duplicate multi-threaded Tokio runtimes and thread pools.
 #[cfg(not(target_family = "wasm"))]
@@ -196,7 +205,7 @@ impl SharedRuntime {
             builder.worker_threads(workers);
         }
         let runtime = builder
-            .max_blocking_threads(32)
+            .max_blocking_threads(BLOCKING_THREADS)
             .thread_stack_size(RUNTIME_THREAD_STACK)
             .thread_name("diddy-core")
             .enable_all()
@@ -388,23 +397,25 @@ struct Active {
 #[cfg(not(target_family = "wasm"))]
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
-/// Connections per SQLite database, one of them for writing. An account has
-/// four databases and a connection, once opened, keeps its page cache and
-/// buffers for the session. The SDK would allow one per CPU core.
+/// Connections per SQLite database, one for writing and one for concurrent
+/// reads. An account has four databases and each open connection keeps its own
+/// page cache and buffers for the session. The SDK clamps pools to at least 2.
 #[cfg(not(target_family = "wasm"))]
-const STORE_CONNECTIONS: usize = 4;
+const STORE_CONNECTIONS: usize = 2;
+#[cfg(not(target_family = "wasm"))]
+const STORE_CACHE: u32 = 128_000;
 
 /// The same for an account that starts in the background, which only syncs:
-/// one connection to write and one to read, each with less cache.
+/// two connections per database with less cache.
 #[cfg(not(target_family = "wasm"))]
 const BACKGROUND_STORE_CONNECTIONS: usize = 2;
 #[cfg(not(target_family = "wasm"))]
-const BACKGROUND_STORE_CACHE: u32 = 100_000;
+const BACKGROUND_STORE_CACHE: u32 = 64_000;
 
 /// The store configuration every client of this process opens (#594): the
-/// SDK's low-memory defaults with an even smaller connection pool — a
-/// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
-/// would take the machine-wide defaults.
+/// SDK's low-memory defaults, among them a 2 MB journal limit, with a smaller
+/// connection pool and page cache. Values are encrypted one by one, so a larger
+/// page cache speeds up little and is there once per connection.
 ///
 /// A random passphrase is used as a key. The SDK still opens a store that was
 /// written with it as a passphrase, and rewrites its cipher for the key then,
@@ -412,7 +423,8 @@ const BACKGROUND_STORE_CACHE: u32 = 100_000;
 #[cfg(not(target_family = "wasm"))]
 fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
     let config = matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
-        .pool_max_size(STORE_CONNECTIONS);
+        .pool_max_size(STORE_CONNECTIONS)
+        .cache_size(STORE_CACHE);
     match random_store_key(passphrase) {
         Some(key) => config.high_entropy_passphrase(
             Some(&key),
@@ -990,6 +1002,7 @@ impl Core {
         self.inner.bots.drop_unwatched();
         self.inner.packs.drop_unwatched();
         self.inner.profiles.release_memory();
+        self.inner.thread_watch.invalidate_lists();
         self.inner.members.release_memory();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
@@ -1521,7 +1534,8 @@ impl Core {
         let sync = Arc::new(
             SyncService::builder(client.clone())
                 .with_offline_mode()
-                // A burst of messages can arrive between sync responses.
+                // A burst of messages can arrive between sync responses. What is
+                // past the limit is in no response, and nobody is notified of it.
                 .with_room_list_timeline_limit(20)
                 .build()
                 .await
@@ -2481,6 +2495,30 @@ mod tests {
         assert!(open("wrong").await.is_err());
     }
 
+    /// Every store is opened on a blocking thread that waits for other blocking threads. With
+    /// too few of them all accounts wait for each other, and the app never gets past its start.
+    #[test]
+    fn all_accounts_open_their_stores_at_the_same_time() {
+        let accounts = 1 + crate::accounts::MAX_BACKGROUND_ACCOUNTS;
+        let dirs: Vec<_> = (0..accounts)
+            .map(|_| tempfile::tempdir().unwrap())
+            .collect();
+        let runtime = SharedRuntime::new(Some(crate::accounts::FOREGROUND_WORKERS)).unwrap();
+        let (opened, results) = std::sync::mpsc::channel();
+        for dir in &dirs {
+            let (path, opened) = (dir.path().to_owned(), opened.clone());
+            runtime.spawn(async move {
+                let lock = CrossProcessLockConfig::SingleProcess;
+                let stores = open_stores(&path, STORE_PASSPHRASE, false, lock).await;
+                let _ = opened.send(stores.map(drop));
+            });
+        }
+        for _ in 0..accounts {
+            let stores = results.recv_timeout(std::time::Duration::from_secs(60));
+            stores.expect("the accounts wait for each other").unwrap();
+        }
+    }
+
     #[allow(clippy::disallowed_methods)]
     #[tokio::test(flavor = "multi_thread")]
     async fn stores_created_in_parallel_still_open_with_the_sdk_builder() {
@@ -2518,7 +2556,7 @@ mod tests {
         );
 
         for (on_screen, expected_pool, expected_cache) in [
-            (true, STORE_CONNECTIONS, 500_000u32),
+            (true, STORE_CONNECTIONS, STORE_CACHE),
             (false, BACKGROUND_STORE_CONNECTIONS, BACKGROUND_STORE_CACHE),
         ] {
             let configs = session_store_configs(Path::new("store"), "pass", on_screen);

@@ -33,6 +33,8 @@ The changes, each marked "Diddy patch":
   rate of the first monitor, once. It also asks for Mailbox as on Wayland, so that a timer that runs
   ahead of the display does not block the UI thread. The test is in
   `crates/diddy/tests/x11_monitor.rs`.
+- `src/linux/dispatcher.rs`: two to four threads for background work instead of one per core of
+  the processor. Each keeps its stack and a heap of its own.
 - `Cargo.toml` asks for `ashpd` 0.14, which the tree has already through `oo7`, instead of 0.13.
   Its inhibit flags need no `enumflags2` (`platform.rs`), and with it comes zbus 6, whose builder
   methods give no `Result` any more (`power.rs`).

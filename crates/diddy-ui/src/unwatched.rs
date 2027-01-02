@@ -17,12 +17,17 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn release(cx: &mut App) {
+/// What the next room that is opened or the next text that is typed loads again.
+pub(crate) fn release_caches(cx: &mut App) {
     AppState::global(cx).read(cx).release_memory();
+    spelling::drop_dictionaries(cx);
+}
+
+pub(crate) fn release(cx: &mut App) {
+    release_caches(cx);
     crate::media_budget::release_unseen(cx);
     crate::originals::clear(cx);
     crate::nameplate_video::release(cx);
     crate::video_player::release_paused(cx);
     crate::track_player::release_paused(cx);
-    spelling::drop_dictionaries(cx);
 }

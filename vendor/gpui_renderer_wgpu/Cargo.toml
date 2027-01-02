@@ -158,11 +158,9 @@ features = ["wgsl-in"]
 version = "31.0.1"
 features = [
     "std",
-    "metal",
     "gles",
     "vulkan",
     "wgsl",
-    "webgpu",
 ]
 default-features = false
 

@@ -24,7 +24,7 @@ const NOT_SAVED_KEY: &str = "dictionary-not-saved";
 
 /// How long the dictionaries stay after the last text that asked for them.
 /// Loading them again takes a fraction of a second.
-const KEEP: Duration = Duration::from_secs(5 * 60);
+const KEEP: Duration = Duration::from_secs(60);
 
 struct Spelling {
     speller: Option<Arc<Speller>>,

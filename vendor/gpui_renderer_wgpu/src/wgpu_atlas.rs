@@ -22,14 +22,14 @@ use crate::planar::{self, PlanarPainter, PlanarPicture};
 use crate::spares::{KEPT_FOR, Spares};
 
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-    width: DevicePixels(1024),
-    height: DevicePixels(1024),
+    width: DevicePixels(512),
+    height: DevicePixels(512),
 };
 
 /// Diddy patch: the first page of a kind. Much of what is drawn fits into it.
 const FIRST_ATLAS_SIZE: Size<DevicePixels> = Size {
-    width: DevicePixels(512),
-    height: DevicePixels(512),
+    width: DevicePixels(256),
+    height: DevicePixels(256),
 };
 
 const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;

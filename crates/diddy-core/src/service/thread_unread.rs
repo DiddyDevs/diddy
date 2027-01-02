@@ -180,7 +180,8 @@ impl ThreadWatch {
         self.lists().remove(room_id);
     }
 
-    /// Drops all cached thread lists (e.g. after a lagged sync stream).
+    /// Drops all cached thread lists (e.g. after a lagged sync stream, or when
+    /// nobody looks at Diddy).
     pub(super) fn invalidate_lists(&self) {
         self.lists().clear();
     }
