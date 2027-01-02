@@ -1,8 +1,11 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
+use matrix_sdk::cross_process_lock::MappedCrossProcessLockState;
+use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::room::{Messages, MessagesOptions};
 use matrix_sdk::ruma::api::client::filter::RoomEventFilter;
 use matrix_sdk::ruma::api::client::search::search_events::v3::{
@@ -11,7 +14,7 @@ use matrix_sdk::ruma::api::client::search::search_events::v3::{
 use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::ignored_user_list::IgnoredUserListEventContent;
 use matrix_sdk::ruma::{OwnedRoomId, OwnedUserId, RoomId, UInt, UserId};
-use matrix_sdk::{Client, RoomState};
+use matrix_sdk::{Client, Room, RoomState};
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, oneshot};
@@ -89,6 +92,12 @@ pub const HISTORY_ROUNDS: usize = 5;
 /// …or once it has found this many messages.
 pub const HISTORY_HITS: usize = 20;
 
+/// The most messages [`Core::search_stored_history`] finds: older ones come with the rounds.
+const STORED_HITS: usize = 200;
+
+/// Stored messages looked at together, so that not all of a large room are unpacked at once.
+const STORED_CHUNK: usize = 1000;
+
 /// One stretch of a room's history, searched on this device by [`Core::search_room_history`] or
 /// [`Core::search_history_round`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -101,6 +110,9 @@ pub struct HistoryPage {
     pub searched_to_ms: Option<u64>,
     /// Messages that could not be searched, as their key is not here.
     pub unreadable: usize,
+    /// The event IDs of everything that was read, found or not. What a preview had of these may
+    /// have been edited or deleted since.
+    pub read: HashSet<String>,
 }
 
 impl HistoryPage {
@@ -118,6 +130,7 @@ impl HistoryPage {
             .chain(older.searched_to_ms)
             .min();
         self.unreadable += older.unreadable;
+        self.read.extend(older.read);
     }
 }
 
@@ -288,16 +301,152 @@ fn history_hits(
         .collect()
 }
 
+/// Whether `event` is a message that stayed encrypted.
+fn locked(event: &Value) -> bool {
+    event["type"] == "m.room.encrypted" && event["unsigned"]["redacted_because"].is_null()
+}
+
 /// How many of `events` are messages that stayed encrypted.
 fn unreadable(events: &[Value], cutoff: Option<u64>) -> usize {
     events
         .iter()
-        .filter(|event| {
-            event["type"] == "m.room.encrypted"
-                && event["unsigned"]["redacted_because"].is_null()
-                && !event_expired(event, cutoff)
-        })
+        .filter(|event| locked(event) && !event_expired(event, cutoff))
         .count()
+}
+
+/// The [`HistoryPage::read`] of `events`.
+fn read_ids(events: &[Value]) -> HashSet<String> {
+    events
+        .iter()
+        .filter(|event| !locked(event))
+        .filter_map(|event| Some(event["event_id"].as_str()?.to_owned()))
+        .collect()
+}
+
+/// `event` as JSON.
+fn as_json(event: &TimelineEvent) -> Option<Value> {
+    serde_json::from_str(event.raw().json().get()).ok()
+}
+
+/// The newest [`STORED_HITS`] messages among `events`, in any order, that contain `term`, newest
+/// first, and the events they are. Goes by [`history_hits`], chunk by chunk as the rounds do.
+fn stored_hits(
+    events: Vec<TimelineEvent>,
+    term: &str,
+    cutoff: Option<u64>,
+    ignored: &HashSet<String>,
+) -> (Vec<RawHit>, Vec<TimelineEvent>) {
+    // Events from before the SDK kept the time next to them have it only inside.
+    let sent = |event: &TimelineEvent| {
+        event
+            .timestamp
+            .map(|at| u64::from(at.get()))
+            .or_else(|| event.raw().get_field("origin_server_ts").ok().flatten())
+            .unwrap_or(0)
+    };
+    let mut events: Vec<(u64, TimelineEvent)> = events
+        .into_iter()
+        .map(|event| (sent(&event), event))
+        .collect();
+    events.sort_by_key(|(sent, _)| Reverse(*sent));
+    let mut trail = Trail::default();
+    let mut hits = Vec::new();
+    for chunk in events.chunks(STORED_CHUNK) {
+        let json: Vec<Value> = chunk
+            .iter()
+            .filter_map(|(_, event)| as_json(event))
+            .collect();
+        hits.extend(history_hits(&json, &trail.edits, term, cutoff, ignored));
+        if hits.len() >= STORED_HITS {
+            hits.truncate(STORED_HITS);
+            break;
+        }
+        trail.keep_edits(&json);
+    }
+    let found: HashSet<&str> = hits.iter().map(|hit| hit.event.event_id.as_str()).collect();
+    let events = events
+        .into_iter()
+        .map(|(_, event)| event)
+        .filter(|event| {
+            event
+                .event_id()
+                .is_some_and(|id| found.contains(id.as_str()))
+        })
+        .collect();
+    (hits, events)
+}
+
+/// The messages of `room` that the event cache has stored, in no order, edits included. Locked
+/// ones are left out: the SDK stores them again once it has read them.
+async fn stored_messages(room: &Room) -> Result<Vec<TimelineEvent>> {
+    let client = room.client();
+    let store = client
+        .event_cache_store()
+        .lock()
+        .await
+        .map_err(crate::tasks::error)?;
+    // Dirty only means that what the SDK has in memory is behind the store.
+    let (MappedCrossProcessLockState::Clean(store) | MappedCrossProcessLockState::Dirty(store)) =
+        store;
+    store
+        .get_room_events(room.room_id(), Some("m.room.message"), None)
+        .await
+        .map_err(crate::tasks::error)
+}
+
+/// What [`Core::search_stored_history`] finds in `room`.
+async fn search_stored(
+    room: &Room,
+    term: String,
+    cutoff: Option<u64>,
+    ignored: HashSet<String>,
+) -> Result<Vec<SearchHit>> {
+    let stored = stored_messages(room).await?;
+    let (hits, events, term) = crate::tasks::task::spawn_blocking(move || {
+        let (hits, events) = stored_hits(stored, &term, cutoff, &ignored);
+        (hits, events, term)
+    })
+    .await
+    .map_err(crate::tasks::error)?;
+    Ok(shown_hits(room, hits, &events, &term).await)
+}
+
+/// `hits` of `room` with the names of their senders and their warnings. `events` has the event
+/// of each.
+async fn shown_hits(
+    room: &Room,
+    mut hits: Vec<RawHit>,
+    events: &[TimelineEvent],
+    term: &str,
+) -> Vec<SearchHit> {
+    let senders: Vec<OwnedUserId> = hits
+        .iter()
+        .filter_map(|hit| UserId::parse(&hit.event.sender).ok())
+        .collect();
+    let senders = distinct_users(senders.iter().map(|sender| &**sender));
+    let profiles = member_profiles(room, &senders).await.unwrap_or_default();
+    for hit in &mut hits {
+        hit.profile_name = UserId::parse(&hit.event.sender)
+            .ok()
+            .and_then(|sender| profiles.get(&sender)?.name.clone());
+    }
+    let mut hits = resolve_hits(
+        hits,
+        Some(room.room_id().as_str()),
+        &[term.to_owned()],
+        term,
+    );
+    for hit in &mut hits {
+        let event = events.iter().find(|event| {
+            event
+                .event_id()
+                .is_some_and(|id| id.as_str() == hit.event_id)
+        });
+        if let Some(event) = event {
+            hit.trust = trust::of_event(room, event).await;
+        }
+    }
+    hits
 }
 
 /// The people the account blocks, as far as the last sync told.
@@ -311,6 +460,22 @@ async fn ignored_senders(client: &Client) -> HashSet<String> {
     list.and_then(|list| list.deserialize().ok())
         .map(|list| ignored_user_ids(&list).into_iter().collect())
         .unwrap_or_default()
+}
+
+/// What a search of a room's history goes by.
+struct HistorySearch {
+    room: Room,
+    /// Messages from before this have expired.
+    cutoff: Option<u64>,
+    ignored: HashSet<String>,
+}
+
+/// `term` without the space around it, if there is anything to look for.
+fn searched_term(term: &str) -> Result<String> {
+    match term.trim() {
+        "" => Err(anyhow!(SearchFailure::EmptyQuery.message())),
+        term => Ok(term.to_owned()),
+    }
 }
 
 impl Core {
@@ -374,17 +539,30 @@ impl Core {
         })
     }
 
-    async fn history_round(
+    /// What the events stored on this device have for a search through a room's history, newest
+    /// first: to show while [`Core::search_history_round`] asks the server. Needs no request, but
+    /// the store has gaps and may have missed an edit or a deletion, so it does not stand for
+    /// any stretch of the history, and a round that has [`HistoryPage::read`] a message knows
+    /// better.
+    pub fn search_stored_history(
         &self,
-        room_id: &str,
-        term: &str,
-        from: Option<String>,
-        trail: &mut Trail,
-    ) -> Result<HistoryPage> {
-        let term = term.trim().to_owned();
-        if term.is_empty() {
-            return Err(anyhow!(SearchFailure::EmptyQuery.message()));
-        }
+        room_id: String,
+        term: String,
+    ) -> CoreFuture<Vec<SearchHit>> {
+        let core = self.clone();
+        self.run(async move {
+            let term = searched_term(&term)?;
+            let HistorySearch {
+                room,
+                cutoff,
+                ignored,
+            } = core.history_search(&room_id).await?;
+            search_stored(&room, term, cutoff, ignored).await
+        })
+    }
+
+    /// The room a search of its history looks in, and what it leaves out.
+    async fn history_search(&self, room_id: &str) -> Result<HistorySearch> {
         let room_id =
             RoomId::parse(room_id).map_err(|_| anyhow!(SearchFailure::BadRoom.message()))?;
         let client = self.client().await?;
@@ -392,8 +570,26 @@ impl Core {
             .get_room(&room_id)
             .filter(|room| room.state() == RoomState::Joined)
             .context(diddy_i18n::t!("You are not in this room."))?;
-        let cutoff = self.retention_cutoff(&room).await;
-        let ignored = ignored_senders(&client).await;
+        Ok(HistorySearch {
+            cutoff: self.retention_cutoff(&room).await,
+            ignored: ignored_senders(&client).await,
+            room,
+        })
+    }
+
+    async fn history_round(
+        &self,
+        room_id: &str,
+        term: &str,
+        from: Option<String>,
+        trail: &mut Trail,
+    ) -> Result<HistoryPage> {
+        let term = searched_term(term)?;
+        let HistorySearch {
+            room,
+            cutoff,
+            ignored,
+        } = self.history_search(room_id).await?;
 
         let mut options = MessagesOptions::backward();
         options.limit = UInt::from(HISTORY_PAGE_SIZE);
@@ -408,7 +604,7 @@ impl Core {
         let mut events: Vec<Value> = Vec::new();
         let mut read = Vec::new();
         for event in with_backed_up_keys(&room, chunk, &mut trail.asked).await {
-            let Ok(json) = serde_json::from_str::<Value>(event.raw().json().get()) else {
+            let Some(json) = as_json(&event) else {
                 continue;
             };
             events.push(json);
@@ -424,39 +620,15 @@ impl Core {
             next = None;
         }
         let searched_to_ms = times().min();
-        let mut raw_hits = history_hits(&events, &trail.edits, &term, cutoff, &ignored);
+        let raw_hits = history_hits(&events, &trail.edits, &term, cutoff, &ignored);
         trail.keep_edits(&events);
-
-        let senders: Vec<OwnedUserId> = raw_hits
-            .iter()
-            .filter_map(|hit| UserId::parse(&hit.event.sender).ok())
-            .collect();
-        let senders = distinct_users(senders.iter().map(|sender| &**sender));
-        let profiles = member_profiles(&room, &senders).await.unwrap_or_default();
-        for hit in &mut raw_hits {
-            hit.profile_name = UserId::parse(&hit.event.sender)
-                .ok()
-                .and_then(|sender| profiles.get(&sender)?.name.clone());
-        }
-        let mut hits = resolve_hits(
-            raw_hits,
-            Some(room.room_id().as_str()),
-            std::slice::from_ref(&term),
-            &term,
-        );
-        for hit in &mut hits {
-            let at = events
-                .iter()
-                .position(|event| event["event_id"] == hit.event_id.as_str());
-            if let Some(at) = at {
-                hit.trust = trust::of_event(&room, &read[at]).await;
-            }
-        }
+        let hits = shown_hits(&room, raw_hits, &read, &term).await;
         Ok(HistoryPage {
             hits,
             next,
             searched_to_ms,
             unreadable: unreadable(&events, cutoff),
+            read: read_ids(&events),
         })
     }
 
@@ -917,10 +1089,13 @@ fn fold(c: char) -> char {
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::api::error::{ErrorKind, LimitExceededErrorData};
+    use matrix_sdk::ruma::serde::Raw;
+    use matrix_sdk::test_utils::mocks::MatrixMockServer;
     use serde_json::json;
 
     use super::*;
     use crate::TrustReason;
+    use crate::trust::server_tests::{ENCRYPTED_SINCE, joined_room, sync_room};
 
     fn raw(value: serde_json::Value, profile_name: Option<&str>) -> RawHit {
         RawHit {
@@ -1065,6 +1240,7 @@ mod tests {
             next: Some("t1".into()),
             searched_to_ms: Some(20),
             unreadable: 1,
+            read: HashSet::from(["$c".into(), "$b".into()]),
         });
         assert_eq!(page.next.as_deref(), Some("t1"));
         page.append(HistoryPage {
@@ -1072,6 +1248,7 @@ mod tests {
             next: None,
             searched_to_ms: Some(5),
             unreadable: 2,
+            read: HashSet::from(["$b".into(), "$a".into()]),
         });
         assert_eq!(
             page,
@@ -1080,6 +1257,7 @@ mod tests {
                 next: None,
                 searched_to_ms: Some(5),
                 unreadable: 3,
+                read: HashSet::from(["$a".into(), "$b".into(), "$c".into()]),
             }
         );
     }
@@ -1139,6 +1317,133 @@ mod tests {
             message("$a", "@a:x", 20, "hi"),
         ];
         assert_eq!(unreadable(&events, Some(10)), 1);
+    }
+
+    #[test]
+    fn a_round_has_read_what_did_not_stay_encrypted() {
+        let event = |id: &str, kind: &str| json!({"type": kind, "event_id": id});
+        let mut deleted = event("$deleted", "m.room.encrypted");
+        deleted["unsigned"] = json!({"redacted_because": {"type": "m.room.redaction"}});
+        let events = [
+            event("$read", "m.room.message"),
+            event("$locked", "m.room.encrypted"),
+            deleted,
+        ];
+        let read = HashSet::from(["$read".to_owned(), "$deleted".to_owned()]);
+        assert_eq!(read_ids(&events), read);
+    }
+
+    fn stored(event: &serde_json::Value) -> TimelineEvent {
+        TimelineEvent::from_plaintext(Raw::new(event).unwrap().cast_unchecked())
+    }
+
+    /// What is found among `events` as they are stored, with the events that come with it.
+    fn found_stored(events: &[serde_json::Value], term: &str) -> (Vec<String>, Vec<String>) {
+        let ignored = HashSet::from(["@bad:x".to_owned()]);
+        let events = events.iter().map(stored).collect();
+        let (hits, events) = stored_hits(events, term, Some(10), &ignored);
+        (
+            hits.into_iter().map(|hit| hit.event.event_id).collect(),
+            events
+                .iter()
+                .map(|event| event.event_id().unwrap().to_string())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn stored_messages_are_found_by_the_rules_of_the_history() {
+        let mut redacted = message("$gone", "@alice:x", 25, "a cat");
+        redacted["unsigned"] = json!({"redacted_because": {"type": "m.room.redaction"}});
+        // The store has no order.
+        let events = [
+            message("$old", "@alice:x", 20, "an old cat"),
+            redacted,
+            message("$expired", "@alice:x", 9, "a cat"),
+            edit("$e", "@alice:x", 50, "$edited", "a dog"),
+            message("$new", "@bob:x", 40, "a new cat"),
+            message("$edited", "@alice:x", 30, "a cat"),
+            message("$blocked", "@bad:x", 35, "a cat"),
+        ];
+        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| (*id).into()).collect() };
+        let both = ids(&["$new", "$old"]);
+        assert_eq!(found_stored(&events, "cat"), (both.clone(), both));
+        let edited = ids(&["$edited"]);
+        assert_eq!(found_stored(&events, "dog"), (edited.clone(), edited));
+        assert_eq!(found_stored(&events, "bird"), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn stored_edits_reach_the_chunks_of_older_messages() {
+        let mut events = vec![message("$first", "@alice:x", 20, "a cat")];
+        events.extend((0..STORED_CHUNK as u64).map(|n| {
+            let id = format!("$between{n}");
+            message(&id, "@bob:x", 30 + n, "nothing")
+        }));
+        events.push(edit("$e", "@alice:x", 9_000, "$first", "a dog"));
+        assert_eq!(found_stored(&events, "dog").0, ["$first"]);
+        assert!(found_stored(&events, "cat").0.is_empty());
+    }
+
+    #[test]
+    fn a_common_word_finds_only_the_newest_stored_messages() {
+        let newest = STORED_HITS as u64 + 20;
+        let events: Vec<_> = (11..=newest)
+            .map(|at| message(&format!("$e{at}"), "@alice:x", at, "a cat"))
+            .collect();
+        let (hits, events) = found_stored(&events, "cat");
+        assert_eq!((hits.len(), events.len()), (STORED_HITS, STORED_HITS));
+        assert_eq!(hits[0], format!("$e{newest}"));
+    }
+
+    #[tokio::test]
+    async fn the_store_is_searched_with_its_deletions_and_warnings() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let sent = |id: &str, at| crate::trust::server_tests::message(id, at);
+        let deletion = json!({
+            "type": "m.room.redaction",
+            "event_id": "$deletion",
+            "sender": "@alice:example.org",
+            "origin_server_ts": ENCRYPTED_SINCE + 1,
+            "redacts": "$cat-gone",
+            "content": { "redacts": "$cat-gone" },
+        });
+        let first = [
+            sent("$cat-old", ENCRYPTED_SINCE - 2),
+            sent("$cat-gone", ENCRYPTED_SINCE - 1),
+        ];
+        sync_room(&server, &client, "1", &first).await;
+        // It comes after a gap, so the ones before are only in the store.
+        let later = [
+            deletion,
+            sent("$dog", ENCRYPTED_SINCE + 2),
+            sent("$cat-new", ENCRYPTED_SINCE + 3),
+        ];
+        sync_room(&server, &client, "2", &later).await;
+        let room = joined_room(&client);
+        let expected = [
+            ("$cat-new".to_owned(), Some(TrustReason::SentInClear)),
+            (
+                "$cat-old".to_owned(),
+                Some(TrustReason::MaybeBeforeEncryption),
+            ),
+        ];
+        // The SDK stores what a sync brought beside it.
+        let mut found = Vec::new();
+        for _ in 0..600 {
+            let hits = search_stored(&room, "cat".into(), None, HashSet::new()).await;
+            found = hits
+                .unwrap()
+                .into_iter()
+                .map(|hit| (hit.event_id, hit.trust.map(|warning| warning.reason)))
+                .collect();
+            if found == expected {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(found, expected);
     }
 
     #[test]

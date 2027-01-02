@@ -83,3 +83,24 @@ file = "search_model.rs"
 find = "generation == self.generation"
 plant = "true"
 rule = "the answer to a replaced search changes nothing"
+
+[[bug]]
+name = "history-keeps-a-deleted-message-of-the-preview"
+file = "search_model.rs"
+find = "self.hits.retain(|hit| !page.read.contains(&hit.event_id))"
+plant = "()"
+rule = "what the history has of a message counts"
+
+[[bug]]
+name = "history-forgets-what-it-has-read"
+file = "search_model.rs"
+find = "self.seen.extend(page.read)"
+plant = "()"
+rule = "what the history has of a message counts"
+
+[[bug]]
+name = "stored-messages-only-join-a-round-under-way"
+file = "search_model.rs"
+find = "!self.is_current(generation)"
+plant = "!self.awaits(generation)"
+rule = "stored messages are listed as soon as they are found"

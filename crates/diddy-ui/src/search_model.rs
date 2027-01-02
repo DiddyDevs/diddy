@@ -2,7 +2,7 @@
 //! as plain data and functions so they can be tested without GPUI.
 
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use diddy_core::search::{HISTORY_HITS, HISTORY_ROUNDS};
@@ -880,8 +880,9 @@ const MAX_EMPTY_PAGES: u32 = 5;
 pub struct SearchList {
     hits: Vec<SearchHit>,
     /// Event IDs in `hits`: the server can list a message again on a later
-    /// page (an edit and its original).
-    seen: HashSet<String>,
+    /// page (an edit and its original). In a private search also those of all
+    /// messages the history had: a preview does not add them any more.
+    seen: BTreeSet<String>,
     highlights: Vec<String>,
     query: MessageSearchQuery,
     status: SearchStatus,
@@ -1064,19 +1065,26 @@ impl SearchList {
         }
     }
 
-    /// Whether the answer to `generation` is still wanted.
-    fn awaits(&self, generation: u64) -> bool {
-        generation == self.generation && self.status == SearchStatus::Loading
+    /// Whether `generation` is the search shown.
+    fn is_current(&self, generation: u64) -> bool {
+        generation == self.generation
     }
 
-    /// Shows what the loaded messages of a private search already have, while the first page of
-    /// the history is on its way.
+    /// Whether the answer to `generation` is still wanted.
+    fn awaits(&self, generation: u64) -> bool {
+        self.is_current(generation) && self.status == SearchStatus::Loading
+    }
+
+    /// Shows what this device already has for a private search, loaded or stored, whenever that
+    /// is found: before, between or after the pages of the history. It says nothing about how
+    /// far the search has looked, and what the history had of a message counts more.
     pub fn preview(&mut self, generation: u64, hits: Vec<SearchHit>) -> bool {
-        if !self.awaits(generation) {
+        if !self.is_current(generation) {
             return false;
         }
         self.revision += 1;
         self.add(hits);
+        self.newest_first();
         true
     }
 
@@ -1094,12 +1102,15 @@ impl SearchList {
                 return true;
             }
         };
-        let before = self.hits.len();
-        self.add(page.hits);
         self.rounds += 1;
-        self.found += self.hits.len() - before;
-        // An older page can have a newer message than the preview: that one had older ones.
-        self.hits.sort_by_key(|hit| Reverse(hit.timestamp_ms));
+        let new = |hit: &&SearchHit| !self.seen.contains(&hit.event_id);
+        self.found += page.hits.iter().filter(new).count();
+        // A preview may not know that a message was edited or deleted.
+        self.hits.retain(|hit| !page.read.contains(&hit.event_id));
+        self.seen.retain(|id| !page.read.contains(id));
+        self.add(page.hits);
+        self.seen.extend(page.read);
+        self.newest_first();
         self.unreadable += page.unreadable;
         self.searched_to_ms = self
             .searched_to_ms
@@ -1115,6 +1126,11 @@ impl SearchList {
             _ => SearchStatus::End,
         };
         true
+    }
+
+    /// An older page can have a newer message than a preview, which had older ones.
+    fn newest_first(&mut self) {
+        self.hits.sort_by_key(|hit| Reverse(hit.timestamp_ms));
     }
 
     /// Appends the hits that are not listed yet.
@@ -1375,6 +1391,7 @@ mod tests {
             next: next.map(str::to_owned),
             searched_to_ms: Some(to),
             unreadable: 2,
+            read: hits.iter().map(|(event, _)| (*event).to_owned()).collect(),
         })
     }
 
@@ -1493,6 +1510,65 @@ mod tests {
         assert_eq!(listed(&list), ["$new"]);
         assert_eq!(list.status(), &SearchStatus::Failed("offline".into()));
         assert_eq!(list.retry(), Some(first));
+    }
+
+    #[test]
+    fn stored_messages_join_late_and_do_not_say_how_far_the_search_got() {
+        let (mut list, first) = private_search();
+        assert!(list.apply_history(first.generation, history(&[("$new", 30)], Some("t1"), 20)));
+        // The search waits for a click, or has failed.
+        let stored = || vec![found_at("$oldest", 1), found_at("$new", 30)];
+        assert_eq!(list.status(), &SearchStatus::More);
+        assert!(list.preview(first.generation, stored()));
+        assert_eq!(listed(&list), ["$new", "$oldest"]);
+        assert_eq!(list.status(), &SearchStatus::More);
+        assert_eq!(list.searched_to_ms(), Some(20));
+        assert_eq!(
+            list.load_more().unwrap().query.next_batch,
+            Some("t1".into())
+        );
+
+        let (mut list, first) = private_search();
+        list.apply_history(first.generation, Err("offline".into()));
+        assert!(list.preview(first.generation, stored()));
+        assert_eq!(listed(&list), ["$new", "$oldest"]);
+        assert_eq!(list.status(), &SearchStatus::Failed("offline".into()));
+        assert_eq!(list.searched_to_ms(), None);
+    }
+
+    #[test]
+    fn the_history_corrects_what_was_stored() {
+        // "$edited" has other words by now, and "$deleted" none.
+        let stored = || {
+            vec![
+                found_at("$edited", 30),
+                found_at("$deleted", 20),
+                found_at("$kept", 10),
+            ]
+        };
+        let corrected = || SearchHit {
+            snippet: "another cat".into(),
+            ..found_at("$edited", 30)
+        };
+        let page = || {
+            Ok(HistoryPage {
+                hits: vec![corrected()],
+                next: Some("t1".into()),
+                read: ["$edited", "$deleted"].map(str::to_owned).into(),
+                ..HistoryPage::default()
+            })
+        };
+        for stored_first in [true, false] {
+            let (mut list, first) = private_search();
+            if stored_first {
+                list.preview(first.generation, stored());
+            }
+            list.apply_history(first.generation, page());
+            if !stored_first {
+                list.preview(first.generation, stored());
+            }
+            assert_eq!(list.hits(), [corrected(), found_at("$kept", 10)]);
+        }
     }
 
     #[test]
