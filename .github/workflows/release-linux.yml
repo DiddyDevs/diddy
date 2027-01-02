@@ -76,6 +76,8 @@ jobs:
         with:
           name: linux-${{ matrix.arch }}
       - name: Build release binary
+        env:
+          RUSTFLAGS: ${{ matrix.arch == 'x86_64' && '-C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--as-needed' || '-C link-arg=-Wl,--as-needed' }}
         run: cargo build --release --locked -p diddy
       - name: Build .deb
         run: cargo deb -p diddy --no-build

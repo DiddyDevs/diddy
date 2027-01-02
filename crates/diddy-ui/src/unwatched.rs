@@ -39,7 +39,9 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn release(cx: &mut App) {
+/// Releases caches that are only for switching rooms or off-screen content
+/// while keeping the currently open room's visible messages intact.
+pub(crate) fn release_hidden(cx: &mut App) {
     AppState::global(cx).read(cx).release_memory();
     if cx.has_global::<Hooks>() {
         let hooks = std::mem::take(&mut cx.global_mut::<Hooks>().0);
@@ -50,10 +52,14 @@ pub(crate) fn release(cx: &mut App) {
     }
     crate::views::media_message::clear_caption_cache(cx);
     crate::link_cache::clear_cards(cx);
+    spelling::drop_dictionaries(cx);
+}
+
+pub(crate) fn release(cx: &mut App) {
+    release_hidden(cx);
     crate::media_budget::release_unseen(cx);
     crate::originals::clear(cx);
     crate::nameplate_video::release(cx);
     crate::video_player::release_paused(cx);
     crate::track_player::release_paused(cx);
-    spelling::drop_dictionaries(cx);
 }

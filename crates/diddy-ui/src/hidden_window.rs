@@ -56,6 +56,7 @@ fn log_pictures(when: &str, cx: &mut gpui::App) {
 fn rest(root: &gpui::WeakEntity<DiddyRoot>, window: &mut Window, cx: &mut gpui::App) {
     theme::rest(true);
     media_budget::set_hidden(true, cx);
+    crate::unwatched::release_hidden(cx);
     crate::originals::clear(cx);
     crate::nameplate_video::release(cx);
     // GPUI keeps the textures of the last frame, and draws no frame by itself

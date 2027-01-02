@@ -384,18 +384,18 @@ pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send
 
 /// Connections per SQLite database, one for writing and one for concurrent
 /// reads. An account has four databases and each open connection keeps its own
-/// page cache and buffers for the session. The SDK would allow one per CPU core.
+/// page cache and buffers for the session. The SDK clamps pools to at least 2.
 #[cfg(not(target_family = "wasm"))]
 const STORE_CONNECTIONS: usize = 2;
 #[cfg(not(target_family = "wasm"))]
-const STORE_CACHE: u32 = 256_000;
+const STORE_CACHE: u32 = 128_000;
 
 /// The same for an account that starts in the background, which only syncs:
-/// one connection to write and one to read, each with less cache.
+/// two connections per database with less cache.
 #[cfg(not(target_family = "wasm"))]
 const BACKGROUND_STORE_CONNECTIONS: usize = 2;
 #[cfg(not(target_family = "wasm"))]
-const BACKGROUND_STORE_CACHE: u32 = 100_000;
+const BACKGROUND_STORE_CACHE: u32 = 64_000;
 
 /// The store configuration every client of this process opens (#594): the
 /// SDK's low-memory defaults with a smaller connection pool and page cache —
@@ -958,6 +958,7 @@ impl Core {
         self.inner.bots.drop_unwatched();
         self.inner.packs.drop_unwatched();
         self.inner.profiles.release_memory();
+        self.inner.thread_watch.release_memory();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
     }
@@ -1491,7 +1492,7 @@ impl Core {
                 // Enough for a burst of messages or reactions between sync
                 // responses without caching 20 full events for every room in
                 // large accounts.
-                .with_room_list_timeline_limit(8)
+                .with_room_list_timeline_limit(4)
                 .build()
                 .await
                 .map_err(crate::tasks::error)?,

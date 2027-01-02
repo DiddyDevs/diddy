@@ -72,8 +72,8 @@ const EXPIRY_CHECK: Duration = Duration::from_secs(60);
 const SETTLE: Duration = Duration::from_millis(150);
 /// Keep recent rooms' thread lists warm across room switches so hopping back
 /// and forth does not re-issue `GET /threads` every time.
-const THREAD_LIST_CACHE_LIMIT: usize = 10;
-const THREAD_LIST_TTL: Duration = Duration::from_secs(5 * 60);
+const THREAD_LIST_CACHE_LIMIT: usize = 3;
+const THREAD_LIST_TTL: Duration = Duration::from_secs(60);
 
 struct CachedThreadList {
     list: Arc<ThreadList>,
@@ -103,6 +103,10 @@ impl ThreadWatch {
 
     fn lists(&self) -> MutexGuard<'_, HashMap<OwnedRoomId, CachedThreadList>> {
         self.lists.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn release_memory(&self) {
+        self.lists().clear();
     }
 
     fn start(

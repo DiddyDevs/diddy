@@ -49,7 +49,7 @@ const MIN_CACHED_TIMELINES: usize = 2;
 
 /// The most items of a dropped timeline that are loaded again from the store
 /// when its room is opened: as many as the UI keeps of a room it left.
-const MAX_RESTORED_ITEMS: usize = 200;
+const MAX_RESTORED_ITEMS: usize = 150;
 /// How long the first snapshot of a room waits for them. What takes longer
 /// arrives like any other older messages.
 const RESTORE_WAIT: Duration = Duration::from_millis(300);
@@ -73,7 +73,7 @@ const OPENING: &str = "diddy::opening";
 static PREPARING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// The most items in a [`RoomMessages`]: some screens of messages.
-const PREVIEW_ITEMS: usize = 40;
+const PREVIEW_ITEMS: usize = 30;
 
 /// See [`Core::room_preview_messages`].
 #[derive(Clone, Debug)]
