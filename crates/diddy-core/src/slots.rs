@@ -27,9 +27,13 @@ pub(crate) enum Order {
 pub(crate) struct Place(u64);
 
 impl Place {
-    /// The place behind all taken so far.
+    /// Older than all that are taken: for what is tried again and must not hold
+    /// up what is asked for the first time.
+    pub(crate) const OLDEST: Self = Self(0);
+
+    /// A newer place than all taken so far.
     pub(crate) fn take() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         Self(NEXT.fetch_add(1, Ordering::Relaxed))
     }
 }
@@ -79,31 +83,26 @@ impl Slots {
         turn.await
     }
 
-    /// Does `work` for each of `items`, in a slot each. They take their places
-    /// now and all wait at once: if some only joined when others are done, older
-    /// requests would get the slots in between. The last one is the newest.
-    pub(crate) fn for_each<T, F: Future<Output = ()>>(
+    /// Does `work` for each of `items`, in a slot each. All wait at once: if
+    /// some only joined when others are done, older requests would get the slots
+    /// in between.
+    pub(crate) async fn for_each<T, F: Future<Output = ()>>(
         self,
-        items: Vec<T>,
+        mut items: Vec<(Place, T)>,
         work: impl Fn(T) -> F,
-    ) -> impl Future<Output = ()> {
-        let items: Vec<_> = items
-            .into_iter()
-            .map(|item| (Place::take(), item))
-            .collect();
-        async move {
-            let (slots, work) = (&self, &work);
-            // Backwards, so that the newest get the slots that are free now.
-            futures_util::stream::iter(items.into_iter().rev())
-                .for_each_concurrent(None::<usize>, |(place, item)| async move {
-                    let Ok(_slot) = slots.acquire_at(place).await else {
-                        return;
-                    };
-                    // Boxed, so that the many that wait take little memory.
-                    Box::pin(work(item)).await;
-                })
-                .await;
-        }
+    ) {
+        let (slots, work) = (&self, &work);
+        // Backwards, so that the newest get the slots that are free now.
+        items.sort_by_key(|(place, _)| *place);
+        futures_util::stream::iter(items.into_iter().rev())
+            .for_each_concurrent(None::<usize>, |(place, item)| async move {
+                let Ok(_slot) = slots.acquire_at(place).await else {
+                    return;
+                };
+                // Boxed, so that the many that wait take little memory.
+                Box::pin(work(item)).await;
+            })
+            .await;
     }
 
     #[cfg(test)]
@@ -165,6 +164,11 @@ mod tests {
         F: Future<Output = Result<Slot, oneshot::error::RecvError>> + Unpin,
     {
         waiter.now_or_never().map(Result::unwrap)
+    }
+
+    /// Each asked for after the one before it.
+    fn asked_for(ids: impl IntoIterator<Item = u32>) -> Vec<(Place, u32)> {
+        ids.into_iter().map(|id| (Place::take(), id)).collect()
     }
 
     /// Every order of eight times asking, finishing and giving up.
@@ -274,8 +278,8 @@ mod tests {
                 done.borrow_mut().push(id);
             }
         };
-        let left = slots.clone().for_each((1..=6).collect(), work);
-        let open = slots.clone().for_each((7..=12).collect(), work);
+        let left = slots.clone().for_each(asked_for(1..=6), work);
+        let open = slots.clone().for_each(asked_for(7..=12), work);
         let mut both = pin!(futures_util::future::join(left, open));
         assert!((&mut both).now_or_never().is_none());
         drop(busy);
@@ -291,11 +295,34 @@ mod tests {
     fn the_newest_of_a_list_take_the_free_slots() {
         let slots = Slots::new(2, Order::NewestFirst);
         let started = RefCell::new(Vec::new());
-        let all = slots.for_each(vec![1, 2, 3, 4], |id| {
+        let all = slots.for_each(asked_for(1..=4), |id| {
             started.borrow_mut().push(id);
             std::future::pending()
         });
         assert!(all.now_or_never().is_none());
         assert_eq!(*started.borrow(), [4, 3]);
+    }
+
+    #[tokio::test]
+    async fn what_is_tried_again_waits_behind_what_is_new() {
+        let slots = Slots::new(1, Order::NewestFirst);
+        let busy = slots.try_acquire_many(1).unwrap();
+        let done = RefCell::new(Vec::new());
+        let work = |id: u32| {
+            done.borrow_mut().push(id);
+            std::future::ready(())
+        };
+        // As on opening a room: both in one list, the failed ones last.
+        let mut opened = asked_for([2, 3]);
+        opened.push((Place::OLDEST, 1));
+        let opened = slots.clone().for_each(opened, work);
+        // As on a new connection: a list of their own while others still wait.
+        let again = slots.clone().for_each(vec![(Place::OLDEST, 0)], work);
+        let mut both = pin!(futures_util::future::join(opened, again));
+        assert!((&mut both).now_or_never().is_none());
+        drop(busy);
+        both.await;
+        assert_eq!(done.borrow()[..2], [3, 2]);
+        assert_eq!(done.borrow().len(), 4);
     }
 }

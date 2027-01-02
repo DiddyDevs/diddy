@@ -13,6 +13,7 @@ use crate::message_actions::{
 };
 use crate::private_reply::{shown_quote, take_quote};
 use crate::quotes::{Original, Originals};
+use crate::slots::Place;
 use crate::state_text;
 use crate::trust::refresh::{Changed, Key, Marks};
 use crate::trust::{self, TrustReason, TrustWarning};
@@ -342,7 +343,7 @@ pub(crate) struct NameCache {
     /// loaded of them, those still to load, and all that were asked for, so
     /// each is requested once.
     originals: Originals,
-    wanted_originals: Vec<OwnedEventId>,
+    wanted_originals: Vec<(Place, OwnedEventId)>,
     requested_originals: HashSet<OwnedEventId>,
     /// Ended polls, checked against MSC3381's rule on who may end them, which
     /// the SDK does not apply: the end the SDK took, and the poll counted
@@ -494,7 +495,7 @@ impl NameCache {
 
     /// The quoted messages to load, and where to put them. Tell
     /// [`Self::show_original`] of each.
-    pub(crate) fn take_wanted_originals(&mut self) -> (Vec<OwnedEventId>, Originals) {
+    pub(crate) fn take_wanted_originals(&mut self) -> (Vec<(Place, OwnedEventId)>, Originals) {
         let wanted = std::mem::take(&mut self.wanted_originals);
         if !wanted.is_empty() {
             self.originals.watch(&self.room);
@@ -502,12 +503,17 @@ impl NameCache {
         (wanted, self.originals.clone())
     }
 
-    /// Asks again for the quoted messages that did not load.
+    /// Asks again for the quoted messages that did not load, once there is
+    /// nothing else to load: they may fail again, and take long for it.
     pub(crate) fn want_failed_originals(&mut self) {
         for id in self.originals.failed() {
-            if !self.wanted_originals.contains(&id) {
+            if !self
+                .wanted_originals
+                .iter()
+                .any(|(_, wanted)| *wanted == id)
+            {
                 self.requested_originals.insert(id.clone());
-                self.wanted_originals.push(id);
+                self.wanted_originals.push((Place::OLDEST, id));
             }
         }
     }
@@ -723,7 +729,8 @@ impl NameCache {
                     && self.original(event).is_none()
                     && self.requested_originals.insert(quoted.to_owned())
                 {
-                    self.wanted_originals.push(quoted.to_owned());
+                    self.wanted_originals
+                        .push((Place::take(), quoted.to_owned()));
                 }
             }
         }
