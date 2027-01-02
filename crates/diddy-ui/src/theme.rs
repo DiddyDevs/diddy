@@ -495,6 +495,17 @@ impl Theme {
         self
     }
 
+    /// The fill behind initials in `color`. Over the desktop it has a ground of its own: a colour
+    /// that is only just apart from the panels is not apart from everything behind them.
+    pub fn tint(&self, color: Hsla) -> Hsla {
+        let tint = color.opacity(0.18);
+        if self.sees_through() {
+            self.sidebar.blend(tint)
+        } else {
+            tint
+        }
+    }
+
     /// With the blurred desktop behind the window ([`window_blur`]): the window's colour and the
     /// panels on it let it through, as far as the text stays readable.
     pub fn over_desktop(mut self, panel_percent: u8) -> Self {
@@ -540,12 +551,21 @@ impl Theme {
     }
 
     pub fn user_color(&self, seed: &str) -> Hsla {
+        self.nth_user_color(color_index(seed))
+    }
+
+    /// Every colour that [`Self::user_color`] can give.
+    pub fn user_colors(&self) -> [Hsla; 8] {
+        std::array::from_fn(|index| self.nth_user_color(index))
+    }
+
+    fn nth_user_color(&self, index: usize) -> Hsla {
         let users = if self.dark {
             theme_colors::USERS_DARK
         } else {
             theme_colors::USERS_LIGHT
         };
-        let color: Hsla = rgb(users[color_index(seed)]).into();
+        let color: Hsla = rgb(users[index]).into();
         if self.monochrome {
             color.grayscale()
         } else {

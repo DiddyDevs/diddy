@@ -30,3 +30,20 @@ fn having_the_protocol_is_not_enough() {
     // The window asks this protocol if it is there, so the other one does not count.
     assert!(!blurs(Some(false), true));
 }
+
+#[test]
+fn what_else_the_compositor_can_do_does_not_matter() {
+    for (capabilities, blurs) in [
+        (0, false),
+        (1, true),
+        (2, false),
+        (3, true),
+        (0x8000_0001, true),
+    ] {
+        let support = BlurSupport::default().announced(capabilities);
+        assert_eq!(support.blurs(), blurs, "{capabilities}");
+    }
+    // Announced again without it.
+    let blurs = BlurSupport::default().announced(1);
+    assert!(!blurs.announced(0).blurs());
+}

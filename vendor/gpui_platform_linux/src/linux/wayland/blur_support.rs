@@ -11,7 +11,18 @@ pub(crate) struct BlurSupport {
     pub(crate) kde: bool,
 }
 
+/// `blur` of the protocol's `capability`, which is a set of bits.
+const BLUR: u32 = 1;
+
 impl BlurSupport {
+    /// The compositor announced these `capabilities`. It may have some that we do not know.
+    pub(crate) fn announced(self, capabilities: u32) -> Self {
+        Self {
+            effects: Some(capabilities & BLUR != 0),
+            ..self
+        }
+    }
+
     /// `update_window` asks the KDE protocol only without the other one, so that one decides.
     pub(crate) fn blurs(self) -> bool {
         self.effects.unwrap_or(self.kde)

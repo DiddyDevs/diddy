@@ -2,12 +2,11 @@
 //! colour or the backdrop of the theme. Where the system does not blur, the window stays opaque.
 
 use diddy_core::settings::Settings;
-use gpui::{Hsla, black, rgb, white};
+use gpui::{Hsla, black, white};
 
 use crate::background_model::AppBackground;
 use crate::profile_model::{MIN_CONTRAST, contrast_ratio};
 use crate::theme::Theme;
-use crate::theme_colors::{USERS_DARK, USERS_LIGHT};
 
 /// What secondary text, links and names keep at least: WCAG's contrast for large text and signs.
 const MIN_CONTRAST_BESIDE: f32 = 3.;
@@ -22,10 +21,27 @@ pub fn offered() -> bool {
     {
         gpui_platform_linux::blurs_behind_windows()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
     {
-        cfg!(any(target_os = "macos", target_os = "windows"))
+        // Read from the registry, and asked in every frame of the settings.
+        static BLURS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            windows_blurs(sysinfo::System::kernel_version().ok().as_deref())
+        });
+        *BLURS
     }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        cfg!(target_os = "macos")
+    }
+}
+
+/// Whether GPUI blurs on the Windows with this build number: from Windows 10 1809 on. Before, it
+/// leaves the window see-through without a blur.
+#[cfg(any(target_os = "windows", test))]
+fn windows_blurs(build: Option<&str>) -> bool {
+    build
+        .and_then(|build| build.trim().parse::<u32>().ok())
+        .is_none_or(|build| build >= 17763)
 }
 
 /// Whether the settings ask for it. A gradient, picture or video lies in front of the desktop.
@@ -35,15 +51,11 @@ pub fn wanted(settings: &Settings) -> bool {
 
 /// The least opacity of the panels, in percent, with which the texts of `theme` can be read
 /// whatever is behind the window, a white page or a black one. 100 for a theme whose texts only
-/// just stand out by themselves.
+/// just stand out by themselves, or not even that: some names in Monochrome Mode.
 pub fn least_opacity(theme: &Theme) -> u8 {
     let panels = [theme.window_bg, theme.background, theme.sidebar].map(|panel| panel.alpha(1.));
-    let names = if theme.dark { USERS_DARK } else { USERS_LIGHT };
-    let beside: Vec<Hsla> = names
-        .into_iter()
-        .map(|name| Hsla::from(rgb(name)))
-        .chain([theme.muted_foreground, theme.link])
-        .collect();
+    let mut beside = theme.user_colors().to_vec();
+    beside.extend([theme.muted_foreground, theme.link]);
     let readable = |percent: u8| {
         panels.iter().all(|panel| {
             [black(), white()].into_iter().all(|desktop| {
@@ -126,10 +138,43 @@ mod tests {
     }
 
     #[test]
+    fn grey_names_need_more_than_coloured_ones() {
+        let least = |id: &str| {
+            let theme = Theme::from_def(crate::theme::def(id), None);
+            (
+                least_opacity(&theme),
+                least_opacity(&theme.into_monochrome()),
+            )
+        };
+        let (coloured, grey) = least("dark");
+        assert!(coloured < grey && grey < 100, "{coloured} {grey}");
+        // Some of its names are below the contrast on an opaque window already.
+        assert_eq!(least("silver").1, 100);
+    }
+
+    #[test]
+    fn windows_blurs_from_1809_on() {
+        assert!(!windows_blurs(Some("17134")));
+        assert!(windows_blurs(Some("17763")));
+        assert!(windows_blurs(Some("26100")));
+        // It did not say: hardly anybody has such an old one.
+        assert!(windows_blurs(None));
+    }
+
+    #[test]
     fn text_is_readable_over_any_desktop() {
-        for def in &THEMES {
+        let themes = THEMES.iter().flat_map(|def| {
+            let theme = Theme::from_def(def, None);
+            [theme.clone(), theme.into_monochrome()]
+        });
+        for theme in themes {
             // As see-through as the slider goes.
-            let theme = Theme::from_def(def, None).over_desktop(0);
+            let theme = theme.over_desktop(0);
+            let name = format!("{}, monochrome: {}", theme.id, theme.monochrome);
+            if !theme.sees_through() {
+                assert!(theme.monochrome, "{name}");
+                continue;
+            }
             for desktop in [black(), white()] {
                 let rail = desktop.blend(theme.window_bg);
                 let card = rail.blend(theme.card);
@@ -137,14 +182,25 @@ mod tests {
                 let contrast =
                     |text: Hsla, ground: Hsla| contrast_ratio(ground.blend(text), ground);
                 // Signs, no text.
-                assert!(contrast(theme.foreground, rail) >= 3., "{} rail", def.id);
+                assert!(contrast(theme.foreground, rail) >= 3., "{name}: rail");
                 for ground in [card, list] {
                     let text = contrast(theme.foreground, ground);
                     let muted = contrast(theme.muted_foreground, ground);
-                    assert!(text >= MIN_CONTRAST, "{}: {text}", def.id);
-                    assert!(muted >= MIN_CONTRAST_BESIDE, "{}: {muted}", def.id);
+                    assert!(text >= MIN_CONTRAST, "{name}: {text}");
+                    assert!(muted >= MIN_CONTRAST_BESIDE, "{name}: {muted}");
+                    for user in theme.user_colors() {
+                        let user = contrast(user, ground);
+                        assert!(user >= MIN_CONTRAST_BESIDE, "{name}: {user}");
+                    }
                 }
             }
+            // Initials and notices lie on the rail, with nothing of the desktop under them.
+            for user in theme.user_colors() {
+                assert_eq!(theme.tint(user).a, 1.);
+            }
+            let notice = theme.solid(theme.window_bg);
+            let muted = contrast_ratio(notice.blend(theme.muted_foreground), notice);
+            assert!(muted >= MIN_CONTRAST, "{name}: {muted}");
         }
     }
 

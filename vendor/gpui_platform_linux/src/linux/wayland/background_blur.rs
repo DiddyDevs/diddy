@@ -3,10 +3,9 @@
 
 use std::cell::Cell;
 
-use wayland_backend::protocol::WEnum;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::{
-    Capability, Event, ExtBackgroundEffectManagerV1,
+    Event, ExtBackgroundEffectManagerV1,
 };
 
 use super::blur_support::BlurSupport;
@@ -48,12 +47,9 @@ impl Dispatch<ExtBackgroundEffectManagerV1, ()> for WaylandClientStatePtr {
         let Event::Capabilities { flags } = event else {
             return;
         };
-        let blur = matches!(flags, WEnum::Value(flags) if flags.contains(Capability::Blur));
         let before = SUPPORT.get();
-        let now = BlurSupport {
-            effects: Some(blur),
-            ..before
-        };
+        // The bits as they came: with one we do not know, `flags` is `WEnum::Unknown`.
+        let now = before.announced(flags.into());
         SUPPORT.set(now);
         if now.blurs() == before.blurs() {
             return;
