@@ -172,7 +172,8 @@ impl MemberPanel {
             StateChange::RoomTyping
             | StateChange::Toasts
             | StateChange::CallActivity
-            | StateChange::RoomActivity => {}
+            | StateChange::RoomActivity
+            | StateChange::AccountUnread => {}
         })
         .detach();
         // The sort order is a setting.

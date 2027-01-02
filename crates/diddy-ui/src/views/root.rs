@@ -165,7 +165,10 @@ impl DiddyRoot {
             &state,
             window,
             |this, _, change: &StateChange, window, cx| {
-                if *change == StateChange::RoomActivity {
+                if matches!(
+                    change,
+                    StateChange::RoomActivity | StateChange::AccountUnread
+                ) {
                     this.update_title(window, cx);
                 }
             },
