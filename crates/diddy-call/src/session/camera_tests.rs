@@ -11,6 +11,7 @@ fn actor() -> (Actor, async_channel::Receiver<MicCommand>) {
     let (events, _) = async_channel::unbounded();
     let (frames_tx, _) = async_channel::bounded(1);
     let (mic_commands, sent) = async_channel::unbounded();
+    let (_muted_talk_tx, muted_talk) = async_channel::unbounded();
     let actor = Actor {
         room_id: "!r:example.org".into(),
         direct: false,
@@ -23,6 +24,8 @@ fn actor() -> (Actor, async_channel::Receiver<MicCommand>) {
         key_notice: None,
         speaking: HashSet::new(),
         lingering: model::Lingering::default(),
+        muted_talk,
+        reminder: Reminder::default(),
         reactions: Reactions::default(),
         encrypted: true,
         keyed: HashSet::new(),
