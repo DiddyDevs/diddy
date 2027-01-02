@@ -1,4 +1,6 @@
 mod best_face;
+#[cfg(target_family = "wasm")]
+mod canvases;
 #[cfg(not(target_family = "wasm"))]
 mod colr_v1;
 mod cosmic_text_system;
@@ -10,6 +12,8 @@ mod wgpu_atlas;
 mod wgpu_context;
 mod wgpu_renderer;
 
+#[cfg(target_family = "wasm")]
+pub use canvases::show_canvas;
 pub use cosmic_text_system::*;
 pub use wgpu;
 pub use wgpu_atlas::*;

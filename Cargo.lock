@@ -2641,6 +2641,7 @@ dependencies = [
  "global-hotkey",
  "gpui",
  "gpui_platform_linux",
+ "gpui_renderer_wgpu",
  "gtk",
  "hayro",
  "image",

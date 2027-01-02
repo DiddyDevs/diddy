@@ -14,6 +14,9 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub bgra: Vec<u8>,
+    /// Where the picture is instead, if the browser copies it to the window itself.
+    #[cfg(target_family = "wasm")]
+    pub canvas: Option<crate::session::Canvas>,
 }
 
 /// How large a video is on the screen.

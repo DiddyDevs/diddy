@@ -88,7 +88,9 @@ the same Rust as on the other systems (`crates/diddy-rtc`). They differ in this:
 - iPhones ignore the volume of a person or of the whole call: there only silence works.
 - The names of devices are known once the browser may use one of them. Not every browser lets a
   page choose the speakers.
-- Pictures are copied to the canvas at up to 1920 x 1200 pixels.
+- Pictures are copied to the canvas at up to 1920 x 1200 pixels. The browser does that itself
+  (`web/frames.js`), as for other videos. One whose WebGPU has no `copyExternalImageToTexture`
+  hands the pixels to Rust instead, which takes longer on the only thread.
 
 Updates come with the image.
 

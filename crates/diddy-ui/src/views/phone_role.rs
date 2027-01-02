@@ -10,9 +10,9 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, Context, Entity, FontWeight, ObjectFit, RenderImage, SharedString, Window, div, px,
 };
-use image::{Frame, RgbaImage};
 
 use super::call::tile::asks_for_pictures;
+use super::call::to_image;
 use super::settings::kit;
 use crate::call_state::offers_camera_switch;
 use crate::components::{Button, Modal, Toggle, h_flex, icon, v_flex};
@@ -215,10 +215,8 @@ impl PhoneRoleSheet {
             return None;
         };
         if let Some(frame) = slot.take_latest()
-            && let Some(buffer) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra)
-            && let Some(old) = self
-                .picture
-                .replace(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
+            && let Some(image) = to_image(frame)
+            && let Some(old) = self.picture.replace(image)
         {
             let _ = window.drop_image(old);
         }

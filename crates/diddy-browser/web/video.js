@@ -1,3 +1,5 @@
+import {picture} from "./frames.js";
+
 let player;
 function close(media) {
   if (!media) return;
@@ -14,7 +16,7 @@ function open(data, muted) {
   video.playsInline = true;
   video.muted = muted;
   video.src = url;
-  return {video, url, canvas:document.createElement("canvas")};
+  return {video, url};
 }
 globalThis.diddyOpenVideo = (data, start, muted) => {
   close(player);
@@ -37,7 +39,7 @@ globalThis.diddyVideo = (action, value) => {
 globalThis.diddyVideoFrame = (width, height) => sample(player,width,height);
 function sample(player,width,height) {
   if (!player || player.video.error) return [];
-  const {video, canvas} = player;
+  const {video} = player;
   if (video.ended) return [true];
   const info = [video.currentTime, video.duration, video.paused, video.readyState < 2];
   if (video.readyState < 2 || !video.videoWidth || player.time === video.currentTime) return info;
@@ -46,10 +48,7 @@ function sample(player,width,height) {
     Math.max(width/video.videoWidth, height/video.videoHeight));
   const w = Math.max(1, Math.round(video.videoWidth*scale));
   const h = Math.max(1, Math.round(video.videoHeight*scale));
-  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
-  const ctx = canvas.getContext("2d", {willReadFrequently:true});
-  ctx.drawImage(video, 0, 0, w, h);
-  return [...info, w, h, ctx.getImageData(0, 0, w, h).data.buffer];
+  return [...info, w, h, picture(player, video, w, h)];
 }
 globalThis.diddyOpenBackdrop = data => {
   const media = open(data, true);

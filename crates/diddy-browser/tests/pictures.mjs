@@ -9,6 +9,7 @@ globalThis.Worker = class {
   answer(data) { this.onmessage({data}); }
 };
 await import("../web/pictures.js");
+const {picture} = await import("../web/frames.js");
 const decode = (...bytes) => diddyDecodePicture(Uint8Array.from(bytes), "image/png", 4, 3, 2, 1);
 
 test("each picture gets its own answer, in whatever order they come", async () => {
@@ -95,4 +96,51 @@ test("the worker scales, swaps red and blue, and keeps no picture", async () => 
 test("a browser that falsifies pixels is not used", async () => {
   noise = 255;
   await assert.rejects(load("noise"), /does not hand out pixels/);
+});
+
+// A page whose canvases remember what was done with them.
+function canvases(t) {
+  globalThis.document = {createElement(tag) {
+    assert.equal(tag, "canvas");
+    return {
+      getContext(_kind, {willReadFrequently}) {
+        this.read = willReadFrequently;
+        return {
+          drawImage:(video, x, y, width, height) => { this.shows = [video, width, height]; },
+          getImageData:(x, y, width, height) => ({data:new Uint8ClampedArray(width*height*4).fill(7)}),
+        };
+      },
+    };
+  }};
+  t.after(() => {
+    delete globalThis.document;
+    delete globalThis.GPUQueue;
+  });
+}
+
+test("a video's picture stays on its canvas where the browser can copy that", t => {
+  canvases(t);
+  for (const queue of [undefined, class { copyExternalImageToTexture() {} }]) {
+    globalThis.GPUQueue = queue;
+    const holder = {};
+    const first = picture(holder, "one", 4, 2);
+    assert.deepEqual(first.shows, ["one", 4, 2]);
+    assert.equal(first.read, false);
+    assert.equal(picture(holder, "two", 4, 2), first);
+    // The old one may still be on its way to the window, in the old size.
+    const larger = picture(holder, "three", 8, 4);
+    assert.notEqual(larger, first);
+    assert.deepEqual([first.width, first.height, first.shows], [4, 2, ["two", 4, 2]]);
+    assert.deepEqual([larger.width, larger.height], [8, 4]);
+  }
+});
+
+test("a browser that cannot copy canvases gives the pixels of a video", t => {
+  canvases(t);
+  globalThis.GPUQueue = class {};
+  const holder = {};
+  const pixels = picture(holder, "one", 4, 2);
+  assert.ok(pixels instanceof Uint8Array);
+  assert.deepEqual([...pixels], Array(32).fill(7));
+  assert.equal(holder.canvas.read, true);
 });

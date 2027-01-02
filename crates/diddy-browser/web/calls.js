@@ -2,6 +2,7 @@
 // call at a time (crates/diddy-call/src/browser), gets reports as JSON, and draws the pictures.
 // What goes wrong is told in words for the log only.
 
+import {picture} from "./frames.js";
 import {Keys, Link, roundTrip, short} from "./links.js";
 import {Sending} from "./sending.js";
 
@@ -598,18 +599,10 @@ export class BrowserCall {
     return [stream.arrived ?? played(video), video.videoWidth, video.videoHeight];
   }
 
-  // The newest picture in this size, as RGBA.
+  // The newest picture in this size: a canvas, or RGBA (`picture`).
   frame(identities, screen, width, height) {
     const stream = this.stream(identities, screen);
-    if (!stream) return;
-    const canvas = stream.canvas ??= document.createElement("canvas");
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width;
-      canvas.height = height;
-    }
-    const context = canvas.getContext("2d", {willReadFrequently:true});
-    context.drawImage(stream.element, 0, 0, width, height);
-    return new Uint8Array(context.getImageData(0, 0, width, height).data.buffer);
+    if (stream) return picture(stream, stream.element, width, height);
   }
 
   async ping() {

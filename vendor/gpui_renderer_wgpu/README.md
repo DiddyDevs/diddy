@@ -66,6 +66,12 @@ The changes, each marked "Diddy patch":
   texture is kept for up to a second for the next image of the same size, at most
   two and 32 MB (`src/spares.rs`, not in the browser): a video needs a new one
   with every frame. The test is in `crates/diddy/tests/spares.rs`.
+- `src/canvases.rs`, with `get_or_insert_with` and `copy_canvas` in `src/wgpu_atlas.rs` (browser
+  only): `show_canvas` gives an image the picture of a canvas, which the browser copies to the
+  texture (`copy_external_image_to_texture`). Upstream takes only pixels, so each picture of a
+  video was read back from the graphics card, copied into WebAssembly and written out again. The
+  textures of images can be drawn to there, which WebGPU asks for. The caller must check that the
+  browser can copy canvases (`crates/diddy-browser/web/frames.js`), as wgpu panics without the call.
 - `src/wgpu_renderer.rs`: no pipeline for `surfaces`, which this renderer never
   draws. The graphics context goes with the last window (`impl Drop for
   WgpuRenderer`), so an app in the tray keeps no driver memory; the next

@@ -4,6 +4,7 @@
 //! supplies pictures when GPUI asks for them. The protocol and all rules are Rust's: a single task
 //! owns the call and serves commands, events and roster changes.
 
+mod canvas;
 mod livekit;
 
 use std::collections::{HashMap, HashSet};
@@ -19,7 +20,7 @@ use matrix_sdk::timeout::timeout;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, oneshot};
 use tracing::{debug, info, warn};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_time::{Duration, Instant};
 
@@ -38,11 +39,33 @@ use crate::view::{
     AudioDevices, CallAudio, CallEvent, CallSessionView, ClipAudio, FrameSlot, MediaDevice,
     ShareSource, SystemSoundState, VideoFrame, VideoSource, VideoStream, VoiceSettings,
 };
+pub use canvas::Canvas;
 use livekit::{BrowserLiveKit, OwnEvent, Page, object, words};
 
 mod soundboard {
     use crate::pcm::{Resampler, SAMPLE_RATE, downmix};
     include!("../session/clip.rs");
+}
+
+/// What the page has made of a picture: a canvas with it, or its pixels as RGBA where the browser
+/// cannot copy a canvas to the window.
+fn to_frame(picture: js_sys::Object, width: u32, height: u32) -> VideoFrame {
+    let (bgra, canvas) = match picture.dyn_into::<js_sys::Uint8Array>() {
+        Ok(pixels) => {
+            let mut bgra = pixels.to_vec();
+            for pixel in bgra.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+            (bgra, None)
+        }
+        Err(canvas) => (Vec::new(), Some(Canvas::new(canvas))),
+    };
+    VideoFrame {
+        width,
+        height,
+        bgra,
+        canvas,
+    }
 }
 
 /// A clip that has started.
@@ -746,17 +769,8 @@ impl Actor {
             if let (Some(size), Some(request)) = (step.convert, request) {
                 let (width, height) = rules::affordable(size);
                 match self.page.frame(identities, screen, width, height) {
-                    Ok(Some(pixels)) => {
-                        let mut bgra = pixels.to_vec();
-                        for pixel in bgra.as_chunks_mut::<4>().0 {
-                            pixel.swap(0, 2);
-                        }
-                        let frame = VideoFrame {
-                            width,
-                            height,
-                            bgra,
-                        };
-                        video.slot.answer(request, frame);
+                    Ok(Some(picture)) => {
+                        video.slot.answer(request, to_frame(picture, width, height));
                     }
                     // A still picture is not new again by itself: look anew next time.
                     Ok(None) => video.newest.clear(),
