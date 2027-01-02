@@ -7,7 +7,8 @@ mod spec;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Life {
     clients: usize,
-    running: usize,
+    /// Requests whose answer is not written yet, among them the commands that run.
+    unanswered: usize,
     /// Names the timer that runs since the process was last needed; an older one means nothing.
     idle: u32,
     leaving: bool,
@@ -28,7 +29,7 @@ impl Life {
     }
 
     fn is_idle(&self) -> bool {
-        self.clients == 0 && self.running == 0
+        self.clients == 0 && self.unanswered == 0
     }
 
     /// The number of the timer to start, if nobody needs the process now.
@@ -47,15 +48,16 @@ impl Life {
         self.leaving = true;
     }
 
-    /// A command comes in. `false`: it is not begun any more, so it can be sent again elsewhere.
+    /// A request comes in. `false`: a command is not begun any more, so it can be sent again
+    /// elsewhere. To say so is an answer as well, so [`Self::finish`] follows in any case.
     pub fn begin(&mut self) -> bool {
-        let begins = !self.is_leaving();
-        self.running += usize::from(begins);
-        begins
+        self.unanswered += 1;
+        !self.is_leaving()
     }
 
+    /// The answer to a request is written, or nobody is there to read it any more.
     pub fn finish(&mut self) {
-        self.running -= 1;
+        self.unanswered -= 1;
         self.idle += 1;
     }
 
@@ -65,6 +67,6 @@ impl Life {
 
     /// Nothing holds the process any more.
     pub fn is_over(&self) -> bool {
-        self.leaving && self.running == 0
+        self.leaving && self.unanswered == 0
     }
 }

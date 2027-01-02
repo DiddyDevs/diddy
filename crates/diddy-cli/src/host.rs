@@ -330,15 +330,21 @@ impl Engine {
     /// Talks with one front end until it hangs up.
     pub async fn serve(self: Arc<Self>, stream: tokio::net::TcpStream, gate: Arc<dyn Gate>) {
         let (reading, mut writing) = stream.into_split();
-        let (replies, mut outgoing) = tokio::sync::mpsc::channel::<String>(64);
+        let (replies, mut outgoing) = tokio::sync::mpsc::channel::<Line>(64);
         let hello = serde_json::to_string(&self.hello()).unwrap_or_default();
+        let hello = Line {
+            text: hello,
+            owed: None,
+        };
         let _ = replies.send(hello).await;
         let writer = tokio::spawn(async move {
-            while let Some(mut line) = outgoing.recv().await {
-                line.push('\n');
-                if writing.write_all(line.as_bytes()).await.is_err() {
+            while let Some(Line { mut text, owed }) = outgoing.recv().await {
+                text.push('\n');
+                if writing.write_all(text.as_bytes()).await.is_err() {
+                    // Takes along what is queued: nobody is there to read it.
                     return;
                 }
+                drop(owed);
             }
         });
         let mut lines = Lines::new(reading);
@@ -359,19 +365,22 @@ impl Engine {
                     account,
                     input,
                 } => {
-                    let gate = gate.clone();
-                    let holds = !command::find(&command).is_some_and(|command| command.waits);
-                    if holds && !gate.begin() {
-                        reply(&replies, id, Say::Leaving).await;
-                        continue;
-                    }
+                    let waits = command::find(&command).is_some_and(|command| command.waits);
+                    let owed = if waits {
+                        None
+                    } else {
+                        let begins = gate.begin();
+                        let owed = Some(Owed(gate.clone()));
+                        if !begins {
+                            reply(&replies, id, Say::Leaving, owed).await;
+                            continue;
+                        }
+                        owed
+                    };
                     // Goes on if the client hangs up: a message is sent or not, never half.
                     tokio::spawn(async move {
                         let outcome = engine.run(&command, account, input).await;
-                        reply(&replies, id, outcome.into()).await;
-                        if holds {
-                            gate.finish();
-                        }
+                        reply(&replies, id, outcome.into(), owed).await;
                     });
                 }
                 Ask::Watch {
@@ -383,18 +392,18 @@ impl Engine {
                         let filter = match engine.with_room_id(filter, account.as_deref()).await {
                             Ok(filter) => filter,
                             Err(failure) => {
-                                reply(&replies, id, Say::Error(failure)).await;
+                                reply(&replies, id, Say::Error(failure), None).await;
                                 return;
                             }
                         };
                         let mut follower = engine.events.follow(filter, after.as_deref());
                         if after.is_none() {
                             let start = Value::String(follower.cursor());
-                            reply(&replies, id, Say::Result(start)).await;
+                            reply(&replies, id, Say::Result(start), None).await;
                         }
                         loop {
                             for event in follower.take(100) {
-                                if !reply(&replies, id, Say::Event(Box::new(event))).await {
+                                if !reply(&replies, id, Say::Event(Box::new(event)), None).await {
                                     return;
                                 }
                             }
@@ -403,8 +412,12 @@ impl Engine {
                     });
                 }
                 Ask::Stop => {
+                    // First of all: once it leaves, it waits only for what it owes by then.
+                    gate.begin();
+                    let owed = Owed(gate.clone());
                     let stops = engine.owner.stop();
-                    reply(&replies, id, Say::Result(json!({ "stopping": stops }))).await;
+                    let said = Say::Result(json!({ "stopping": stops }));
+                    reply(&replies, id, said, Some(owed)).await;
                 }
             }
         }
@@ -415,15 +428,37 @@ impl Engine {
     }
 }
 
-async fn reply(replies: &tokio::sync::mpsc::Sender<String>, id: u64, say: Say) -> bool {
-    let line = serde_json::to_string(&Reply { id, say }).unwrap_or_default();
-    replies.send(line).await.is_ok()
+async fn reply(
+    replies: &tokio::sync::mpsc::Sender<Line>,
+    id: u64,
+    say: Say,
+    owed: Option<Owed>,
+) -> bool {
+    let text = serde_json::to_string(&Reply { id, say }).unwrap_or_default();
+    replies.send(Line { text, owed }).await.is_ok()
 }
 
-/// Counts what runs, for a process that may have to end.
+/// Counts the requests without an answer, for a process that may have to end.
 pub trait Gate: Send + Sync + 'static {
+    /// `false`: a command must not begin any more. [`Self::finish`] is due all the same.
     fn begin(&self) -> bool;
     fn finish(&self);
+}
+
+/// A request that [`Gate::begin`] counted. Dropped when its answer is written, not when it is only
+/// queued: a process that ends takes the queue with it. Also dropped when nobody can read it.
+struct Owed(Arc<dyn Gate>);
+
+impl Drop for Owed {
+    fn drop(&mut self) {
+        self.0.finish();
+    }
+}
+
+/// On its way to a front end.
+struct Line {
+    text: String,
+    owed: Option<Owed>,
 }
 
 /// Lines of bounded length.
@@ -464,9 +499,128 @@ impl<R: tokio::io::AsyncRead + Unpin> Lines<R> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Write as _;
+
     use diddy_core::RoomSummary;
 
+    use super::life::Life;
     use super::*;
+
+    /// A process without a window with one client. Once it may end, it looks what the client has
+    /// got: nothing is written any more after that.
+    struct Ending {
+        life: Mutex<Life>,
+        client: Mutex<Option<std::io::BufReader<std::net::TcpStream>>>,
+        /// The client is gone as soon as it has asked for the stop.
+        hangs_up: bool,
+        got: Mutex<Vec<String>>,
+        over: tokio::sync::Notify,
+    }
+
+    impl Ending {
+        fn change<T>(&self, change: impl FnOnce(&mut Life) -> T) -> T {
+            let mut life = lock(&self.life);
+            let was_over = life.is_over();
+            let changed = change(&mut life);
+            if life.is_over() && !was_over {
+                if let Some(client) = lock(&self.client).as_mut() {
+                    // The greeting and two answers. This thread also runs the writer, so what is
+                    // not written yet does not come, and the read times out.
+                    let lines = std::io::BufRead::lines(client).take(3);
+                    *lock(&self.got) = lines.map_while(Result::ok).collect();
+                }
+                self.over.notify_one();
+            }
+            changed
+        }
+    }
+
+    impl Gate for Ending {
+        fn begin(&self) -> bool {
+            self.change(Life::begin)
+        }
+
+        fn finish(&self) {
+            self.change(Life::finish);
+        }
+    }
+
+    impl Owner for Ending {
+        fn is_desktop(&self) -> bool {
+            false
+        }
+
+        fn cores(&self) -> BoxFuture<'_, Vec<Core>> {
+            Box::pin(async { Vec::new() })
+        }
+
+        fn open(&self, _: String) -> BoxFuture<'_, Outcome<Core>> {
+            Box::pin(async { Err(Failure::not_signed_in()) })
+        }
+
+        fn on_desktop(&self, _: &'static str, _: Value) -> BoxFuture<'_, Outcome> {
+            Box::pin(async { Err(Failure::not_signed_in()) })
+        }
+
+        fn stop(&self) -> bool {
+            if self.hangs_up {
+                *lock(&self.client) = None;
+            }
+            self.change(Life::leave);
+            true
+        }
+    }
+
+    /// What a client that sends a command and a stop has got when the process may end.
+    async fn got_by_the_end(hangs_up: bool) -> Vec<String> {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let command = Ask::Run {
+            command: "no.such".into(),
+            account: None,
+            input: Value::Null,
+        };
+        for (id, ask) in [(1, command), (2, Ask::Stop)] {
+            let line = serde_json::to_string(&Request { id, ask }).unwrap();
+            writeln!(client, "{line}").unwrap();
+        }
+        let process = Arc::new(Ending {
+            life: Mutex::default(),
+            client: Mutex::new(Some(std::io::BufReader::new(client))),
+            hangs_up,
+            got: Mutex::default(),
+            over: tokio::sync::Notify::new(),
+        });
+        let engine = Engine::new(process.clone());
+        tokio::spawn(engine.serve(stream, process.clone()));
+        tokio::time::timeout(Duration::from_secs(30), process.over.notified())
+            .await
+            .expect("it ends");
+        lock(&process.got).clone()
+    }
+
+    #[tokio::test]
+    async fn it_ends_only_once_its_answers_are_written() {
+        let got = got_by_the_end(false).await;
+        let mut answered: Vec<_> = got
+            .iter()
+            .skip(1)
+            .map(|line| serde_json::from_str::<Reply>(line).unwrap().id)
+            .collect();
+        answered.sort_unstable();
+        assert_eq!(answered, [1, 2], "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn it_ends_although_who_asked_for_it_is_gone() {
+        got_by_the_end(true).await;
+    }
 
     fn signed_in() -> CoreEvent {
         CoreEvent::Session(SessionState::LoggedIn {
