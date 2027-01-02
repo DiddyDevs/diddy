@@ -8,6 +8,11 @@ rustflags = ["-C", "target-feature=+crt-static"]
 [target.aarch64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# The browser client, with WebAssembly SIMD: sha2 and other dependencies use it only when it is
+# compiled in. A browser without it cannot load the client; web/start.js tells it so.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]
+
 [alias]
 # Release tooling (crates/xtask): `cargo xtask plan`, `cargo xtask set-version <version>`,
 # `cargo xtask notices`.
