@@ -5,6 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use diddy_core::search::{HISTORY_HITS, HISTORY_ROUNDS};
 use diddy_core::{
     HistoryPage, MessageSearchQuery, RoomSummary, SearchHit, SearchOrder, SearchResults,
     SpaceSummary,
@@ -893,6 +894,10 @@ pub struct SearchList {
     searched_to_ms: Option<u64>,
     /// Messages a private search could not read.
     unreadable: usize,
+    /// Answered rounds of a private search since the user last asked for messages…
+    rounds: usize,
+    /// …and the messages they added.
+    found: usize,
 }
 
 impl SearchList {
@@ -1024,7 +1029,24 @@ impl SearchList {
         matches!(self.status, SearchStatus::Failed(_)).then(|| self.request())
     }
 
+    /// The next round of a private search, to send as soon as the last one is listed: a click
+    /// reads on until it has found enough or used up its rounds.
+    pub fn next_round(&mut self) -> Option<SearchRequest> {
+        let goes_on = self.private
+            && self.status == SearchStatus::More
+            && self.rounds < HISTORY_ROUNDS
+            && self.found < HISTORY_HITS;
+        goes_on.then(|| self.ask())
+    }
+
+    /// What the user asked for.
     fn request(&mut self) -> SearchRequest {
+        self.rounds = 0;
+        self.found = 0;
+        self.ask()
+    }
+
+    fn ask(&mut self) -> SearchRequest {
         self.status = SearchStatus::Loading;
         SearchRequest {
             generation: self.generation,
@@ -1049,7 +1071,7 @@ impl SearchList {
     }
 
     /// Takes the answer to a private request: the next stretch of the room's history. Returns
-    /// whether it was still wanted.
+    /// whether it was still wanted. If so, [`SearchList::next_round`] says how it goes on.
     pub fn apply_history(&mut self, generation: u64, result: Result<HistoryPage, String>) -> bool {
         if !self.awaits(generation) {
             return false;
@@ -1061,7 +1083,10 @@ impl SearchList {
                 return true;
             }
         };
+        let before = self.hits.len();
         self.add(page.hits);
+        self.rounds += 1;
+        self.found += self.hits.len() - before;
         // An older page can have a newer message than the preview: that one had older ones.
         self.hits.sort_by_key(|hit| Reverse(hit.timestamp_ms));
         self.unreadable += page.unreadable;
@@ -1131,8 +1156,9 @@ impl SearchList {
         self.loads_on_scroll() && self.empty_pages > 0
     }
 
-    /// Whether the next page may be asked for without a click. Not in a private search, where a
-    /// rare word would read the whole history of the room.
+    /// Whether the next page may be asked for as the end of the list comes near. Not in a private
+    /// search, where a rare word would read the whole history of the room: after the rounds of
+    /// [`SearchList::next_round`] it waits for a click.
     pub fn loads_on_scroll(&self) -> bool {
         self.status == SearchStatus::More && !self.private
     }
@@ -1318,7 +1344,7 @@ mod tests {
         (list, first)
     }
 
-    fn found_at(event: &str, sent_ms: u64) -> SearchHit {
+    pub(super) fn found_at(event: &str, sent_ms: u64) -> SearchHit {
         SearchHit {
             timestamp_ms: sent_ms,
             ..hit("!dm", event)
@@ -1374,7 +1400,7 @@ mod tests {
         assert_eq!(listed(&list), ["$new", "$mid", "$old"]);
         assert_eq!(list.status(), &SearchStatus::More);
         assert_eq!((list.searched_to_ms(), list.unreadable()), (Some(20), 2));
-        // Only a click asks for older messages.
+        // Scrolling does not ask for older messages.
         assert!(!list.loads_on_scroll() && !list.wants_more_now());
         let older = list.load_more().unwrap();
         assert!(older.private);
@@ -1386,11 +1412,62 @@ mod tests {
     }
 
     #[test]
-    fn a_page_without_hits_waits_for_a_click() {
+    fn a_rare_word_reads_five_rounds_per_click() {
         let (mut list, first) = private_search();
-        assert!(list.apply_history(first.generation, history(&[], Some("t1"), 5)));
+        let mut request = Some(first);
+        for click in 0..2 {
+            for round in 1..=HISTORY_ROUNDS {
+                let asked = request.take().unwrap();
+                assert!(asked.private);
+                let next = format!("t{}", click * HISTORY_ROUNDS + round);
+                // How far it got shows while it reads on.
+                let to = 100 - (click * HISTORY_ROUNDS + round) as u64;
+                assert!(list.apply_history(asked.generation, history(&[], Some(&next), to)));
+                assert_eq!(list.searched_to_ms(), Some(to));
+                request = list.next_round();
+                if let Some(request) = &request {
+                    assert_eq!(list.status(), &SearchStatus::Loading);
+                    assert_eq!(request.query.next_batch, Some(next));
+                }
+            }
+            assert_eq!(request, None);
+            assert_eq!(list.status(), &SearchStatus::More);
+            assert!(!list.wants_more_now());
+            request = list.load_more();
+        }
+    }
+
+    #[test]
+    fn a_common_word_waits_for_a_click_once_it_has_enough_new_hits() {
+        let ids: Vec<String> = (0..=HISTORY_HITS).map(|n| format!("$e{n}")).collect();
+        let hits: Vec<(&str, u64)> = ids.iter().map(|id| (id.as_str(), 9)).collect();
+        let (mut list, first) = private_search();
+        // What the preview had is not new.
+        list.preview(
+            first.generation,
+            vec![found_at("$e0", 9), found_at("$e1", 9)],
+        );
+        let answer = history(&hits[..HISTORY_HITS], Some("t1"), 9);
+        assert!(list.apply_history(first.generation, answer));
+        let second = list.next_round().unwrap();
+        assert!(list.apply_history(second.generation, history(&hits[1..], Some("t2"), 9)));
+        assert_eq!(list.hits().len(), HISTORY_HITS + 1);
+        // One is missing to the full number, with the two of the preview.
+        let third = list.next_round().unwrap();
+        assert!(list.apply_history(third.generation, history(&[("$last", 1)], Some("t3"), 1)));
+        assert_eq!(list.next_round(), None);
         assert_eq!(list.status(), &SearchStatus::More);
-        assert!(!list.wants_more_now());
+    }
+
+    #[test]
+    fn a_failed_round_keeps_the_ones_before_and_is_asked_again() {
+        let (mut list, first) = private_search();
+        list.apply_history(first.generation, history(&[("$a", 9)], Some("t1"), 9));
+        let second = list.next_round().unwrap();
+        assert!(list.apply_history(second.generation, Err("offline".into())));
+        assert_eq!(list.next_round(), None);
+        assert_eq!(listed(&list), ["$a"]);
+        assert_eq!(list.retry(), Some(second));
     }
 
     #[test]
@@ -1408,7 +1485,8 @@ mod tests {
         let (mut list, first) = private_search();
         list.search("dog", Some(vec!["!dm".into()]), SearchOrder::Recent, &[]);
         assert!(!list.preview(first.generation, vec![found_at("$new", 30)]));
-        assert!(!list.apply_history(first.generation, history(&[("$a", 1)], None, 1)));
+        assert!(!list.apply_history(first.generation, history(&[("$a", 1)], Some("t1"), 1)));
+        assert_eq!(list.next_round(), None);
         assert!(list.hits().is_empty());
     }
 
