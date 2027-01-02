@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::Workspace;
 use crate::components::InputEvent;
 use crate::message_model::ComposerMode;
+use crate::unsaved_edit_model::UnsavedEdits;
 use crate::unsent_model::{self, Place, Unsent};
 use crate::views::thread_panel::ThreadPanel;
 
@@ -190,6 +191,9 @@ pub(super) struct Drafts {
     map: BTreeMap<String, (u64, Draft)>,
     /// By room ID and the ID of the thread's first message.
     threads: BTreeMap<(String, String), (u64, Draft)>,
+    /// The messages being edited, as they go to the disk. They are no drafts:
+    /// the editors have them from [`Workspace::edits`].
+    edits: UnsavedEdits,
     clock: u64,
     /// Changed since the last write.
     dirty: bool,
@@ -203,6 +207,9 @@ struct File {
     /// Missing in files of older versions, which drop it when they write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     threads: Vec<StoredThreadDraft>,
+    /// Likewise.
+    #[serde(default, skip_serializing_if = "UnsavedEdits::is_empty")]
+    edits: UnsavedEdits,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -249,6 +256,19 @@ impl Drafts {
         let changed = keep(&mut self.threads, &mut self.clock, thread, draft);
         self.dirty |= changed;
         changed
+    }
+
+    /// The messages that were being edited when the drafts were written.
+    pub fn edits(&self) -> &UnsavedEdits {
+        &self.edits
+    }
+
+    /// Has `edits` written with the drafts.
+    pub fn set_edits(&mut self, edits: &UnsavedEdits) {
+        if self.edits != *edits {
+            self.edits = edits.clone();
+            self.dirty = true;
+        }
     }
 
     /// `sent` went out from the composer of `room_id`, maybe a while ago:
@@ -309,6 +329,7 @@ impl Drafts {
         }
         self.dirty = false;
         let file = File {
+            edits: self.edits.clone(),
             threads: self
                 .threads
                 .iter()
@@ -352,6 +373,8 @@ impl Drafts {
         for StoredThreadDraft { room, root, draft } in threads {
             drafts.set_thread(&room, &root, draft.draft);
         }
+        drafts.edits = file.edits;
+        drafts.edits.limit();
         drafts.dirty = false;
         drafts
     }
@@ -631,7 +654,7 @@ impl Workspace {
         self.add_to_draft(room_id, message.into(), window, cx);
     }
 
-    fn write_drafts_soon(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn write_drafts_soon(&mut self, cx: &mut Context<Self>) {
         self.drafts_generation += 1;
         let generation = self.drafts_generation;
         cx.spawn(async move |this, cx| {
@@ -647,6 +670,7 @@ impl Workspace {
     }
 
     fn write_drafts(&mut self, cx: &mut Context<Self>) {
+        self.drafts.set_edits(self.edits.read(cx));
         if !self.drafts.is_dirty() {
             return;
         }
@@ -819,6 +843,7 @@ fn typed_text(key_char: Option<&str>, control: bool, alt: bool, platform: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unsaved_edit_model::{EditPlace, UnsavedEdit};
 
     fn draft(text: &str) -> Draft {
         Draft {
@@ -1136,6 +1161,37 @@ mod tests {
         let read = Drafts::from_file(serde_json::from_str(old).unwrap());
         assert_eq!(read.get("!a:x"), Some(&draft("hi")));
         assert_eq!(read.thread("!a:x", "$1"), None);
+    }
+
+    #[test]
+    fn an_unsaved_edit_survives_the_file_and_is_no_draft() {
+        let here = EditPlace::room("!a:x");
+        let mut edits = UnsavedEdits::default();
+        edits.keep(
+            &here,
+            UnsavedEdit {
+                event_id: "$e".into(),
+                text: "the new text".into(),
+                mentions: Vec::new(),
+                original: "old".into(),
+                named: Vec::new(),
+            },
+        );
+        let mut drafts = Drafts::default();
+        drafts.set_edits(&edits);
+        assert!(drafts.is_dirty());
+        let json = drafts.take_json().unwrap();
+        drafts.set_edits(&edits);
+        assert!(!drafts.is_dirty());
+
+        let read = Drafts::from_file(serde_json::from_str(&json).unwrap());
+        assert_eq!(read.edits(), &edits);
+        assert_eq!(read.get("!a:x"), None);
+        assert!(!read.is_dirty());
+
+        // A file without them is as before, for older versions too.
+        drafts.set_edits(&UnsavedEdits::default());
+        assert_eq!(drafts.take_json().as_deref(), Some(r#"{"drafts":{}}"#));
     }
 
     #[test]

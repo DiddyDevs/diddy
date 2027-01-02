@@ -52,8 +52,8 @@ use crate::icons::Icon;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, edit_mentions, edit_outgoing, is_for_me, last_editable, message_text,
-    newest_reply, outgoing_text, quote_warning, thread_panel_reply_count, thread_reply_count_label,
+    Available, ComposerMode, edit_outgoing, is_for_me, last_editable, message_text, newest_reply,
+    outgoing_text, quote_warning, thread_panel_reply_count, thread_reply_count_label,
 };
 use crate::messenger_model;
 use crate::native::FieldKind;
@@ -69,6 +69,7 @@ use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
     diff_groups, is_group_start, is_shown, neighbours,
 };
+use crate::unsaved_edit_model::{EditPlace, UnsavedEdit, UnsavedEdits};
 use crate::unsent_model::{self, Place, Unsent, UnsentFile};
 
 const OVERDRAW: Pixels = px(400.);
@@ -113,6 +114,10 @@ pub struct ThreadPanel {
     composer: Entity<TextInput>,
     /// Whether the composer writes a message, a reply or an edit.
     writing: ThreadComposer,
+    /// What is typed in an edit, for when the panel closes before it is saved.
+    edits: Entity<UnsavedEdits>,
+    /// The version of the composer's text with which an edit came back.
+    edit_returned: Option<u64>,
     /// Files waiting to be sent, above the text.
     attachments: Entity<Attachments>,
     voice: Entity<VoiceRecorderButton>,
@@ -246,6 +251,7 @@ impl ThreadPanel {
         room_id: String,
         root_event_id: String,
         permissions: RoomPermissions,
+        edits: Entity<UnsavedEdits>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -261,6 +267,7 @@ impl ThreadPanel {
                     update,
                 } if *room_id == this.room_id && *root_event_id == this.root_event_id => {
                     this.apply_update(update, cx);
+                    this.follow_edited(window, cx);
                     this.mark_read(window.is_window_active(), cx);
                 }
                 // The server's answer about packs comes after the `:` menu has
@@ -371,6 +378,7 @@ impl ThreadPanel {
             this.follow_cursor(window, cx);
             if before.0 != seen.0 {
                 this.sync_pills(cx);
+                this.keep_edit(cx);
                 cx.emit(ThreadPanelEvent::DraftChanged);
             }
         })
@@ -445,6 +453,8 @@ impl ThreadPanel {
             reads: ReadRequests::default(),
             composer,
             writing: ThreadComposer::default(),
+            edits,
+            edit_returned: None,
             attachments,
             voice,
             attach_menu: None,
@@ -1084,6 +1094,8 @@ impl ThreadPanel {
             }
         };
         self.give_back_unless_sent(written, request, window, cx);
+        // If the save fails, the text comes back with `not_sent`.
+        self.forget_edit(cx);
         self.clear_composer(window, cx);
         self.follow_end(cx);
     }
@@ -1318,7 +1330,15 @@ impl ThreadPanel {
     ) {
         let staged = self.attachments.read(cx).has_staged();
         let typed = self.composer.read(cx).value();
-        if self.writing.takes(&message, typed, staged) {
+        // Something newer was typed for the same message and set aside.
+        let edited_since = match &message.mode {
+            ComposerMode::Edit { event_id, .. } => {
+                let edits = self.edits.read(cx);
+                edits.get(&self.edit_place(), event_id).is_some()
+            }
+            _ => false,
+        };
+        if !edited_since && self.writing.takes(&message, typed, staged) {
             // The bar of a message that waits tells the reason itself.
             self.error = Some(message.error_text().into());
             self.put_back(message, window, cx);
@@ -1350,6 +1370,8 @@ impl ThreadPanel {
             .put_back(message, self.composer.read(cx).value());
         self.composer
             .update(cx, |input, cx| input.set_value(text, window, cx));
+        // The message of an edit may be gone by now.
+        self.follow_edited(window, cx);
         cx.notify();
     }
 
@@ -1365,24 +1387,90 @@ impl ThreadPanel {
         self.attachments
             .update(cx, |attachments, cx| attachments.restore(files, cx));
         self.put_back(left, window, cx);
+        // An edit that was open then takes the composer again.
+        let edit = self.edits.read(cx).open(&self.edit_place()).cloned();
+        if let Some(edit) = edit {
+            self.take_edit(edit, window, cx);
+            self.edit_returned = Some(self.composer.read(cx).content_version());
+        }
+    }
+
+    /// Where messages are edited here.
+    fn edit_place(&self) -> EditPlace {
+        EditPlace {
+            room_id: self.room_id.clone(),
+            thread_root: Some(self.root_event_id.clone()),
+        }
+    }
+
+    /// Keeps the text of the edit, if there is one.
+    pub fn keep_edit(&self, cx: &mut Context<Self>) {
+        if let Some(edit) = self.writing.edit(self.composer.read(cx).value()) {
+            let place = self.edit_place();
+            self.edits.update(cx, |edits, cx| {
+                edits.keep(&place, edit);
+                cx.notify();
+            });
+        }
+    }
+
+    /// The edit ends, and its text is no longer needed.
+    fn forget_edit(&self, cx: &mut Context<Self>) {
+        if let ComposerMode::Edit { event_id, .. } = self.writing.mode() {
+            let place = self.edit_place();
+            self.edits.update(cx, |edits, cx| {
+                edits.forget(&place, event_id);
+                cx.notify();
+            });
+        }
+    }
+
+    /// Puts `edit` into the composer. What is being typed there waits until it is done.
+    fn take_edit(&mut self, edit: UnsavedEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.writing.take_edit(edit, self.composer.read(cx).value());
+        self.composer
+            .update(cx, |input, cx| input.set_value(text, window, cx));
+    }
+
+    /// Follows the message being edited, see [`UnsavedEdit::follow`].
+    fn follow_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.composer.read(cx);
+        let untouched = self.edit_returned == Some(input.content_version());
+        let Some(edit) = self.writing.edit(input.value()) else {
+            return;
+        };
+        let message = self.index.event_at(&edit.event_id);
+        let Some(ItemKind::Event(event)) = message.map(|ix| &self.items[ix].kind) else {
+            return;
+        };
+        match edit.follow(event, self.filter.expired_before_ms, untouched) {
+            // The text stays, only what it is compared with is new.
+            Some(edit) => {
+                self.writing.take_edit(edit, "");
+            }
+            None => self.cancel_mode(window, cx),
+        }
     }
 
     fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(mode), Some(text)) = (ComposerMode::edit(event), message_text(event)) else {
+        let Some(message) = UnsavedEdit::of(event) else {
             return;
         };
-        // What was being typed waits until the edit is done.
-        self.writing
-            .begin_edit(mode, edit_mentions(event), self.composer.read(cx).value());
+        self.keep_edit(cx);
+        let place = self.edit_place();
+        let edit = self.edits.update(cx, |edits, cx| {
+            cx.notify();
+            edits.begin(&place, message)
+        });
+        self.take_edit(edit, window, cx);
         self.error = None;
-        self.composer
-            .update(cx, |input, cx| input.set_value(&text, window, cx));
         self.composer.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
 
     fn begin_reply(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(mode) = ComposerMode::reply_to(event) {
+            self.set_edit_aside(cx);
             if let Some(text) = self.writing.begin_reply(mode) {
                 self.composer
                     .update(cx, |input, cx| input.set_value(text, window, cx));
@@ -1391,6 +1479,18 @@ impl ThreadPanel {
             // The field may hold the same text as before.
             cx.emit(ThreadPanelEvent::DraftChanged);
             cx.notify();
+        }
+    }
+
+    /// An edit gives way to a reply. Its text is back when its message is edited again.
+    fn set_edit_aside(&self, cx: &mut Context<Self>) {
+        if self.writing.is_editing() {
+            self.keep_edit(cx);
+            let place = self.edit_place();
+            self.edits.update(cx, |edits, cx| {
+                edits.set_aside(&place);
+                cx.notify();
+            });
         }
     }
 
@@ -1411,6 +1511,7 @@ impl ThreadPanel {
         if self.writing.mode().is_send() {
             return;
         }
+        self.forget_edit(cx);
         if let Some(text) = self.writing.cancel() {
             self.composer
                 .update(cx, |input, cx| input.set_value(text, window, cx));

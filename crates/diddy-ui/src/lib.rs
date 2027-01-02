@@ -170,6 +170,7 @@ pub mod timeline_model;
 mod toast_model;
 mod track_player;
 mod unread_line_model;
+mod unsaved_edit_model;
 mod unseen_model;
 mod unsent_model;
 mod unwatched;

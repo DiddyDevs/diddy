@@ -1,0 +1,22 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "unsaved-edit-stays-open-beside-another"
+file = "unsaved_edit_model.rs"
+find = "kept.aside |= kept.place == *place"
+plant = "{}"
+rule = "at most one edit of a thread is open"
+
+[[bug]]
+name = "unsaved-edit-opens-though-it-was-set-aside"
+file = "unsaved_edit_model.rs"
+find = "!kept.aside && kept.place == *place"
+plant = "kept.place == *place"
+rule = "a thread opens with the edit it was closed with"
+
+[[bug]]
+name = "unsaved-edit-in-a-thread-outlives-its-message"
+file = "unsaved_edit_model.rs"
+find = "deleted || event.expired(expired_before_ms)"
+plant = "event.expired(expired_before_ms)"
+rule = "an edit in a thread does not outlive its message"
