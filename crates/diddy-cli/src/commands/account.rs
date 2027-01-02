@@ -124,8 +124,8 @@ pub async fn set_profile(context: Context, input: SetProfile) -> Outcome {
         ..ProfileUpdate::default()
     };
     if input.bio.is_some() || input.pronouns.is_some() {
-        // The complete profile is replaced, so it starts from the stored one.
-        let mut diddy = core.load_own_profile().await?.diddy.unwrap_or_default();
+        let before = core.load_own_profile().await?.diddy.unwrap_or_default();
+        let mut diddy = before.clone();
         if let Some(bio) = &input.bio {
             diddy.set_bio(bio);
         }
@@ -133,6 +133,7 @@ pub async fn set_profile(context: Context, input: SetProfile) -> Outcome {
             diddy.set_pronouns(pronouns);
         }
         update.diddy = Some(diddy);
+        update.diddy_before = Some(before);
     }
     core.update_own_profile(update).await?;
     profile(context, Nothing {}).await

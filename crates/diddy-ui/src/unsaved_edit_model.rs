@@ -55,6 +55,11 @@ pub struct UnsavedEdit {
     pub original: String,
     #[serde(default)]
     pub named: Vec<Mention>,
+    /// The texts of the message that the user knows while editing: the one this began with, and
+    /// those saved from here since. Any other came from elsewhere, and saving would overwrite it
+    /// unseen. An edit that an older version kept has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seen: Vec<String>,
 }
 
 impl UnsavedEdit {
@@ -64,6 +69,7 @@ impl UnsavedEdit {
             event_id,
             original,
             named,
+            seen,
         } = ComposerMode::edit(event)?
         else {
             return None;
@@ -74,6 +80,7 @@ impl UnsavedEdit {
             mentions: named.clone(),
             original,
             named,
+            seen,
         })
     }
 
@@ -83,6 +90,27 @@ impl UnsavedEdit {
             event_id: self.event_id.clone(),
             original: self.original.clone(),
             named: self.named.clone(),
+            seen: self.seen.clone(),
+        }
+    }
+
+    /// Where `text` is one the user knows.
+    fn seen_at(&self, text: &str) -> Option<usize> {
+        (self.seen.iter()).position(|seen| seen.trim() == text.trim())
+    }
+
+    /// An edit of `event`, its message, as it is now, if that no longer says what the user knows:
+    /// it was changed elsewhere, and saving this one overwrites that.
+    pub fn newer(&self, event: &EventItem) -> Option<Self> {
+        let now = Self::of(event)?;
+        let unseen = !self.seen.is_empty() && self.seen_at(&now.original).is_none();
+        unseen.then_some(now)
+    }
+
+    /// `body`, the text as it goes out, is being saved.
+    pub fn saving(&mut self, body: String) {
+        if !self.seen.is_empty() {
+            self.seen.push(body);
         }
     }
 
@@ -92,7 +120,7 @@ impl UnsavedEdit {
         outgoing_text(&self.text, &self.mentions, Some(original)).is_some()
     }
 
-    /// The same text for the message as it is in `now`.
+    /// The same text for the message as it is in `now`. The user has not seen that one yet.
     fn rebased(self, now: &Self) -> Self {
         Self {
             original: now.original.clone(),
@@ -113,10 +141,18 @@ impl UnsavedEdit {
         if is_gone(event, expired_before_ms) {
             return None;
         }
-        match Self::of(event) {
-            Some(now) if untouched => Some(self.rebased(&now)).filter(Self::changes_message),
-            _ => Some(self),
+        let Some(now) = Self::of(event) else {
+            return Some(self);
+        };
+        let mut edit = self;
+        // What it said before would be as unexpected as anything else from now on.
+        if let Some(at) = edit.seen_at(&now.original) {
+            edit.seen.drain(..at);
         }
+        if untouched {
+            return Some(edit.rebased(&now)).filter(Self::changes_message);
+        }
+        Some(edit)
     }
 }
 
@@ -412,6 +448,7 @@ mod tests {
         let now = typed.clone().follow(&changed, None, true).unwrap();
         assert_eq!(now.text, "new");
         assert_eq!(now.original, "changed elsewhere");
+        assert_eq!(now.newer(&changed).unwrap().text, "changed elsewhere");
         // Somebody is typing: nothing moves under them.
         let busy = typed.clone().follow(&changed, None, false);
         assert_eq!(busy, Some(typed.clone()));
@@ -426,6 +463,59 @@ mod tests {
             assert_eq!(typed.clone().follow(&deleted, None, untouched), None);
             assert_eq!(typed.clone().follow(&same, Some(1), untouched), None);
         }
+    }
+
+    #[test]
+    fn an_edit_tells_a_change_elsewhere_from_its_own_saves() {
+        let newer = |edit: &UnsavedEdit, says: &str| {
+            let now = edit.newer(&message("1", says));
+            now.map(|now| (now.text, now.original))
+        };
+        let changed = Some(("elsewhere".to_owned(), "elsewhere".to_owned()));
+        let mut typed = edit("1", "one :smile: ");
+        for says in ["old", " old\n"] {
+            assert_eq!(newer(&typed, says), None, "{says:?}");
+        }
+        assert_eq!(newer(&typed, "elsewhere"), changed);
+
+        // The message says what went out, which is not quite what was typed.
+        typed.saving("one 😄".into());
+        for says in ["old", "one 😄"] {
+            assert_eq!(newer(&typed, says), None, "{says:?}");
+        }
+        assert_eq!(newer(&typed, "elsewhere"), changed);
+        // Once it does, the text before that is news.
+        typed = typed.follow(&message("1", "one 😄"), None, false).unwrap();
+        assert_eq!(newer(&typed, "one 😄"), None);
+        assert!(newer(&typed, "old").is_some());
+
+        // Going on with the new text, there is nothing to tell any more.
+        let now = typed.newer(&message("1", "elsewhere")).unwrap();
+        assert_eq!(newer(&now, "elsewhere"), None);
+        assert!(!now.changes_message());
+    }
+
+    #[test]
+    fn a_change_elsewhere_is_told_until_the_edit_ends() {
+        let here = EditPlace::room("!a:x");
+        let changed = message("1", "elsewhere");
+        let mut edits = UnsavedEdits::default();
+        edits.keep(&here, edit("1", "new"));
+        // Edited again, after a restart.
+        let json = serde_json::to_string(&edits).unwrap();
+        let mut edits: UnsavedEdits = serde_json::from_str(&json).unwrap();
+        let again = edits.begin(&here, UnsavedEdit::of(&changed).unwrap());
+        assert!(again.newer(&changed).is_some());
+        let back = edits.open(&here).cloned().unwrap();
+        let back = back.follow(&changed, None, true).unwrap();
+        assert!(back.newer(&changed).is_some());
+
+        // One that an older version kept does not know what it began with.
+        let json = r#"[{"room_id":"!a:x","event_id":"$1","text":"new","original":"old"}]"#;
+        let old: UnsavedEdits = serde_json::from_str(json).unwrap();
+        let mut old = old.open(&here).cloned().unwrap();
+        old.saving("new".into());
+        assert_eq!(old.newer(&changed), None);
     }
 
     #[test]

@@ -118,6 +118,8 @@ struct InlineEdit {
     /// unchanged edit.
     original: String,
     named: Vec<diddy_core::Mention>,
+    /// See [`UnsavedEdit`].
+    seen: Vec<String>,
     field: Entity<EditField>,
     /// Only one save can be in flight per field.
     saving: bool,
@@ -1022,6 +1024,7 @@ impl TimelineView {
             mentions,
             original,
             named,
+            seen,
         } = edit;
         let field = cx.new(|cx| EditField::new(room_id, &text, mentions, window, cx));
         let subscription = cx.subscribe_in(
@@ -1043,6 +1046,7 @@ impl TimelineView {
             event_id,
             original,
             named,
+            seen,
             field,
             saving: false,
             error: None,
@@ -1101,25 +1105,27 @@ impl TimelineView {
         };
         edit.saving = true;
         edit.error = None;
+        let body = emoji::replace_shortcodes(&text, &mentions, emoji::tone(cx));
         let place = EditPlace::room(&room_id);
-        let sent = UnsavedEdit {
+        let mut sent = UnsavedEdit {
             event_id: event_id.clone(),
             text: value,
             mentions: mentions.clone(),
             original: edit.original.clone(),
             named: edit.named.clone(),
+            seen: edit.seen.clone(),
         };
+        sent.saving(body.clone());
+        edit.seen = sent.seen.clone();
         let markdown = crate::settings::get(cx).markdown_formatting;
         let request = self.state.read(cx).core().edit_message(
             room_id,
             None,
             event_id,
-            edit_outgoing(
-                emoji::replace_shortcodes(&text, &mentions, emoji::tone(cx)),
-                mentions,
-                markdown,
-            ),
+            edit_outgoing(body, mentions, markdown),
         );
+        // The room may be left before the answer.
+        self.keep_edit(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
@@ -1128,7 +1134,7 @@ impl TimelineView {
             .ok();
         })
         .detach();
-        cx.notify();
+        self.remeasure_edited(cx);
     }
 
     fn remeasure_edited(&mut self, cx: &mut Context<Self>) {
@@ -1182,7 +1188,13 @@ impl TimelineView {
         cx.notify();
     }
 
-    fn render_editor(&self, edit: &InlineEdit, cx: &mut Context<Self>) -> AnyElement {
+    /// The editor in the place of `event`.
+    fn render_editor(
+        &self,
+        edit: &InlineEdit,
+        event: &EventItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let save = Button::new("edit-save", diddy_i18n::t!("Save"))
             .primary()
@@ -1199,6 +1211,10 @@ impl TimelineView {
             .border_1()
             .border_color(theme.surface_variant_line)
             .bg(theme.surface_variant)
+            .children(
+                (self.newer_text(edit, event, cx))
+                    .map(|newer| div().px(px(8.)).pt(px(8.)).child(newer)),
+            )
             .child(div().px(px(12.)).pt(px(8.)).child(edit.field.clone()))
             .children(edit.error.clone().map(|error| {
                 div()
@@ -2151,7 +2167,7 @@ impl TimelineView {
             .editing
             .as_ref()
             .filter(|edit| event.event_id.as_deref() == Some(edit.event_id.as_str()))
-            .map(|edit| self.render_editor(edit, cx));
+            .map(|edit| self.render_editor(edit, &event, cx));
         let mut available = self.available(&event);
         if editor.is_some() {
             // The hover bar and the menu would act on what the editor replaces.

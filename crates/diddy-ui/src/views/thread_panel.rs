@@ -29,6 +29,7 @@ use super::message_cards;
 use super::message_fallback::{fallback_line, location_content};
 use super::message_menu::{Lifted, MenuSubject, message_menu, phone_message_menu};
 use super::messenger;
+use super::newer_text::newer_text;
 use super::phone;
 use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer};
@@ -52,8 +53,8 @@ use crate::icons::Icon;
 use crate::message_hover_model::{MessageHover, Part};
 use crate::message_menu_model::event_permalink;
 use crate::message_model::{
-    Available, ComposerMode, edit_outgoing, is_for_me, last_editable, message_text, newest_reply,
-    outgoing_text, quote_warning, thread_panel_reply_count, thread_reply_count_label,
+    Available, ComposerMode, edit_outgoing, is_for_me, last_editable, message_text, named_first,
+    newest_reply, outgoing_text, quote_warning, thread_panel_reply_count, thread_reply_count_label,
 };
 use crate::messenger_model;
 use crate::native::FieldKind;
@@ -1473,6 +1474,31 @@ impl ThreadPanel {
         }
     }
 
+    /// Says over the composer that the message edited there was changed elsewhere.
+    fn newer_text(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let edit = self.writing.edit(self.composer.read(cx).value())?;
+        let event = timeline::event_of(&self.items, &self.index, &edit.event_id)?;
+        let now = edit.newer(event)?;
+        let text = now.text.clone();
+        let take = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.take_newer(now.clone(), window, cx);
+        });
+        Some(newer_text(text, take, cx))
+    }
+
+    /// Goes on with the text that the message got elsewhere. Undo brings back what was typed.
+    fn take_newer(&mut self, mut now: UnsavedEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.composer.read(cx).value().len();
+        now.mentions = named_first(&now.mentions, self.writing.edit_mentions());
+        let text = self.writing.take_edit(now, "");
+        self.composer.update(cx, |input, cx| {
+            input.replace_range(0..typed, &text, window, cx);
+        });
+        self.keep_edit(cx);
+        self.composer.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
     fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
         let Some(message) = UnsavedEdit::of(event) else {
             return;
@@ -2396,6 +2422,7 @@ impl ThreadPanel {
                 )
             })
             .flatten();
+        let newer = self.newer_text(cx);
         let composer = self.render_composer(mode_bar, window, cx);
         let phone = crate::state::on_phone(cx);
         let completion = self.render_autocomplete(px(if phone { 10. } else { 12. }), cx);
@@ -2459,6 +2486,7 @@ impl ThreadPanel {
                         }
                     })
                     .children(unsent)
+                    .children(newer.map(|newer| div().mb(px(8.)).child(newer)))
                     .children(completion)
                     .child(composer),
             )

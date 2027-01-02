@@ -235,6 +235,7 @@ impl Model for Composer {
                     event_id: "$edit".into(),
                     original: "original".into(),
                     named: Vec::new(),
+                    seen: Vec::new(),
                 });
                 s.composer.text = "ask @Al".into();
                 s.composer.mentions = vec![("@Al".into(), "@al:x".into())];
@@ -810,6 +811,7 @@ impl Model for Threads {
                     event_id: "$edit".into(),
                     original: "original".into(),
                     named: Vec::new(),
+                    seen: Vec::new(),
                 };
                 panel.writing.begin_edit(mode, Vec::new(), &panel.typed);
                 panel.typed = EDITED.into();

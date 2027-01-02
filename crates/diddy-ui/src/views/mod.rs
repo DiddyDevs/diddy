@@ -32,6 +32,7 @@ mod message_menu;
 mod message_search;
 mod messenger;
 mod myinstants;
+mod newer_text;
 mod oauth;
 pub(crate) mod onboarding;
 mod page_kit;

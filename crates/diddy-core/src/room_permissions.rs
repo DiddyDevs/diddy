@@ -667,24 +667,34 @@ pub fn check_new_role(
     })
 }
 
-/// Checks what was typed into the form of the role of `level`.
+/// Checks what was typed into the form of the role of `level`, which was `before` when the form
+/// opened. What is as it was then stays as it is in the room by now.
 pub fn check_edited_role(
     room: &RoomRoles,
     level: i64,
+    before: &PowerTag,
     name: &str,
     color: Option<&str>,
     icon: Option<&str>,
 ) -> Result<NewRole, String> {
     let name = check_role_name(name)?;
-    let tag = room.tag(level);
+    let role = room.roles.iter().find(|role| role.level == level);
+    let now = role.map_or(before, |role| &role.tag);
     // A usual name that stays is written in English, not in the language of whoever only picked
     // another colour.
-    let kept = tag.built_in.is_some() && name == tag.label();
+    let kept = name == before.label().trim() || (now.built_in.is_some() && name == now.label());
+    let part = |typed: Option<&str>, before: &Option<String>, now: &Option<String>| {
+        if typed == before.as_deref() {
+            now.clone()
+        } else {
+            typed.map(str::to_owned)
+        }
+    };
     Ok(NewRole {
         level,
-        name: if kept { tag.name } else { name },
-        color: color.map(str::to_owned),
-        icon: icon.map(str::to_owned),
+        name: if kept { now.name.clone() } else { name },
+        color: part(color, &before.color, &now.color),
+        icon: part(icon, &before.icon, &now.icon),
     })
 }
 
@@ -1009,7 +1019,9 @@ mod tests {
             json!({"users": {ME: 100}}),
             json!({"75": {"name": "Bot"}, "50": {"name": "Helper"}}),
         );
-        let checked = |level, name: &str| check_edited_role(&room, level, name, Some("#f00"), None);
+        let checked = |level, name: &str| {
+            check_edited_role(&room, level, &room.tag(level), name, Some("#f00"), None)
+        };
         let role = |level, name: &str| NewRole {
             level,
             name: name.to_owned(),
@@ -1021,6 +1033,35 @@ mod tests {
         assert_eq!(checked(100, "Admin"), Ok(role(100, "Admin")));
         assert!(checked(75, " ").is_err());
         assert!(checked(75, &"x".repeat(41)).is_err());
+    }
+
+    #[test]
+    fn an_edited_role_keeps_what_others_changed_meanwhile() {
+        let with = |tags| room(json!({"users": {ME: 100}}), tags);
+        let before = with(json!({"75": {"name": "Bot", "color": "#00f"}})).tag(75);
+        let now = with(json!({"75": {"name": "Robot", "color": "#0f0", "icon": {"key": "🤖"}}}));
+        let checked = |room: &RoomRoles, name: &str, color| {
+            let role = check_edited_role(room, 75, &before, name, color, None).unwrap();
+            (role.name, role.color, role.icon)
+        };
+        let role = |name: &str, color: Option<&str>, icon: Option<&str>| {
+            let text = |text: &str| text.to_owned();
+            (text(name), color.map(text), icon.map(text))
+        };
+        assert_eq!(
+            checked(&now, "Bot", Some("#f00")),
+            role("Robot", Some("#f00"), Some("🤖"))
+        );
+        assert_eq!(
+            checked(&now, "Helper", Some("#00f")),
+            role("Helper", Some("#0f0"), Some("🤖"))
+        );
+        assert_eq!(checked(&now, "Bot", None), role("Robot", None, Some("🤖")));
+        // Removed meanwhile: it is back as it was, with the change.
+        assert_eq!(
+            checked(&with(json!({})), "Bot", Some("#f00")),
+            role("Bot", Some("#f00"), None)
+        );
     }
 
     #[test]

@@ -1282,6 +1282,8 @@
     "Unpin Message": "取消置顶消息",
     "Delete": "删除",
     "Report": "举报",
+    "The text has changed since you began to edit it. If you save your changes, they replace the new text:": "你开始编辑后，文本已被更改。如果保存你的更改，新的文本将被替换：",
+    "Use new text": "使用新文本",
     "Could not save the edit: {{error}}": "无法保存编辑：{{error}}",
     "Reacted with a custom emoji": "使用自定义表情回应了",
     "Reacted with :{{code}}:": "使用 :{{code}}: 回应了",

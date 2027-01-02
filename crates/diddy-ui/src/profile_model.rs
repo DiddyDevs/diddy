@@ -565,6 +565,7 @@ pub fn profile_update(
         avatar,
         banner_pos: form.banner_pos.filter(|_| banner.is_some()),
         banner,
+        diddy_before: diddy.is_some().then_some(before),
         diddy,
     }))
 }

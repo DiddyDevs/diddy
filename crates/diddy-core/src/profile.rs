@@ -957,6 +957,9 @@ pub struct ProfileUpdate {
     /// The complete new Diddy profile (the edit view starts from the stored
     /// one, so parts it does not edit are preserved).
     pub diddy: Option<DiddyProfile>,
+    /// What the edit of `diddy` started from. What is the same in both stays as it is stored by
+    /// now: another device may have changed it since. Without this `diddy` replaces everything.
+    pub diddy_before: Option<DiddyProfile>,
 }
 
 /// The Diddy profile in somebody's public field; `None` if there is none or it
@@ -975,6 +978,29 @@ pub(crate) fn public_profile(field: &Value) -> Option<DiddyProfile> {
 /// `content` of `app.diddy.my_profile` with another profile.
 pub(crate) fn with_my_profile(content: &Value, profile: Value, ts: u64) -> Value {
     sharing::with(&sharing::with(content, "ts", ts.into()), "profile", profile)
+}
+
+/// The profile to store for an edit that made `after` of `before`, when `content` of
+/// `app.diddy.my_profile` is what is stored by now. Without a profile there, all of `after`.
+pub(crate) fn edit_my_profile(content: &Value, before: &Value, after: &Value) -> Value {
+    let stored = parse_my_profile(content).and_then(|_| content.get("profile")?.as_object());
+    let (Some(stored), Some(before), Some(edited)) =
+        (stored, before.as_object(), after.as_object())
+    else {
+        return after.clone();
+    };
+    let mut out = stored.clone();
+    for key in before.keys().chain(edited.keys()) {
+        let value = edited.get(key);
+        if value == before.get(key) {
+            continue;
+        }
+        match value {
+            Some(value) => out.insert(key.clone(), value.clone()),
+            None => out.remove(key),
+        };
+    }
+    Value::Object(out)
 }
 
 /// The own profile; `None` if there is none.
@@ -1716,6 +1742,25 @@ mod tests {
         assert!(error.contains("too large"), "{error}");
 
         assert!(ImageUpload::read(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn an_edit_leaves_what_another_device_changed() {
+        let stored = json!({ "ts": 1, "profile": {
+            "v": 1, "bio": "old", "links": ["new elsewhere"], "interests": ["tea"], "later": 1,
+        }});
+        let before = json!({ "v": 1, "bio": "old", "links": ["old"], "interests": ["tea"] });
+        let after = json!({ "v": 1, "bio": "new", "links": ["old"], "status": "dnd" });
+        assert_eq!(
+            edit_my_profile(&stored, &before, &after),
+            json!({
+                "v": 1, "bio": "new", "links": ["new elsewhere"], "status": "dnd", "later": 1,
+            })
+        );
+        // Nothing is stored here yet: the one before was read elsewhere.
+        for nothing in [json!({}), json!({ "profile": null })] {
+            assert_eq!(edit_my_profile(&nothing, &before, &after), after);
+        }
     }
 
     // --- cache ---------------------------------------------------------------

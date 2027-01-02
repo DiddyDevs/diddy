@@ -27,3 +27,10 @@ file = "unsaved_edit_model.rs"
 find = "joined(&newer.text, &failed.text)"
 plant = "failed.text.clone()"
 rule = "putting back a failed save loses nothing"
+
+[[bug]]
+name = "unsaved-edit-in-a-thread-forgets-what-it-began-with"
+file = "thread_composer_model.rs"
+find = "seen.clone()"
+plant = "Vec::new()"
+rule = "an edit in a thread says when its message was changed elsewhere"

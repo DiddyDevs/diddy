@@ -1227,6 +1227,7 @@ mod tests {
                 mentions: Vec::new(),
                 original: "old".into(),
                 named: Vec::new(),
+                seen: vec!["old".into()],
             },
         );
         let mut drafts = Drafts::default();

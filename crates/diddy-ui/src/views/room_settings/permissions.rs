@@ -5,8 +5,8 @@
 //! [`diddy_core::room_permissions`].
 
 use diddy_core::{
-    PendingPermissions, Permission, ROLE_COLORS, Role, RoleRemoval, RoomChange, RoomRoles,
-    RoomSetting, RoomSettings, check_edited_role, check_new_role, permission_groups,
+    PendingPermissions, Permission, PowerTag, ROLE_COLORS, Role, RoleRemoval, RoomChange,
+    RoomRoles, RoomSetting, RoomSettings, check_edited_role, check_new_role, permission_groups,
 };
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Entity, FontWeight, SharedString, Task, Window, div, px};
@@ -58,6 +58,8 @@ enum RoleForm {
 pub(super) struct PermissionsState {
     pub(super) pending: PendingPermissions,
     form: Option<RoleForm>,
+    /// The role when the form opened to change it.
+    before: PowerTag,
     name: Entity<TextInput>,
     power: Entity<TextInput>,
     color: Option<String>,
@@ -78,6 +80,7 @@ impl PermissionsState {
         Self {
             pending: PendingPermissions::default(),
             form: None,
+            before: PowerTag::default(),
             name: input(diddy_i18n::t!("Bot"), window, cx),
             power: input("75", window, cx),
             color: None,
@@ -358,6 +361,7 @@ impl RoomSettingsDialog {
         };
         let state = &mut self.permissions;
         state.form = Some(form);
+        state.before = tag.clone().unwrap_or_default();
         state.form_error = None;
         let name = tag.as_ref().map(|tag| tag.label()).unwrap_or_default();
         (state.color, state.icon) = tag.map(|tag| (tag.color, tag.icon)).unwrap_or_default();
@@ -465,7 +469,9 @@ impl RoomSettingsDialog {
                 let power = form.power.read(cx).value();
                 check_new_role(&settings.roles, name, power, color, icon)
             }
-            RoleForm::Edit(level) => check_edited_role(&settings.roles, level, name, color, icon),
+            RoleForm::Edit(level) => {
+                check_edited_role(&settings.roles, level, &form.before, name, color, icon)
+            }
         };
         match checked {
             Ok(role) => self.change_role(RoomChange::SaveRole(role), cx),
@@ -854,7 +860,6 @@ fn role_label(role: &Role) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use diddy_core::PowerTag;
 
     #[test]
     fn roles_are_listed_with_their_power() {

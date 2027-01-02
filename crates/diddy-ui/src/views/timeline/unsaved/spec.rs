@@ -34,19 +34,32 @@ impl Editor {
     }
 }
 
+/// Without an answer yet.
+#[derive(Clone, Debug)]
+struct Save {
+    message: usize,
+    sent: UnsavedEdit,
+    submitted: Submission<u8>,
+    /// The edit it is from is over: one that was begun since knows nothing of it.
+    left_over: bool,
+}
+
 #[derive(Clone, Debug)]
 struct State {
     edits: UnsavedEdits,
     open: usize,
     editor: Option<Editor>,
-    /// Saves without an answer: the message, its new text and the editor.
-    saves: Vec<(usize, UnsavedEdit, Submission<u8>)>,
+    saves: Vec<Save>,
     /// What each message says; `None` once it is deleted.
     says: [Option<String>; 2],
     /// What the user typed last for each message and neither saved nor cancelled.
     typed: [Option<String>; 2],
     /// The message whose editor was open when its room was left.
     left: Option<usize>,
+    /// What each message said when its edit began, or what the user took over since.
+    began: [Option<String>; 2],
+    /// Whether it says something by now that does not come from that edit.
+    behind: [bool; 2],
     fields: u8,
     texts: u8,
     submits: u8,
@@ -61,6 +74,8 @@ enum Action {
     Type,
     Cancel,
     Save,
+    /// Goes on with the text the message got elsewhere.
+    TakeNewer,
     Answer(usize, bool),
     /// Another device changes or deletes the message.
     ChangeElsewhere(usize),
@@ -143,7 +158,7 @@ impl State {
             return;
         };
         if let Some(editor) = &mut self.editor {
-            editor.edit.original = now.original;
+            editor.edit = now;
         }
     }
 
@@ -177,6 +192,21 @@ impl State {
         }
     }
 
+    /// What the editor says the message was changed to, as `TimelineView::newer_text`.
+    fn newer(&self) -> Option<UnsavedEdit> {
+        let editor = self.editor.as_ref().filter(|editor| !editor.saving)?;
+        editor.edit.newer(&self.event(editor.message))
+    }
+
+    /// An edit of `message` begins with what it says.
+    fn begins(&mut self, message: usize) {
+        self.began[message] = self.says[message].clone();
+        self.behind[message] = false;
+        for save in &mut self.saves {
+            save.left_over |= save.message == message;
+        }
+    }
+
     fn kept(&self, room: usize, message: usize) -> Option<&str> {
         let edit = self.edits.get(&place(room), &id(message))?;
         Some(&edit.text)
@@ -196,6 +226,8 @@ impl Model for Rooms {
             says: [0, 1].map(|message| Some(format!("old {message}"))),
             typed: [None, None],
             left: None,
+            began: [None, None],
+            behind: [false; 2],
             fields: 0,
             texts: 0,
             submits: 0,
@@ -226,6 +258,9 @@ impl Model for Rooms {
             actions.push(Action::Cancel);
             if s.texts < 2 {
                 actions.push(Action::Type);
+            }
+            if s.newer().is_some() {
+                actions.push(Action::TakeNewer);
             }
             if !editor.saving && s.typed[editor.message].is_some() && s.submits < 2 {
                 actions.push(Action::Save);
@@ -262,6 +297,9 @@ impl Model for Rooms {
             Action::Edit(message) => {
                 s.keep();
                 s.editor = None;
+                if s.kept(0, message).is_none() {
+                    s.begins(message);
+                }
                 let now = UnsavedEdit::of(&s.event(message)).unwrap();
                 let edit = s.edits.begin(&place(s.open), now);
                 s.open_editor(message, edit);
@@ -279,15 +317,38 @@ impl Model for Rooms {
                 s.typed[message] = None;
                 s.close();
             }
+            // As `TimelineView::take_newer`.
+            Action::TakeNewer => {
+                let now = s.newer().unwrap();
+                let editor = s.editor.as_mut().unwrap();
+                editor.edit = now;
+                editor.revision += 1;
+                let message = editor.message;
+                s.typed[message] = None;
+                s.begins(message);
+                s.keep();
+            }
             Action::Save => {
                 s.submits += 1;
                 let editor = s.editor.as_mut().unwrap();
                 editor.saving = true;
-                let save = (editor.message, editor.edit.clone(), editor.submission());
+                editor.edit.saving(editor.edit.text.clone());
+                let save = Save {
+                    message: editor.message,
+                    sent: editor.edit.clone(),
+                    submitted: editor.submission(),
+                    left_over: false,
+                };
                 s.saves.push(save);
+                s.keep();
             }
             Action::Answer(at, saved) => {
-                let (message, sent, submitted) = s.saves.remove(at);
+                let Save {
+                    message,
+                    sent,
+                    submitted,
+                    left_over,
+                } = s.saves.remove(at);
                 let completion = match &s.editor {
                     Some(editor) => submitted.complete(editor.submission(), saved),
                     None => Completion::Ignore,
@@ -295,6 +356,10 @@ impl Model for Rooms {
                 if saved {
                     if s.says[message].is_some() {
                         s.says[message] = Some(sent.text.clone());
+                        s.behind[message] = false;
+                        if left_over {
+                            s.behind[message] = s.says[message] != s.began[message];
+                        }
                     }
                     if s.typed[message].as_ref() == Some(&sent.text) {
                         s.typed[message] = None;
@@ -307,6 +372,7 @@ impl Model for Rooms {
             Action::ChangeElsewhere(message) => {
                 s.elsewhere = true;
                 s.says[message] = Some("elsewhere".into());
+                s.behind[message] = true;
                 s.follow();
             }
             Action::Delete(message) => {
@@ -386,6 +452,28 @@ impl Model for Rooms {
                             || editor.returned != Some(editor.revision)
                             || s.says[editor.message].as_ref() == Some(&editor.edit.original)
                     })
+                },
+            ),
+            Rule::always(
+                "an editor says when its message was changed by something else",
+                "□ (editor = m ∧ ¬saving ⇒ (hint ⇔ behind(m)))",
+                |_, s: &State| {
+                    (s.editor.as_ref()).is_none_or(|editor| {
+                        editor.saving || s.newer().is_some() == s.behind[editor.message]
+                    })
+                },
+            ),
+            Rule::step(
+                "the new text leaves nothing to save",
+                "□ (takeNewer ⇒ text′ = says(m) ∧ kept′(m) = ∅ ∧ ¬hint′)",
+                |_, _, action, after: &State| {
+                    if !matches!(action, Action::TakeNewer) {
+                        return true;
+                    }
+                    let editor = after.editor.as_ref().unwrap();
+                    after.says[editor.message].as_ref() == Some(&editor.edit.text)
+                        && after.kept(0, editor.message).is_none()
+                        && after.newer().is_none()
                 },
             ),
             Rule::possible(

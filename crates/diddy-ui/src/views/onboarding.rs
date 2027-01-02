@@ -400,13 +400,14 @@ impl OnboardingGuide {
         };
         // As in Settings > Profile: the status may have changed since.
         diddy.status = Some(ProfileStatus::from_presence(presence));
-        mine.diddy = Some(diddy.clone());
+        let before = mine.diddy.replace(diddy.clone());
         let update = ProfileUpdate {
             display_name: None,
             avatar: None,
             banner: None,
             banner_pos: None,
             diddy: Some(diddy),
+            diddy_before: Some(before.unwrap_or_default()),
         };
         let request = self.state.read(cx).core().update_own_profile(update);
         self.saving = true;

@@ -1,7 +1,7 @@
 //! Two messages of a thread are edited in its composer, which holds a draft, while the thread is
-//! closed and opened, saves are answered, those that failed are put back, and a message is deleted,
-//! in every order: the text of an edit is not lost and never becomes a message, and the draft stays
-//! as it was.
+//! closed and opened, saves are answered, those that failed are put back, and a message is changed
+//! elsewhere or deleted, in every order: the text of an edit is not lost and never becomes a
+//! message, it says when its message was changed, and the draft stays as it was.
 
 use diddy_core::ItemKind;
 use diddy_spec::{Model, Rule, check};
@@ -13,6 +13,9 @@ use crate::unsent_model::{Place, Unsent, UnsentMessages};
 
 /// What was being written when the thread was opened first.
 const DRAFT: &str = "half a thought";
+
+/// What a message says once it was changed elsewhere.
+const ELSEWHERE: &str = "elsewhere";
 
 struct Thread;
 
@@ -40,6 +43,8 @@ struct State {
     says: [Option<String>; 2],
     /// What the user typed last for each message and neither saved nor cancelled.
     typed: [Option<String>; 2],
+    /// Whether the message was changed elsewhere since its edit began, and that one goes on.
+    behind: [bool; 2],
     /// The message that was being edited when the thread was closed.
     left: Option<usize>,
     openings: u8,
@@ -47,6 +52,7 @@ struct State {
     edited: u8,
     submits: u8,
     replied: bool,
+    elsewhere: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -61,7 +67,10 @@ enum Action {
     Answer(usize, bool),
     /// The pencil in the bar above the composer.
     PutBack(u64),
+    ChangeElsewhere(usize),
     Delete(usize),
+    /// Goes on with the text the message got elsewhere.
+    TakeNewer,
 }
 
 fn here() -> EditPlace {
@@ -171,6 +180,13 @@ impl State {
         self.keep();
     }
 
+    /// What is said over the composer that the message was changed to, as
+    /// `ThreadPanel::newer_text`.
+    fn newer(&self) -> Option<UnsavedEdit> {
+        let panel = self.panel.as_ref()?;
+        panel.edit()?.newer(&self.event(panel.message()?))
+    }
+
     /// As `ThreadPanel::follow_edited`.
     fn follow(&mut self) {
         self.follow_open();
@@ -216,12 +232,14 @@ impl Model for Thread {
             saves: Vec::new(),
             says: [0, 1].map(|message| Some(format!("old {message}"))),
             typed: [None, None],
+            behind: [false; 2],
             left: None,
             openings: 0,
             texts: 0,
             edited: 0,
             submits: 0,
             replied: false,
+            elsewhere: false,
         }
     }
 
@@ -230,8 +248,10 @@ impl Model for Thread {
             .flat_map(|at| [Action::Answer(at, true), Action::Answer(at, false)])
             .collect();
         // One is enough, or there would be too many states.
-        if s.says.iter().all(Option::is_some) {
+        if s.says.iter().all(Option::is_some) && !s.elsewhere {
             actions.extend([Action::Delete(0), Action::Delete(1)]);
+            // The two messages are alike.
+            actions.push(Action::ChangeElsewhere(0));
         }
         let Some(panel) = &s.panel else {
             if s.openings < 3 {
@@ -253,6 +273,9 @@ impl Model for Thread {
         if edited.is_none() {
             let here = place();
             actions.extend(s.waiting.at(&here).map(|(id, _)| Action::PutBack(id)));
+        }
+        if s.newer().is_some() {
+            actions.push(Action::TakeNewer);
         }
         if let Some(message) = edited {
             actions.push(Action::Cancel);
@@ -307,6 +330,10 @@ impl Model for Thread {
             Action::Edit(message) => {
                 s.edited += 1;
                 s.keep();
+                // One in which nothing was typed is over, and this is a new one.
+                if s.edits.get(&here(), &format!("${message}")).is_none() {
+                    s.behind[message] = false;
+                }
                 let now = UnsavedEdit::of(&s.event(message)).unwrap();
                 let edit = s.edits.begin(&here(), now);
                 s.panel.as_mut().unwrap().take_edit(edit);
@@ -336,6 +363,7 @@ impl Model for Thread {
             Action::Cancel => {
                 let message = s.panel.as_ref().and_then(Panel::message).unwrap();
                 s.typed[message] = None;
+                s.behind[message] = false;
                 s.cancel();
             }
             // As `ThreadPanel::submit`.
@@ -349,6 +377,7 @@ impl Model for Thread {
                     ..Unsent::default()
                 };
                 s.edits.forget(&here(), &edit.event_id);
+                s.behind[number(&edit.event_id)] = false;
                 panel.typed = panel.writing.sent();
                 s.saves.push((panel.opening, written));
             }
@@ -379,6 +408,25 @@ impl Model for Thread {
                 if let Some(failed) = s.waiting.take(id) {
                     s.put_back(failed);
                 }
+            }
+            Action::ChangeElsewhere(message) => {
+                s.elsewhere = true;
+                s.says[message] = Some(ELSEWHERE.into());
+                let edited = s.panel.as_ref().and_then(Panel::message);
+                let kept = s.edits.get(&here(), &format!("${message}"));
+                s.behind[message] = edited == Some(message) || kept.is_some();
+                s.follow();
+            }
+            // As `ThreadPanel::take_newer`.
+            Action::TakeNewer => {
+                let now = s.newer().unwrap();
+                let panel = s.panel.as_mut().unwrap();
+                let message = panel.message().unwrap();
+                panel.typed = panel.writing.take_edit(now, "");
+                panel.untouched = false;
+                s.typed[message] = None;
+                s.behind[message] = false;
+                s.keep();
             }
             Action::Delete(message) => {
                 s.says[message] = None;
@@ -441,6 +489,35 @@ impl Model for Thread {
                             let kept = s.edits.get(&here(), &format!("${message}"));
                             s.says[message].is_some() || kept.is_none()
                         })
+                },
+            ),
+            Rule::always(
+                "an edit in a thread says when its message was changed elsewhere",
+                "□ (editing = m ∧ behind(m) ⇒ hint)",
+                |_, s: &State| {
+                    let edited = s.panel.as_ref().and_then(Panel::message);
+                    edited.is_none_or(|message| !s.behind[message] || s.newer().is_some())
+                },
+            ),
+            Rule::always(
+                "an edit in a thread says nothing of a message that is as it was",
+                "□ (says(m) = says₀(m) ⇒ ¬hint)",
+                |_, s: &State| {
+                    (s.newer())
+                        .is_none_or(|now| now.text != format!("old {}", number(&now.event_id)))
+                },
+            ),
+            Rule::step(
+                "the new text in a thread leaves nothing to save",
+                "□ (takeNewer ⇒ composer′ = says(m) ∧ kept′(m) = ∅ ∧ ¬hint′)",
+                |_, _, action, after: &State| {
+                    if !matches!(action, Action::TakeNewer) {
+                        return true;
+                    }
+                    let edit = after.panel.as_ref().and_then(Panel::edit).unwrap();
+                    after.says[number(&edit.event_id)].as_ref() == Some(&edit.text)
+                        && after.edits.get(&here(), &edit.event_id).is_none()
+                        && after.newer().is_none()
                 },
             ),
             Rule::possible(

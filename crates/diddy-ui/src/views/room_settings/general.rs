@@ -12,26 +12,26 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontWeight, SharedString, Window, div, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Entity, Focusable as _, FontWeight,
+    SharedString, Window, div, px,
 };
 
 use super::addresses::AddressesState;
 use super::pages::{GeneralPart, RoomKind, general_parts};
+use super::text_field::TextField;
 use super::{Partner, RoomSettingsDialog};
 use crate::components::{InputEvent, Modal, Spinner, TextInput, h_flex, v_flex};
 use crate::native::FieldKind;
 use crate::space_access_model::{allowed_spaces, join_options, space_members_notes, space_names};
 use crate::theme::ActiveTheme as _;
+use crate::views::newer_text::newer_text;
 use crate::views::room_menu::mode_label;
 use crate::views::settings::kit::{self, Tone, button, disabled_button, fs};
 
 /// What the page keeps between renders.
 pub(super) struct GeneralState {
-    name: Entity<TextInput>,
-    topic: Entity<TextInput>,
-    /// Text fields whose next server value replaces what was typed, because
-    /// the server may write it differently.
-    saving: Vec<RoomSetting>,
+    name: (Entity<TextInput>, TextField),
+    topic: (Entity<TextInput>, TextField),
     pub(super) addresses: AddressesState,
     /// Encryption cannot be undone, so it takes a second click, in a dialog.
     pub(super) confirm_encryption: bool,
@@ -56,8 +56,8 @@ enum DirectoryListing {
 impl GeneralState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<RoomSettingsDialog>) -> Self {
         Self {
-            name: input(RoomSetting::Name, diddy_i18n::t!("Room name"), window, cx),
-            topic: input(
+            name: text_field(RoomSetting::Name, diddy_i18n::t!("Room name"), window, cx),
+            topic: text_field(
                 RoomSetting::Topic,
                 if crate::state::on_phone(cx) {
                     diddy_i18n::t!("Topic (Optional)")
@@ -67,7 +67,6 @@ impl GeneralState {
                 window,
                 cx,
             ),
-            saving: Vec::new(),
             addresses: AddressesState::new(window, cx),
             confirm_encryption: false,
             confirm_retention: None,
@@ -80,47 +79,53 @@ impl GeneralState {
     /// Takes new values from the server without overwriting unsaved typing.
     pub(super) fn apply(
         &mut self,
-        old: Option<&RoomSettings>,
         new: &RoomSettings,
         window: &mut Window,
         cx: &mut Context<RoomSettingsDialog>,
     ) {
         for setting in [RoomSetting::Name, RoomSetting::Topic] {
-            let Some(input) = self.text_input(setting).cloned() else {
+            let Some((input, field)) = self.text_field_mut(setting) else {
                 continue;
             };
-            let previous = old.map(|old| field_value(old, setting));
             let next = field_value(new, setting);
-            let saved = self.saving.contains(&setting) && previous.as_ref() != Some(&next);
-            if saved || is_untouched(input.read(cx).value(), previous.as_deref()) {
+            if field.receive(input.read(cx).value(), &next) {
                 input.update(cx, |input, cx| input.set_value(next, window, cx));
-            }
-            if saved {
-                self.saving.retain(|saving| *saving != setting);
             }
         }
     }
 
-    /// The server refused the change, so what was typed stays.
     pub(super) fn change_failed(&mut self, setting: RoomSetting) {
-        self.saving.retain(|saving| *saving != setting);
+        if let Some((_, field)) = self.text_field_mut(setting) {
+            field.save_failed();
+        }
     }
 
-    fn text_input(&self, setting: RoomSetting) -> Option<&Entity<TextInput>> {
+    fn text_field(&self, setting: RoomSetting) -> Option<&(Entity<TextInput>, TextField)> {
         match setting {
             RoomSetting::Name => Some(&self.name),
             RoomSetting::Topic => Some(&self.topic),
             _ => None,
         }
     }
+
+    fn text_field_mut(
+        &mut self,
+        setting: RoomSetting,
+    ) -> Option<&mut (Entity<TextInput>, TextField)> {
+        match setting {
+            RoomSetting::Name => Some(&mut self.name),
+            RoomSetting::Topic => Some(&mut self.topic),
+            _ => None,
+        }
+    }
 }
 
-fn input(
+fn text_field(
     setting: RoomSetting,
     placeholder: &'static str,
     window: &mut Window,
     cx: &mut Context<RoomSettingsDialog>,
-) -> Entity<TextInput> {
+) -> (Entity<TextInput>, TextField) {
     let input = cx.new(|cx| {
         TextInput::new(window, cx)
             .kind(FieldKind::Prose)
@@ -135,7 +140,7 @@ fn input(
         _ => {}
     })
     .detach();
-    input
+    (input, TextField::default())
 }
 
 impl RoomSettingsDialog {
@@ -358,7 +363,8 @@ impl RoomSettingsDialog {
 
     /// Saves a text field, if it differs and may be changed.
     fn save_text(&mut self, setting: RoomSetting, cx: &mut Context<Self>) {
-        let (Some(settings), Some(input)) = (&self.settings, self.general.text_input(setting))
+        let (Some(settings), Some((input, field))) =
+            (&self.settings, self.general.text_field_mut(setting))
         else {
             return;
         };
@@ -369,12 +375,29 @@ impl RoomSettingsDialog {
         {
             return;
         }
+        field.save(&value);
         let change = match setting {
             RoomSetting::Name => RoomChange::Name(value),
             _ => RoomChange::Topic(value),
         };
-        self.general.saving.push(setting);
         self.change(change, cx);
+    }
+
+    /// Goes on with the value that the text field got elsewhere. Undo brings back what was typed.
+    fn take_newer(&mut self, setting: RoomSetting, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((input, field)) = self.general.text_field_mut(setting) else {
+            return;
+        };
+        let typed = input.read(cx).value();
+        let (end, Some(now)) = (typed.len(), field.newer(typed).map(str::to_owned)) else {
+            return;
+        };
+        field.take_newer();
+        input.update(cx, |input, cx| {
+            input.replace_range(0..end, &now, window, cx);
+        });
+        input.focus_handle(cx).focus(window, cx);
+        cx.notify();
     }
 
     fn pick_avatar(&mut self, cx: &mut Context<Self>) {
@@ -470,9 +493,18 @@ impl RoomSettingsDialog {
     ) -> AnyElement {
         let current = field_value(settings, setting);
         let denial = settings.access.denial(setting);
-        let control = match (denial, self.general.text_input(setting)) {
-            (None, Some(input)) => {
-                let changed = input.read(cx).value().trim() != current.trim();
+        let control = match (denial, self.general.text_field(setting)) {
+            (None, Some((input, field))) => {
+                let typed = input.read(cx).value();
+                let changed = typed.trim() != current.trim();
+                let newer = field.newer(typed).map(str::to_owned).map(|now| {
+                    let take = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.take_newer(setting, window, cx);
+                    });
+                    div()
+                        .id(("room-newer", setting as usize))
+                        .child(newer_text(now, take, cx))
+                });
                 let id = ("room-save", setting as usize);
                 let label = if self.busy == Some(setting) {
                     diddy_i18n::t!("Saving…")
@@ -489,7 +521,7 @@ impl RoomSettingsDialog {
                 } else {
                     disabled_button(id, label, Tone::Secondary)
                 };
-                h_flex()
+                let row = h_flex()
                     .gap(px(8.))
                     .child(
                         div()
@@ -500,7 +532,11 @@ impl RoomSettingsDialog {
                     .when(
                         !crate::state::on_phone(cx) || changed || self.busy == Some(setting),
                         |el| el.child(save),
-                    )
+                    );
+                v_flex()
+                    .gap(px(8.))
+                    .children(newer)
+                    .child(row)
                     .into_any_element()
             }
             _ => div()
@@ -944,12 +980,6 @@ fn field_value(settings: &RoomSettings, setting: RoomSetting) -> String {
     }
 }
 
-/// Whether a field still shows what the server last said (or nothing was
-/// loaded yet), so a newer value may replace it.
-fn is_untouched(typed: &str, previous: Option<&str>) -> bool {
-    previous.is_none_or(|previous| typed.trim() == previous.trim())
-}
-
 /// Title and description of the join rule row.
 fn join_wording(is_space: bool) -> (&'static str, &'static str) {
     if is_space {
@@ -1066,14 +1096,6 @@ fn calls_description(everybody: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn typing_is_not_overwritten_by_updates() {
-        assert!(is_untouched("", None));
-        assert!(is_untouched("Lounge", Some("Lounge")));
-        assert!(is_untouched("Lounge ", Some("Lounge")));
-        assert!(!is_untouched("Lounge 2", Some("Lounge")));
-    }
 
     #[test]
     fn a_visibility_from_elsewhere_is_listed_only_while_it_is_set() {

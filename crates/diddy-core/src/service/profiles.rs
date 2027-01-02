@@ -573,9 +573,11 @@ impl Core {
             None => {}
         }
         let mut diddy = update.diddy;
+        let mut before = update.diddy_before;
         // A banner alone must not replace the rest of the stored profile.
         if update.banner.is_some() && diddy.is_none() {
             diddy = read_own_diddy(client).await?;
+            before = diddy.clone();
         }
         if let Some(banner) = update.banner {
             let mime = parse_mime(&banner.mime)?;
@@ -606,10 +608,15 @@ impl Core {
             ));
         }
 
+        let before = before.map(|before| before.to_json());
         let now = now_ms();
         self.change_account_list(client, OWN_PROFILE_EVENT, move |stored| {
+            let content = match &before {
+                Some(before) => profile::edit_my_profile(stored, before, &content),
+                None => content.clone(),
+            };
             let there = stored.get("profile") == Some(&content);
-            Ok((!there).then(|| profile::with_my_profile(stored, content.clone(), now)))
+            Ok((!there).then(|| profile::with_my_profile(stored, content, now)))
         })
         .await
         .context(t!("Could not save your profile."))?;

@@ -318,6 +318,7 @@ impl Workspace {
                 event_id,
                 original,
                 named,
+                seen,
             } => {
                 let request = core.edit_message(
                     room_id.clone(),
@@ -329,6 +330,7 @@ impl Workspace {
                     event_id,
                     original,
                     named,
+                    seen,
                 };
                 self.clear_mentions();
                 cx.spawn_in(window, async move |this, cx| {

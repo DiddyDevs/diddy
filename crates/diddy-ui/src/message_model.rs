@@ -32,11 +32,13 @@ pub enum ComposerMode {
         snippet: String,
     },
     /// Replace the text of `event_id`; `original` is what it said before and
-    /// `named` whom it linked to, to skip sending an unchanged edit.
+    /// `named` whom it linked to, to skip sending an unchanged edit. `seen`:
+    /// see [`crate::unsaved_edit_model::UnsavedEdit`].
     Edit {
         event_id: String,
         original: String,
         named: Vec<Mention>,
+        seen: Vec<String>,
     },
     /// Answer a message of another room, the group, in the direct chat with its
     /// sender ("Reply Privately").
@@ -80,9 +82,11 @@ impl ComposerMode {
 
     pub fn edit(event: &EventItem) -> Option<Self> {
         event.relations.can_edit.then_some(())?;
+        let original = message_text(event)?;
         Some(Self::Edit {
             event_id: event.event_id.clone()?,
-            original: message_text(event)?,
+            seen: vec![original.clone()],
+            original,
             named: edit_mentions(event),
         })
     }
@@ -325,6 +329,18 @@ pub fn edit_outgoing(body: String, mentions: Vec<Mention>, markdown: bool) -> Ou
         plain: !markdown,
         ..Outgoing::default()
     }
+}
+
+/// The people, rooms and emoji of two texts, for a field that has the one of `text` now and may get
+/// back the one of `before`. Of the same label the first counts.
+pub fn named_first(text: &[Mention], before: &[Mention]) -> Vec<Mention> {
+    let mut all = text.to_vec();
+    for mention in before {
+        if !all.contains(mention) {
+            all.push(mention.clone());
+        }
+    }
+    all
 }
 
 /// The line under an editor whose edit did not go through; the text stays
@@ -1200,6 +1216,20 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_mentions_of_the_text_in_the_field_come_first() {
+        use std::slice::from_ref;
+        let to = |target: &str| Mention {
+            label: "@Al".into(),
+            target: target.into(),
+        };
+        let (one, two) = (to("@al:one.org"), to("@al:two.org"));
+        let both = [two.clone(), one.clone()];
+        assert_eq!(named_first(from_ref(&two), from_ref(&one)), both);
+        assert_eq!(named_first(&both, &both), both);
+        assert_eq!(named_first(&[], from_ref(&one)), [one]);
+    }
+
+    #[test]
     fn edit_mode_needs_an_editable_message() {
         let ItemKind::Event(editable) = &event("a", true, true).kind else {
             unreachable!()
@@ -1213,6 +1243,7 @@ pub(crate) mod tests {
                 event_id: "$a".into(),
                 original: "a".into(),
                 named: Vec::new(),
+                seen: vec!["a".into()],
             })
         );
         assert_eq!(ComposerMode::edit(readonly), None);
