@@ -17,6 +17,8 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 pub const COLLAPSE_AFTER_LINES: usize = 14;
 /// The height of a collapsed block's content.
 pub const COLLAPSED_HEIGHT: f32 = 300.;
+/// The height of a line of code.
+pub const LINE_HEIGHT: f32 = 19.;
 /// How long "Copied" stays after copying.
 pub const COPIED_FOR: std::time::Duration = std::time::Duration::from_secs(2);
 /// Blocks longer than this are not highlighted, so a huge paste stays cheap.
@@ -38,6 +40,29 @@ pub fn shows_copied(copied_at: Option<web_time::Instant>, now: web_time::Instant
 /// Whether a block is long enough to be collapsed.
 pub fn is_collapsible(text: &str) -> bool {
     text.trim_end().lines().count() > COLLAPSE_AFTER_LINES
+}
+
+/// The lines of `text` that a collapsed block has room for, the last one maybe
+/// cut off by its edge. Only these are laid out, so a long block costs no more
+/// than a short one in every frame.
+pub fn collapsed_head(text: &str) -> &str {
+    // Enough to fill the height; the padding above them only adds to it.
+    let lines = (COLLAPSED_HEIGHT / LINE_HEIGHT).ceil() as usize;
+    match text.match_indices('\n').nth(lines - 1) {
+        Some((end, _)) => &text[..end],
+        None => text,
+    }
+}
+
+/// The `tokens`, which are in order, of the first `len` bytes of their text.
+pub fn tokens_within(
+    tokens: &[(Range<usize>, Token)],
+    len: usize,
+) -> impl Iterator<Item = (Range<usize>, Token)> + '_ {
+    tokens
+        .iter()
+        .take_while(move |(range, _)| range.start < len)
+        .map(move |(range, token)| (range.start..range.end.min(len), *token))
 }
 
 /// The highlighted pieces of a block: byte ranges and what they are.
@@ -256,6 +281,51 @@ mod tests {
         assert!(is_collapsible(&lines(15)));
         // A trailing newline is no line of its own.
         assert!(!is_collapsible(&format!("{}\n", lines(14))));
+    }
+
+    #[test]
+    fn a_collapsed_block_lays_out_the_lines_that_fit() {
+        let lines = |n: usize| (1..=n).map(|i| i.to_string()).collect::<Vec<_>>();
+        // The 16th line is cut off by the edge, a 17th would be below it.
+        for n in [1, 14, 15, 16] {
+            let text = lines(n).join("\n");
+            assert_eq!(collapsed_head(&text), text, "{n} lines");
+        }
+        for n in [17, 1000] {
+            let text = lines(n).join("\n");
+            assert_eq!(collapsed_head(&text), lines(16).join("\n"), "{n} lines");
+        }
+    }
+
+    #[test]
+    fn the_lines_of_a_collapsed_block_fill_its_height() {
+        let head = "x\n".repeat(100);
+        let shown = collapsed_head(&head).split('\n').count() as f32;
+        assert!(shown * LINE_HEIGHT >= COLLAPSED_HEIGHT);
+        assert!((shown - 1.) * LINE_HEIGHT < COLLAPSED_HEIGHT);
+    }
+
+    #[test]
+    fn empty_lines_count_in_a_collapsed_block() {
+        let text = format!("{}end", "\n".repeat(20));
+        // Sixteen empty lines: fifteen breaks between them.
+        assert_eq!(collapsed_head(&text), "\n".repeat(15));
+    }
+
+    #[test]
+    fn tokens_stop_at_the_end_of_the_shown_text() {
+        let tokens = [
+            (0..2, Token::Keyword),
+            (4..9, Token::String),
+            (9..12, Token::Comment),
+        ];
+        let within = |len| tokens_within(&tokens, len).collect::<Vec<_>>();
+        assert_eq!(within(12), tokens);
+        // One that runs past the end is cut, one that starts there is left out.
+        assert_eq!(within(9), tokens[..2]);
+        assert_eq!(within(6), [(0..2, Token::Keyword), (4..6, Token::String)]);
+        assert_eq!(within(4), tokens[..1]);
+        assert!(within(0).is_empty());
     }
 
     #[test]
