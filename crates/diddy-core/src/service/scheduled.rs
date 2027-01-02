@@ -220,6 +220,7 @@ impl Core {
             title,
             body,
             is_highlight: false,
+            with_sound: true,
         });
     }
 
