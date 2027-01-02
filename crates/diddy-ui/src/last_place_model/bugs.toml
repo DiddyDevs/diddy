@@ -1,7 +1,7 @@
 [[bug]]
 name = "restore-moves"
 file = "last_place_model.rs"
-find = "moves == at_login"
+find = "moves == pending.moves"
 plant = "true"
 rule = "a restore never overrides the user or a notification"
 
@@ -43,20 +43,41 @@ rule = "a restore never overrides the user or a notification"
 [[bug]]
 name = "restore-repeat"
 file = "last_place_model.rs"
-find = "self.pending.take()"
-plant = "self.pending.clone()"
+find = "self.pending = None;\n        place"
+plant = "place"
 rule = "a restore happens at most once"
-
-[[bug]]
-name = "restore-early"
-file = "last_place_model.rs"
-find = "!listed"
-plant = "false"
-rule = "only a live session with rooms can restore"
 
 [[bug]]
 name = "restore-logout"
 file = "last_place_model.rs"
-find = "self.pending = None"
-plant = "()"
-rule = "only a live session with rooms can restore"
+find = "self.turn += 1;\n        self.pending = None;"
+plant = "self.turn += 1;"
+rule = "only a live session that has read its place restores"
+
+[[bug]]
+name = "restore-stale-read"
+file = "last_place_model.rs"
+find = "turn != self.turn"
+plant = "false"
+rule = "a read for the account left opens nothing"
+
+[[bug]]
+name = "restore-partial"
+file = "last_place_model.rs"
+find = "saved.is_listed(listing.rooms, listing.spaces, phone)"
+plant = "true"
+rule = "nothing else is opened while the saved room may still arrive"
+
+[[bug]]
+name = "restore-never-whole"
+file = "last_place_model.rs"
+find = "listing.whole"
+plant = "false"
+rule = "an undisturbed login restores once its room is listed or nothing more comes"
+
+[[bug]]
+name = "restore-closed-chat"
+file = "last_place_model.rs"
+find = "room.id == *id && !room.is_closed"
+plant = "room.id == *id"
+rule = "a closed chat falls back to its space"

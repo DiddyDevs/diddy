@@ -332,6 +332,7 @@ pub fn init(
     soundboard_sync::init(cx);
     settings_sync::init(cx);
     leave_call_on_quit(cx);
+    save_places_on_quit(cx);
     #[cfg(feature = "test-control")]
     test_control::init(cx);
 }
@@ -488,6 +489,19 @@ fn leave_call_on_quit(cx: &mut App) {
         let leave = AppState::global(cx).read(cx).core().leave_call();
         async move {
             let _ = leave.await;
+        }
+    })
+    .detach();
+}
+
+/// Writes where the accounts are, if the last move was a moment ago.
+fn save_places_on_quit(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let writes = AppState::global(cx).read(cx).flush_last_places();
+        async move {
+            for write in writes {
+                let _ = write.await;
+            }
         }
     })
     .detach();

@@ -1,34 +1,113 @@
-//! One login, with the first room list on either side of it.
+//! A login and the one a switch of accounts brings, with the file read and the lists arriving in
+//! any order.
 use super::*;
 use crate::waiting_room_model::WaitingRoom;
 use diddy_spec::{Model, Rule, check};
 
 struct Startup;
 
+/// The saved room and its space.
+const ROOM: &str = "!saved";
+const SPACE: &str = "!space";
+/// A room that is listed from the start, and the saved one of the account left.
+const OTHER: &str = "!other";
+
 #[derive(Clone, Debug, Default)]
 struct State {
     restore: Restore,
     logged_in: bool,
+    switched: bool,
+    /// Signed out or expired.
     ended: bool,
-    listed: bool,
+    /// The read of the account left, still under way.
+    stale_read: Option<u64>,
+    read: Option<u64>,
+    answered: bool,
+    /// The first part of the lists: the saved space, another room, not the saved one.
+    part: bool,
+    /// The saved room has arrived.
+    there: bool,
+    closed: bool,
+    whole: bool,
     moves: u64,
+    /// `moves` when the account on screen showed up.
+    at_login: u64,
     here: Place,
     waiting: WaitingRoom,
     link: bool,
     opened: u8,
+    /// What the latest restore opened.
+    place: Option<Place>,
 }
 
 #[derive(Clone, Debug)]
 enum Action {
     Login,
-    Rooms,
+    Read,
+    StaleRead,
+    Part,
+    Room,
+    Close,
+    Whole,
+    SwitchAccount,
     MoveHome,
     Rail,
-    Room,
+    OpenRoom,
     Page,
     Notification,
     Link,
     SignOut,
+    Expire,
+}
+
+fn saved(room: &str, space: Option<&str>) -> SavedPlace {
+    SavedPlace {
+        space: space.map(str::to_owned),
+        room: Some(room.to_owned()),
+        lobby: None,
+    }
+}
+
+impl Startup {
+    fn try_restore(s: &mut State) {
+        let mut rooms = Vec::new();
+        let mut spaces = Vec::new();
+        if s.part || s.there {
+            spaces.push(SpaceSummary {
+                id: SPACE.into(),
+                name: String::new(),
+                avatar_url: None,
+                topic: None,
+                parent_ids: Vec::new(),
+                children: vec![ROOM.into()],
+            });
+            rooms.push(RoomSummary {
+                id: OTHER.into(),
+                ..Default::default()
+            });
+        }
+        if s.there {
+            rooms.push(RoomSummary {
+                id: ROOM.into(),
+                is_closed: s.closed,
+                parent_space_ids: vec![SPACE.into()],
+                ..Default::default()
+            });
+        }
+        let listing = Listing {
+            rooms: &rooms,
+            spaces: &spaces,
+            whole: s.whole,
+        };
+        let waiting = !s.waiting.is_idle();
+        let place = s
+            .restore
+            .take(listing, s.moves, &s.here, waiting, s.link, false);
+        if let Some(place) = place {
+            s.opened += 1;
+            s.place = Some(place);
+        }
+    }
 }
 
 impl Model for Startup {
@@ -40,22 +119,42 @@ impl Model for Startup {
     }
 
     fn actions(&self, s: &State) -> Vec<Action> {
-        let mut actions = vec![Action::Rooms];
-        if s.ended || s.opened >= 2 {
-            return actions;
-        }
+        let mut actions = Vec::new();
         if !s.logged_in {
             actions.push(Action::Login);
-        } else {
-            actions.push(Action::SignOut);
-            if s.moves == 0 {
-                actions.push(Action::MoveHome);
-            }
+        }
+        if s.read.is_some() && !s.answered {
+            actions.push(Action::Read);
+        }
+        if s.stale_read.is_some() {
+            actions.push(Action::StaleRead);
+        }
+        if !s.part && !s.there && !s.whole {
+            actions.push(Action::Part);
+        }
+        if !s.there && !s.whole {
+            actions.push(Action::Room);
+        }
+        if s.there && !s.closed {
+            actions.push(Action::Close);
+        }
+        if !s.whole {
+            actions.push(Action::Whole);
+        }
+        if s.ended || !s.logged_in {
+            return actions;
+        }
+        if !s.switched {
+            actions.push(Action::SwitchAccount);
+        }
+        actions.extend([Action::SignOut, Action::Expire]);
+        if s.moves == 0 {
+            actions.push(Action::MoveHome);
         }
         if s.waiting.is_idle() {
             actions.push(Action::Notification);
         }
-        actions.extend([Action::Rail, Action::Room, Action::Page, Action::Link]);
+        actions.extend([Action::Rail, Action::OpenRoom, Action::Page, Action::Link]);
         actions
     }
 
@@ -67,16 +166,37 @@ impl Model for Startup {
         match action {
             Action::Login => {
                 s.logged_in = true;
-                s.restore.start(
-                    Some(SavedPlace {
-                        room: Some("!saved".into()),
-                        ..Default::default()
-                    }),
-                    s.moves,
-                );
+                s.at_login = s.moves;
+                s.read = Some(s.restore.start(s.moves));
             }
-            Action::Rooms => s.listed = true,
-            Action::SignOut => {
+            Action::Read => {
+                s.answered = true;
+                if let Some(turn) = s.read {
+                    s.restore.loaded(turn, Some(saved(ROOM, Some(SPACE))));
+                }
+            }
+            Action::StaleRead => {
+                if let Some(turn) = s.stale_read.take() {
+                    s.restore.loaded(turn, Some(saved(OTHER, None)));
+                }
+            }
+            Action::Part => s.part = true,
+            Action::Room => s.there = true,
+            Action::Close => s.closed = true,
+            Action::Whole => s.whole = true,
+            Action::SwitchAccount => {
+                s.switched = true;
+                s.stale_read = s.read.filter(|_| !s.answered);
+                s.restore.clear();
+                (s.part, s.there, s.closed, s.whole) = (false, false, false, false);
+                (s.here, s.opened, s.place) = (Place::default(), 0, None);
+                s.waiting.left();
+                s.link = false;
+                s.answered = false;
+                s.at_login = s.moves;
+                s.read = Some(s.restore.start(s.moves));
+            }
+            Action::SignOut | Action::Expire => {
                 s.ended = true;
                 s.restore.clear();
                 return;
@@ -90,7 +210,7 @@ impl Model for Startup {
                 s.here.rail = RailSelection::Inbox;
                 return;
             }
-            Action::Room => {
+            Action::OpenRoom => {
                 s.here.room = Some("!chosen".into());
                 return;
             }
@@ -107,14 +227,9 @@ impl Model for Startup {
                 return;
             }
         }
-        // Count grants even if the room has gone and Home remains on screen.
-        if s.opened < 2
-            && s.restore
-                .take(s.listed, s.moves, &s.here, !s.waiting.is_idle(), s.link)
-                .is_some()
-        {
-            s.opened += 1;
-        }
+        // Again after a second time, or a second grant would not show.
+        Self::try_restore(s);
+        Self::try_restore(s);
     }
 
     fn rules(&self) -> Vec<Rule<Self>> {
@@ -123,9 +238,9 @@ impl Model for Startup {
                 "a restore never overrides the user or a notification",
                 "□ (opened′ > opened ⇒ home ∧ unmoved ∧ idle ∧ ¬link)",
                 |_, before: &State, _: &Action, after: &State| {
-                    after.opened == before.opened
+                    after.opened <= before.opened
                         || (before.here == Place::default()
-                            && before.moves == 0
+                            && before.moves == before.at_login
                             && before.waiting.is_idle()
                             && !before.link)
                 },
@@ -136,21 +251,54 @@ impl Model for Startup {
                 |_, s: &State| s.opened <= 1,
             ),
             Rule::step(
-                "only a live session with rooms can restore",
-                "□ (opened′ > opened ⇒ loggedIn′ ∧ listed′ ∧ ¬ended′)",
+                "only a live session that has read its place restores",
+                "□ (opened′ > opened ⇒ loggedIn′ ∧ read′ ∧ ¬ended′)",
                 |_, before: &State, _: &Action, after: &State| {
-                    before.opened == after.opened
-                        || (after.logged_in && after.listed && !after.ended)
+                    after.opened <= before.opened
+                        || (after.logged_in && after.answered && !after.ended)
+                },
+            ),
+            Rule::step(
+                "a closed chat falls back to its space",
+                "□ (opened′ > opened ∧ closed ⇒ place′.room = ∅)",
+                |_, before: &State, _: &Action, after: &State| {
+                    after.opened <= before.opened
+                        || !after.closed
+                        || after.place.as_ref().is_some_and(|place| {
+                            place.rail == RailSelection::Space(SPACE.into()) && place.room.is_none()
+                        })
+                },
+            ),
+            Rule::step(
+                "nothing else is opened while the saved room may still arrive",
+                "□ (opened′ > opened ⇒ place′.room = saved ∨ closed′ ∨ whole′)",
+                |_, before: &State, _: &Action, after: &State| {
+                    after.opened <= before.opened
+                        || after.whole
+                        || after.closed
+                        || after
+                            .place
+                            .as_ref()
+                            .is_some_and(|place| place.room.as_deref() == Some(ROOM))
                 },
             ),
             Rule::always(
-                "an undisturbed login restores with the first list",
-                "□ (ready ∧ undisturbed ⇒ opened ≥ 1)",
+                "a read for the account left opens nothing",
+                "□ place.room ≠ other",
                 |_, s: &State| {
-                    !s.logged_in
-                        || !s.listed
+                    s.place
+                        .as_ref()
+                        .is_none_or(|place| place.room.as_deref() != Some(OTHER))
+                },
+            ),
+            Rule::always(
+                "an undisturbed login restores once its room is listed or nothing more comes",
+                "□ (read ∧ (there ∨ whole ∧ part) ∧ undisturbed ⇒ opened ≥ 1)",
+                |_, s: &State| {
+                    !s.answered
+                        || !(s.there || s.whole && s.part)
                         || s.ended
-                        || s.moves != 0
+                        || s.moves != s.at_login
                         || s.here != Place::default()
                         || !s.waiting.is_idle()
                         || s.link
@@ -162,6 +310,6 @@ impl Model for Startup {
 }
 
 #[test]
-fn login_and_rooms_in_either_order() {
+fn login_read_and_lists_in_any_order() {
     check(&Startup);
 }

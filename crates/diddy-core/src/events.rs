@@ -167,6 +167,10 @@ pub enum CoreEvent {
     Sync(SyncState),
     /// The complete, sorted list of joined rooms, without spaces.
     Rooms(Vec<RoomSummary>),
+    /// The sync has told of every room, so what the last [`CoreEvent::Rooms`] and
+    /// [`CoreEvent::Spaces`] lack is not there. Once per session: on empty caches, as after
+    /// signing in or clearing them, the lists before it grow a batch at a time.
+    RoomsListed,
     /// All joined spaces, sorted by name. Sent right before the matching
     /// [`CoreEvent::Rooms`].
     Spaces(Vec<SpaceSummary>),
