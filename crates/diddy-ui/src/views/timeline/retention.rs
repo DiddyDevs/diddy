@@ -22,7 +22,7 @@ impl TimelineView {
             return;
         }
         for ix in seen.changed {
-            self.list.remeasure_items(ix..ix + 1);
+            self.remeasure_item(ix);
         }
         self.refresh_runs();
         // Neither the menu nor the editor outlives its message.
