@@ -20,9 +20,9 @@ use crate::state::AppState;
 use crate::waiting::{self, Waiting};
 
 /// Cards kept in memory at once.
-const MAX_CARDS: usize = 300;
+const MAX_CARDS: usize = 80;
 /// Failed picture keys remembered per session before older ones may retry.
-const MAX_FAILED_PICTURES: usize = 256;
+const MAX_FAILED_PICTURES: usize = 64;
 
 /// A decoded, downscaled card picture and its pixel dimensions.
 #[derive(Clone)]
@@ -55,6 +55,11 @@ struct LinkUi {
 }
 
 impl LinkUi {
+    fn clear_cards(&mut self) {
+        self.cards.clear();
+        self.card_order.clear();
+    }
+
     fn cached_card(&mut self, key: &(String, bool)) -> Option<CardState> {
         let card = self.cards.get(key)?;
         // Every redraw hits this path, including for links with no preview.
@@ -255,6 +260,12 @@ pub fn is_unreadable(image: &PreviewImage, cx: &App) -> bool {
 
 pub(crate) fn evict_picture(key: &PreviewImage, cx: &mut App) {
     cx.default_global::<LinkUi>().pictures.remove(key);
+}
+
+pub(crate) fn clear_cards(cx: &mut App) {
+    if cx.has_global::<LinkUi>() {
+        cx.global_mut::<LinkUi>().clear_cards();
+    }
 }
 
 #[cfg(test)]

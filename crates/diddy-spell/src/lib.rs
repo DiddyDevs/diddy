@@ -213,7 +213,7 @@ impl Speller {
 
 /// Most words a [`WordMemo`] keeps besides those of the text on screen; see
 /// [`WordMemo::trim`].
-const MEMO_WORDS: usize = 4096;
+const MEMO_WORDS: usize = 512;
 
 /// Which words were spelled right, as far as they have been checked. Only
 /// valid for one [`Speller`] and one word list of the user's: start a new one

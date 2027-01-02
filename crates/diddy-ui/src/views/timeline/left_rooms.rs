@@ -15,14 +15,14 @@ use crate::views::message_body::Bodies;
 use crate::warm_rooms_model::WARM_ROOMS;
 
 /// Rooms kept: those that are read ahead, and some more that were open.
-const MAX_LEFT_ROOMS: usize = WARM_ROOMS + 4;
+const MAX_LEFT_ROOMS: usize = WARM_ROOMS + 2;
 
 /// The messages kept of a room: some screens of its newest ones. It opens at
 /// the bottom, and the core has the rest a moment later.
-const KEPT_ROWS: usize = 80;
+const KEPT_ROWS: usize = 40;
 /// The most items kept to find that many: updates that the settings hide take
 /// no space on the screen.
-const MAX_KEPT_ITEMS: usize = 400;
+const MAX_KEPT_ITEMS: usize = 120;
 
 /// What the timeline shows of a room.
 pub(super) struct LeftRoom {
@@ -153,6 +153,14 @@ fn row_in(new: &[TimelineItem], old: &[TimelineItem], row: usize) -> Option<usiz
 }
 
 impl TimelineView {
+    /// Drops cached off-screen rooms and parsed bodies when nobody looks at
+    /// Diddy (window closed to tray or user idle).
+    pub(super) fn release_memory(&mut self) {
+        self.left_rooms.rooms.clear();
+        self.warm.clear();
+        self.rich.drop_off_screen();
+    }
+
     /// For the log, see [`crate::memory_report`].
     pub(super) fn message_counts(&self) -> crate::memory_report::Messages {
         let left = || self.left_rooms.all();

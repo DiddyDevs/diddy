@@ -52,7 +52,7 @@ pub struct CachedBody {
 
 /// Texts kept besides the ones on screen, for scrolling back and forth. One
 /// that was scrolled away longer ago is parsed again.
-const KEPT_OFF_SCREEN: usize = 150;
+const KEPT_OFF_SCREEN: usize = 40;
 
 struct Body {
     source: BodySource,
@@ -108,6 +108,18 @@ impl Bodies {
         away.sort_unstable_by_key(|(drawn, _)| std::cmp::Reverse(*drawn));
         for (_, id) in away.drain(KEPT_OFF_SCREEN..) {
             self.bodies.remove(&id);
+        }
+    }
+
+    /// Drops all untouched off-screen parsed bodies when nobody looks at Diddy.
+    pub fn drop_off_screen(&mut self) {
+        let last = self.frame.saturating_sub(1);
+        self.bodies
+            .retain(|_, body| body.drawn >= last || body.cached.rich.touched());
+        for body in self.bodies.values() {
+            if body.drawn < last {
+                body.cached.rich.selection().scrolled_away();
+            }
         }
     }
 

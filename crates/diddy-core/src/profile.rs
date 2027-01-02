@@ -1191,7 +1191,7 @@ pub struct ProfileCache {
 }
 
 /// Maximum number of user profiles retained in memory per session.
-const MAX_CACHED_PROFILES: usize = 512;
+const MAX_CACHED_PROFILES: usize = 128;
 
 impl ProfileCache {
     /// The cached profile if it is younger than `ttl`.

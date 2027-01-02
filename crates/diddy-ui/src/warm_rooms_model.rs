@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use diddy_core::{RoomSummary, rooms_to_prepare};
 
 /// The rooms at the top of the list, which are the ones people go to.
-pub const WARM_ROOMS: usize = 12;
+pub const WARM_ROOMS: usize = 3;
 
 #[derive(Clone, Debug, Default)]
 pub struct WarmRooms {

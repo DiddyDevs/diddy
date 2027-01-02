@@ -23,12 +23,12 @@ use web_time::{Duration, Instant};
 // The SDK keeps downloads on disk, and the UI keeps the pictures it shows
 // decoded. This holds the files of Matrix media and link cards that were used
 // a moment ago, for when several views ask one after the other.
-const CACHE_LIMIT: usize = 8 * 1024 * 1024;
-const CACHE_ENTRIES: usize = 512;
+const CACHE_LIMIT: usize = 2 * 1024 * 1024;
+const CACHE_ENTRIES: usize = 128;
 /// A single file larger than this goes with its last reader.
 const CACHE_LARGEST: usize = CACHE_LIMIT / 4;
 /// How long a file stays after its last use.
-const CACHE_AGE: Duration = Duration::from_secs(120);
+const CACHE_AGE: Duration = Duration::from_secs(30);
 static CACHE: OnceLock<StdMutex<ByteLru>> = OnceLock::new();
 type InflightResult<T> = Option<std::result::Result<T, String>>;
 pub(crate) type Downloads<K, T> =

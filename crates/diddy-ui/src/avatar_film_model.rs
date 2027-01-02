@@ -176,11 +176,11 @@ pub struct Pace {
 const PHONE_BEAT_MS: u32 = 66;
 /// As exact as a GIF can say it.
 const DESKTOP_BEAT_MS: u32 = 10;
-const MOST_FRAMES: usize = 48;
+const MOST_FRAMES: usize = 32;
 const FEWEST_FRAMES: usize = 8;
 /// All frames of a picture in a list, and of the big one on a profile.
-const LIST_FILM_BYTES: usize = 3 * 1024 * 1024;
-const BIG_FILM_BYTES: usize = 8 * 1024 * 1024;
+const LIST_FILM_BYTES: usize = 2 * 1024 * 1024;
+const BIG_FILM_BYTES: usize = 6 * 1024 * 1024;
 const LIST_SIDE: u32 = 128;
 
 /// The pace of a film whose frames are `side` pixels long and wide.

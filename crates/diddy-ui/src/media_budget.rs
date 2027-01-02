@@ -26,17 +26,17 @@ use gpui::{App, Context, EntityId, Global, RenderImage, Task};
 
 use crate::animations::Reel;
 
-/// Room for some 50 photos on a 1× screen: those of the last few rooms, so that going back to one
-/// shows them at once instead of reading and decoding them again.
-const MAX_BYTES: usize = 24 * 1024 * 1024;
-const MAX_SMALL_BYTES: usize = 8 * 1024 * 1024;
+/// Room for the photos of the current and previous room so switching back shows
+/// them at once without hoarding megabytes of off-screen pixels.
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SMALL_BYTES: usize = 4 * 1024 * 1024;
 /// An avatar of 128 × 128 pixels.
 const SMALL_BYTES: usize = 64 * 1024;
 /// Not every view says what it shows ([`begin`]): a picture drawn this
 /// recently counts as visible.
 const DRAWN_NOW: Duration = Duration::from_secs(2);
-const KEEP_TEXTURE: Duration = Duration::from_secs(10);
-const KEEP_PIXELS: Duration = Duration::from_secs(5 * 60);
+const KEEP_TEXTURE: Duration = Duration::from_secs(5);
+const KEEP_PIXELS: Duration = Duration::from_secs(20);
 
 pub type Source = (MediaSourceRef, FetchFormat);
 
@@ -676,10 +676,12 @@ mod tests {
     fn a_newly_idle_texture_preempts_a_pending_pixel_sweep() {
         let mut ledger = Ledger::<_, usize>::default();
         ledger.insert("first", PHOTO, NOW);
-        ledger.sweep(later(10));
-        let pending = ledger.next_sweep(later(10)).map(|d| later(10) + d);
-        ledger.insert("other", PHOTO, later(20));
-        assert_eq!(ledger.deadline(later(20), pending), Some(later(30)));
+        let t1 = NOW + KEEP_TEXTURE;
+        ledger.sweep(t1);
+        let pending = ledger.next_sweep(t1).map(|d| t1 + d);
+        let t2 = t1 + KEEP_TEXTURE;
+        ledger.insert("other", PHOTO, t2);
+        assert_eq!(ledger.deadline(t2, pending), Some(t2 + KEEP_TEXTURE));
     }
 
     #[test]
@@ -687,16 +689,25 @@ mod tests {
         let mut ledger = Ledger::<_, usize>::default();
         ledger.insert("photo", PHOTO, NOW);
         assert_eq!(ledger.next_sweep(NOW), Some(KEEP_TEXTURE));
-        assert_eq!(ledger.sweep(later(9)), []);
-        assert_eq!(ledger.sweep(later(10)), [Freed::Texture("photo")]);
-        assert_eq!(ledger.sweep(later(11)), []);
+        assert_eq!(
+            ledger.sweep(NOW + KEEP_TEXTURE - Duration::from_secs(1)),
+            []
+        );
+        assert_eq!(ledger.sweep(NOW + KEEP_TEXTURE), [Freed::Texture("photo")]);
+        assert_eq!(
+            ledger.sweep(NOW + KEEP_TEXTURE + Duration::from_secs(1)),
+            []
+        );
         // Seen again: everything starts over.
-        ledger.draw(&"photo", None, later(20));
-        assert_eq!(ledger.next_sweep(later(20)), Some(KEEP_TEXTURE));
-        assert_eq!(ledger.sweep(later(30)), [Freed::Texture("photo")]);
-        assert_eq!(ledger.next_sweep(later(30)), Some(later(320) - later(30)));
-        assert_eq!(ledger.sweep(later(320)), [Freed::Pixels("photo")]);
-        assert_eq!((ledger.bytes, ledger.next_sweep(later(320))), (0, None));
+        let again = NOW + KEEP_TEXTURE * 2;
+        ledger.draw(&"photo", None, again);
+        assert_eq!(ledger.next_sweep(again), Some(KEEP_TEXTURE));
+        let tex_gone = again + KEEP_TEXTURE;
+        assert_eq!(ledger.sweep(tex_gone), [Freed::Texture("photo")]);
+        let pix_gone = again + KEEP_PIXELS;
+        assert_eq!(ledger.next_sweep(tex_gone), Some(pix_gone - tex_gone));
+        assert_eq!(ledger.sweep(pix_gone), [Freed::Pixels("photo")]);
+        assert_eq!((ledger.bytes, ledger.next_sweep(pix_gone)), (0, None));
     }
 
     #[test]

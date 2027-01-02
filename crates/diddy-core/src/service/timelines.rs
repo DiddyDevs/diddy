@@ -39,17 +39,17 @@ use crate::trust;
 /// it, and keeps the SDK from forgetting its copies. The UI shows the rooms that
 /// were left last as they were while one is built again, see
 /// [`Timelines::take_left`].
-const MAX_CACHED_TIMELINES: usize = 8;
+const MAX_CACHED_TIMELINES: usize = 3;
 /// The most items the timelines that are not open may hold together, which is
-/// what their memory goes by: as many as eight rooms nobody scrolled back in.
-const MAX_IDLE_ITEMS: usize = 600;
+/// what their memory goes by: as many as three rooms nobody scrolled back in.
+const MAX_IDLE_ITEMS: usize = 180;
 /// Timelines kept however many items they hold, the open room among them:
 /// scrolling far back in a room must not make every switch slow.
-const MIN_CACHED_TIMELINES: usize = 3;
+const MIN_CACHED_TIMELINES: usize = 2;
 
 /// The most items of a dropped timeline that are loaded again from the store
 /// when its room is opened: as many as the UI keeps of a room it left.
-const MAX_RESTORED_ITEMS: usize = 600;
+const MAX_RESTORED_ITEMS: usize = 200;
 /// How long the first snapshot of a room waits for them. What takes longer
 /// arrives like any other older messages.
 const RESTORE_WAIT: Duration = Duration::from_millis(300);
@@ -57,14 +57,14 @@ const RESTORE_WAIT: Duration = Duration::from_millis(300);
 /// How long after the session started the first rooms are prepared, and how
 /// many: together with what is open they fit [`MIN_CACHED_TIMELINES`].
 const PREPARE_AFTER: Duration = Duration::from_secs(2);
-const PREPARED_ROOMS: usize = 2;
+const PREPARED_ROOMS: usize = 1;
 const _: () = assert!(PREPARED_ROOMS < MIN_CACHED_TIMELINES);
 
 /// How many rooms the sync stays subscribed to, the one on screen among them. The SDK takes the
 /// members of a newly subscribed room for missing and loads the whole list again, 1.6 MB for
 /// 5000 members, so going back to one of these needs no request. Each makes every sync request
 /// a little longer.
-const KEPT_ROOMS: usize = 5;
+const KEPT_ROOMS: usize = 3;
 
 /// The log target of what opening a room takes, step by step (`DIDDY_LOG=diddy::opening=debug`).
 const OPENING: &str = "diddy::opening";
@@ -73,7 +73,7 @@ const OPENING: &str = "diddy::opening";
 static PREPARING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
 /// The most items in a [`RoomMessages`]: some screens of messages.
-const PREVIEW_ITEMS: usize = 80;
+const PREVIEW_ITEMS: usize = 40;
 
 /// See [`Core::room_preview_messages`].
 #[derive(Clone, Debug)]
@@ -1759,12 +1759,12 @@ mod tests {
         let timelines = Timelines::<()>::default();
         let room = RoomId::parse("!long:example.org").unwrap();
         assert_eq!(timelines.take_left(&room), 0);
-        timelines.lock().left.insert(room.clone(), 250);
-        assert_eq!(timelines.take_left(&room), 250);
+        timelines.lock().left.insert(room.clone(), 120);
+        assert_eq!(timelines.take_left(&room), 120);
         assert_eq!(timelines.take_left(&room), 0);
         timelines.lock().left.insert(room.clone(), 5000);
         assert_eq!(timelines.take_left(&room), MAX_RESTORED_ITEMS);
-        timelines.lock().left.insert(room.clone(), 250);
+        timelines.lock().left.insert(room.clone(), 120);
         timelines.clear();
         assert_eq!(timelines.take_left(&room), 0);
     }
@@ -1789,25 +1789,28 @@ mod tests {
     fn rooms_nobody_scrolled_back_in_are_kept_up_to_the_limit() {
         assert!(to_evict(&idle_rooms(&[60; MAX_CACHED_TIMELINES])).is_empty());
         // The ones used least recently go first.
-        assert_eq!(to_evict(&idle_rooms(&[60; 10])), [8, 9]);
+        assert_eq!(
+            to_evict(&idle_rooms(&[60; MAX_CACHED_TIMELINES + 2])),
+            [MAX_CACHED_TIMELINES, MAX_CACHED_TIMELINES + 1]
+        );
     }
 
     #[test]
     fn long_timelines_leave_room_for_fewer_others() {
-        // One long timeline costs the older ones, but not the three used last.
-        assert_eq!(to_evict(&idle_rooms(&[5000, 60, 60, 60, 60])), [3, 4]);
-        assert!(to_evict(&idle_rooms(&[5000, 5000, 5000])).is_empty());
+        // One long timeline costs the older ones, but not the MIN_CACHED_TIMELINES used last.
+        assert_eq!(to_evict(&idle_rooms(&[5000, 60, 60, 60])), [2, 3]);
+        assert!(to_evict(&idle_rooms(&[5000; MIN_CACHED_TIMELINES])).is_empty());
         // One that does not fit is dropped alone.
-        assert_eq!(to_evict(&idle_rooms(&[60, 60, 60, 5000, 60])), [3]);
+        assert_eq!(to_evict(&idle_rooms(&[60, 60, 5000, 60])), [2]);
     }
 
     #[test]
     fn open_rooms_are_never_dropped_and_their_items_do_not_count() {
-        let mut rooms = idle_rooms(&[60, 60, 60, 60, 5000]);
-        rooms[4].1.open = true;
+        let mut rooms = idle_rooms(&[60, 60, 5000]);
+        rooms[2].1.open = true;
         assert!(to_evict(&rooms).is_empty());
 
-        let mut rooms = idle_rooms(&[60; 10]);
+        let mut rooms = idle_rooms(&[60; MAX_CACHED_TIMELINES + 2]);
         for (_, usage) in &mut rooms {
             usage.open = true;
         }

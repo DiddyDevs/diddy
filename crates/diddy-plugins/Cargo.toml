@@ -28,13 +28,17 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 tokio.workspace = true
 # Only what hosting a component needs: Cranelift to compile it, the component
 # model for the typed WIT interface, `async` because wasmtime-wasi's preview 2
-# implementation is built on it. `pulley` is the interpreter used on macOS (see
-# `runtime.rs`), and the cache of compiled plugins on disk: compiling the built-in ones takes
-# seconds and 17 MB of memory. No profiling, threads or GC.
-wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std", "pulley", "cache"] }
+# implementation is built on it, and the cache of compiled plugins on disk:
+# compiling the built-in ones takes seconds and 17 MB of memory. No profiling,
+# threads or GC. `pulley` is enabled below only on macOS and iOS where
+# `INTERPRET` uses it (see `runtime.rs`).
+wasmtime = { version = "48", default-features = false, features = ["runtime", "cranelift", "component-model", "async", "std", "cache"] }
 # Preview 2 only, so that components built for `wasm32-wasip2` find the WASI
 # imports Rust's standard library emits. The context grants nothing.
 wasmtime-wasi = { version = "48", default-features = false, features = ["p2"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+wasmtime = { version = "48", default-features = false, features = ["pulley"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"

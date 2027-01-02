@@ -116,7 +116,7 @@ impl Global for VideoUi {}
 /// Upper bound on remembered per-video failure messages.
 const MAX_FAILED: usize = 64;
 /// The same for the sizes of opened videos.
-const MAX_SIZES: usize = 512;
+const MAX_SIZES: usize = 128;
 /// Frames pulled from the decoder thread ahead of the clock.
 const QUEUED: usize = 2;
 

@@ -43,7 +43,7 @@ use crate::profile::{
 
 /// What a profile says about badges it gave changes rarely.
 const GIVER_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
-const MAX_CACHED_GIVERS: usize = 512;
+const MAX_CACHED_GIVERS: usize = 128;
 
 /// Looking at the givers of badges must not block other users' profiles.
 struct ProfileLoads {

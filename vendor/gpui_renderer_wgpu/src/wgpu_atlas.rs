@@ -18,14 +18,14 @@ use crate::WgpuContext;
 use crate::spares::{KEPT_FOR, Spares};
 
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-    width: DevicePixels(1024),
-    height: DevicePixels(1024),
+    width: DevicePixels(512),
+    height: DevicePixels(512),
 };
 
 /// Diddy patch: the first page of a kind. Much of what is drawn fits into it.
 const FIRST_ATLAS_SIZE: Size<DevicePixels> = Size {
-    width: DevicePixels(512),
-    height: DevicePixels(512),
+    width: DevicePixels(256),
+    height: DevicePixels(256),
 };
 
 const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;
@@ -35,7 +35,7 @@ const DEDICATED_IMAGE_THRESHOLD: i32 = 128;
 const MAX_PACKED_TILES_PER_TEXTURE: u32 = 16_384;
 /// Diddy patch: how much may go to the graphics driver ahead of the next frame. The driver keeps it
 /// until then, also when the image is removed again and the window draws no frame.
-const MAX_BYTES_AHEAD: usize = 32 << 20;
+const MAX_BYTES_AHEAD: usize = 8 << 20;
 
 fn is_dedicated_size(size: Size<DevicePixels>, is_image: bool) -> bool {
     let threshold = if is_image {

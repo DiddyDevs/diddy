@@ -86,9 +86,27 @@ opt-level = 2
 opt-level = 2
 
 [profile.release]
-lto = "thin"
+# Optimize for size with whole-program LTO so the resident code footprint stays
+# small across all platforms; hot media, crypto and interpreter crates keep
+# speed optimisation below.
+opt-level = "z"
+lto = true
 codegen-units = 1
 strip = true
+
+[profile.release.package]
+diddy-video.opt-level = 3
+rust_h265.opt-level = 3
+image.opt-level = 3
+pbkdf2.opt-level = 3
+hmac.opt-level = 3
+"sha2@0.11".opt-level = 3
+"digest@0.11".opt-level = 3
+curve25519-dalek.opt-level = 3
+aes.opt-level = 3
+ctr.opt-level = 3
+chacha20poly1305.opt-level = 3
+pulley-interpreter.opt-level = 3
 
 # The plugins that ship with Diddy (`cargo xtask plugins`): small, and the same bytes from
 # every checkout.

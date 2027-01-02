@@ -75,8 +75,8 @@ pub struct EventTarget {
 /// Upper bounds for session-wide presence and profile maps so large Matrix
 /// communities cannot grow UI heap memory without limit. Direct-chat partners
 /// are kept beside these, and profiles on screen (see [`ProfileCache`]).
-const MAX_CACHED_PROFILES: usize = 512;
-const MAX_CACHED_PRESENCES: usize = 2048;
+const MAX_CACHED_PROFILES: usize = 128;
+const MAX_CACHED_PRESENCES: usize = 512;
 
 pub struct AppState {
     core: Core,

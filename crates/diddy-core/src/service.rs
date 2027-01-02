@@ -193,7 +193,7 @@ impl SharedRuntime {
             builder.worker_threads(workers);
         }
         let runtime = builder
-            .max_blocking_threads(32)
+            .max_blocking_threads(8)
             .thread_stack_size(RUNTIME_THREAD_STACK)
             .thread_name("diddy-core")
             .enable_all()
@@ -382,11 +382,13 @@ struct Active {
 #[cfg(not(target_family = "wasm"))]
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
-/// Connections per SQLite database, one of them for writing. An account has
-/// four databases and a connection, once opened, keeps its page cache and
-/// buffers for the session. The SDK would allow one per CPU core.
+/// Connections per SQLite database, one for writing and one for concurrent
+/// reads. An account has four databases and each open connection keeps its own
+/// page cache and buffers for the session. The SDK would allow one per CPU core.
 #[cfg(not(target_family = "wasm"))]
-const STORE_CONNECTIONS: usize = 4;
+const STORE_CONNECTIONS: usize = 2;
+#[cfg(not(target_family = "wasm"))]
+const STORE_CACHE: u32 = 256_000;
 
 /// The same for an account that starts in the background, which only syncs:
 /// one connection to write and one to read, each with less cache.
@@ -396,14 +398,15 @@ const BACKGROUND_STORE_CONNECTIONS: usize = 2;
 const BACKGROUND_STORE_CACHE: u32 = 100_000;
 
 /// The store configuration every client of this process opens (#594): the
-/// SDK's low-memory defaults with an even smaller connection pool — a
-/// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
-/// would take the machine-wide defaults. The path, the passphrase and the
-/// encryption settings stay as they were.
+/// SDK's low-memory defaults with a smaller connection pool and page cache —
+/// row-level Rust encryption means a larger SQLite page cache gives negligible
+/// speedup while multiplying memory across four databases. The path, the
+/// passphrase and the encryption settings stay as they were.
 #[cfg(not(target_family = "wasm"))]
 fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
     matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
         .pool_max_size(STORE_CONNECTIONS)
+        .cache_size(STORE_CACHE)
         .passphrase(Some(passphrase))
 }
 
@@ -1485,8 +1488,10 @@ impl Core {
         let sync = Arc::new(
             SyncService::builder(client.clone())
                 .with_offline_mode()
-                // A burst of messages can arrive between sync responses.
-                .with_room_list_timeline_limit(20)
+                // Enough for a burst of messages or reactions between sync
+                // responses without caching 20 full events for every room in
+                // large accounts.
+                .with_room_list_timeline_limit(8)
                 .build()
                 .await
                 .map_err(crate::tasks::error)?,
@@ -2243,7 +2248,7 @@ mod tests {
         );
 
         for (on_screen, expected_pool, expected_cache) in [
-            (true, STORE_CONNECTIONS, 500_000u32),
+            (true, STORE_CONNECTIONS, STORE_CACHE),
             (false, BACKGROUND_STORE_CONNECTIONS, BACKGROUND_STORE_CACHE),
         ] {
             let configs = session_store_configs(Path::new("store"), "pass", on_screen);
