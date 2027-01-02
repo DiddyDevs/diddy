@@ -48,6 +48,12 @@ pub fn record_process_start() {
     PROCESS_START.get_or_init(Instant::now);
 }
 
+/// What the times of a profile are counted from.
+#[cfg(feature = "profiling")]
+pub(crate) fn process_start() -> Instant {
+    *PROCESS_START.get_or_init(Instant::now)
+}
+
 /// The figures on screen; `None` until known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StartupStats {

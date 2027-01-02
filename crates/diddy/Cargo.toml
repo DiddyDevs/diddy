@@ -24,6 +24,9 @@ unwrap_used = "warn"
 # The remote-control and audio-metering hook for automated call tests, see
 # TEST_CONTROL.md. Off by default; the packaging metadata below builds without it.
 test-control = ["diddy-ui/test-control"]
+# Flame graphs and frame times of the running app, see "Profiling" in TEST_CONTROL.md. Off by
+# default as well. Linux only.
+profiling = ["test-control", "diddy-ui/profiling"]
 
 [[bin]]
 name = "diddy"

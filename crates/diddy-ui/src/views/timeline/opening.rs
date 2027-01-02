@@ -29,6 +29,12 @@ impl Opening {
 
     /// Notes a frame that shows `items`; `kept` are those from when the room was left.
     pub fn drawn(&mut self, room_id: &str, items: &[TimelineItem], kept: bool, window: &Window) {
+        #[cfg(feature = "profiling")]
+        {
+            let events = items.iter().map(|item| &item.kind);
+            let events = events.filter(|kind| matches!(kind, ItemKind::Event(_)));
+            crate::profiling::mark("timeline", room_id, events.count());
+        }
         let Some(started) = self.started else {
             return;
         };

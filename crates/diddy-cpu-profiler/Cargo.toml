@@ -1,0 +1,25 @@
+[package]
+name = "diddy-cpu-profiler"
+description = "Samples what the threads of Diddy compute, for flame graphs (Linux, never in releases)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# The workspace forbids `unsafe`. A signal handler that reads the registers and the stack of the
+# thread it interrupts has no safe form, so this crate denies it instead and src/linux.rs opts in.
+# Everything else is as in the workspace.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+# Empty elsewhere: nothing but the feature `profiling` of `diddy` uses it.
+[target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+libc = "0.2"

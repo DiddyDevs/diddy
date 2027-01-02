@@ -24,8 +24,9 @@ use diddy_core::{
     Outgoing, SessionState, SetupRecovery, SyncState, SystemSoundState, meter,
 };
 use gpui::{
-    App, AsyncApp, BackGestureEvent, BackGesturePhase, Modifiers, PinchEvent, PlatformInput,
-    TouchEvent, TouchId, TouchPhase, point, px,
+    App, AsyncApp, BackGestureEvent, BackGesturePhase, Keystroke, Modifiers, MouseMoveEvent,
+    PinchEvent, PlatformInput, ScrollDelta, ScrollEvent, TouchEvent, TouchId, TouchPhase, point,
+    px,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -161,6 +162,40 @@ pub(crate) enum Command {
     ChooseIcon {
         id: String,
     },
+    /// The wheel at a point of the window: `steps` turns of `dy` px each (up is positive).
+    Scroll {
+        x: i32,
+        y: i32,
+        dy: i32,
+        #[serde(default = "once")]
+        steps: u32,
+        #[serde(default = "a_frame")]
+        every_ms: u64,
+    },
+    /// Types into whatever has the keyboard, one character at a time.
+    Type {
+        text: String,
+        #[serde(default = "a_frame")]
+        every_ms: u64,
+    },
+    /// Presses a key or a shortcut (`ctrl-k`, `escape`).
+    Key {
+        keystroke: String,
+    },
+    /// Shows or hides the list of members beside the room.
+    Members {
+        show: bool,
+    },
+    /// What the main thread did since the last of these requests.
+    #[cfg(feature = "profiling")]
+    Frames,
+    #[cfg(feature = "profiling")]
+    CpuProfileStart,
+    /// Writes the samples to a file, for `scripts/perf/flame.py`.
+    #[cfg(feature = "profiling")]
+    CpuProfileStop {
+        path: PathBuf,
+    },
     Quit,
 }
 
@@ -186,6 +221,15 @@ impl From<Phase> for TouchPhase {
 
 fn yes() -> bool {
     true
+}
+
+fn once() -> u32 {
+    1
+}
+
+/// Milliseconds.
+fn a_frame() -> u64 {
+    16
 }
 
 fn middle() -> u16 {
@@ -306,14 +350,22 @@ fn serve(stream: TcpStream, requests: &async_channel::Sender<Request>) {
 
 async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
     match command {
-        Command::Ping => Ok(json!({ "pong": true })),
+        Command::Ping => Ok(json!({ "pong": true, "pid": std::process::id() })),
         Command::Status => Ok(cx.update(|cx| status(cx))),
         Command::Login {
             homeserver,
             user,
             password,
-        } => login(homeserver, user, password, cx).await,
-        Command::OpenRoom { room_id } => cx.update(|cx| open_room(&room_id, cx)),
+        } => {
+            #[cfg(feature = "profiling")]
+            crate::profiling::did("login", "", web_time::Instant::now());
+            login(homeserver, user, password, cx).await
+        }
+        Command::OpenRoom { room_id } => {
+            #[cfg(feature = "profiling")]
+            crate::profiling::did("open_room", &room_id, web_time::Instant::now());
+            cx.update(|cx| open_room(&room_id, cx))
+        }
         Command::SendMessage { room_id, body } => send_message(room_id, body, cx).await,
         Command::JoinCall {
             room_id,
@@ -463,12 +515,98 @@ async fn run(command: Command, cx: &mut AsyncApp) -> Result<Value, String> {
                 .map(|marked| json!({ "app_icon": marked }))
                 .ok_or_else(|| "the settings are not open".to_owned())
         }),
+        Command::Scroll {
+            x,
+            y,
+            dy,
+            steps,
+            every_ms,
+        } => {
+            let position = point(px(x as f32), px(y as f32));
+            let moved = PlatformInput::MouseMove(MouseMoveEvent {
+                position,
+                ..Default::default()
+            });
+            dispatch(moved, cx)?;
+            let turn = ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(dy as f32))),
+                ..Default::default()
+            };
+            for _ in 0..steps {
+                dispatch(PlatformInput::Scroll(turn.clone()), cx)?;
+                pause(every_ms, cx).await;
+            }
+            Ok(json!({}))
+        }
+        Command::Type { text, every_ms } => {
+            for typed in text.chars() {
+                press(character(typed), cx)?;
+                pause(every_ms, cx).await;
+            }
+            Ok(json!({}))
+        }
+        Command::Key { keystroke } => {
+            let os = cx.update(|cx| cx.platform_info().os);
+            let key = Keystroke::parse_with_os(&keystroke, os).map_err(|err| format!("{err:#}"))?;
+            press(key, cx)
+        }
+        Command::Members { show } => cx.update(|cx| {
+            #[cfg(feature = "profiling")]
+            crate::profiling::did("members", "", web_time::Instant::now());
+            AppState::global(cx).update(cx, |state, cx| state.set_show_members(show, cx));
+            Ok(json!({}))
+        }),
+        #[cfg(feature = "profiling")]
+        Command::Frames => Ok(crate::profiling::take()),
+        #[cfg(feature = "profiling")]
+        Command::CpuProfileStart => crate::profiling::start_samples()
+            .map(|()| json!({}))
+            .map_err(|err| err.to_string()),
+        #[cfg(feature = "profiling")]
+        Command::CpuProfileStop { path } => {
+            let write = async move { crate::profiling::stop_samples(&path) };
+            let written = cx.background_executor().spawn(write).await;
+            written.map_err(|err| err.to_string())
+        }
         Command::Quit => {
             // The reply goes out first; quitting leaves the call.
             cx.update(|cx| cx.defer(|cx| cx.quit()));
             Ok(json!({ "quitting": true }))
         }
     }
+}
+
+async fn pause(ms: u64, cx: &AsyncApp) {
+    cx.background_executor()
+        .timer(Duration::from_millis(ms))
+        .await;
+}
+
+/// The key that types a character.
+fn character(typed: char) -> Keystroke {
+    Keystroke {
+        modifiers: Modifiers::default(),
+        key: match typed {
+            ' ' => "space".into(),
+            _ => typed.to_lowercase().collect(),
+        },
+        key_char: Some(typed.into()),
+    }
+}
+
+/// Presses a key, and says whether something took it.
+fn press(key: Keystroke, cx: &mut AsyncApp) -> Result<Value, String> {
+    cx.update(|cx| {
+        let window = *cx.windows().first().ok_or("no window")?;
+        #[cfg(feature = "profiling")]
+        let (name, since) = (key.key.clone(), web_time::Instant::now());
+        let claimed = window.update(cx, |_, window, cx| window.dispatch_keystroke(key, cx));
+        #[cfg(feature = "profiling")]
+        crate::profiling::did("key", &name, since);
+        let claimed = claimed.map_err(|err| format!("{err:#}"))?;
+        Ok(json!({ "claimed": claimed }))
+    })
 }
 
 /// What the system would do with `file`, which has to be there for as long as it takes.
@@ -969,7 +1107,32 @@ mod tests {
             Ok(Command::ChooseIcon { id: "blue".into() })
         );
         assert!(parse(r#"{"cmd":"change_settings","values":{"stay_connected":false}}"#).is_ok());
+        assert_eq!(
+            parse(r#"{"cmd":"scroll","x":1,"y":2,"dy":-3}"#),
+            Ok(Command::Scroll {
+                x: 1,
+                y: 2,
+                dy: -3,
+                steps: 1,
+                every_ms: 16
+            })
+        );
+        assert_eq!(
+            parse(r#"{"cmd":"type","text":"Hi","every_ms":50}"#),
+            Ok(Command::Type {
+                text: "Hi".into(),
+                every_ms: 50
+            })
+        );
         assert_eq!(parse(r#"{"cmd":"quit"}"#), Ok(Command::Quit));
+    }
+
+    #[test]
+    fn characters_are_keys_that_type_them() {
+        let typed = |typed| (character(typed).key, character(typed).key_char);
+        assert_eq!(typed('a'), ("a".into(), Some("a".into())));
+        assert_eq!(typed('A'), ("a".into(), Some("A".into())));
+        assert_eq!(typed(' '), ("space".into(), Some(" ".into())));
     }
 
     #[test]
