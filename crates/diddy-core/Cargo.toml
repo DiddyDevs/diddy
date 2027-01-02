@@ -78,6 +78,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 # Encrypting a to-device message for chosen devices (plugins in calls).
 matrix-sdk = { workspace = true, features = ["experimental-send-custom-to-device"] }
 matrix-sdk-base.workspace = true
+matrix-sdk-sqlite.workspace = true
 matrix-sdk-ui.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "process"] }
 # The filter every log output has (src/log_filter.rs).
