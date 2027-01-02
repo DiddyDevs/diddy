@@ -1,7 +1,7 @@
 //! Inbox → Saved: the messages saved from the message menu, newest first. A
 //! click on one shows it in its room; each can be removed from the list.
-//! The list is the shared [`SavedStore`]; every message is loaded by id once
-//! for its sender, time and text.
+//! The list is the shared [`SavedStore`], which also loads every message by id
+//! for its sender, time and text and keeps it between visits.
 
 use std::collections::HashMap;
 
@@ -24,8 +24,6 @@ use crate::views::page_kit::{
     skeleton_rows,
 };
 use crate::views::trust_mark;
-
-type Key = (String, String);
 
 /// Resolve only rooms requested by this render. Keep the first match, just
 /// like a per-row search, and never reuse membership across account changes.
@@ -60,8 +58,6 @@ fn saved_rooms<'a>(
 pub struct SavedView {
     state: Entity<AppState>,
     store: Entity<SavedStore>,
-    /// Messages loaded so far; `None` while on their way.
-    previews: HashMap<Key, Option<MessagePreview>>,
     /// Why the last removal failed.
     notice: Option<String>,
 }
@@ -71,56 +67,20 @@ impl SavedView {
         let state = AppState::global(cx);
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let store = saved_store::store(cx);
-        cx.observe(&store, |this, _, cx| {
-            this.load_previews(cx);
+        cx.observe(&store, |_, store, cx| {
+            store.update(cx, |store, cx| store.load_previews(cx));
             cx.notify();
         })
         .detach();
-        // Another device may have changed the list.
-        store.update(cx, |store, cx| store.reload(cx));
-        let mut view = Self {
+        // Another device may have changed the list, or a message.
+        store.update(cx, |store, cx| {
+            store.reload(cx);
+            store.revisit_previews(cx);
+        });
+        Self {
             state,
             store,
-            previews: HashMap::new(),
             notice: None,
-        };
-        view.load_previews(cx);
-        view
-    }
-
-    /// Asks for every listed message that is not loaded or on its way.
-    fn load_previews(&mut self, cx: &mut Context<Self>) {
-        let wanted: Vec<Key> = self
-            .store
-            .read(cx)
-            .list()
-            .unwrap_or_default()
-            .iter()
-            .map(|item| (item.room_id.clone(), item.event_id.clone()))
-            .filter(|key| !self.previews.contains_key(key))
-            .collect();
-        for key in wanted {
-            self.previews.insert(key.clone(), None);
-            let request = self
-                .state
-                .read(cx)
-                .core()
-                .message_preview(key.0.clone(), key.1.clone());
-            cx.spawn(async move |this, cx| {
-                let preview = match request.await {
-                    Ok(preview) => Some(preview),
-                    Err(err) => {
-                        tracing::warn!("loading saved message {} failed: {err:#}", key.1);
-                        Some(MessagePreview::Gone)
-                    }
-                };
-                this.update(cx, |this, cx| {
-                    this.previews.insert(key, preview);
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
         }
     }
 
@@ -162,10 +122,7 @@ impl SavedView {
         let preview = match room {
             // Only joined rooms are listed in `rooms`.
             None => Some(&MessagePreview::NotJoined),
-            Some(_) => self
-                .previews
-                .get(&(item.room_id.clone(), item.event_id.clone()))
-                .and_then(Option::as_ref),
+            Some(_) => self.store.read(cx).preview(item),
         };
         let room_name = room.map_or_else(|| item.room_id.clone(), |room| room.title().to_owned());
         let is_direct = room.is_some_and(|room| room.is_direct);

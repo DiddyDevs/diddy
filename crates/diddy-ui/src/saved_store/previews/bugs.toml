@@ -1,0 +1,27 @@
+[[bug]]
+name = "saved-accepts-another-accounts-answer"
+file = "saved_store/previews.rs"
+find = "epoch != self.epoch"
+plant = "epoch > self.epoch"
+rule = "only messages of the signed-in account are shown"
+
+[[bug]]
+name = "saved-asks-for-too-many"
+file = "saved_store/previews.rs"
+find = "self.running.len() >= AT_ONCE"
+plant = "self.running.len() > AT_ONCE"
+rule = "no more than the limit is asked for at a time"
+
+[[bug]]
+name = "saved-visit-drops-the-cache"
+file = "saved_store/previews.rs"
+find = "self.failed.clear()"
+plant = "{ self.failed.clear(); self.cache.clear() }"
+rule = "opening the page keeps the cached rows"
+
+[[bug]]
+name = "saved-visit-checks-nothing-again"
+file = "saved_store/previews.rs"
+find = "self.asked.clear()"
+plant = "()"
+rule = "an opened page shows what the server says"
