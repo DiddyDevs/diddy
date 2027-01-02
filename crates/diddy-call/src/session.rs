@@ -409,7 +409,7 @@ fn answer(replies: Vec<Reply>, result: Result<()>) {
         return;
     };
     for reply in replies {
-        let _ = reply.send(result.as_ref().map(|()| ()).map_err(again));
+        let _ = reply.send(result.as_ref().map_err(again));
     }
     let _ = first.send(result);
 }
