@@ -83,7 +83,8 @@ fn main() -> Result<ExitCode> {
     core.preload();
 
     let instance_dir = root.root_dir().to_path_buf();
-    let app = gpui_platform::application().with_assets(diddy_ui::DiddyAssets);
+    let platform = diddy_ui::keep_text_layouts(gpui_platform::current_platform(false));
+    let app = gpui::Application::with_platform(platform).with_assets(diddy_ui::DiddyAssets);
     let (starts, received) = async_channel::unbounded();
     #[cfg(target_os = "macos")]
     {
