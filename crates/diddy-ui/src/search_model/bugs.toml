@@ -48,3 +48,38 @@ file = "search_model.rs"
 find = "matches!(ids, [id] if rooms.iter().any(|room| room.id == *id && room.is_encrypted))"
 plant = "false"
 rule = "a private term is only ever sent in a private request"
+
+[[bug]]
+name = "history-never-waits-for-a-click"
+file = "search_model.rs"
+find = "self.rounds < HISTORY_ROUNDS"
+plant = "true"
+rule = "a click reads five rounds at most"
+
+[[bug]]
+name = "history-waits-after-every-round"
+file = "search_model.rs"
+find = "self.rounds < HISTORY_ROUNDS"
+plant = "false"
+rule = "the search reads on by itself until it has enough"
+
+[[bug]]
+name = "history-reads-on-with-enough-hits"
+file = "search_model.rs"
+find = "self.found < HISTORY_HITS"
+plant = "true"
+rule = "the search reads on by itself until it has enough"
+
+[[bug]]
+name = "history-rounds-are-not-sorted"
+file = "search_model.rs"
+find = "self.hits.sort_by_key(|hit| Reverse(hit.timestamp_ms))"
+plant = "()"
+rule = "the messages are listed once and newest first"
+
+[[bug]]
+name = "history-takes-rounds-of-a-replaced-search"
+file = "search_model.rs"
+find = "generation == self.generation"
+plant = "true"
+rule = "the answer to a replaced search changes nothing"

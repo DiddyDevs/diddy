@@ -1,17 +1,18 @@
 //! Message search: a page with a search field, one row of filters (Home or a
 //! space, Global, picked rooms, order) and the results grouped by room; a
 //! click on a result shows the message in its room. An encrypted room on its
-//! own is searched on this device, stretch by stretch of its history. The rules
-//! are in [`crate::search_model`]; this view sends the queries and draws the
-//! answers.
+//! own is searched on this device, stretch by stretch of its history; each shows
+//! its results before the next is there. The rules are in
+//! [`crate::search_model`]; this view sends the queries and draws the answers.
 
 use std::collections::HashMap;
 
+use diddy_core::search::HistoryTrail;
 use diddy_core::{RoomSenders, RoomSummary, SearchHit, SearchOrder};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, Entity, Focusable, FontWeight, Global, HighlightStyle,
-    Pixels, Point, ScrollHandle, StyledText, Window, anchored, deferred, div, px,
+    Pixels, Point, ScrollHandle, StyledText, Task, Window, anchored, deferred, div, px,
 };
 
 use super::page_kit::{
@@ -77,6 +78,10 @@ pub struct MessageSearchView {
     term: Entity<TextInput>,
     filter: SearchFilter,
     list: SearchList,
+    /// The private search under way. Dropping it ends its requests.
+    history: Option<Task<()>>,
+    /// What its rounds hand on to the next, also after a click on "Search older messages".
+    trail: HistoryTrail,
     scroll: ScrollHandle,
     /// Only one menu can cover the results at a time.
     menu: Option<(FilterMenu, Point<Pixels>)>,
@@ -183,6 +188,8 @@ impl MessageSearchView {
             term,
             filter,
             list: SearchList::default(),
+            history: None,
+            trail: HistoryTrail::default(),
             scroll: ScrollHandle::new(),
             menu: None,
             picker: None,
@@ -233,7 +240,10 @@ impl MessageSearchView {
         self.scroll.set_offset(Point::default());
         match request {
             Some(request) => self.send(request, cx),
-            None => cx.notify(),
+            None => {
+                self.history = None;
+                cx.notify();
+            }
         }
     }
 
@@ -268,6 +278,7 @@ impl MessageSearchView {
             self.scroll.set_offset(Point::default());
             self.send(request, cx);
         } else {
+            self.history = None;
             cx.notify();
         }
     }
@@ -276,6 +287,7 @@ impl MessageSearchView {
         self.term
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.list.search("", None, self.filter.order, &[]);
+        self.history = None;
         cx.notify();
     }
 
@@ -304,6 +316,7 @@ impl MessageSearchView {
             self.search_history(request, cx);
             return;
         }
+        self.history = None;
         let response = self.state.read(cx).core().search_messages(request.query);
         let generation = request.generation;
         cx.spawn(async move |this, cx| {
@@ -323,8 +336,9 @@ impl MessageSearchView {
         cx.notify();
     }
 
-    /// Searches the history of an encrypted room on this device. The first page shows what
-    /// the loaded messages have while the older ones are fetched.
+    /// Searches the history of an encrypted room on this device, in place of the search under
+    /// way. What the loaded messages have shows while the older ones are fetched, and then what
+    /// each round of them has.
     fn search_history(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
         let SearchRequest {
             generation, query, ..
@@ -333,6 +347,7 @@ impl MessageSearchView {
             return;
         };
         if query.next_batch.is_none() {
+            self.trail = HistoryTrail::default();
             let (items, filter) = self.timeline.read(cx).loaded_messages(&room);
             let loaded = diddy_core::search::search_loaded(
                 &room,
@@ -345,22 +360,29 @@ impl MessageSearchView {
                 self.load_senders(cx);
             }
         }
-        let response =
-            self.state
-                .read(cx)
-                .core()
-                .search_room_history(room, query.term, query.next_batch);
-        cx.spawn(async move |this, cx| {
-            let result = response.await.map_err(|err| format!("{err:#}"));
-            this.update(cx, |this, cx| {
-                if this.list.apply_history(generation, result) {
+        let core = self.state.read(cx).core().clone();
+        let trail = self.trail.clone();
+        let (term, first) = (query.term, query.next_batch);
+        self.history = Some(cx.spawn(async move |this, cx| {
+            let mut from = first;
+            loop {
+                let round =
+                    core.search_history_round(room.clone(), term.clone(), from, trail.clone());
+                let result = round.await.map_err(|err| format!("{err:#}"));
+                let next = this.update(cx, |this, cx| {
+                    if !this.list.apply_history(generation, result) {
+                        return None;
+                    }
                     this.load_senders(cx);
                     cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
+                    this.list.next_round()
+                });
+                let Ok(Some(next)) = next else {
+                    return;
+                };
+                from = next.query.next_batch;
+            }
+        }));
         cx.notify();
     }
 
@@ -765,14 +787,15 @@ impl MessageSearchView {
             return None;
         }
         let more = *self.list.status() == SearchStatus::More;
+        // Also between the rounds of a search that reads on.
         let searched_to = self
             .list
             .searched_to_ms()
-            .filter(|_| more)
+            .filter(|_| more || *self.list.status() == SearchStatus::Loading)
             .map(|sent| searched_back_to(&local_date_label(sent)));
         let count = self.list.unreadable();
         let unreadable = (count > 0).then(|| undecrypted_text(count));
-        if !more && unreadable.is_none() {
+        if !more && searched_to.is_none() && unreadable.is_none() {
             return None;
         }
         let older = more.then(|| {
@@ -792,6 +815,15 @@ impl MessageSearchView {
                 .children(older)
                 .into_any_element(),
         )
+    }
+
+    /// While results are on their way: how far a private search got, and placeholders.
+    fn render_loading(&self, rows: usize, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        v_flex()
+            .gap(px(12.))
+            .children(self.render_history(theme, cx))
+            .child(skeleton_rows(rows, theme))
+            .into_any_element()
     }
 
     fn render_results(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -818,7 +850,7 @@ impl MessageSearchView {
                         .children(self.render_history(theme, cx))
                         .into_any_element();
                 }
-                SearchStatus::Loading => return skeleton_rows(5, theme).into_any_element(),
+                SearchStatus::Loading => return self.render_loading(5, theme, cx),
                 SearchStatus::More => {
                     return self
                         .render_history(theme, cx)
@@ -849,8 +881,8 @@ impl MessageSearchView {
             .collect();
         let end: Option<AnyElement> = match self.list.status() {
             // More results load as the end of the list comes near, but in a private search
-            // only on a click.
-            SearchStatus::Loading => Some(skeleton_rows(2, theme).into_any_element()),
+            // only a few rounds per click.
+            SearchStatus::Loading => Some(self.render_loading(2, theme, cx)),
             SearchStatus::More => Some(
                 self.render_history(theme, cx)
                     .unwrap_or_else(|| skeleton_rows(2, theme).into_any_element()),
