@@ -1,12 +1,11 @@
 //! What stays decoded in every order in which rooms can be opened and left,
-//! pictures can arrive, time can pass and the window can be hidden.
+//! pictures can arrive, time can pass and the window can be hidden, on a 1×
+//! and on a 2× screen.
 
 use diddy_spec::{Model, Rule, check};
 
 use super::*;
 
-/// Two do not fit.
-const PHOTO: usize = MAX_BYTES / 3 * 2;
 const AVATAR: usize = 1000;
 /// Rooms with a photo each, and an avatar in a list that does not draw.
 const ROOMS: usize = 2;
@@ -14,7 +13,8 @@ const ROOMS: usize = 2;
 const WAITS: u8 = 4;
 const LIST: usize = 9;
 
-struct Rooms;
+/// The longest side of a preview on the screen ([`crate::preview_shrink::side`]).
+struct Rooms(u32);
 
 #[derive(Clone, Debug)]
 struct State {
@@ -108,6 +108,7 @@ impl Model for Rooms {
 
     fn start(&self) -> State {
         let mut ledger = Ledger::default();
+        ledger.fit(self.0);
         ledger.insert(LIST, AVATAR, Duration::ZERO);
         State {
             now: Duration::ZERO,
@@ -159,7 +160,9 @@ impl Model for Rooms {
                 s.loading[room] = false;
                 s.pixels[room] = true;
                 s.texture[room] = s.open == Some(room);
-                s.ledger.0.insert(room, PHOTO, s.now);
+                // Two do not fit.
+                let photo = s.ledger.0.max_bytes / 3 * 2;
+                s.ledger.0.insert(room, photo, s.now);
                 s.trim();
             }
             Action::Wait(time) => {
@@ -251,5 +254,7 @@ impl Model for Rooms {
 
 #[test]
 fn pictures_stay_as_long_as_they_are_needed() {
-    check(&Rooms);
+    for side in [400, 800] {
+        check(&Rooms(side));
+    }
 }
