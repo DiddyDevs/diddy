@@ -347,9 +347,10 @@ enum Wake {
 }
 
 /// Its rooms are not on screen, so activity in them matters only if it changes
-/// what is unread.
+/// what is unread. Nothing shows their member counts and topics either, and
+/// [`AppState::switch_account`] redraws everything.
 fn background_rooms_wake(before: &[RoomSummary], after: &[RoomSummary]) -> Wake {
-    if !only_activity(before, after, |_| true) {
+    if !only_activity(before, after, |_| false) {
         Wake::Everything
     } else if Unread::of_rooms(before) != Unread::of_rooms(after) {
         Wake::Unread
@@ -2850,6 +2851,22 @@ mod tests {
         let mut mentioned = unread.clone();
         mentioned[0].unread_highlights = 1;
         assert_eq!(background_rooms_wake(&unread, &mentioned), Wake::Unread);
+    }
+
+    #[test]
+    fn members_and_topics_in_the_background_wake_nothing_by_themselves() {
+        let before = [listed("!a:x"), listed("!b:x")];
+        for change in [
+            (|room| room.member_count = 3) as fn(&mut RoomSummary),
+            |room| room.topic = Some("New".into()),
+        ] {
+            let mut after = before.clone();
+            change(&mut after[1]);
+            assert_eq!(background_rooms_wake(&before, &after), Wake::Nothing);
+            // The badges still follow when the same update brings a message.
+            after[1].unread_notifications = 1;
+            assert_eq!(background_rooms_wake(&before, &after), Wake::Unread);
+        }
     }
 
     #[test]
