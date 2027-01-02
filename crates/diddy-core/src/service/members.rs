@@ -11,7 +11,7 @@ use matrix_sdk::room::RoomMember;
 use matrix_sdk::ruma::events::room::member::MembershipState;
 use matrix_sdk::ruma::{OwnedUserId, RoomId, UserId};
 use matrix_sdk::sync::RoomUpdate;
-use matrix_sdk::{Room, RoomMemberships};
+use matrix_sdk::{Room, RoomMemberships, RoomState};
 use matrix_sdk_base::RoomMembersUpdate;
 use serde_json::Value;
 use tokio::sync::{
@@ -31,6 +31,8 @@ use crate::room_settings::{has_state_type, local_role_tags, role_tags, watch_rol
 use crate::senders::parse_tags;
 use crate::tasks::time::{Instant, sleep, sleep_until};
 use crate::timeline::{MemberProfile, member_profiles};
+
+mod recent;
 
 /// A busy room changes many members at once; they are reported together.
 const SETTLE: Duration = Duration::from_millis(500);
@@ -53,6 +55,7 @@ pub struct RoomPerson {
 #[derive(Default)]
 pub(super) struct MemberWatch {
     current: Mutex<Option<(String, bool, JoinHandle<()>)>>,
+    recent: Mutex<recent::Recent>,
 }
 
 impl MemberWatch {
@@ -76,11 +79,27 @@ impl MemberWatch {
             task.abort();
         }
     }
+
+    fn recent(&self) -> MutexGuard<'_, recent::Recent> {
+        self.recent.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drops the lists that are only kept for going back to their rooms.
+    pub(super) fn release_memory(&self) {
+        self.recent().release();
+    }
+
+    /// The session ends or goes to the background.
+    pub(super) fn clear(&self) {
+        self.close();
+        self.recent().end_session();
+    }
 }
 
 impl Core {
     /// Sends [`CoreEvent::Members`] for `room_id` now and whenever its members
     /// or power levels change, until [`Core::close_members`] or the next call.
+    /// For a room looked at a moment ago, the list it had then comes first.
     /// Loads active (joined and invited) members by default; call
     /// [`Core::open_all_members`] when historic left/kicked/banned members are
     /// requested.
@@ -101,10 +120,14 @@ impl Core {
         if let Some((_, _, task)) = current.take() {
             task.abort();
         }
-        let task = self.spawn(
-            self.clone()
-                .watch_members(room_id.clone(), include_historic),
-        );
+        // Before the watcher asks for the client, so that it cannot take the
+        // lists of one session for those of another.
+        let session = self.inner.members.recent().session();
+        let task = self.spawn(self.clone().watch_members(
+            room_id.clone(),
+            include_historic,
+            session,
+        ));
         *current = Some((room_id, include_historic, task));
     }
 
@@ -181,12 +204,14 @@ impl Core {
 
     /// Reads the list again after a change of our own, ahead of sync.
     pub(super) fn reload_members(&self, room_id: &str) {
+        // The list kept for going back is from before the change.
+        self.inner.members.recent().forget(room_id);
         if let Some(include_historic) = self.inner.members.watching_mode(room_id) {
             self.open_members_with(room_id.to_owned(), include_historic);
         }
     }
 
-    async fn watch_members(self, room_id: String, include_historic: bool) {
+    async fn watch_members(self, room_id: String, include_historic: bool, session: u64) {
         let room = async {
             let client = self.client().await?;
             let id = RoomId::parse(&room_id)?;
@@ -204,10 +229,22 @@ impl Core {
                 return;
             }
         };
-        let mut updates = PanelUpdates::new(&self, &room).await;
         // What the panel has. Nothing after an error, so that the next change
         // reads everybody.
-        let mut list: Option<Arc<RoomMembers>> = None;
+        let mut list = None;
+        if room.state() != RoomState::Joined {
+            self.inner.members.recent().forget(&room_id);
+        } else if !include_historic {
+            // Those who left are not in it, so it is no answer for them.
+            list = self.inner.members.recent().get(session, &room_id);
+        }
+        if let Some(members) = &list {
+            self.emit(CoreEvent::Members {
+                room_id: room_id.clone(),
+                result: Ok(Arc::clone(members)),
+            });
+        }
+        let mut updates = PanelUpdates::new(&self, &room).await;
         let mut change = Change::Everybody;
         loop {
             let result = updates
@@ -217,6 +254,10 @@ impl Core {
                 Ok(Some(members)) if list.as_deref() != Some(&members) => {
                     let members = Arc::new(members);
                     list = Some(members.clone());
+                    if !include_historic {
+                        let mut recent = self.inner.members.recent();
+                        recent.keep(session, &room_id, members.clone());
+                    }
                     Some(Ok(members))
                 }
                 Ok(_) => None,
