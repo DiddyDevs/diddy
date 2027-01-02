@@ -43,8 +43,8 @@ rule = "an open menu ends up with the latest members"
 [[bug]]
 name = "mention-stored-names-replace-the-whole-list"
 file = "views/workspace/autocomplete/mention_load.rs"
-find = " || !self.members.is_empty()"
-plant = ""
+find = "!self.accepts(request, here) || !self.members.is_empty()"
+plant = "!self.accepts(request, here)"
 rule = "stored names only fill an empty menu of their own request"
 
 [[bug]]
