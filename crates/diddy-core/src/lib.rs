@@ -150,6 +150,7 @@ pub use diddy_call::meter;
 #[cfg(feature = "livekit")]
 pub use diddy_call::phone_camera::*;
 pub use diddy_call::reactions::REACTIONS as CALL_REACTIONS;
+pub use diddy_call::video::{I420, Planar, i420_to_bgra};
 pub use diddy_call::{
     AudioDevices, CallAudio, CallBlock, CallEndReason, CallEvent, CallFailure, CallNotice,
     CallParticipant, CallSessionView, CallStatus, ClipAudio, Drawn, FrameSlot, KeyProblem,

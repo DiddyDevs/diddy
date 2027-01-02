@@ -3,11 +3,11 @@ use std::time::Instant;
 
 use diddy_rtc::media::{I420Buffer, VideoFrame, VideoRotation};
 use futures_util::{Stream, StreamExt as _};
-use livekit::webrtc::video_frame::{BoxVideoFrame, VideoBuffer as _};
+use livekit::webrtc::video_frame::{BoxVideoFrame, I420Buffer as NativeI420, VideoBuffer as _};
 use tokio::sync::{Notify, watch};
 
 use crate::rtc::livekit::frames::rotation_from_native;
-use crate::video::{self, I420};
+use crate::video::{self, I420, Planar};
 use crate::video_demand::{VideoDemand, Wanted};
 use crate::view::{self, FrameSlot, VideoSource};
 
@@ -47,6 +47,30 @@ pub(crate) trait Decoded {
     fn display_size(&self) -> (u32, u32);
     /// Upright and converted in `size`. `None` if it is broken.
     fn picture(&self, size: (u32, u32)) -> Option<view::VideoFrame>;
+    /// The picture itself, if it has planes that can be shown as they are.
+    fn planar(self: Arc<Self>) -> Option<Arc<dyn Planar>> {
+        None
+    }
+}
+
+/// What the viewer gets of `frame`: the decoder's planes if its graphics card converts them, pixels
+/// otherwise. `None` if the frame is broken.
+fn shown<F: Decoded>(
+    frame: &Arc<F>,
+    size: (u32, u32),
+    accepts_planes: bool,
+) -> Option<view::VideoFrame> {
+    if accepts_planes
+        && video::is_for_graphics_card(size)
+        && let Some(picture) = frame.clone().planar()
+        && picture.planes().is_some_and(|planes| planes.is_whole())
+    {
+        return Some(view::VideoFrame {
+            planes: Some(picture),
+            ..view::VideoFrame::new(size.0, size.1, Vec::new())
+        });
+    }
+    frame.picture(size)
 }
 
 /// As libwebrtc hands it out, which refers to the decoder's buffer.
@@ -67,19 +91,35 @@ impl Decoded for BoxVideoFrame {
                 &converted
             }
         };
-        let (stride_y, stride_u, stride_v) = buffer.strides();
-        let (y, u, v) = buffer.data();
-        let image = I420 {
-            width: buffer.width(),
-            height: buffer.height(),
-            y,
-            u,
-            v,
-            stride_y,
-            stride_u,
-            stride_v,
-        };
-        upright(&image, rotation_from_native(self.rotation), size)
+        upright(&borrowed(buffer), rotation_from_native(self.rotation), size)
+    }
+
+    /// Turned pictures and those in other formats are left to the processor.
+    fn planar(self: Arc<Self>) -> Option<Arc<dyn Planar>> {
+        let as_it_is = rotation_from_native(self.rotation) == VideoRotation::Deg0
+            && self.buffer.as_i420().is_some();
+        as_it_is.then_some(self as Arc<dyn Planar>)
+    }
+}
+
+impl Planar for BoxVideoFrame {
+    fn planes(&self) -> Option<I420<'_>> {
+        self.buffer.as_i420().map(borrowed)
+    }
+}
+
+fn borrowed(buffer: &NativeI420) -> I420<'_> {
+    let (stride_y, stride_u, stride_v) = buffer.strides();
+    let (y, u, v) = buffer.data();
+    I420 {
+        width: buffer.width(),
+        height: buffer.height(),
+        y,
+        u,
+        v,
+        stride_y,
+        stride_u,
+        stride_v,
     }
 }
 
@@ -102,7 +142,7 @@ pub(crate) async fn receive_video<F: Decoded, S: Stream<Item = F> + Unpin>(
     slot.on_request(move || on_request.notify_one());
     let mut demand = VideoDemand::new(source);
     let mut frames: Option<S> = None;
-    let mut newest: Option<F> = None;
+    let mut newest: Option<Arc<F>> = None;
     let mut again_at: Option<Instant> = None;
     loop {
         tokio::select! {
@@ -114,7 +154,7 @@ pub(crate) async fn receive_video<F: Decoded, S: Stream<Item = F> + Unpin>(
             } => {
                 let Some(frame) = frame else { return };
                 demand.arrived(frame.display_size());
-                newest = Some(frame);
+                newest = Some(Arc::new(frame));
             }
             () = asked.notified() => {}
             () = async {
@@ -128,7 +168,9 @@ pub(crate) async fn receive_video<F: Decoded, S: Stream<Item = F> + Unpin>(
         // Tokio's clock, which the timer below runs on: a test can move it.
         let step = demand.step(request, tokio::time::Instant::now().into_std());
         if let (Some(size), Some(request)) = (step.convert, request)
-            && let Some(picture) = newest.as_ref().and_then(|frame| frame.picture(size))
+            && let Some(picture) = newest
+                .as_ref()
+                .and_then(|frame| shown(frame, size, slot.accepts_planes()))
         {
             slot.answer(request, picture);
         }
@@ -282,6 +324,55 @@ mod tests {
         assert!(shown.bgra.chunks(4).all(|p| p == [255, 255, 255, 255]));
     }
 
+    #[test]
+    fn a_viewer_that_converts_planes_gets_those_of_the_decoder() {
+        let (size, small) = ((320, 180), (128, 72));
+        let decoded = Arc::new(boxed(&frame(size.0, size.1)));
+        let picture = shown(&decoded, size, true).expect("whole");
+        assert_eq!((picture.width, picture.height), size);
+        assert!(picture.bgra.is_empty());
+        let planes = picture.planes.as_ref().and_then(|planes| planes.planes());
+        let own = decoded.buffer.as_i420().expect("I420");
+        // The decoder's memory, not a copy of it.
+        assert!(std::ptr::eq(planes.expect("planes").y, own.data().0));
+
+        let converted = |frame: &Arc<BoxVideoFrame>, size, accepts| {
+            let picture = shown(frame, size, accepts).expect("converts");
+            picture.planes.is_none() && !picture.bgra.is_empty()
+        };
+        assert!(converted(&decoded, size, false), "nobody asked for planes");
+        assert!(converted(&decoded, small, true), "too small");
+        let mut turned = frame(size.0, size.1);
+        turned.rotation = VideoRotation::Deg90;
+        assert!(converted(&Arc::new(boxed(&turned)), (size.1, size.0), true));
+        let other: BoxVideoFrame = NativeVideoFrame {
+            rotation: NativeRotation::VideoRotation0,
+            timestamp_us: 0,
+            frame_metadata: None,
+            buffer: Box::new(NV12Buffer::new(size.0, size.1)),
+        };
+        assert!(converted(&Arc::new(other), size, true), "another format");
+    }
+
+    #[test]
+    fn the_decoder_gets_its_picture_back() {
+        let slot = FrameSlot::new();
+        slot.accept_planes(true);
+        let decoded = Arc::new(boxed(&frame(320, 180)));
+        let show = || {
+            let picture = shown(&decoded, (320, 180), slot.accepts_planes());
+            slot.publish(picture.expect("whole"));
+        };
+        show();
+        assert_eq!(Arc::strong_count(&decoded), 2);
+        // A newer one takes its place.
+        show();
+        assert_eq!(Arc::strong_count(&decoded), 2);
+        slot.release();
+        assert_eq!(Arc::strong_count(&decoded), 1);
+        assert!(!slot.accepts_planes(), "the next viewer has to say so");
+    }
+
     /// A picture that says which one it is and counts how often it is converted.
     struct Counted(u8, Arc<AtomicUsize>);
 
@@ -292,11 +383,7 @@ mod tests {
 
         fn picture(&self, _: (u32, u32)) -> Option<view::VideoFrame> {
             self.1.fetch_add(1, Ordering::Relaxed);
-            Some(view::VideoFrame {
-                width: 1,
-                height: 1,
-                bgra: vec![self.0; 4],
-            })
+            Some(view::VideoFrame::new(1, 1, vec![self.0; 4]))
         }
     }
 

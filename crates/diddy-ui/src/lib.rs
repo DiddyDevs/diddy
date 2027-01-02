@@ -28,7 +28,7 @@ mod browser_notifications;
 mod call_people_model;
 mod call_state;
 mod call_volume_model;
-#[cfg(any(target_family = "wasm", test))]
+#[cfg(any(target_family = "wasm", target_os = "linux", test))]
 mod canvas_image;
 mod companion;
 mod companion_model;

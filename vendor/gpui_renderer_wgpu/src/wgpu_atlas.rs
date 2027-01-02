@@ -17,6 +17,8 @@ use crate::WgpuContext;
 #[cfg(target_family = "wasm")]
 use crate::canvases;
 #[cfg(not(target_family = "wasm"))]
+use crate::planar::{self, PlanarPainter, PlanarPicture};
+#[cfg(not(target_family = "wasm"))]
 use crate::spares::{KEPT_FOR, Spares};
 
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
@@ -82,6 +84,8 @@ struct ReclaimPollState {
 struct SpareTextures {
     /// By format, width and height.
     spares: Spares<(wgpu::TextureFormat, u32, u32), (wgpu::Texture, wgpu::TextureView)>,
+    /// What the planes of a picture went through (`planar.rs`), by width and height.
+    planes: Spares<(u32, u32), wgpu::Texture>,
     watched: bool,
 }
 
@@ -90,8 +94,25 @@ impl SpareTextures {
     fn new() -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             spares: Spares::new(),
+            planes: Spares::new(),
             watched: false,
         }))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.spares.is_empty() && self.planes.is_empty()
+    }
+
+    /// Whether any was dropped.
+    fn drop_old(&mut self, now: Instant) -> bool {
+        let images = self.spares.drop_old(now);
+        self.planes.drop_old(now) || images
+    }
+
+    /// Whether any was dropped.
+    fn clear(&mut self) -> bool {
+        let images = self.spares.clear();
+        self.planes.clear() || images
     }
 }
 
@@ -121,6 +142,11 @@ struct WgpuAtlasTextures {
     pending_uploads: FxHashMap<(AtlasTextureId, u32), PendingUpload>,
     /// Diddy patch: see `MAX_BYTES_AHEAD`.
     bytes_ahead: usize,
+    /// Diddy patch: the graphics card converts the planes of videos, see `planar.rs`.
+    converts_planes: bool,
+    /// Made for the first picture that needs it.
+    #[cfg(not(target_family = "wasm"))]
+    planar_painter: Option<PlanarPainter>,
     next_texture_generation: u64,
     dropped_textures: bool,
     dropped_texture_count: u64,
@@ -151,6 +177,9 @@ impl WgpuAtlas {
             storage: WgpuAtlasStorage::default(),
             pending_uploads: FxHashMap::default(),
             bytes_ahead: 0,
+            converts_planes: false,
+            #[cfg(not(target_family = "wasm"))]
+            planar_painter: None,
             next_texture_generation: 0,
             dropped_textures: false,
             dropped_texture_count: 0,
@@ -167,11 +196,21 @@ impl WgpuAtlas {
     }
 
     pub fn from_context(context: &WgpuContext) -> Self {
-        Self::new(
+        let atlas = Self::new(
             context.device.clone(),
             context.queue.clone(),
             context.color_texture_format(),
-        )
+        );
+        #[cfg(not(target_family = "wasm"))]
+        atlas.convert_planes(context.can_convert_planes());
+        atlas
+    }
+
+    /// Diddy patch: whether the graphics card is to convert the planes of videos. For an atlas
+    /// without images: the textures it has already may not allow it.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn convert_planes(&self, convert: bool) {
+        self.state.lock().backend.convert_planes(convert);
     }
 
     pub fn before_frame(&self) {
@@ -305,7 +344,7 @@ impl WgpuAtlas {
             textures.dropped_textures |= textures.storage.has_live_textures();
             #[cfg(not(target_family = "wasm"))]
             {
-                textures.dropped_textures |= textures.spare_textures.lock().spares.clear();
+                textures.dropped_textures |= textures.spare_textures.lock().clear();
             }
             textures.storage = WgpuAtlasStorage::default();
             textures.pending_uploads.clear();
@@ -327,6 +366,7 @@ impl WgpuAtlas {
                 textures.reclaim_poll.lock().stopped = true;
                 textures.reclaim_poll = Arc::new(Mutex::new(ReclaimPollState::default()));
                 textures.spare_textures = SpareTextures::new();
+                textures.convert_planes(context.can_convert_planes());
             }
         });
     }
@@ -338,9 +378,30 @@ impl PlatformAtlas for WgpuAtlas {
         key: AtlasKey,
         build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
     ) -> Result<Option<AtlasTile>> {
+        // Diddy patch: the picture may still be in its planes, see `planar.rs`.
         #[cfg(not(target_family = "wasm"))]
         {
-            self.state.lock().get_or_insert_with(key, build)
+            let image = match &key {
+                AtlasKey::Image(params) => Some(params.image_id),
+                _ => None,
+            };
+            let mut shown = None;
+            let mut state = self.state.lock();
+            let tile = state.get_or_insert_with(key, &mut || {
+                shown = image.and_then(planar::picture_of);
+                let Some((_, (width, height))) = &shown else {
+                    return build();
+                };
+                let size = Size {
+                    width: DevicePixels(*width as i32),
+                    height: DevicePixels(*height as i32),
+                };
+                Ok(Some((size, Cow::Borrowed(&[]))))
+            })?;
+            if let (Some((picture, size)), Some(tile)) = (shown, &tile) {
+                state.backend.show_planes(&*picture, size, tile);
+            }
+            Ok(tile)
         }
         // Diddy patch: the picture may be on a canvas, see `canvases.rs`.
         #[cfg(target_family = "wasm")]
@@ -438,7 +499,7 @@ impl AtlasBackend for WgpuAtlasTextures {
         let tile = self
             .allocate(size, kind, is_image)
             .context("failed to allocate")?;
-        // Diddy patch: no bytes for what `copy_canvas` brings.
+        // Diddy patch: no bytes for what `copy_canvas` and `show_planes` bring.
         if !bytes.is_empty() {
             self.upload_texture(tile.texture_id, tile.tile_id, tile.bounds, bytes);
         }
@@ -544,7 +605,8 @@ impl WgpuAtlasTextures {
 
         let mut usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         // Diddy patch: WebGPU only copies a canvas to a texture that could be drawn to.
-        if cfg!(target_family = "wasm") && is_image {
+        // Planes are converted by drawing to it.
+        if is_image && (cfg!(target_family = "wasm") || self.converts_planes) {
             usage |= wgpu::TextureUsages::RENDER_ATTACHMENT;
         }
 
@@ -674,6 +736,91 @@ impl WgpuAtlasTextures {
         );
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    fn convert_planes(&mut self, convert: bool) {
+        self.converts_planes = convert;
+        self.planar_painter = None;
+        planar::set_converts_planes(convert);
+    }
+
+    /// Diddy patch: brings `picture` to `tile`, which has `size`.
+    #[cfg(not(target_family = "wasm"))]
+    fn show_planes(&mut self, picture: &dyn PlanarPicture, size: (u32, u32), tile: &AtlasTile) {
+        if self.converts_planes {
+            match self.draw_planes(picture, size, tile) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => {
+                    log::warn!("The processor converts videos from now on: {error:#}");
+                    self.convert_planes(false);
+                }
+            }
+        }
+        // Never what the texture showed before.
+        let bgra = picture
+            .bgra(size.0, size.1)
+            .unwrap_or_else(|| vec![0; size.0 as usize * size.1 as usize * 4]);
+        self.upload_texture(tile.texture_id, tile.tile_id, tile.bounds, &bgra);
+    }
+
+    /// Has the graphics card convert `picture`. `false` if this one is not for it.
+    #[cfg(not(target_family = "wasm"))]
+    fn draw_planes(
+        &mut self,
+        picture: &dyn PlanarPicture,
+        size: (u32, u32),
+        tile: &AtlasTile,
+    ) -> Result<bool> {
+        let Some(planes) = picture.planes() else {
+            return Ok(false);
+        };
+        // On a shared page it would draw over the other images.
+        let Some(target) = self
+            .storage
+            .get(tile.texture_id)
+            .filter(|texture| texture.dedicated)
+            .map(|texture| texture.view.clone())
+        else {
+            return Ok(false);
+        };
+        let texture_size = planes.texture_size();
+        if texture_size.0.max(texture_size.1) > self.max_texture_size {
+            return Ok(false);
+        }
+
+        // Nothing may return before they are popped again, the last one first.
+        let scopes = [
+            wgpu::ErrorFilter::Internal,
+            wgpu::ErrorFilter::OutOfMemory,
+            wgpu::ErrorFilter::Validation,
+        ]
+        .map(|filter| self.device.push_error_scope(filter));
+        let spare = self.spare_textures.lock().planes.take(&texture_size);
+        let texture =
+            spare.unwrap_or_else(|| PlanarPainter::texture(&self.device, texture_size));
+        self.planar_painter
+            .get_or_insert_with(|| PlanarPainter::new(&self.device, self.color_texture_format))
+            .paint(&self.device, &self.queue, &planes, &texture, &target, size);
+        let error = scopes.into_iter().rev().fold(None, |first, scope| {
+            let error = gpui::block_on(scope.pop());
+            first.or(error)
+        });
+        if let Some(error) = error {
+            anyhow::bail!("converting planes: {error}");
+        }
+
+        // The queue writes the next planes after this picture was drawn.
+        let bytes = texture_size.0 as usize * texture_size.1 as usize;
+        let mut textures = self.spare_textures.lock();
+        let mut dropped = textures
+            .planes
+            .keep(texture_size, bytes, texture, Instant::now());
+        dropped |= self.drop_spares_later(&mut textures);
+        drop(textures);
+        self.dropped_textures |= dropped;
+        Ok(true)
+    }
+
     fn flush_uploads(&mut self) {
         self.bytes_ahead = 0;
         for ((id, _), upload) in self.pending_uploads.drain() {
@@ -733,13 +880,18 @@ impl WgpuAtlasTextures {
             (texture.texture, texture.view),
             Instant::now(),
         );
-        if !textures.watched && !textures.spares.is_empty() {
-            textures.watched = self.watch_spares();
-            if !textures.watched {
-                dropped |= textures.spares.clear();
-            }
-        }
+        dropped |= self.drop_spares_later(&mut textures);
         dropped
+    }
+
+    /// Diddy patch: sees to it that the spare textures go in time. Whether they had to go at once.
+    #[cfg(not(target_family = "wasm"))]
+    fn drop_spares_later(&self, textures: &mut SpareTextures) -> bool {
+        if textures.watched || textures.is_empty() {
+            return false;
+        }
+        textures.watched = self.watch_spares();
+        !textures.watched && textures.clear()
     }
 
     /// Starts the thread that drops the spare textures, and ends when there are none. Whether that
@@ -754,13 +906,15 @@ impl WgpuAtlasTextures {
         let watch = move || {
             loop {
                 std::thread::sleep(KEPT_FOR / 2);
+                // An image that is gone left its texture here, so its planes go as well.
+                planar::forget_dropped();
                 let Some(textures) = textures.upgrade() else {
                     break;
                 };
                 let (dropped, watched) = {
                     let mut textures = textures.lock();
-                    let dropped = textures.spares.drop_old(Instant::now());
-                    textures.watched = !textures.spares.is_empty();
+                    let dropped = textures.drop_old(Instant::now());
+                    textures.watched = !textures.is_empty();
                     (dropped, textures.watched)
                 };
                 if dropped && let (Some(device), Some(queue)) = (device.upgrade(), queue.upgrade())
