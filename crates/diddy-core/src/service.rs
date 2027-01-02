@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 #[cfg(not(target_family = "wasm"))]
 use std::path::Path;
 use std::sync::{
@@ -1689,11 +1690,14 @@ impl Core {
             // and the first sync brings hundreds of responses: the room list
             // is rebuilt once for all of them, not once per room.
             crate::tasks::time::sleep(COUNT_UPDATE_DELAY).await;
+            // The updates taken here need telling as much as the one above.
+            let mut mentions = MentionChanges::default();
             {
                 let mut reads = self.inner.room_reads.lock().await;
                 loop {
                     match updates.try_recv() {
                         Ok(update) => {
+                            mentions.take(&update);
                             self.inner.bots.synced(&update);
                             self.packs_synced(&client, &update);
                             forget_rooms(
@@ -1704,6 +1708,7 @@ impl Core {
                             );
                         }
                         Err(TryRecvError::Lagged(_)) => {
+                            mentions.missed();
                             reads.clear();
                             self.inner.role_tags.clear();
                             self.inner.bots.missed_updates();
@@ -1720,6 +1725,9 @@ impl Core {
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
                 }
+            }
+            if let Some(changed) = mentions.into_event() {
+                self.emit(changed);
             }
             self.ask_for_missed_bots(&client);
             self.emit_room_state(&client).await;
@@ -2186,6 +2194,37 @@ fn changed_mention_rooms(update: &matrix_sdk::sync::RoomUpdates) -> Vec<String> 
     rooms
 }
 
+/// The mention data changed by updates that are taken in one go: told in one
+/// event, not one per update.
+#[derive(Default)]
+struct MentionChanges {
+    rooms: BTreeSet<String>,
+    /// Updates were missed, so any room may have changed.
+    all: bool,
+}
+
+impl MentionChanges {
+    fn take(&mut self, update: &matrix_sdk::sync::RoomUpdates) {
+        self.rooms.extend(changed_mention_rooms(update));
+    }
+
+    fn missed(&mut self) {
+        self.all = true;
+    }
+
+    /// `None` when there is nothing to tell.
+    fn into_event(self) -> Option<CoreEvent> {
+        let rooms = if self.all {
+            None
+        } else if self.rooms.is_empty() {
+            return None;
+        } else {
+            Some(self.rooms.into_iter().collect())
+        };
+        Some(CoreEvent::MentionDataChanged(rooms))
+    }
+}
+
 /// Makes `reads` read the rooms again whose state a sync response may have
 /// changed, and drops cached role tags / thread lists touched by the update.
 fn forget_rooms(
@@ -2265,6 +2304,88 @@ mod tests {
         updates.joined.remove(b);
         updates.joined.get_mut(a).unwrap().timeline.limited = true;
         assert_eq!(changed_mention_rooms(&updates), [a.as_str()]);
+    }
+
+    #[test]
+    fn mention_changes_of_several_updates_are_one_event() {
+        use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+        use matrix_sdk::sync::RoomUpdates;
+
+        let limited = |room: &str| {
+            let mut updates = RoomUpdates::default();
+            let room: OwnedRoomId = RoomId::parse(room).unwrap();
+            updates.joined.entry(room).or_default().timeline.limited = true;
+            updates
+        };
+        let told = |changes: MentionChanges| match changes.into_event() {
+            Some(CoreEvent::MentionDataChanged(rooms)) => Some(rooms),
+            None => None,
+            Some(_) => panic!("another event"),
+        };
+
+        let mut changes = MentionChanges::default();
+        changes.take(&RoomUpdates::default());
+        assert_eq!(told(changes), None);
+
+        let mut changes = MentionChanges::default();
+        for room in ["!b:x", "!a:x", "!b:x"] {
+            changes.take(&limited(room));
+        }
+        assert_eq!(
+            told(changes),
+            Some(Some(vec!["!a:x".to_owned(), "!b:x".to_owned()]))
+        );
+
+        // Any room may have been in a missed update, whatever came around it.
+        let mut changes = MentionChanges::default();
+        changes.take(&limited("!a:x"));
+        changes.missed();
+        changes.take(&limited("!b:x"));
+        assert_eq!(told(changes), Some(None));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn updates_taken_after_the_wait_change_mentions_too() {
+        use serde_json::json;
+        let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let dir = tempfile::tempdir().unwrap();
+        let (core, events) = Core::new(AppPaths::in_dir(dir.path())).unwrap();
+        let watcher = core.spawn(core.clone().watch_rooms(client.clone()));
+        let next = async || {
+            tokio::time::timeout(Duration::from_secs(10), events.recv())
+                .await
+                .expect("mention changes missing")
+                .unwrap()
+        };
+        // The watcher listens once it sends the room list.
+        while !matches!(next().await, CoreEvent::Rooms(_)) {}
+
+        let rooms = ["!a:localhost", "!b:localhost", "!c:localhost"];
+        // The watcher needs this lock for every update, so it cannot take all
+        // three one by one: at least two are left for after its wait.
+        let reads = core.inner.room_reads.lock().await;
+        for (batch, room) in rooms.iter().enumerate() {
+            let response = json!({"next_batch": batch.to_string(), "rooms": {"join": {
+                *room: {"timeline": {"events": [{
+                    "type": "m.room.member", "state_key": "@ann:localhost",
+                    "sender": "@ann:localhost", "event_id": format!("$join{batch}"),
+                    "origin_server_ts": 1, "content": {"membership": "join"}
+                }]}}
+            }}});
+            sync_once(&server, &client, response).await;
+        }
+        drop(reads);
+
+        let mut missing = BTreeSet::from(rooms.map(str::to_owned));
+        while !missing.is_empty() {
+            if let CoreEvent::MentionDataChanged(changed) = next().await {
+                for room in changed.expect("nothing was missed") {
+                    missing.remove(&room);
+                }
+            }
+        }
+        watcher.abort();
     }
 
     /// Passphrases of the shape `random_string(32)` makes.
