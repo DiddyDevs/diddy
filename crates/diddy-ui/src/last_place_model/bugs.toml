@@ -1,0 +1,62 @@
+[[bug]]
+name = "restore-moves"
+file = "last_place_model.rs"
+find = "moves == at_login"
+plant = "true"
+rule = "a restore never overrides the user or a notification"
+
+[[bug]]
+name = "restore-rail"
+file = "last_place_model.rs"
+find = "here.rail == RailSelection::Home"
+plant = "true"
+rule = "a restore never overrides the user or a notification"
+
+[[bug]]
+name = "restore-room"
+file = "last_place_model.rs"
+find = "here.room.is_none()"
+plant = "true"
+rule = "a restore never overrides the user or a notification"
+
+[[bug]]
+name = "restore-page"
+file = "last_place_model.rs"
+find = "here.page.is_none()"
+plant = "true"
+rule = "a restore never overrides the user or a notification"
+
+[[bug]]
+name = "restore-notification"
+file = "last_place_model.rs"
+find = "!waiting"
+plant = "true"
+rule = "a restore never overrides the user or a notification"
+
+[[bug]]
+name = "restore-link"
+file = "last_place_model.rs"
+find = "!link"
+plant = "true"
+rule = "a restore never overrides the user or a notification"
+
+[[bug]]
+name = "restore-repeat"
+file = "last_place_model.rs"
+find = "self.pending.take()"
+plant = "self.pending.clone()"
+rule = "a restore happens at most once"
+
+[[bug]]
+name = "restore-early"
+file = "last_place_model.rs"
+find = "!listed"
+plant = "false"
+rule = "only a live session with rooms can restore"
+
+[[bug]]
+name = "restore-logout"
+file = "last_place_model.rs"
+find = "self.pending = None"
+plant = "()"
+rule = "only a live session with rooms can restore"

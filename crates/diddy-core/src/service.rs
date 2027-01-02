@@ -742,6 +742,33 @@ impl Core {
         self.inner.paths.drafts_file()
     }
 
+    /// See [`AppPaths::last_place_file`].
+    pub fn last_place_file(&self) -> std::path::PathBuf {
+        self.inner.paths.last_place_file()
+    }
+
+    /// Called off the UI thread. Keep logout from removing personal files
+    /// between the session check and the write.
+    pub async fn write_last_place(
+        &self,
+        session: &SessionState,
+        json: Vec<u8>,
+    ) -> std::io::Result<()> {
+        let active = self.inner.active.lock().await;
+        let (Some(active), SessionState::LoggedIn { user_id, device_id }) =
+            (active.as_ref(), session)
+        else {
+            return Ok(());
+        };
+        let meta = active.stored.session.meta();
+        if meta.user_id.as_str() != user_id.as_str()
+            || meta.device_id.as_str() != device_id.as_str()
+        {
+            return Ok(());
+        }
+        crate::private_file::write(&self.last_place_file(), json)
+    }
+
     /// Where per-profile files such as emoji recents belong.
     pub fn data_dir(&self) -> std::path::PathBuf {
         self.inner.paths.data_dir().to_path_buf()

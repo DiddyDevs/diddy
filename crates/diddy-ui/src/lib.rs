@@ -116,6 +116,7 @@ pub mod profile_model;
 mod profile_sharing_model;
 pub use agent_voice::agent_voice_launch;
 pub use outside_link_model::launch_arguments;
+mod last_place_model;
 mod people_search_model;
 mod picture_retry;
 mod picture_retry_model;

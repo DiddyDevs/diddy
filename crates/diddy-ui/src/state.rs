@@ -19,6 +19,7 @@ use crate::call_state::{self, CallOver, CallUiState, SessionChange, over_text};
 use crate::components::IdleTracker;
 use crate::desktop::{self, Alert};
 use crate::idle;
+use crate::last_place_model::{Restore, SavedPlace};
 use crate::membership_model::{Standing, standing};
 use crate::outside_link_model::OutsideLink;
 use crate::phone_alerts;
@@ -145,6 +146,9 @@ pub struct AppState {
     moves: u64,
     /// Where the user has been.
     visits: Visits,
+    restore_place: Restore,
+    last_place: Option<SavedPlace>,
+    save_place: Option<Task<()>>,
     /// What covers the room, if anything. Selecting a room or a rail entry
     /// closes it.
     pub page: Option<Page>,
@@ -495,6 +499,9 @@ impl AppState {
             last_space: None,
             moves: 0,
             visits: Visits::default(),
+            restore_place: Restore::default(),
+            last_place: None,
+            save_place: None,
             page: None,
             explore: Default::default(),
             encryption: EncryptionStatus::default(),
@@ -1568,7 +1575,7 @@ impl AppState {
     /// Where every move of the user's to a room, space or page ends, and with it any wait for
     /// another one. What the app moves by itself writes the fields and leaves the wait alone.
     fn user_moved(&mut self, cx: &mut Context<Self>) {
-        self.note_visit();
+        self.note_visit(cx);
         self.moved(cx);
     }
 
@@ -1590,9 +1597,69 @@ impl AppState {
         }
     }
 
-    fn note_visit(&mut self) {
+    fn note_visit(&mut self, cx: &mut Context<Self>) {
         let place = self.place();
+        let saved = SavedPlace::from_place(&place);
         self.visits.visited(place);
+        let Some(saved) = saved else { return };
+        if !matches!(self.session, SessionState::LoggedIn { .. })
+            || self.session_expired
+            || self.last_place.as_ref() == Some(&saved)
+        {
+            return;
+        }
+        let Ok(json) = serde_json::to_vec(&saved) else {
+            return;
+        };
+        self.last_place = Some(saved);
+        // Keep the account (and thus the path) from this move. Replacing
+        // the task cancels the previous timer, including on session reset.
+        let core = self.core.clone();
+        let generation = self.core_generation;
+        let session = self.session.clone();
+        self.save_place = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            this.update(cx, |state, cx| {
+                if state.core_generation == generation
+                    && state.session == session
+                    && !state.session_expired
+                {
+                    crate::spawn_request(cx, async move {
+                        if let Err(error) = core.write_last_place(&session, json).await {
+                            tracing::warn!("saving the last place failed: {error}");
+                        }
+                    })
+                    .detach();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn try_restore_place(&mut self) {
+        if !self.restore_place.is_pending() {
+            return;
+        }
+        let Some(saved) = self.restore_place.take(
+            !self.rooms.is_empty(),
+            self.moves,
+            &self.place(),
+            !self.waiting_room.is_idle(),
+            self.outside_link.is_waiting(),
+        ) else {
+            return;
+        };
+        let Some(place) = saved.to_open(&self.rooms, &self.spaces, self.phone) else {
+            return;
+        };
+        if let RailSelection::Space(id) = &place.rail {
+            self.last_space = Some(id.clone());
+        }
+        self.visits.restored(place.clone());
+        self.rail = place.rail;
+        self.selected_room = place.room;
+        self.page = place.page;
+        self.update_focused_room();
     }
 
     /// Goes to where the user was before, or forward again from there.
@@ -1723,8 +1790,13 @@ impl AppState {
     /// The link to follow now, once. `uncovered`: the rooms are on screen with nothing over them.
     pub fn take_outside_link(&mut self, uncovered: bool) -> Option<MatrixLink> {
         let ready = uncovered && !self.session_expired;
-        self.outside_link
-            .take(&self.core.account_id(), &self.session, ready)
+        let link = self
+            .outside_link
+            .take(&self.core.account_id(), &self.session, ready);
+        if link.is_some() {
+            self.restore_place.clear();
+        }
+        link
     }
 
     /// Notifications can arrive before the restored account's first room list.
@@ -2194,7 +2266,21 @@ impl AppState {
                 }
                 // The signed-in user has their own grouping rule.
                 self.presence_generation += 1;
+                if self.session != session {
+                    self.save_place = None;
+                    self.last_place = None;
+                    self.restore_place.clear();
+                    if matches!(session, SessionState::LoggedIn { .. }) {
+                        self.last_place =
+                            diddy_core::private_file::read(self.core.last_place_file())
+                                .ok()
+                                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                        self.restore_place
+                            .start(self.last_place.clone(), self.moves);
+                    }
+                }
                 self.session = session;
+                self.try_restore_place();
                 self.listen_for_computer(cx);
                 self.report_idle(Instant::now(), cx);
             }
@@ -2228,7 +2314,7 @@ impl AppState {
                 {
                     // As `reveal_room` opens one that is listed.
                     self.show_rail(RailSelection::Space(id));
-                    self.note_visit();
+                    self.note_visit(cx);
                     self.update_focused_room();
                 }
             }
@@ -2286,7 +2372,7 @@ impl AppState {
                     }
                     self.selected_room = Some(wanted.id);
                     self.page = None;
-                    self.note_visit();
+                    self.note_visit(cx);
                     self.update_focused_room();
                     moved = true;
                 }
@@ -2305,6 +2391,7 @@ impl AppState {
                     .collect();
                 self.rooms = rooms;
                 self.follow_notification(cx);
+                self.try_restore_place();
                 self.rooms_spaces_revision = self.rooms_spaces_revision.wrapping_add(1);
                 for room_id in read {
                     self.withdraw_message(&room_id, Notified::take_read, cx);
@@ -2317,6 +2404,8 @@ impl AppState {
             }
             CoreEvent::SessionExpired => {
                 self.waiting_room.left();
+                self.restore_place.clear();
+                self.save_place = None;
                 self.session_expired = true;
                 self.sync_ringing(cx);
             }

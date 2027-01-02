@@ -63,6 +63,12 @@ pub struct Visits {
 }
 
 impl Visits {
+    /// Start here without adding the initial Home screen to Back.
+    pub fn restored(&mut self, place: Place) {
+        self.now = place;
+        self.remember_room();
+    }
+
     /// The user went to `place`.
     pub fn visited(&mut self, place: Place) {
         if place == self.now || !place.is_kept() {
