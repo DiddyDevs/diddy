@@ -7,6 +7,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 use web_sys::js_sys::Promise;
 
+use crate::timeline_model::TimelineIndex;
 use crate::{AppState, views};
 
 type Action = dyn Fn(String, String, String, String) -> Promise;
@@ -113,7 +114,12 @@ fn refresh(cx: &App) {
     );
 }
 
-pub fn messages(room: &str, items: &[TimelineItem], shown: impl Fn(usize) -> bool) {
+pub fn messages(
+    room: &str,
+    items: &[TimelineItem],
+    index: &TimelineIndex,
+    shown: impl Fn(usize) -> bool,
+) {
     if !reading() {
         return;
     }
@@ -139,7 +145,7 @@ pub fn messages(room: &str, items: &[TimelineItem], shown: impl Fn(usize) -> boo
                 EventContent::Redacted { .. } => "Message deleted".into(),
                 _ => return None,
             };
-            let warning = if diddy_core::warning_at(items, i).is_some() {
+            let warning = if index.warning_at(items, i).is_some() {
                 "Unverified. "
             } else {
                 ""

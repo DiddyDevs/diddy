@@ -1688,7 +1688,7 @@ impl ThreadPanel {
             (messenger_model::inside(&theme, own), ground)
         });
         let mark = {
-            let trust = diddy_core::warning_at(&self.items, ix);
+            let trust = self.index.warning_at(&self.items, ix);
             let event = event.clone();
             trust_mark::mark(
                 ElementId::NamedInteger("thread-trust-mark".into(), ix as u64),
@@ -1792,7 +1792,7 @@ impl ThreadPanel {
             .map(|reply| {
                 let reply = reply.clone().without_expired(self.filter.expired_before_ms);
                 let original = self.index.event_at(&reply.event_id);
-                let trust = quote_warning(&self.items, original, &reply);
+                let trust = quote_warning(&self.items, &self.index, original, &reply);
                 if let Some((inside, ground)) = &inside {
                     return messenger::quote(
                         ix,
@@ -2191,7 +2191,7 @@ impl ThreadPanel {
                         .event_id
                         .as_deref()
                         .and_then(|id| self.index.event_at(id))
-                        .and_then(|ix| diddy_core::warning_at(&self.items, ix)),
+                        .and_then(|ix| self.index.warning_at(&self.items, ix)),
                 },
                 &self.menu_recents,
                 &handler,

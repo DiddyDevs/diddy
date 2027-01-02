@@ -1960,7 +1960,7 @@ impl TimelineView {
             let event = event.clone();
             trust_mark::mark(
                 ElementId::named_usize("trust-mark", ix),
-                diddy_core::warning_at(&self.items, ix),
+                self.index.warning_at(&self.items, ix),
                 phone,
                 &theme,
                 cx.listener(move |this, click: &ClickEvent, _, cx| {
@@ -2154,7 +2154,7 @@ impl TimelineView {
         let quote = quoted.map(|(reply, kind)| {
             let reply = reply.without_expired(self.filter.expired_before_ms);
             let original = self.index.event_at(&reply.event_id);
-            let trust = quote_warning(&self.items, original, &reply);
+            let trust = quote_warning(&self.items, &self.index, original, &reply);
             if let Some((inside, ground)) = &inside {
                 return messenger::quote(
                     ix,
@@ -2847,7 +2847,7 @@ impl Render for TimelineView {
         self.hover_rows.begin_frame();
         #[cfg(target_family = "wasm")]
         if let Some(room) = &self.room_id {
-            crate::browser_access::messages(room, &self.items, |i| {
+            crate::browser_access::messages(room, &self.items, &self.index, |i| {
                 model::is_shown(&self.items, i, &self.filter)
             });
         }
@@ -2926,7 +2926,7 @@ impl Render for TimelineView {
                 .event_id
                 .as_deref()
                 .and_then(|id| self.index.event_at(id))
-                .and_then(|ix| diddy_core::warning_at(&self.items, ix));
+                .and_then(|ix| self.index.warning_at(&self.items, ix));
             if crate::state::on_phone(cx) {
                 let time = self.time_labels.clock_label(event.timestamp_ms).to_string();
                 return phone_message_menu(

@@ -12,8 +12,8 @@ use jiff::{Timestamp, ZonedDateTime};
 use crate::send_later_model::days_between;
 use diddy_core::settings::{MessageLayout, MessageSpacing};
 use diddy_core::{
-    EventContent, EventItem, ItemKind, ReplyState, TimelineDiff, TimelineFilter, TimelineItem,
-    UserRef,
+    EncryptionPlaces, EventContent, EventItem, ItemKind, ReplyState, TimelineDiff, TimelineFilter,
+    TimelineItem, TrustWarning, UserRef,
 };
 
 use crate::media_model::IMAGE_MAX;
@@ -231,6 +231,7 @@ pub struct TimelineIndex {
     reply_senders: HashSet<String>,
     /// The loaded replies of each thread, by the event id of its root.
     threads: HashMap<String, LoadedThread>,
+    encryption: EncryptionPlaces,
 }
 
 /// People shown on the line under a message that started a thread.
@@ -277,6 +278,9 @@ struct Indexed<'a> {
     quoted_sender: Option<&'a str>,
     /// The thread this is a reply in, who sent it and when.
     thread_reply: Option<(&'a str, &'a UserRef, u64)>,
+    turns_on_encryption: bool,
+    /// Lost by an edit, which has its own encryption.
+    encrypted: bool,
 }
 
 impl<'a> Indexed<'a> {
@@ -302,6 +306,8 @@ impl<'a> Indexed<'a> {
             sender_name: &event.sender.name,
             quoted_sender,
             thread_reply,
+            turns_on_encryption: event.turns_on_encryption,
+            encrypted: event.encrypted,
         })
     }
 
@@ -312,6 +318,7 @@ impl<'a> Indexed<'a> {
             && (old.event_id.is_none() || self.event_id == old.event_id)
             && (old.quoted_sender.is_none() || self.quoted_sender == old.quoted_sender)
             && self.thread_reply == old.thread_reply
+            && (!old.turns_on_encryption || self.turns_on_encryption)
     }
 }
 
@@ -396,6 +403,7 @@ impl TimelineIndex {
         self.sender_names.clear();
         self.reply_senders.clear();
         self.threads.clear();
+        self.encryption = EncryptionPlaces::default();
     }
 
     pub fn rebuild(&mut self, items: &[TimelineItem]) {
@@ -420,10 +428,13 @@ impl TimelineIndex {
     /// counted already.
     fn index_range(&mut self, items: &[TimelineItem], start: usize, replies_from: usize) {
         let mut previous_sender = None;
+        self.encryption.forget_from(start);
         for (ix, item) in items.iter().enumerate().skip(start) {
             let Some(row) = Indexed::of(item) else {
                 continue;
             };
+            self.encryption
+                .read(ix, row.turns_on_encryption, row.encrypted);
             if let Some(id) = row.event_id {
                 self.event_index.insert(id.to_owned(), ix);
             }
@@ -447,6 +458,12 @@ impl TimelineIndex {
                     .add(sender, sent_ms);
             }
         }
+    }
+
+    /// [`diddy_core::warning_at`] for the `items` this is the index of, without
+    /// reading through them.
+    pub fn warning_at(&self, items: &[TimelineItem], ix: usize) -> Option<TrustWarning> {
+        self.encryption.warning_at(items, ix)
     }
 
     pub fn event_at(&self, event_id: &str) -> Option<usize> {
@@ -1322,6 +1339,7 @@ pub fn load_failure_text(failure: LoadFailure, thread: bool) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diddy_core::{TrustReason, TrustSeverity};
 
     #[test]
     fn timeline_index_matches_linear_scans_across_diffs() {
@@ -1776,6 +1794,82 @@ mod tests {
         }
     }
 
+    const CLEAR: TrustWarning = TrustWarning {
+        severity: TrustSeverity::Red,
+        reason: TrustReason::SentInClear,
+    };
+
+    /// The warnings by the index are those a search through the items finds.
+    fn assert_same_warnings(index: &TimelineIndex, items: &[TimelineItem]) {
+        for ix in 0..=items.len() {
+            let searched = diddy_core::warning_at(items, ix);
+            assert_eq!(index.warning_at(items, ix), searched, "row {ix}");
+        }
+    }
+
+    #[test]
+    fn the_marks_of_the_index_follow_the_rows() {
+        let row = |id: &str, turns_on: bool, encrypted: bool| {
+            let mut item = text(id, "al", 0);
+            if let ItemKind::Event(event) = &mut item.kind {
+                event.turns_on_encryption = turns_on;
+                event.encrypted = encrypted;
+                event.trust = (!turns_on && !encrypted).then_some(TrustWarning {
+                    severity: TrustSeverity::Grey,
+                    reason: TrustReason::MaybeBeforeEncryption,
+                });
+            }
+            item
+        };
+        const MAYBE: Option<TrustReason> = Some(TrustReason::MaybeBeforeEncryption);
+        const SENT: Option<TrustReason> = Some(TrustReason::SentInClear);
+        let mut items = Vec::new();
+        let mut index = TimelineIndex::default();
+        let mut step = |diff, expected: &[Option<TrustReason>]| {
+            apply_batch(&mut items, &mut index, vec![diff]);
+            assert_same_warnings(&index, &items);
+            let reasons: Vec<_> = (0..items.len())
+                .map(|ix| index.warning_at(&items, ix).map(|warning| warning.reason))
+                .collect();
+            assert_eq!(reasons, expected);
+        };
+        step(
+            TimelineDiff::Append(vec![row("a", false, false), row("b", false, false)]),
+            &[MAYBE, MAYBE],
+        );
+        step(
+            TimelineDiff::Insert {
+                index: 1,
+                item: row("secret", false, true),
+            },
+            &[MAYBE, None, SENT],
+        );
+        // An edit: the message no longer tells how it was sent.
+        step(
+            TimelineDiff::Set {
+                index: 1,
+                item: row("secret", false, false),
+            },
+            &[MAYBE, MAYBE, MAYBE],
+        );
+        step(
+            TimelineDiff::PushBack(row("on", true, false)),
+            &[None, None, None, None],
+        );
+        step(
+            TimelineDiff::PushBack(row("c", false, false)),
+            &[None, None, None, None, SENT],
+        );
+        step(
+            TimelineDiff::PushFront(row("d", false, false)),
+            &[None, None, None, None, None, SENT],
+        );
+        step(
+            TimelineDiff::Remove { index: 4 },
+            &[MAYBE, MAYBE, MAYBE, MAYBE, MAYBE],
+        );
+    }
+
     fn from_scratch(items: &[TimelineItem]) -> TimelineIndex {
         let mut index = TimelineIndex::default();
         index.rebuild(items);
@@ -1930,6 +2024,8 @@ mod tests {
             let mut item = item.clone();
             if let ItemKind::Event(event) = &mut item.kind {
                 match random(12) {
+                    8 => event.encrypted = !event.encrypted,
+                    9 => event.turns_on_encryption = !event.turns_on_encryption,
                     0 => event.sender.name = format!("new {}", random(3)),
                     1 => event.sender.avatar_url = Some(format!("mxc://x/{}", random(3))),
                     2 => event.timestamp_ms = random(1000) as u64,
@@ -1943,7 +2039,7 @@ mod tests {
             }
             item
         };
-        let mut next = 0;
+        let mut next = 0_usize;
         let mut make = |random: &mut dyn FnMut(usize) -> usize| {
             next += 1;
             let id = format!("{next}");
@@ -1960,6 +2056,9 @@ mod tests {
                     let sender = ["al", "bea", "cy", "dee", "eve"][random(5)];
                     let mut item = text(&id, sender, random(1000) as u64);
                     if let ItemKind::Event(event) = &mut item.kind {
+                        event.encrypted = next.is_multiple_of(7);
+                        event.turns_on_encryption = next.is_multiple_of(23);
+                        event.trust = next.is_multiple_of(3).then_some(CLEAR);
                         event.sender.name = format!("{sender} {}", random(3));
                         if kind < 4 {
                             event.relations.thread_root = Some(format!("$root{}", random(3)));
@@ -2062,6 +2161,7 @@ mod tests {
             }
             assert_eq!(items, expected, "round {round}");
             assert_eq!(index, from_scratch(&items), "round {round}");
+            assert_same_warnings(&index, &items);
         }
         assert!(read_in_part > 200, "only {read_in_part} read in part");
     }

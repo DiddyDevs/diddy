@@ -258,7 +258,7 @@ pub use timeline::{
     EventCategory, EventContent, EventItem, ItemKind, MessageCard, MessageStyle, SendState,
     TimelineDiff, TimelineFilter, TimelineItem, TimelineUpdate, Undecryptable, UserRef,
 };
-pub use trust::{TrustReason, TrustSeverity, TrustWarning, warning_at};
+pub use trust::{EncryptionPlaces, TrustReason, TrustSeverity, TrustWarning, warning_at};
 pub use update::{
     DEFAULT_REPOSITORY as DEFAULT_UPDATE_REPOSITORY, UpdateAsset, UpdateChannel, UpdateOutcome,
     effective_repository as effective_update_repository, is_nightly_version,
