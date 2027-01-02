@@ -3,8 +3,7 @@
 use diddy_rtc::media::{AudioFrame, I420Buffer, VideoFrame, VideoRotation};
 use livekit::webrtc::audio_frame::AudioFrame as NativeAudioFrame;
 use livekit::webrtc::video_frame::{
-    BoxVideoFrame, I420Buffer as NativeBuffer, VideoFrame as NativeVideoFrame,
-    VideoRotation as NativeRotation,
+    I420Buffer as NativeBuffer, VideoFrame as NativeVideoFrame, VideoRotation as NativeRotation,
 };
 
 /// The size of one plane of colour of a picture this large.
@@ -69,29 +68,16 @@ pub fn to_native(frame: &VideoFrame) -> Option<NativeVideoFrame<NativeBuffer>> {
     })
 }
 
-/// From libwebrtc, rows as long as they are there. Copied once; a picture that a decoder of the
-/// system left in its own format is converted before.
-pub fn from_native(frame: &BoxVideoFrame) -> VideoFrame {
-    let converted;
-    let buffer = match frame.buffer.as_i420() {
-        Some(buffer) => buffer,
-        None => {
-            converted = frame.buffer.to_i420();
-            &converted
-        }
-    };
-    VideoFrame {
-        buffer: copy_out(buffer),
-        rotation: match frame.rotation {
-            NativeRotation::VideoRotation0 => VideoRotation::Deg0,
-            NativeRotation::VideoRotation90 => VideoRotation::Deg90,
-            NativeRotation::VideoRotation180 => VideoRotation::Deg180,
-            NativeRotation::VideoRotation270 => VideoRotation::Deg270,
-        },
-        timestamp_us: frame.timestamp_us,
+pub(crate) fn rotation_from_native(rotation: NativeRotation) -> VideoRotation {
+    match rotation {
+        NativeRotation::VideoRotation0 => VideoRotation::Deg0,
+        NativeRotation::VideoRotation90 => VideoRotation::Deg90,
+        NativeRotation::VideoRotation180 => VideoRotation::Deg180,
+        NativeRotation::VideoRotation270 => VideoRotation::Deg270,
     }
 }
 
+/// Copies a picture out of libwebrtc, rows as long as they are there.
 pub(crate) fn copy_out(buffer: &NativeBuffer) -> I420Buffer {
     use livekit::webrtc::video_frame::VideoBuffer as _;
 
@@ -129,7 +115,18 @@ pub fn audio_from_native(frame: NativeAudioFrame<'static>) -> AudioFrame {
 
 #[cfg(test)]
 mod tests {
+    use livekit::webrtc::video_frame::BoxVideoFrame;
+
     use super::*;
+
+    /// Back from libwebrtc, to compare with what went in.
+    fn from_native(frame: &BoxVideoFrame) -> VideoFrame {
+        VideoFrame {
+            buffer: copy_out(frame.buffer.as_i420().expect("I420")),
+            rotation: rotation_from_native(frame.rotation),
+            timestamp_us: frame.timestamp_us,
+        }
+    }
 
     /// A picture in which every pixel has another value, and what lies between the rows is 255.
     fn picture(width: u32, height: u32, padding: u32) -> VideoFrame {

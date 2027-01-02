@@ -3,8 +3,10 @@ use std::time::Instant;
 
 use diddy_rtc::media::{I420Buffer, VideoFrame, VideoRotation};
 use futures_util::{Stream, StreamExt as _};
+use livekit::webrtc::video_frame::{BoxVideoFrame, VideoBuffer as _};
 use tokio::sync::{Notify, watch};
 
+use crate::rtc::livekit::frames::rotation_from_native;
 use crate::video::{self, I420};
 use crate::video_demand::{VideoDemand, Wanted};
 use crate::view::{self, FrameSlot, VideoSource};
@@ -38,6 +40,49 @@ impl RemoteVideo {
     }
 }
 
+/// A decoded picture, kept as it came until a viewer wants to see it: nothing
+/// is copied or converted for a picture that is never painted.
+pub(crate) trait Decoded {
+    /// Its size once it is turned upright.
+    fn display_size(&self) -> (u32, u32);
+    /// Upright and converted in `size`. `None` if it is broken.
+    fn picture(&self, size: (u32, u32)) -> Option<view::VideoFrame>;
+}
+
+/// As libwebrtc hands it out, which refers to the decoder's buffer.
+impl Decoded for BoxVideoFrame {
+    fn display_size(&self) -> (u32, u32) {
+        let size = (self.buffer.width(), self.buffer.height());
+        oriented(size, rotation_from_native(self.rotation))
+    }
+
+    fn picture(&self, size: (u32, u32)) -> Option<view::VideoFrame> {
+        // A picture that a decoder of the system left in its own format is
+        // converted to I420 first.
+        let converted;
+        let buffer = match self.buffer.as_i420() {
+            Some(buffer) => buffer,
+            None => {
+                converted = self.buffer.to_i420();
+                &converted
+            }
+        };
+        let (stride_y, stride_u, stride_v) = buffer.strides();
+        let (y, u, v) = buffer.data();
+        let image = I420 {
+            width: buffer.width(),
+            height: buffer.height(),
+            y,
+            u,
+            v,
+            stride_y,
+            stride_u,
+            stride_v,
+        };
+        upright(&image, rotation_from_native(self.rotation), size)
+    }
+}
+
 /// Feeds a remote video track into the slot the UI asks for frames, and says in
 /// `wanted` what of it is needed. `changed` hears when that changes.
 ///
@@ -45,7 +90,7 @@ impl RemoteVideo {
 /// disables the track of a paused video; with a listener on it, libwebrtc would
 /// make a black picture of the video's full size for it and keep that for as
 /// long as the track, which outlives the call.
-pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
+pub(crate) async fn receive_video<F: Decoded, S: Stream<Item = F> + Unpin>(
     open: impl Fn() -> Option<S>,
     slot: FrameSlot,
     source: VideoSource,
@@ -57,7 +102,7 @@ pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
     slot.on_request(move || on_request.notify_one());
     let mut demand = VideoDemand::new(source);
     let mut frames: Option<S> = None;
-    let mut newest: Option<VideoFrame> = None;
+    let mut newest: Option<F> = None;
     let mut again_at: Option<Instant> = None;
     loop {
         tokio::select! {
@@ -68,7 +113,7 @@ pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
                 }
             } => {
                 let Some(frame) = frame else { return };
-                demand.arrived(display_size(&frame));
+                demand.arrived(frame.display_size());
                 newest = Some(frame);
             }
             () = asked.notified() => {}
@@ -83,7 +128,7 @@ pub(crate) async fn receive_video<S: Stream<Item = VideoFrame> + Unpin>(
         // Tokio's clock, which the timer below runs on: a test can move it.
         let step = demand.step(request, tokio::time::Instant::now().into_std());
         if let (Some(size), Some(request)) = (step.convert, request)
-            && let Some(picture) = newest.as_ref().and_then(|frame| convert(frame, size))
+            && let Some(picture) = newest.as_ref().and_then(|frame| frame.picture(size))
         {
             slot.answer(request, picture);
         }
@@ -120,29 +165,37 @@ pub(super) fn display_size(frame: &VideoFrame) -> (u32, u32) {
 
 pub(super) fn convert(frame: &VideoFrame, size: (u32, u32)) -> Option<view::VideoFrame> {
     let buffer: &I420Buffer = &frame.buffer;
-    let picture = video::i420_to_bgra(
-        &I420 {
-            width: buffer.width,
-            height: buffer.height,
-            y: &buffer.data_y,
-            u: &buffer.data_u,
-            v: &buffer.data_v,
-            stride_y: buffer.stride_y,
-            stride_u: buffer.stride_u,
-            stride_v: buffer.stride_v,
-        },
-        oriented(size, frame.rotation),
-    )?;
-    if frame.rotation == VideoRotation::Deg0 {
+    let image = I420 {
+        width: buffer.width,
+        height: buffer.height,
+        y: &buffer.data_y,
+        u: &buffer.data_u,
+        v: &buffer.data_v,
+        stride_y: buffer.stride_y,
+        stride_u: buffer.stride_u,
+        stride_v: buffer.stride_v,
+    };
+    upright(&image, frame.rotation, size)
+}
+
+/// Converts `image` in `size`, which is the size it has once turned by
+/// `rotation`.
+fn upright(
+    image: &I420<'_>,
+    rotation: VideoRotation,
+    size: (u32, u32),
+) -> Option<view::VideoFrame> {
+    let picture = video::i420_to_bgra(image, oriented(size, rotation))?;
+    if rotation == VideoRotation::Deg0 {
         return Some(picture);
     }
     // Turn only the pixels that will be displayed, after downscaling.
-    let (width, height) = oriented((picture.width, picture.height), frame.rotation);
+    let (width, height) = oriented((picture.width, picture.height), rotation);
     let mut bgra = vec![0; picture.bgra.len()];
     let (w, h) = (picture.width as usize, picture.height as usize);
     for (i, pixel) in picture.bgra.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i % w, i / w);
-        let dest = match frame.rotation {
+        let dest = match rotation {
             VideoRotation::Deg90 => x * h + (h - 1 - y),
             VideoRotation::Deg180 => w * h - 1 - i,
             VideoRotation::Deg270 => (w - 1 - x) * h + y,
@@ -159,10 +212,132 @@ pub(super) fn convert(frame: &VideoFrame, size: (u32, u32)) -> Option<view::Vide
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
+    use livekit::webrtc::video_frame::{
+        NV12Buffer, VideoFrame as NativeVideoFrame, VideoRotation as NativeRotation,
+    };
+
     use super::*;
+    use crate::rtc::livekit::frames::to_native;
     use crate::view::Drawn;
+
+    impl Decoded for VideoFrame {
+        fn display_size(&self) -> (u32, u32) {
+            display_size(self)
+        }
+
+        fn picture(&self, size: (u32, u32)) -> Option<view::VideoFrame> {
+            convert(self, size)
+        }
+    }
+
+    fn boxed(frame: &VideoFrame) -> BoxVideoFrame {
+        let native = to_native(frame).expect("a whole picture");
+        NativeVideoFrame {
+            rotation: native.rotation,
+            timestamp_us: native.timestamp_us,
+            frame_metadata: None,
+            buffer: Box::new(native.buffer),
+        }
+    }
+
+    #[test]
+    fn a_picture_kept_in_libwebrtc_looks_like_a_copied_one() {
+        let mut copied = frame(34, 18);
+        for (i, y) in copied.buffer.data_y.iter_mut().enumerate() {
+            *y = (i % 220) as u8 + 16;
+        }
+        for rotation in [
+            VideoRotation::Deg0,
+            VideoRotation::Deg90,
+            VideoRotation::Deg180,
+            VideoRotation::Deg270,
+        ] {
+            copied.rotation = rotation;
+            let kept = boxed(&copied);
+            let (width, height) = display_size(&copied);
+            assert_eq!(kept.display_size(), (width, height));
+            for size in [(width, height), (width / 2, height / 2)] {
+                let shown = kept.picture(size).expect("converts");
+                let expected = convert(&copied, size).expect("converts");
+                assert_eq!((shown.width, shown.height), size);
+                assert_eq!(shown.bgra, expected.bgra, "{rotation:?} in {size:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_in_the_format_of_a_system_decoder_is_shown_too() {
+        let mut buffer = NV12Buffer::new(16, 8);
+        let (y, uv) = buffer.data_mut();
+        y.fill(235);
+        uv.fill(128);
+        let frame: BoxVideoFrame = NativeVideoFrame {
+            rotation: NativeRotation::VideoRotation90,
+            timestamp_us: 0,
+            frame_metadata: None,
+            buffer: Box::new(buffer),
+        };
+        assert_eq!(frame.display_size(), (8, 16));
+        let shown = frame.picture((8, 16)).expect("converts");
+        assert_eq!((shown.width, shown.height), (8, 16));
+        assert!(shown.bgra.chunks(4).all(|p| p == [255, 255, 255, 255]));
+    }
+
+    /// A picture that says which one it is and counts how often it is converted.
+    struct Counted(u8, Arc<AtomicUsize>);
+
+    impl Decoded for Counted {
+        fn display_size(&self) -> (u32, u32) {
+            (8, 8)
+        }
+
+        fn picture(&self, _: (u32, u32)) -> Option<view::VideoFrame> {
+            self.1.fetch_add(1, Ordering::Relaxed);
+            Some(view::VideoFrame {
+                width: 1,
+                height: 1,
+                bgra: vec![self.0; 4],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_picture_that_is_asked_for_is_converted() {
+        let (video, wanted) = RemoteVideo::new("@mia:x".into());
+        video.slot.request(drawn(8, 8));
+        let converted = Arc::new(AtomicUsize::new(0));
+        let (sender, frames) = async_channel::unbounded();
+        let task = tokio::spawn(receive_video(
+            move || Some(Box::pin(frames.clone())),
+            video.slot.clone(),
+            VideoSource::Camera,
+            wanted,
+            Arc::new(Notify::new()),
+        ));
+        let send = async |number| {
+            let frame = Counted(number, converted.clone());
+            assert!(sender.send(frame).await.is_ok(), "the task runs");
+        };
+        send(1).await;
+        assert_eq!(soon("the first", picture(&video.slot)).await.bgra[0], 1);
+        for number in 2..=4 {
+            send(number).await;
+        }
+        soon("the others", async {
+            while !sender.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        assert_eq!(converted.load(Ordering::Relaxed), 1, "nobody asked again");
+        video.slot.request(drawn(8, 8));
+        assert_eq!(soon("the newest", picture(&video.slot)).await.bgra[0], 4);
+        assert_eq!(converted.load(Ordering::Relaxed), 2);
+        task.abort();
+    }
 
     fn frame(width: u32, height: u32) -> VideoFrame {
         let chroma = (width.div_ceil(2) * height.div_ceil(2)) as usize;
