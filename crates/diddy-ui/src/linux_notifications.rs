@@ -99,6 +99,22 @@ pub(crate) fn init(on_click: fn(&str, &mut App), cx: &mut App) {
     .detach();
 }
 
+fn outgoing(app_name: &str, notification: &SystemNotification) -> notify_rust::Notification {
+    let mut builder = notify_rust::Notification::new();
+    builder
+        .appname(app_name)
+        // Diddy decides whether to play a sound for every account. A daemon
+        // sound would break silent alerts and double audible ones.
+        .hint(notify_rust::Hint::SuppressSound(true))
+        .summary(&notification.title)
+        .body(&notification.body)
+        .action(DEFAULT_ACTION, DEFAULT_ACTION);
+    for action in &notification.actions {
+        builder.action(&action.id, &action.label);
+    }
+    builder
+}
+
 /// Shows `notification`, replacing the one with the same tag.
 pub(crate) fn show(app_name: &'static str, notification: SystemNotification, cx: &App) {
     let Some(notifications) = cx.try_global::<Notifications>() else {
@@ -113,15 +129,7 @@ pub(crate) fn show(app_name: &'static str, notification: SystemNotification, cx:
         if let Some(id) = replaced {
             close(id);
         }
-        let mut builder = notify_rust::Notification::new();
-        builder
-            .appname(app_name)
-            .summary(&notification.title)
-            .body(&notification.body)
-            .action(DEFAULT_ACTION, DEFAULT_ACTION);
-        for action in &notification.actions {
-            builder.action(&action.id, &action.label);
-        }
+        let builder = outgoing(app_name, &notification);
         let handle = match builder.show() {
             Ok(handle) => handle,
             Err(error) => {
@@ -177,6 +185,26 @@ fn close(id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daemon_sound_is_disabled_for_every_account_regardless_of_local_playback() {
+        // The local sound choice never reaches the Linux builder.
+        for account in ["active", "background"] {
+            let notification = SystemNotification {
+                tag: crate::desktop::notification_tag(account, "!room:example.org").into(),
+                title: "Room".into(),
+                body: "Message".into(),
+                actions: Vec::new(),
+            };
+            let outgoing = outgoing("Diddy", &notification);
+            assert!(
+                outgoing
+                    .hints
+                    .iter()
+                    .any(|hint| matches!(hint, notify_rust::Hint::SuppressSound(true)))
+            );
+        }
+    }
 
     #[test]
     fn a_posted_notification_is_withdrawn_by_its_id() {

@@ -195,6 +195,8 @@ pub enum CoreEvent {
         title: String,
         body: String,
         is_highlight: bool,
+        /// The push rules ask for a sound.
+        with_sound: bool,
     },
     /// The user has seen messages of a room, here or on another device.
     Seen {
