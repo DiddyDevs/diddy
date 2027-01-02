@@ -37,8 +37,10 @@ use matrix_sdk::Room;
 use matrix_sdk::deserialized_responses::TimelineEvent;
 use matrix_sdk::event_cache::{RoomEventCache, RoomEventCacheUpdate, ThreadEventCache};
 use matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType as SendReceiptType;
+use matrix_sdk::ruma::events::AnySyncTimelineEvent;
 use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType};
 use matrix_sdk::ruma::events::relation::RelationType;
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId};
 use matrix_sdk::serde_helpers::extract_thread_root;
 use matrix_sdk::sync::RoomUpdate;
@@ -61,8 +63,10 @@ use crate::threads::{
 use crate::timeline::{NameCache, distinct_users};
 use crate::trust;
 use list::{Message, Thread, ThreadList};
+use reads::{News, ReadUpTo, StoreReads};
 
 mod list;
+mod reads;
 
 /// How often the list of a room with a retention time is looked over.
 const EXPIRY_CHECK: Duration = Duration::from_secs(60);
@@ -94,6 +98,9 @@ enum Command {
     /// We just sent a receipt for this thread; do not wait for sync to echo
     /// it before dropping the marker.
     MarkedRead(OwnedEventId, u64),
+    /// Older replies were loaded in an open thread. They are stored, and the
+    /// room's events say nothing of them.
+    Paginated,
 }
 
 impl ThreadWatch {
@@ -232,6 +239,12 @@ impl Core {
             .send(&room_id, Command::MarkedRead(root, timestamp_ms));
     }
 
+    pub(super) fn thread_paginated(&self, room_id: &str) {
+        if let Ok(room_id) = RoomId::parse(room_id) {
+            self.inner.thread_watch.send(&room_id, Command::Paginated);
+        }
+    }
+
     async fn run_thread_watch(
         self,
         room: Room,
@@ -307,11 +320,21 @@ impl Core {
             tokio::select! {
                 update = event_changes.recv() => match update {
                     Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
-                        if !list.update(update).await {
+                        let forgotten = watch.hear(&News::of_diffs(&update));
+                        if !list.update(update).await && !forgotten {
                             continue;
                         }
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => continue,
+                    // Also comes when replies were decrypted late.
+                    Ok(RoomEventCacheUpdate::UpdateThreadSummary { thread_root, .. }) => {
+                        if !watch.hear(&[News::of_thread(thread_root)]) {
+                            continue;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(_)) => {
+                        watch.hear(&[News::Everything]);
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 Some(changed) = trust_changes.next() => {
@@ -326,6 +349,7 @@ impl Core {
                 }
                 update = sync.recv() => match update {
                     Ok(RoomUpdate::Joined { updates, .. }) => {
+                        watch.hear(&News::of_sync(&updates, watch.room.own_user_id()));
                         for event in &updates.timeline.events {
                             let Some(root) = extract_thread_root(event.raw()) else {
                                 continue;
@@ -336,7 +360,9 @@ impl Core {
                             replied.insert(root);
                         }
                     }
-                    Ok(_) | Err(RecvError::Lagged(_)) => {}
+                    Ok(_) | Err(RecvError::Lagged(_)) => {
+                        watch.hear(&[News::Everything]);
+                    }
                     Err(RecvError::Closed) => break,
                 },
                 info = infos.recv() => match info {
@@ -359,10 +385,14 @@ impl Core {
                         }
                     }
                     Some(Command::MarkedRead(root, timestamp_ms)) => {
+                        watch.hear(&[News::Receipt(Some(root.clone()))]);
                         if let Some(thread) = watch.track(&root).await {
                             thread.marked_ms = marked_through(thread.marked_ms, timestamp_ms);
                         }
                         read_thread = true;
+                    }
+                    Some(Command::Paginated) => {
+                        watch.hear(&[News::Everything]);
                     }
                     None => break,
                 },
@@ -467,15 +497,17 @@ fn thread_root_of(item: &TimelineItem) -> Option<OwnedEventId> {
     }
 }
 
+fn is_redacted(raw: &Raw<AnySyncTimelineEvent>) -> bool {
+    raw.get_field::<serde_json::Value>("unsigned")
+        .ok()
+        .flatten()
+        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some())
+}
+
 /// A new message or a notification; edits and redacted messages are neither.
 fn counts_towards_badge(event: &TimelineEvent) -> bool {
     let raw = event.raw();
-    let redacted = raw
-        .get_field::<serde_json::Value>("unsigned")
-        .ok()
-        .flatten()
-        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
-    if redacted || matches!(extract_relation(raw), Some((RelationType::Replacement, _))) {
+    if is_redacted(raw) || matches!(extract_relation(raw), Some((RelationType::Replacement, _))) {
         return false;
     }
     let is_message = raw
@@ -556,6 +588,9 @@ struct Watch {
     counts: mpsc::UnboundedSender<BoxStream<'static, ()>>,
     counts_changed: Arc<Notify>,
     names: NameCache,
+    /// What was read of the receipts and replies. Never locked for longer
+    /// than it takes to look.
+    reads: Mutex<StoreReads>,
     /// The reply the last receipt of [`Watch::clear_badge`] went to, so it is
     /// not sent again while sync has not echoed it.
     caught_up: Option<OwnedEventId>,
@@ -583,8 +618,24 @@ impl Watch {
             threads: BTreeMap::new(),
             counts,
             counts_changed,
+            reads: Mutex::default(),
             caught_up: None,
         })
+    }
+
+    fn reads(&self) -> MutexGuard<'_, StoreReads> {
+        self.reads.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Has the stores asked again for what may be different now. Returns
+    /// whether that is anything known so far.
+    fn hear(&self, news: &[News]) -> bool {
+        let mut reads = self.reads();
+        let mut forgotten = false;
+        for news in news {
+            forgotten |= reads.hear(news);
+        }
+        forgotten
     }
 
     async fn track(&mut self, root: &EventId) -> Option<&mut Tracked> {
@@ -634,40 +685,68 @@ impl Watch {
     }
 
     /// The replies of a thread that are in the local store.
-    async fn stored_replies(&self, root: &EventId) -> Vec<ReplyInfo> {
+    async fn stored_replies(&self, root: &EventId) -> Arc<[ReplyInfo]> {
+        let known = self.reads().replies(root);
+        if let Some(replies) = known {
+            return replies;
+        }
         let relations = self
             .room_cache
             .find_event_relations(root, Some(vec![RelationType::Thread]))
             .await;
         match relations {
-            Ok(events) => events.iter().filter_map(|e| self.reply_info(e)).collect(),
+            Ok(events) => {
+                let replies: Arc<[_]> = events.iter().filter_map(|e| self.reply_info(e)).collect();
+                self.reads().keep_replies(root.to_owned(), replies.clone());
+                replies
+            }
             Err(err) => {
                 warn!(%root, "reading a thread failed: {err:#}");
-                Vec::new()
+                Arc::default()
             }
         }
     }
 
-    /// Time of the newest event our receipts in `thread` cover.
-    async fn receipt_time(&self, thread: &ReceiptThread) -> Option<u64> {
+    /// Time of the newest event our receipts for the thread `root` cover, or
+    /// our unthreaded ones.
+    async fn receipt_time(&self, root: Option<&EventId>) -> Option<u64> {
+        let root = root.map(ToOwned::to_owned);
+        let known = self.reads().receipt(&root).map(ReadUpTo::ms);
+        if let Some(time) = known {
+            return time;
+        }
+        let thread = &root
+            .clone()
+            .map_or(ReceiptThread::Unthreaded, ReceiptThread::Thread);
         let own = self.room.own_user_id();
         let (public, private) = tokio::join!(
             self.room.load_user_receipt(ReceiptType::Read, thread, own),
             self.room
                 .load_user_receipt(ReceiptType::ReadPrivate, thread, own),
         );
-        let mut newest = None;
+        let mut read = ReadUpTo::default();
+        let mut failed = false;
         for loaded in [public, private] {
-            let Ok(Some((event_id, receipt))) = loaded else {
-                continue;
+            let (event_id, receipt) = match loaded {
+                Ok(Some(receipt)) => receipt,
+                Ok(None) => continue,
+                Err(_) => {
+                    failed = true;
+                    continue;
+                }
             };
-            let event = self.room_cache.find_event(&event_id).await.ok().flatten();
-            // Without the event, the time the receipt was sent is the best
-            // guess: it covers nothing that came later.
-            let time = event.and_then(|e| e.timestamp()).or(receipt.ts);
-            newest = newest.max(time.map(|time| u64::from(time.0)));
+            let event = self.room_cache.find_event(&event_id).await;
+            failed |= event.is_err();
+            let event_time = event.ok().flatten().and_then(|event| event.timestamp());
+            let [event_ms, sent_ms] =
+                [event_time, receipt.ts].map(|time| time.map(|time| u64::from(time.0)));
+            read.add(event_id, event_ms, sent_ms);
         }
-        newest
+        let time = read.ms();
+        if !failed {
+            self.reads().keep_receipt(root, read);
+        }
+        time
     }
 
     /// Events our unthreaded and main-timeline receipts point at.
@@ -752,9 +831,7 @@ impl Watch {
                 continue;
             };
             if !read_up_to.contains_key(root) {
-                let receipt = self
-                    .receipt_time(&ReceiptThread::Thread(root.clone()))
-                    .await;
+                let receipt = self.receipt_time(Some(root)).await;
                 read_up_to.insert(root.clone(), receipt);
             }
             if time.is_none() || read_up_to[root] < *time {
@@ -811,21 +888,20 @@ impl Watch {
             messages: receipts.num_unread,
             mentions: receipts.num_mentions,
         };
-        let own_thread = self
-            .receipt_time(&ReceiptThread::Thread(root.to_owned()))
-            .await;
+        let own_thread = self.receipt_time(Some(root)).await;
         let read_up_to_ms = own_thread.max(unthreaded_ms).max(thread.marked_ms);
         let mut latest = thread.latest;
         let mut after_read = None;
         if counted.messages > 0 {
             let replies = self.stored_replies(root).await;
-            for reply in &replies {
+            for reply in replies.iter() {
                 latest = Some(newer(latest, *reply));
             }
             // Without any receipt of ours everything is after the read
             // position; the SDK also counts the root message then, which is
             // not a reply.
             if !replies.is_empty() {
+                let replies = replies.iter().copied();
                 after_read = Some(count_replies_after(replies, read_up_to_ms.unwrap_or(0)));
             }
         }
@@ -862,7 +938,7 @@ impl Watch {
             }
         }
 
-        let unthreaded_ms = self.receipt_time(&ReceiptThread::Unthreaded).await;
+        let unthreaded_ms = self.receipt_time(None).await;
         let mut unread = HashMap::new();
         let entries: Vec<(&OwnedEventId, &Tracked)> = self.threads.iter().collect();
         for chunk in entries.chunks(8) {
@@ -960,7 +1036,6 @@ impl Watch {
 mod tests {
     use super::*;
     use matrix_sdk::SharedObservable;
-    use matrix_sdk::ruma::serde::Raw;
     use tokio::time::timeout;
 
     #[test]

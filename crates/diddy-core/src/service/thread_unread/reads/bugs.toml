@@ -1,0 +1,64 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "thread-reads-a-receipt-changes-nothing"
+file = "service/thread_unread/reads.rs"
+find = "self.receipts.remove(thread)"
+plant = "None"
+rule = "what is shown is what the stores say"
+
+[[bug]]
+name = "thread-reads-own-receipts-are-not-found"
+file = "service/thread_unread/reads.rs"
+find = "by_user.get(own)"
+plant = "None"
+rule = "what is shown is what the stores say"
+
+[[bug]]
+name = "thread-reads-the-event-of-a-receipt-comes-unnoticed"
+file = "service/thread_unread/reads.rs"
+find = "!read.waits_for(id)"
+plant = "true"
+rule = "what is shown is what the stores say"
+
+[[bug]]
+name = "thread-reads-any-event-moves-the-receipts"
+file = "service/thread_unread/reads.rs"
+find = "!read.waits_for(id)"
+plant = "false"
+rule = "a message outside of threads has nothing read again"
+
+[[bug]]
+name = "thread-reads-a-reply-changes-nothing"
+file = "service/thread_unread/reads.rs"
+find = "self.replies.remove(root)"
+plant = "None"
+rule = "what is shown is what the stores say"
+
+[[bug]]
+name = "thread-reads-a-reply-changes-every-thread"
+file = "service/thread_unread/reads.rs"
+find = "self.replies.remove(root)"
+plant = "{ self.replies.clear(); None }"
+rule = "a reply has only its own thread read again"
+
+[[bug]]
+name = "thread-reads-a-deleted-reply-stays"
+file = "service/thread_unread/reads.rs"
+find = "self.replies.clear()"
+plant = "()"
+rule = "what is shown is what the stores say"
+
+[[bug]]
+name = "thread-reads-receipts-outlive-a-gap"
+file = "service/thread_unread/reads.rs"
+find = "*self = Self::default()"
+plant = "self.replies = BTreeMap::new()"
+rule = "what is shown is what the stores say"
+
+[[bug]]
+name = "thread-reads-nobody-looks-again"
+file = "service/thread_unread/reads.rs"
+find = "self.receipts.len() + self.replies.len() < before"
+plant = "false"
+rule = "what is shown is what the stores say"
