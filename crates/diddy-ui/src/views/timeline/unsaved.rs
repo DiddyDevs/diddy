@@ -1,11 +1,10 @@
 //! The editor of a message outlives the visit to its room: what was typed is kept (see
 //! [`crate::unsaved_edit_model`]), and the editor opens again with the room.
 
-use diddy_core::ItemKind;
 use gpui::{App, Context, EntityId, Window};
 
 use super::edit_save::{Completion, Submission};
-use super::{InlineEdit, TimelineView};
+use super::{InlineEdit, TimelineView, event_of};
 use crate::message_model::edit_failed_text;
 use crate::unsaved_edit_model::{EditPlace, UnsavedEdit};
 use crate::unsent_model::{Place, Unsent};
@@ -78,13 +77,29 @@ impl TimelineView {
         self.remeasure_edited(cx);
     }
 
-    /// Follows the message being edited, see [`UnsavedEdit::follow`].
+    /// Follows the messages with unsaved edits: the one in the editor, and those set aside.
     pub(super) fn follow_edited(&mut self, cx: &mut Context<Self>) {
+        self.follow_open_edit(cx);
+        let Some(room_id) = &self.room_id else {
+            return;
+        };
+        let message = |event_id: &str| event_of(&self.items, &self.index, event_id);
+        let edits = self.edits.read(cx);
+        let gone = edits.gone(room_id, message, self.filter.expired_before_ms);
+        if !gone.is_empty() {
+            self.edits.update(cx, |edits, cx| {
+                edits.forget_gone(room_id, &gone);
+                cx.notify();
+            });
+        }
+    }
+
+    /// See [`UnsavedEdit::follow`].
+    fn follow_open_edit(&mut self, cx: &mut Context<Self>) {
         let Some(edit) = &self.editing else {
             return;
         };
-        let message = self.index.event_at(&edit.event_id);
-        let Some(ItemKind::Event(event)) = message.map(|ix| &self.items[ix].kind) else {
+        let Some(event) = event_of(&self.items, &self.index, &edit.event_id) else {
             return;
         };
         let untouched = !edit.saving && edit.returned == Some(edit.field.read(cx).revision(cx));

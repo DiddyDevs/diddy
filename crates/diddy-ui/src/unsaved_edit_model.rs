@@ -3,13 +3,14 @@
 //! another room, thread or message took its place, and is there again when the user is back. It
 //! belongs to its message and is never a draft, which would send it as a new one.
 //!
-//! An edit leaves with its save, when it is cancelled, or when its message is gone. The workspace
+//! An edit leaves with its save, when it is cancelled, or once its message is seen to be gone. The workspace
 //! writes them to the disk with the drafts, for each account on its own.
 
 use diddy_core::{EventContent, EventItem, Mention};
 use serde::{Deserialize, Serialize};
 
 use crate::message_model::{ComposerMode, outgoing_text};
+use crate::unsent_model::{Unsent, joined};
 
 #[cfg(test)]
 mod spec;
@@ -33,6 +34,12 @@ impl EditPlace {
             thread_root: None,
         }
     }
+}
+
+/// Whether the message is deleted or past the retention time of its room. Nothing of it stays.
+fn is_gone(event: &EventItem, expired_before_ms: Option<u64>) -> bool {
+    let deleted = matches!(event.content, EventContent::Redacted { .. });
+    deleted || event.expired(expired_before_ms)
 }
 
 /// The new text of a message as it stands in the editor.
@@ -103,8 +110,7 @@ impl UnsavedEdit {
         expired_before_ms: Option<u64>,
         untouched: bool,
     ) -> Option<Self> {
-        let deleted = matches!(event.content, EventContent::Redacted { .. });
-        if deleted || event.expired(expired_before_ms) {
+        if is_gone(event, expired_before_ms) {
             return None;
         }
         match Self::of(event) {
@@ -194,6 +200,60 @@ impl UnsavedEdits {
     /// The edit was cancelled, or its text went out.
     pub fn forget(&mut self, place: &EditPlace, event_id: &str) {
         self.kept.retain(|kept| !kept.is(place, event_id));
+    }
+
+    /// The messages of a room that are kept here and gone by now, as far as `message` has them
+    /// loaded: also those edited in a thread of it, and those that were set aside.
+    pub fn gone<'a>(
+        &self,
+        room_id: &str,
+        message: impl Fn(&str) -> Option<&'a EventItem>,
+        expired_before_ms: Option<u64>,
+    ) -> Vec<String> {
+        (self.kept.iter())
+            .filter(|kept| kept.place.room_id == room_id)
+            .map(|kept| &kept.edit.event_id)
+            .filter(|id| message(id).is_some_and(|event| is_gone(event, expired_before_ms)))
+            .cloned()
+            .collect()
+    }
+
+    /// Forgets the edits of the messages in `gone`, wherever in the room they were begun.
+    pub fn forget_gone(&mut self, room_id: &str, gone: &[String]) {
+        self.kept.retain(|kept| {
+            let is_gone = gone.contains(&kept.edit.event_id);
+            !(is_gone && kept.place.room_id.as_str() == room_id)
+        });
+    }
+
+    /// Whether an edit that `before` has is not here any more.
+    pub fn lacks_one_of(&self, before: &Self) -> bool {
+        let lacks = |kept: &Kept| self.get(&kept.place, &kept.edit.event_id).is_none();
+        before.kept.iter().any(lacks)
+    }
+
+    /// A save that failed, as it goes back into the composer of `place`. What was typed for the
+    /// same message since comes first, as it would be replaced otherwise.
+    pub fn put_back(&self, place: &EditPlace, failed: Unsent) -> Unsent {
+        let ComposerMode::Edit { event_id, .. } = &failed.mode else {
+            return failed;
+        };
+        let newer = self.get(place, event_id);
+        let Some(newer) = newer.filter(|newer| newer.text != failed.text) else {
+            return failed;
+        };
+        let mut mentions = newer.mentions.clone();
+        for mention in &failed.mentions {
+            if !mentions.contains(mention) {
+                mentions.push(mention.clone());
+            }
+        }
+        Unsent {
+            text: joined(&newer.text, &failed.text),
+            mentions,
+            mode: newer.mode(),
+            ..failed
+        }
     }
 
     /// The message says what is in `sent` now. What was typed since stays, as a change of that.
@@ -366,6 +426,79 @@ mod tests {
             assert_eq!(typed.clone().follow(&deleted, None, untouched), None);
             assert_eq!(typed.clone().follow(&same, Some(1), untouched), None);
         }
+    }
+
+    #[test]
+    fn nothing_stays_of_a_message_that_is_gone() {
+        let here = EditPlace::room("!a:x");
+        let elsewhere = EditPlace::room("!b:x");
+        let mut edits = UnsavedEdits::default();
+        for (place, id) in [
+            (&here, "1"),
+            (&here, "2"),
+            (&thread("$t"), "1"),
+            (&here, "3"),
+            (&elsewhere, "1"),
+        ] {
+            edits.keep(place, edit(id, "new"));
+        }
+        let before = edits.clone();
+        let mut deleted = message("1", "old");
+        deleted.content = EventContent::Redacted { reason: None };
+        let there = message("2", "old");
+        // The third one is not loaded.
+        let loaded = [&deleted, &there];
+        let find = |id: &str| {
+            let found = loaded.iter().find(|e| e.event_id.as_deref() == Some(id));
+            found.copied()
+        };
+        let gone = edits.gone("!a:x", find, None);
+        assert_eq!(gone, ["$1", "$1"]);
+        edits.forget_gone("!a:x", &gone);
+        assert!(edits.get(&here, "$1").is_none());
+        assert!(edits.get(&thread("$t"), "$1").is_none());
+        assert!(edits.get(&here, "$2").is_some() && edits.get(&here, "$3").is_some());
+        assert!(edits.get(&elsewhere, "$1").is_some());
+        assert!(edits.lacks_one_of(&before));
+        assert!(!before.lacks_one_of(&edits));
+
+        // Past the retention time, which is not the other room's.
+        assert_eq!(edits.gone("!a:x", find, Some(1)), ["$2"]);
+        assert!(edits.gone("!a:x", find, None).is_empty());
+    }
+
+    #[test]
+    fn a_failed_save_goes_after_what_was_typed_since() {
+        let here = thread("$t");
+        let failed = |mentions| Unsent {
+            text: "first".into(),
+            mode: edit("1", "first").mode(),
+            mentions,
+            ..Unsent::default()
+        };
+        let (al, bo) = (named("@Al", "@al:x"), named("@Bo", "@bo:x"));
+        let mut edits = UnsavedEdits::default();
+        assert_eq!(edits.put_back(&here, failed(Vec::new())).text, "first");
+        edits.keep(
+            &here,
+            UnsavedEdit {
+                mentions: vec![al.clone()],
+                original: "changed elsewhere".into(),
+                ..edit("1", "second")
+            },
+        );
+        let both = edits.put_back(&here, failed(vec![al.clone(), bo.clone()]));
+        assert_eq!(both.text, "second\nfirst");
+        assert_eq!(both.mentions, [al, bo]);
+        assert_eq!(both.mode, edits.get(&here, "$1").unwrap().mode());
+        // Of another message, or the same text again.
+        let other = Unsent {
+            mode: edit("2", "first").mode(),
+            ..failed(Vec::new())
+        };
+        assert_eq!(edits.put_back(&here, other).text, "first");
+        edits.keep(&here, edit("1", "first"));
+        assert_eq!(edits.put_back(&here, failed(Vec::new())).text, "first");
     }
 
     #[test]

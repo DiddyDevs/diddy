@@ -20,3 +20,10 @@ file = "unsaved_edit_model.rs"
 find = "Some(self.rebased(&now)).filter(Self::changes_message)"
 plant = "Some(self)"
 rule = "an edit that came back starts from what the message says"
+
+[[bug]]
+name = "unsaved-edit-set-aside-outlives-its-message"
+file = "unsaved_edit_model.rs"
+find = "gone.contains(&kept.edit.event_id)"
+plant = "false"
+rule = "nothing of a deleted message stays once its room is open"

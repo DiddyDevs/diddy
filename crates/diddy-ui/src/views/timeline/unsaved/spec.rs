@@ -2,7 +2,7 @@
 //! answered, and a message is changed or deleted elsewhere, in every order: no text is lost, and
 //! none comes back once it was saved or cancelled.
 
-use diddy_core::{EventContent, EventItem};
+use diddy_core::{EventContent, EventItem, ItemKind};
 use diddy_spec::{Model, Rule, check};
 
 use super::*;
@@ -122,6 +122,17 @@ impl State {
 
     /// As `TimelineView::follow_edited`.
     fn follow(&mut self) {
+        self.follow_open();
+        if self.open == 0 {
+            let events = [0, 1].map(|message| self.event(message));
+            let find = |id: &str| events.iter().find(|e| e.event_id.as_deref() == Some(id));
+            let gone = self.edits.gone(ROOMS[0], find, None);
+            self.edits.forget_gone(ROOMS[0], &gone);
+        }
+    }
+
+    /// As `TimelineView::follow_open_edit`.
+    fn follow_open(&mut self) {
         let Some(editor) = &self.editor else {
             return;
         };
@@ -238,13 +249,13 @@ impl Model for Rooms {
                     s.left = edited.filter(|&message| s.typed[message].is_some());
                 }
                 s.open = room;
-                let Some(edit) = s.edits.open(&place(room)).cloned() else {
-                    return;
-                };
-                s.open_editor(usize::from(edit.event_id == id(1)), edit);
+                if let Some(edit) = s.edits.open(&place(room)).cloned() {
+                    s.open_editor(usize::from(edit.event_id == id(1)), edit);
+                }
                 if let Some(editor) = &mut s.editor {
                     editor.returned = Some(editor.revision);
                 }
+                // The messages arrive.
                 s.follow();
             }
             // As `TimelineView::begin_edit`.
@@ -357,6 +368,13 @@ impl Model for Rooms {
                 "□ (editor = m ⇒ says(m) ≠ ∅)",
                 |_, s: &State| {
                     (s.editor.as_ref()).is_none_or(|editor| s.says[editor.message].is_some())
+                },
+            ),
+            Rule::always(
+                "nothing of a deleted message stays once its room is open",
+                "□ (open = a ∧ says(m) = ∅ ⇒ kept(a, m) = ∅)",
+                |_, s: &State| {
+                    s.open != 0 || (0..2).all(|m| s.says[m].is_some() || s.kept(0, m).is_none())
                 },
             ),
             Rule::always(

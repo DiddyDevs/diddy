@@ -2719,6 +2719,18 @@ pub(super) fn loading_spinner(theme: &crate::theme::Theme) -> impl IntoElement {
         )
 }
 
+/// The event with this ID, if it is loaded.
+pub(super) fn event_of<'a>(
+    items: &'a [TimelineItem],
+    index: &TimelineIndex,
+    event_id: &str,
+) -> Option<&'a EventItem> {
+    match &items.get(index.event_at(event_id)?)?.kind {
+        ItemKind::Event(event) => Some(event),
+        _ => None,
+    }
+}
+
 pub(super) fn event_rc(
     event: &EventItem,
     slot: Option<&mut Option<Rc<EventItem>>>,

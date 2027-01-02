@@ -20,3 +20,10 @@ file = "unsaved_edit_model.rs"
 find = "deleted || event.expired(expired_before_ms)"
 plant = "event.expired(expired_before_ms)"
 rule = "an edit in a thread does not outlive its message"
+
+[[bug]]
+name = "unsaved-edit-replaced-by-a-failed-save"
+file = "unsaved_edit_model.rs"
+find = "joined(&newer.text, &failed.text)"
+plant = "failed.text.clone()"
+rule = "putting back a failed save loses nothing"

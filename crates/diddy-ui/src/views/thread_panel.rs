@@ -266,7 +266,7 @@ impl ThreadPanel {
                     root_event_id,
                     update,
                 } if *room_id == this.room_id && *root_event_id == this.root_event_id => {
-                    this.apply_update(update, cx);
+                    this.apply_update(update, window, cx);
                     this.follow_edited(window, cx);
                     this.mark_read(window.is_window_active(), cx);
                 }
@@ -290,7 +290,7 @@ impl ThreadPanel {
         .detach();
         cx.observe_window_activation(window, |this, window, cx| {
             // The computer may have slept.
-            this.expire(cx);
+            this.expire(window, cx);
             this.mark_read(window.is_window_active(), cx)
         })
         .detach();
@@ -661,7 +661,12 @@ impl ThreadPanel {
         here.then(|| self.composer.clone())
     }
 
-    fn apply_update(&mut self, update: &TimelineUpdate, cx: &mut Context<Self>) {
+    fn apply_update(
+        &mut self,
+        update: &TimelineUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match update {
             TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
             TimelineUpdate::Snapshot { items, .. } => {
@@ -702,19 +707,20 @@ impl ThreadPanel {
         ) {
             self.reached_start = true;
         }
-        self.expire(cx);
+        self.expire(window, cx);
         self.fill(cx);
         cx.notify();
     }
 
     /// Reads the clock: messages past the room's retention time go, and the
     /// timer is set for the next one.
-    fn expire(&mut self, cx: &mut Context<Self>) {
+    fn expire(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let seen = look(&self.items, &mut self.filter, self.hide_after, now_ms());
         self.expiry_timer = seen.next.map(|wait| {
-            cx.spawn(async move |this, cx| {
+            cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(wait).await;
-                this.update(cx, |this, cx| this.expire(cx)).ok();
+                this.update_in(cx, |this, window, cx| this.expire(window, cx))
+                    .ok();
             })
         });
         if seen.changed.is_empty() {
@@ -731,6 +737,7 @@ impl ThreadPanel {
         {
             self.menu_selection = None;
         }
+        self.follow_edited(window, cx);
         cx.notify();
     }
 
@@ -1365,6 +1372,7 @@ impl ThreadPanel {
                 }
             }
         }
+        let message = self.edits.read(cx).put_back(&self.edit_place(), message);
         let text = self
             .writing
             .put_back(message, self.composer.read(cx).value());
@@ -1432,15 +1440,28 @@ impl ThreadPanel {
             .update(cx, |input, cx| input.set_value(text, window, cx));
     }
 
-    /// Follows the message being edited, see [`UnsavedEdit::follow`].
+    /// Follows the messages with unsaved edits: the one in the composer, and those set aside.
     fn follow_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.follow_open_edit(window, cx);
+        let message = |event_id: &str| timeline::event_of(&self.items, &self.index, event_id);
+        let edits = self.edits.read(cx);
+        let gone = edits.gone(&self.room_id, message, self.filter.expired_before_ms);
+        if !gone.is_empty() {
+            self.edits.update(cx, |edits, cx| {
+                edits.forget_gone(&self.room_id, &gone);
+                cx.notify();
+            });
+        }
+    }
+
+    /// See [`UnsavedEdit::follow`].
+    fn follow_open_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.composer.read(cx);
         let untouched = self.edit_returned == Some(input.content_version());
         let Some(edit) = self.writing.edit(input.value()) else {
             return;
         };
-        let message = self.index.event_at(&edit.event_id);
-        let Some(ItemKind::Event(event)) = message.map(|ix| &self.items[ix].kind) else {
+        let Some(event) = timeline::event_of(&self.items, &self.index, &edit.event_id) else {
             return;
         };
         match edit.follow(event, self.filter.expired_before_ms, untouched) {

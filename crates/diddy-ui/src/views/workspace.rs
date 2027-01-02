@@ -167,6 +167,7 @@ pub struct Workspace {
     /// Text and replies left in each room's composer, kept across restarts.
     drafts: drafts::Drafts,
     drafts_generation: u64,
+    draft_writes: drafts::Writes,
     /// The messages being edited in rooms and threads, and not saved yet.
     edits: Entity<UnsavedEdits>,
     /// The "Seen by" dialog, if open, and whose readers it lists.
@@ -452,7 +453,7 @@ impl Workspace {
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
         let drafts = drafts::Drafts::load(&state.read(cx).core().drafts_file());
         let edits = cx.new(|_| drafts.edits().clone());
-        cx.observe(&edits, |this, _, cx| this.write_drafts_soon(cx))
+        cx.observe(&edits, |this, _, cx| this.edits_changed(cx))
             .detach();
         let timeline = cx.new(|cx| TimelineView::new(edits.clone(), window, cx));
         let membership = membership::MembershipUi::new(cx);
@@ -589,6 +590,7 @@ impl Workspace {
             profile_card: None,
             drafts,
             drafts_generation: 0,
+            draft_writes: Default::default(),
             edits,
             readers: None,
             focus_handle,

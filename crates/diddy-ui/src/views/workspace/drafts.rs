@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use diddy_core::private_file::{self, Stored};
 use diddy_core::{CoreFuture, PrivateQuote, ScheduledDraft, VoiceClip};
@@ -422,6 +423,33 @@ fn keep<K: Ord + Clone>(
     true
 }
 
+/// The writes of the drafts, which run in the background and may overtake each other: an older one
+/// does not replace what a newer one wrote.
+#[derive(Default)]
+pub(super) struct Writes {
+    begun: u64,
+    /// The newest that is done.
+    done: Arc<Mutex<u64>>,
+}
+
+impl Writes {
+    /// The next write, to be run on any thread.
+    fn begin(
+        &mut self,
+    ) -> impl FnOnce(&Path, &str) -> std::io::Result<()> + Send + 'static + use<> {
+        self.begun += 1;
+        let (number, done) = (self.begun, self.done.clone());
+        move |path, json| {
+            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+            if *done < number {
+                private_file::write(path, json)?;
+                *done = number;
+            }
+            Ok(())
+        }
+    }
+}
+
 /// How long the drafts rest before they are written: typing does not hit the disk.
 const WRITE_DELAY: std::time::Duration = std::time::Duration::from_millis(300);
 
@@ -654,7 +682,17 @@ impl Workspace {
         self.add_to_draft(room_id, message.into(), window, cx);
     }
 
-    pub(super) fn write_drafts_soon(&mut self, cx: &mut Context<Self>) {
+    /// What is typed in an edit is written soon, as a draft is. An edit that is saved, cancelled or
+    /// whose message was deleted goes from the disk at once.
+    pub(super) fn edits_changed(&mut self, cx: &mut Context<Self>) {
+        if self.edits.read(cx).lacks_one_of(self.drafts.edits()) {
+            self.write_drafts(cx);
+        } else {
+            self.write_drafts_soon(cx);
+        }
+    }
+
+    fn write_drafts_soon(&mut self, cx: &mut Context<Self>) {
         self.drafts_generation += 1;
         let generation = self.drafts_generation;
         cx.spawn(async move |this, cx| {
@@ -678,7 +716,8 @@ impl Workspace {
             return;
         };
         let path = self.state.read(cx).core().drafts_file();
-        let write = cx.background_spawn(async move { private_file::write(&path, json) });
+        let write = self.draft_writes.begin();
+        let write = cx.background_spawn(async move { write(&path, &json) });
         cx.spawn(async move |this, cx| {
             if let Err(err) = write.await {
                 tracing::warn!("saving the drafts failed: {err}");
@@ -1029,6 +1068,19 @@ mod tests {
         drafts.take_json();
         drafts.write_failed();
         assert!(drafts.is_dirty());
+    }
+
+    #[test]
+    fn an_older_write_does_not_replace_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drafts.json");
+        let mut writes = Writes::default();
+        let (first, second, third) = (writes.begin(), writes.begin(), writes.begin());
+        second(&path, "second").unwrap();
+        first(&path, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        third(&path, "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third");
     }
 
     #[test]

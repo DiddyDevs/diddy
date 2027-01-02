@@ -1,6 +1,7 @@
 //! Two messages of a thread are edited in its composer, which holds a draft, while the thread is
-//! closed and opened, saves are answered and a message is deleted, in every order: the text of an
-//! edit is not lost and never becomes a message, and the draft stays as it was.
+//! closed and opened, saves are answered, those that failed are put back, and a message is deleted,
+//! in every order: the text of an edit is not lost and never becomes a message, and the draft stays
+//! as it was.
 
 use diddy_core::ItemKind;
 use diddy_spec::{Model, Rule, check};
@@ -58,6 +59,8 @@ enum Action {
     Cancel,
     Save,
     Answer(usize, bool),
+    /// The pencil in the bar above the composer.
+    PutBack(u64),
     Delete(usize),
 }
 
@@ -88,6 +91,14 @@ fn reply() -> ComposerMode {
 /// The message with this ID.
 fn number(event_id: &str) -> usize {
     usize::from(event_id == "$1")
+}
+
+/// The message this was to change.
+fn edited(unsent: &Unsent) -> Option<usize> {
+    match &unsent.mode {
+        ComposerMode::Edit { event_id, .. } => Some(number(event_id)),
+        _ => None,
+    }
 }
 
 impl Panel {
@@ -143,8 +154,36 @@ impl State {
         }
     }
 
+    /// As `ThreadPanel::put_back`.
+    fn put_back(&mut self, failed: Unsent) {
+        let Some(message) = edited(&failed) else {
+            return;
+        };
+        let Some(panel) = &mut self.panel else {
+            return;
+        };
+        let failed = self.edits.put_back(&here(), failed);
+        panel.typed = panel.writing.put_back(failed, &panel.typed);
+        panel.untouched = false;
+        // It is being typed again, unless its message is gone.
+        self.typed[message] = self.says[message].as_ref().map(|_| panel.typed.clone());
+        self.follow();
+        self.keep();
+    }
+
     /// As `ThreadPanel::follow_edited`.
     fn follow(&mut self) {
+        self.follow_open();
+        if self.panel.is_some() {
+            let events = [0, 1].map(|message| self.event(message));
+            let find = |id: &str| events.iter().find(|e| e.event_id.as_deref() == Some(id));
+            let gone = self.edits.gone(&here().room_id, find, None);
+            self.edits.forget_gone(&here().room_id, &gone);
+        }
+    }
+
+    /// As `ThreadPanel::follow_open_edit`.
+    fn follow_open(&mut self) {
         let Some(panel) = &self.panel else {
             return;
         };
@@ -209,6 +248,11 @@ impl Model for Thread {
         }
         if !s.replied {
             actions.push(Action::Reply);
+        }
+        // The bar does not show during an edit.
+        if edited.is_none() {
+            let here = place();
+            actions.extend(s.waiting.at(&here).map(|(id, _)| Action::PutBack(id)));
         }
         if let Some(message) = edited {
             actions.push(Action::Cancel);
@@ -311,11 +355,8 @@ impl Model for Thread {
             // As `ThreadPanel::not_sent`; a panel that is gone takes nothing.
             Action::Answer(at, saved) => {
                 let (opening, sent) = s.saves.remove(at);
-                let ComposerMode::Edit { event_id, .. } = &sent.mode else {
-                    unreachable!()
-                };
-                let message = number(event_id);
-                let edited_since = s.edits.get(&here(), event_id).is_some();
+                let message = edited(&sent).unwrap();
+                let edited_since = s.edits.get(&here(), &format!("${message}")).is_some();
                 if saved {
                     if s.says[message].is_some() {
                         s.says[message] = Some(sent.text.clone());
@@ -324,20 +365,19 @@ impl Model for Thread {
                         s.typed[message] = None;
                     }
                     s.follow();
-                } else if let Some(panel) = &mut s.panel
+                } else if let Some(panel) = &s.panel
                     && panel.opening == opening
                     && !edited_since
                     && panel.writing.takes(&sent, &panel.typed, false)
                 {
-                    // What did not go out is being typed again, unless its message is gone.
-                    let typed = s.says[message].as_ref().map(|_| sent.text.clone());
-                    s.typed[message] = typed;
-                    panel.typed = panel.writing.put_back(sent, &panel.typed);
-                    panel.untouched = false;
-                    s.keep();
-                    s.follow();
+                    s.put_back(sent);
                 } else {
                     s.waiting.keep(place(), sent);
+                }
+            }
+            Action::PutBack(id) => {
+                if let Some(failed) = s.waiting.take(id) {
+                    s.put_back(failed);
                 }
             }
             Action::Delete(message) => {
@@ -372,6 +412,45 @@ impl Model for Thread {
                 |_, s: &State| match &s.panel {
                     Some(panel) => panel.writing.draft(&panel.typed).1 == DRAFT,
                     None => s.draft.text == DRAFT,
+                },
+            ),
+            Rule::step(
+                "putting back a failed save loses nothing",
+                "□ (putBack(m, t) ∧ says(m) ≠ ∅ ⇒ kept′(m) ⊇ {t, kept(m)})",
+                |_, s: &State, action, after: &State| {
+                    let Action::PutBack(id) = *action else {
+                        return true;
+                    };
+                    let place = place();
+                    let (_, failed) = s.waiting.at(&place).find(|(of, _)| *of == id).unwrap();
+                    let message = edited(failed).unwrap();
+                    let event_id = format!("${message}");
+                    let now = after.edits.get(&here(), &event_id);
+                    let holds = |text: &str| now.is_some_and(|now| now.text.contains(text));
+                    let newer = s.edits.get(&here(), &event_id);
+                    s.says[message].is_none()
+                        || (holds(&failed.text) && newer.is_none_or(|newer| holds(&newer.text)))
+                },
+            ),
+            Rule::always(
+                "nothing of a deleted message stays in an open thread",
+                "□ (open ∧ says(m) = ∅ ⇒ kept(m) = ∅)",
+                |_, s: &State| {
+                    s.panel.is_none()
+                        || (0..2).all(|message| {
+                            let kept = s.edits.get(&here(), &format!("${message}"));
+                            s.says[message].is_some() || kept.is_none()
+                        })
+                },
+            ),
+            Rule::possible(
+                "a failed save is put back over something newer",
+                "∃◇ (kept(m) ⊇ {t₁, t₂})",
+                |_, s: &State| {
+                    s.edits
+                        .kept
+                        .iter()
+                        .any(|kept| kept.edit.text.contains('\n'))
                 },
             ),
             Rule::always(
