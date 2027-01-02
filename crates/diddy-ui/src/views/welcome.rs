@@ -276,6 +276,7 @@ impl HomePage {
             return None;
         }
         let generation = state.core_generation();
+        let owner = state.own_user_id()?.to_owned();
         let create = Button::new("home-create-recovery", t!("Create…"))
             .soft()
             .on_click(move |_, window, cx| {
@@ -284,12 +285,15 @@ impl HomePage {
         let later = Button::new("home-recovery-later", t!("Not now")).on_click(cx.listener(
             move |this, _, _, cx| {
                 let state = this.state.read(cx);
-                if state.core_generation() != generation {
+                if state.core_generation() != generation
+                    || state.own_user_id() != Some(owner.as_str())
+                {
                     return;
                 }
+                let owner = owner.clone();
                 let save = state
                     .core()
-                    .edit_onboarding(|onboarding| onboarding.recovery_later = true);
+                    .edit_onboarding(move |onboarding| onboarding.dismiss_recovery(&owner));
                 cx.set_global(RecoveryReminder(None));
                 crate::spawn_request(cx, async move {
                     if let Err(err) = save.await {

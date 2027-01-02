@@ -286,6 +286,7 @@ pub(in crate::service) fn redirect(
 
 #[derive(Default)]
 struct ServerState {
+    user_id: Option<&'static str>,
     /// When the last request came in.
     last_request: Option<web_time::Instant>,
     registrations: u32,
@@ -323,6 +324,10 @@ impl MockServer {
             }
         });
         Self { url, state }
+    }
+
+    pub(in crate::service) fn set_user_id(&self, user_id: &'static str) {
+        self.state().user_id = Some(user_id);
     }
 
     pub(in crate::service) fn request(&self, create_account: bool) -> OAuthLoginRequest {
@@ -510,7 +515,7 @@ fn answer(
         "/_matrix/client/v3/login" => {
             state.generation += 1;
             let mut response = tokens(state.generation);
-            response["user_id"] = json!("@alice:localhost");
+            response["user_id"] = json!(state.user_id.unwrap_or("@alice:localhost"));
             response["device_id"] = json!("DEVICE");
             ("200 OK", response)
         }
@@ -548,7 +553,10 @@ fn answer(
                 return unknown_token("expired", !state.revoked);
             }
             if path.ends_with("/account/whoami") {
-                return ("200 OK", json!({"user_id": "@alice:localhost"}));
+                return (
+                    "200 OK",
+                    json!({"user_id": state.user_id.unwrap_or("@alice:localhost")}),
+                );
             }
             if path.contains("/presence/") {
                 let set: Value = serde_json::from_slice(body).unwrap_or_default();

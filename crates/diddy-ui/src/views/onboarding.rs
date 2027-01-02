@@ -294,22 +294,20 @@ impl OnboardingGuide {
         cx.set_global(RecoveryReminder(None));
         cx.set_global(GuideAhead(user_id.is_some()));
         cx.notify();
-        if user_id.is_none() {
-            return;
-        }
+        let Some(owner) = user_id else { return };
         let read = self.state.read(cx).core().onboarding();
         cx.spawn_in(window, async move |this, cx| {
             let result = read.await;
             this.update_in(cx, |this, _, cx| {
-                if this.user_id != user_id {
+                if this.user_id.as_ref() != Some(&owner) {
                     return;
                 }
                 let Ok(onboarding) = result else {
                     cx.set_global(GuideAhead(false));
                     return;
                 };
-                if !onboarding.recovery_later {
-                    cx.set_global(RecoveryReminder(user_id));
+                if !onboarding.recovery_dismissed(&owner) {
+                    cx.set_global(RecoveryReminder(Some(owner)));
                 }
                 let show = shows_guide(Some(&onboarding));
                 cx.set_global(GuideAhead(show));
