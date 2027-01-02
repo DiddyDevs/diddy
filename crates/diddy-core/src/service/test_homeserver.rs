@@ -46,6 +46,9 @@ pub(super) struct Rooms {
     pub(super) refuses: bool,
     /// Those requests so far, as the rooms they were about.
     pub(super) asked: Vec<Vec<String>>,
+    /// How often a client asked for all members of a room; `None` refuses it.
+    /// Only for tests with one room.
+    pub(super) members_asked: Option<usize>,
 }
 
 impl Homeserver {
@@ -243,6 +246,21 @@ impl Respond for Homeserver {
             "login" => ok(json!({
                 "user_id": ALICE, "device_id": "DEVICE", "access_token": "token",
             })),
+            "members" => {
+                let mut rooms = self.lock();
+                let Some(asked) = &mut rooms.members_asked else {
+                    return refusal(404, "M_NOT_FOUND");
+                };
+                *asked += 1;
+                let members = rooms.state.iter().filter_map(|(room, event)| {
+                    (event["type"] == "m.room.member").then(|| {
+                        let mut event = event.clone();
+                        event["room_id"] = json!(room);
+                        event
+                    })
+                });
+                ok(json!({"chunk": members.collect::<Vec<_>>()}))
+            }
             "sync" => {
                 let mut query = request.url.query_pairs();
                 let pos = query.find(|(name, _)| name == "pos").map(|(_, pos)| pos);
