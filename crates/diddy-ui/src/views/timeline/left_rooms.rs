@@ -153,14 +153,6 @@ fn row_in(new: &[TimelineItem], old: &[TimelineItem], row: usize) -> Option<usiz
 }
 
 impl TimelineView {
-    /// Drops cached off-screen rooms and parsed bodies when nobody looks at
-    /// Diddy (window closed to tray or user idle).
-    pub(super) fn release_memory(&mut self) {
-        self.left_rooms.rooms.clear();
-        self.warm.clear();
-        self.rich.drop_off_screen();
-    }
-
     /// For the log, see [`crate::memory_report`].
     pub(super) fn message_counts(&self) -> crate::memory_report::Messages {
         let left = || self.left_rooms.all();

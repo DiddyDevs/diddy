@@ -179,6 +179,15 @@ const RUNTIME_THREAD_STACK: usize = 16 << 20;
 #[cfg(not(target_family = "wasm"))]
 const HEADLESS_WORKERS: usize = 2;
 
+/// The most threads for work that blocks. They come when they are needed and go
+/// after ten seconds without work, so a lower limit saves no memory at rest. All
+/// accounts open their four stores at the same time, each on such a thread that
+/// waits for others ([`open_stores`]): with too few, nothing opens any more.
+#[cfg(not(target_family = "wasm"))]
+const BLOCKING_THREADS: usize = 32;
+#[cfg(not(target_family = "wasm"))]
+const _: () = assert!(BLOCKING_THREADS > 4 * (1 + crate::accounts::MAX_BACKGROUND_ACCOUNTS));
+
 /// Shared across all accounts of one process so background accounts do not
 /// spin up duplicate multi-threaded Tokio runtimes and thread pools.
 #[cfg(not(target_family = "wasm"))]
@@ -195,7 +204,7 @@ impl SharedRuntime {
             builder.worker_threads(workers);
         }
         let runtime = builder
-            .max_blocking_threads(8)
+            .max_blocking_threads(BLOCKING_THREADS)
             .thread_stack_size(RUNTIME_THREAD_STACK)
             .thread_name("diddy-core")
             .enable_all()

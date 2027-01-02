@@ -111,18 +111,6 @@ impl Bodies {
         }
     }
 
-    /// Drops all untouched off-screen parsed bodies when nobody looks at Diddy.
-    pub fn drop_off_screen(&mut self) {
-        let last = self.frame.saturating_sub(1);
-        self.bodies
-            .retain(|_, body| body.drawn >= last || body.cached.rich.touched());
-        for body in self.bodies.values() {
-            if body.drawn < last {
-                body.cached.rich.selection().scrolled_away();
-            }
-        }
-    }
-
     /// The room is left: only the texts of `kept` stay, without their glyphs.
     pub fn leave(&mut self, kept: &HashSet<&str>) {
         self.bodies.retain(|id, _| kept.contains(id.as_str()));

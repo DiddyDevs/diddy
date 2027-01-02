@@ -148,17 +148,7 @@ pub(super) fn render_media<V: EventEmitter<OpenViewer> + EventEmitter<MessageInt
 
 /// Bounded UI cache for parsed media captions so scrolling and redraws do not
 /// re-parse HTML/plain captions on every frame.
-const MAX_CACHED_CAPTIONS: usize = 64;
-
-/// Drops the parsed captions when nobody looks at Diddy, but none the reader
-/// did something to: a spoiler clicked open would be closed again.
-pub(crate) fn release_captions(cx: &mut gpui::App) {
-    if cx.has_global::<CaptionCache>() {
-        let CaptionCache { entries, order } = cx.global_mut::<CaptionCache>();
-        entries.retain(|_, rich| rich.touched());
-        order.retain(|key| entries.contains_key(key));
-    }
-}
+const MAX_CACHED_CAPTIONS: usize = 256;
 
 #[derive(Default)]
 struct CaptionCache {

@@ -21,7 +21,7 @@ mod jump_to_time;
 mod link_cards;
 mod lobby;
 mod login;
-pub(crate) mod media_message;
+mod media_message;
 mod member_panel;
 mod message_actions;
 mod message_body;

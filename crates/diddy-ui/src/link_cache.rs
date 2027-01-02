@@ -21,10 +21,8 @@ use crate::waiting::{self, Waiting};
 
 /// Cards kept in memory at once.
 const MAX_CARDS: usize = 300;
-/// Cards kept when nobody looks at Diddy: more than fit on a screen.
-const KEPT_UNWATCHED: usize = 24;
 /// Failed picture keys remembered per session before older ones may retry.
-const MAX_FAILED_PICTURES: usize = 64;
+const MAX_FAILED_PICTURES: usize = 256;
 
 /// A decoded, downscaled card picture and its pixel dimensions.
 #[derive(Clone)]
@@ -71,11 +69,6 @@ impl LinkUi {
         self.cards_loading.remove(&key);
         self.card_order.insert(key.clone());
         self.cards.insert(key, card);
-        self.trim_cards(limit);
-    }
-
-    /// Keeps the cards drawn last.
-    fn trim_cards(&mut self, limit: usize) {
         for oldest in self.card_order.evict(limit, |_| false) {
             self.cards.remove(&oldest);
         }
@@ -258,14 +251,6 @@ pub fn is_unreadable(image: &PreviewImage, cx: &App) -> bool {
 
 pub(crate) fn evict_picture(key: &PreviewImage, cx: &mut App) {
     cx.default_global::<LinkUi>().pictures.remove(key);
-}
-
-/// Drops the cards that are not on screen, as good as: those that are would be fetched from the
-/// internet again, and the messages around them would jump.
-pub(crate) fn release_unseen(cx: &mut App) {
-    if cx.has_global::<LinkUi>() {
-        cx.global_mut::<LinkUi>().trim_cards(KEPT_UNWATCHED);
-    }
 }
 
 #[cfg(test)]
