@@ -23,7 +23,8 @@ pub struct CodeText {
 pub type OnPaint = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 impl CodeText {
-    /// `styled` shows `text`, highlighted; `color` paints the selection.
+    /// `styled` shows `text` or its first lines, highlighted; `text` is what a
+    /// selection copies from, and `color` paints it.
     pub fn new(
         id: impl Into<ElementId>,
         styled: StyledText,

@@ -65,6 +65,8 @@ struct CodeState {
 #[derive(Clone, Debug)]
 struct CodeBlock {
     text: SharedString,
+    /// What of the text is laid out while the block is collapsed.
+    head: SharedString,
     collapsible: bool,
     /// `None` until the grammar has run, in the background: reading a grammar
     /// for the first time takes longer than a frame. The code shows in one
@@ -571,9 +573,17 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             .entry(key.clone())
             .or_insert_with(|| {
                 let text = SharedString::from(text.trim_end().to_owned());
+                let collapsible = code::is_collapsible(&text);
+                let head = code::collapsed_head(&text);
+                let head = if collapsible && head.len() < text.len() {
+                    SharedString::from(head.to_owned())
+                } else {
+                    text.clone()
+                };
                 CodeBlock {
-                    collapsible: code::is_collapsible(&text),
+                    collapsible,
                     tokens: (!code::highlights(&text, language)).then(Rc::default),
+                    head,
                     text,
                 }
             })
@@ -582,6 +592,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
     };
     let CodeBlock {
         text: code_text,
+        head,
         collapsible,
         tokens,
     } = block;
@@ -662,13 +673,16 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
             })
     });
 
-    let len = code_text.len();
+    // Lines below a collapsed block's edge are neither laid out nor painted.
+    // Copying still takes all of them.
+    let shown = if collapsed { head } else { code_text.clone() };
+    let len = shown.len();
     let highlights: Vec<_> = tokens
         .iter()
-        .flat_map(|tokens| tokens.iter())
-        .map(|(range, token)| (range.clone(), token_style(*token, theme)))
+        .flat_map(|tokens| code::tokens_within(tokens, len))
+        .map(|(range, token)| (range, token_style(token, theme)))
         .collect();
-    let styled = StyledText::new(code_text.clone())
+    let styled = StyledText::new(shown)
         .with_font_family_overrides(vec![(0..len, SharedString::from(crate::assets::MONO_FONT))])
         .with_highlights(highlights);
     let content = CodeText::new(
@@ -747,7 +761,7 @@ fn code_block(language: Option<&str>, text: &str, ctx: &Ctx, path: &[usize]) -> 
                                 .px(px(12.))
                                 .py(px(8.))
                                 .text_size(fs(13.))
-                                .line_height(fs(19.))
+                                .line_height(fs(code::LINE_HEIGHT))
                                 .whitespace_nowrap()
                                 .child(content),
                         ),
