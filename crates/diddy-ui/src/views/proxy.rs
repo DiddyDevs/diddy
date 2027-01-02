@@ -58,6 +58,7 @@ impl ProxyDialog {
         });
         cx.subscribe(&address, |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => this.save(cx),
+            InputEvent::PressEscape => this.cancel(cx),
             InputEvent::Change => {
                 this.error = None;
                 cx.notify();
