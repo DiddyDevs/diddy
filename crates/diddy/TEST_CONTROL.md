@@ -120,6 +120,10 @@ venv/bin/python scripts/perf/run.py measure --binary target/profiling/diddy --ou
 venv/bin/python scripts/perf/run.py report --out out
 ```
 
+Let nothing else run meanwhile, and do not run two at once: both change the times. `machine_cores_busy` in `metrics.json` tells a disturbed run, as it counts the whole machine next to `app_cores_busy`. Keep a binary under a name of its own, since `report` reads its symbols. `--only switch type` measures some of the scenarios, `--first 3` adds runs to those that are there.
+
+What the numbers are not: there is no graphics card, no network delay and no keyboard or display in them. Keys and the wheel are handed to GPUI directly, and the 50 messages a second come from `flood.py`, as Synapse with SQLite cannot store so many; the server refuses the read receipts for them, so the open room stays unread.
+
 To compare another binary, copy `out/state` into a new folder and run `measure` and `report` with that. Stop the `homeserver.py seed run` of the seeding first, as the runs use its port. `report` needs `llvm-symbolizer`, and the binary where it was when it ran.
 
 ## iPhone
