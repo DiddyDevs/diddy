@@ -48,3 +48,10 @@ file = "media_budget.rs"
 find = "pending.map_or(next, |old| old.min(next))"
 plant = "pending.unwrap_or(next)"
 rule = "a newly idle texture expires on time"
+
+[[bug]]
+name = "budget-trims-to-the-1x-size-on-a-sharper-screen"
+file = "media_budget.rs"
+find = "(false, self.max_bytes)"
+plant = "(false, MAX_BYTES)"
+rule = "a room left a moment ago shows its picture at once"
