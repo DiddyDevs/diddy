@@ -441,7 +441,7 @@ mod tests {
         video.slot.request(drawn(8, 8));
         let changed = Arc::new(Notify::new());
         let task = tokio::spawn(receive_video(
-            || Some(futures_util::stream::pending()),
+            || Some(futures_util::stream::pending::<VideoFrame>()),
             video.slot.clone(),
             VideoSource::ScreenShare,
             wanted,
