@@ -16,8 +16,8 @@ use diddy_core::{FetchFormat, MediaSourceRef, UserProfile};
 use gpui::prelude::*;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, BoxShadow, Div, ElementId, EntityId, Hsla,
-    ObjectFit, Pixels, RenderImage, Rgba, SharedString, div, ease_in_out, linear_color_stop,
-    linear_gradient, px, relative, rgb, rgba,
+    ObjectFit, Pixels, RenderImage, Rgba, SharedString, Window, div, ease_in_out,
+    linear_color_stop, linear_gradient, px, relative, rgb, rgba,
 };
 
 use crate::animations::{self, Moving, Reel};
@@ -174,6 +174,55 @@ fn gradient_row(stops: [Hsla; 3], flow: Option<f32>, rounding: Pixels) -> Div {
 const FLOW_WIDTH: f32 = 2.2;
 /// One way of the flowing gradient (`9s ease-in-out infinite alternate`).
 const FLOW_PERIOD: Duration = Duration::from_secs(9);
+/// Steps a second of the flowing gradient. Every step renders the whole list
+/// the row is in, and the gradient is too soft and slow to need more.
+const FLOW_FPS: u64 = 10;
+
+/// There and back, on a clock all rows share: however many flow in a list,
+/// they step at the same instants.
+fn flow_animation() -> Animation {
+    let cycle = FLOW_PERIOD * 2;
+    Animation::new(cycle)
+        .repeat_synced()
+        .with_steps((cycle.as_secs() * FLOW_FPS) as usize)
+}
+
+/// Whether the gradient moves now: a window in the background does no redraws.
+/// It is drawn again when it becomes active, and flows on from there.
+fn flows(flow: bool, window_active: bool) -> bool {
+    flow && window_active
+}
+
+/// The background gradient of a nameplate.
+#[derive(IntoElement)]
+struct NameplateGradient {
+    /// Names the animation.
+    id: ElementId,
+    colours: [Hsla; 3],
+    flow: bool,
+    rounding: Pixels,
+}
+
+impl RenderOnce for NameplateGradient {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self {
+            id,
+            colours,
+            flow,
+            rounding,
+        } = self;
+        if !flows(flow, window.is_window_active()) {
+            return gradient_row(colours, None, rounding).into_any_element();
+        }
+        h_flex()
+            .absolute()
+            .inset_0()
+            .with_animation(id, flow_animation(), move |row, delta| {
+                row.child(gradient_row(colours, Some(delta), rounding))
+            })
+            .into_any_element()
+    }
+}
 
 fn flow_offset(delta: f32) -> f32 {
     let delta = delta.clamp(0., 1.);
@@ -199,21 +248,13 @@ pub fn nameplate_backdrop(
 ) -> AnyElement {
     let colours: Option<AnyElement> = match &layers.background {
         Some(NameplateBackground::Gradient(stops)) => {
-            let colours = stops.map(|stop| parse_color(stop).unwrap_or(surface));
-            Some(if layers.flow {
-                let id = ElementId::Name(format!("nameplate-flow-{}", stops.join("")).into());
-                h_flex()
-                    .absolute()
-                    .inset_0()
-                    .with_animation(
-                        id,
-                        Animation::new(FLOW_PERIOD * 2).repeat().with_max_fps(30.),
-                        move |row, delta| row.child(gradient_row(colours, Some(delta), rounding)),
-                    )
-                    .into_any_element()
-            } else {
-                gradient_row(colours, None, rounding).into_any_element()
-            })
+            let gradient = NameplateGradient {
+                id: ElementId::Name(format!("nameplate-flow-{}", stops.join("")).into()),
+                colours: stops.map(|stop| parse_color(stop).unwrap_or(surface)),
+                flow: layers.flow,
+                rounding,
+            };
+            Some(gradient.into_any_element())
         }
         Some(NameplateBackground::Wash(color)) => parse_color(color).map(|color| {
             h_flex()
@@ -806,6 +847,23 @@ mod tests {
         assert!((at(1.).b - 1.).abs() < 0.01);
         // Halfway between the first two.
         assert!((at(0.25).r - 0.5).abs() < 0.02 && (at(0.25).g - 0.5).abs() < 0.02);
+    }
+
+    #[test]
+    fn the_gradient_flows_only_when_set_and_in_the_active_window() {
+        assert!(flows(true, true));
+        assert!(!flows(true, false));
+        assert!(!flows(false, true));
+        assert!(!flows(false, false));
+    }
+
+    #[test]
+    fn all_rows_step_together_ten_times_a_second() {
+        let animation = flow_animation();
+        assert!(animation.synced && !animation.oneshot);
+        let steps = animation.steps.expect("stepped").get() as u32;
+        assert_eq!(animation.duration, FLOW_PERIOD * 2);
+        assert_eq!(animation.duration / steps, Duration::from_millis(100));
     }
 
     #[test]
