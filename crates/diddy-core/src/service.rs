@@ -2632,7 +2632,6 @@ mod tests {
         use serde_json::json;
         let server = matrix_sdk::test_utils::mocks::MatrixMockServer::new().await;
         let client = server.client_builder().build().await;
-        client.event_cache().subscribe().unwrap();
         let room_id = matrix_sdk::ruma::room_id!("!group:localhost");
         let synced = |batch: &str, events: serde_json::Value| {
             json!({"next_batch": batch, "rooms": {"join":
