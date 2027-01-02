@@ -169,6 +169,16 @@ lto = false
 codegen-units = 16
 opt-level = "s"
 
+# Except for the key of the stores: every load with a session derives it with 200,000 rounds of
+# PBKDF2 on the one thread, and the page is frozen for as long. browser-release inherits this.
+[profile.browser.package]
+pbkdf2.opt-level = 3
+hmac.opt-level = 3
+"sha2@0.11".opt-level = 3
+"digest@0.11".opt-level = 3
+hybrid-array.opt-level = 3
+matrix-sdk-store-encryption.opt-level = 3
+
 # The client in the container image: slower to build, smaller and faster to run.
 [profile.browser-release]
 inherits = "browser"

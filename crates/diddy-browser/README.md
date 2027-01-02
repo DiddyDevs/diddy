@@ -9,6 +9,10 @@ commands in `diddy-core`. The JavaScript in `web/` connects the shared code to b
 
 ## Browser setup
 
+The browser needs WebAssembly SIMD, and WebGPU or WebGL 2. SIMD came with Chrome and Edge 91,
+Firefox 89 and Safari 16.4; on iPhone and iPad every browser needs iOS or iPadOS 16.4. An older
+one is told that it cannot run Diddy. There is no second build without SIMD.
+
 Use a homeserver that supports sliding sync and accepts requests from the browser's origin.
 The first login creates several IndexedDB databases. Allow time for the SDK to finish,
 particularly on machines with software rendering. Password, SSO and OAuth discovery use
