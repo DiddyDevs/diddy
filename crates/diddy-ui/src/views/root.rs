@@ -8,7 +8,7 @@ use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
     DismissEvent, DispatchPhase, Edges, Entity, FocusHandle, Focusable as _, MouseButton,
-    MouseDownEvent, NavigationDirection, Task, Window, canvas, div, px,
+    MouseDownEvent, NavigationDirection, StyleRefinement, Task, Window, canvas, div, px,
 };
 
 use super::backdrop::BackdropView;
@@ -737,7 +737,10 @@ impl Render for DiddyRoot {
                     ),
                     None => {
                         workspace_shown = true;
-                        self.workspace.clone().into_any_element()
+                        self.workspace
+                            .clone()
+                            .cached(StyleRefinement::default().size_full())
+                            .into_any_element()
                     }
                 }
             }
@@ -882,7 +885,11 @@ impl Render for DiddyRoot {
             .child(history_buttons())
             // Before everything that scrolls.
             .when(narrow, |app| app.child(phone::follow_pans()))
-            .child(self.backdrop.clone())
+            .child(
+                self.backdrop
+                    .clone()
+                    .cached(StyleRefinement::default().absolute().inset_0()),
+            )
             .child(content)
             .children(drag_strip)
             .when_some(

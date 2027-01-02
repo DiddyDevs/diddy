@@ -906,11 +906,11 @@ pub fn typing_text(names: &[String]) -> Option<String> {
 /// One cycle of the typing dots.
 pub const TYPING_DOTS_CYCLE: Duration = Duration::from_millis(1200);
 
-/// How often the typing dots are drawn. Each frame of theirs draws the whole
-/// room view again, so they must not ask for every display frame (60 to 144 a
-/// second); at this rate a dot's opacity moves by 0.05 per frame at most, which
-/// still reads as a smooth pulse.
-pub const TYPING_DOTS_FPS: f32 = 20.;
+/// How often the typing dots are drawn. Each frame of theirs draws the room
+/// view again, so they must not ask for every display frame (60 to 144 a
+/// second); at this rate a dot's opacity moves by 0.125 per frame at most,
+/// keeping a gentle pulse without pegging the CPU while someone types.
+pub const TYPING_DOTS_FPS: f32 = 8.;
 
 /// Opacity of typing dot `index` (0 to 2) at `phase` (0 to 1) of the animation:
 /// each dot fades to 40 % and back, 0.2 s after the one before.
@@ -2731,7 +2731,7 @@ mod tests {
             for dot in 0..3 {
                 let change =
                     (typing_dot_opacity(phase + frame, dot) - typing_dot_opacity(phase, dot)).abs();
-                assert!(change <= 0.05 + 1e-4, "{change} at {phase} for dot {dot}");
+                assert!(change <= 0.125 + 1e-4, "{change} at {phase} for dot {dot}");
             }
         }
     }

@@ -205,6 +205,21 @@ impl<T> TimelineCache<T> {
     }
 }
 
+/// Per-room cached mapping & state metadata kept alongside a cached timeline.
+/// Cleared whenever the room's state, members, or device trust changes.
+#[derive(Default)]
+pub(super) struct RoomCache {
+    pub names: HashMap<matrix_sdk::ruma::OwnedUserId, String>,
+    pub avatars: HashMap<matrix_sdk::ruma::OwnedUserId, String>,
+    pub mapped: Vec<(Arc<matrix_sdk_ui::timeline::TimelineItem>, TimelineItem)>,
+    pub senders: Option<(
+        serde_json::Value,
+        crate::bot_announcements::RoomBots,
+        crate::senders::RoomSenders,
+    )>,
+    pub permissions: Option<crate::message_actions::RoomPermissions>,
+}
+
 struct Entry<T> {
     timeline: Arc<T>,
     /// A timeline around one event that the UI shows instead of the live one
@@ -221,6 +236,8 @@ struct Entry<T> {
     /// The messages quoted in the live timeline that it does not have itself.
     originals: Originals,
     pins: Arc<RoomPins>,
+    /// Cached names, mapped items, senders and permissions for fast room switches.
+    cache: Arc<Mutex<RoomCache>>,
 }
 
 /// One batch per room. Take the target *before* starting the request so a
@@ -467,6 +484,7 @@ impl<T> Timelines<T> {
                 items: Arc::default(),
                 originals: Originals::default(),
                 pins: Arc::default(),
+                cache: Arc::default(),
             })
             .timeline
             .clone();
@@ -598,6 +616,36 @@ impl<T> Timelines<T> {
         let cache = self.lock();
         let entry = cache.entries.get(room_id);
         entry.map_or_else(Arc::default, |entry| entry.pins.clone())
+    }
+
+    /// Cached per-room metadata and mapped items for `room_id`, if its timeline is cached.
+    pub(super) fn room_cache(&self, room_id: &RoomId) -> Option<Arc<Mutex<RoomCache>>> {
+        Some(self.lock().entries.get(room_id)?.cache.clone())
+    }
+
+    /// Drops cached per-room metadata and mapped items for `room_id`.
+    pub(super) fn invalidate_room_caches(&self, room_id: &RoomId) {
+        let cache = self
+            .lock()
+            .entries
+            .get(room_id)
+            .map(|entry| entry.cache.clone());
+        if let Some(cache) = cache {
+            *cache.lock().unwrap_or_else(PoisonError::into_inner) = RoomCache::default();
+        }
+    }
+
+    /// Drops cached per-room metadata and mapped items for all cached timelines.
+    pub(super) fn invalidate_all_room_caches(&self) {
+        let caches: Vec<_> = self
+            .lock()
+            .entries
+            .values()
+            .map(|entry| entry.cache.clone())
+            .collect();
+        for cache in caches {
+            *cache.lock().unwrap_or_else(PoisonError::into_inner) = RoomCache::default();
+        }
     }
 
     /// The rooms with a live timeline, and the items of all of them.
@@ -1190,7 +1238,35 @@ impl Core {
         let mut deleted = names.deleted_originals();
         let mut retention = self.watch_retention(room).await;
         let mut connected = self.inner.connected.subscribe();
-        let snapshot = names.map_items(items.iter()).await;
+        let room_cache = (!around)
+            .then(|| self.inner.timelines.room_cache(&room_id))
+            .flatten();
+        let snapshot = if let Some(cache) = &room_cache {
+            let (cached_names, cached_avatars, prev_mapped) = {
+                let guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+                (
+                    guard.names.clone(),
+                    guard.avatars.clone(),
+                    guard.mapped.clone(),
+                )
+            };
+            names.seed_names(&cached_names, &cached_avatars);
+            let mapped = names.map_items_cached(items.iter(), &prev_mapped).await;
+            let cacheable: Vec<_> = items
+                .iter()
+                .zip(mapped.iter())
+                .filter(|(sdk, _)| names.is_cacheable(sdk))
+                .map(|(sdk, item)| (sdk.clone(), item.clone()))
+                .collect();
+            let (cur_names, cur_avatars) = names.cached_names();
+            let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.names = cur_names.clone();
+            guard.avatars = cur_avatars.clone();
+            guard.mapped = cacheable;
+            mapped
+        } else {
+            names.map_items(items.iter()).await
+        };
         names.want_failed_originals();
         self.load_originals(&mut names, &on_loaded);
         let room = room_id.to_string();
@@ -1236,6 +1312,9 @@ impl Core {
                     if diffs.is_empty() {
                         continue;
                     }
+                    if let Some(cache) = &room_cache {
+                        cache.lock().unwrap_or_else(PoisonError::into_inner).mapped.clear();
+                    }
                     TimelineUpdate::Diffs(diffs)
                 }
                 Ok(()) = connected.changed() => {
@@ -1248,12 +1327,18 @@ impl Core {
                     if diffs.is_empty() {
                         continue;
                     }
+                    if let Some(cache) = &room_cache {
+                        cache.lock().unwrap_or_else(PoisonError::into_inner).mapped.clear();
+                    }
                     TimelineUpdate::Diffs(diffs)
                 }
                 Some(changed) = trust_changes.next() => {
                     let diffs = names.refresh_marks(&items, &changed).await;
                     if diffs.is_empty() {
                         continue;
+                    }
+                    if let Some(cache) = &room_cache {
+                        cache.lock().unwrap_or_else(PoisonError::into_inner).mapped.clear();
                     }
                     TimelineUpdate::Diffs(diffs)
                 }

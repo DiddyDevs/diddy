@@ -261,6 +261,8 @@ impl BackdropView {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_window_activation(window, |_, _, cx| cx.notify())
             .detach();
+        cx.observe(&settings::store(cx), |_, _, cx| cx.notify())
+            .detach();
         cx.on_release(|this, cx| {
             this.drop_pictures(cx);
             if let Some(frame) = this.video.take().and_then(|video| video.into_frame()) {

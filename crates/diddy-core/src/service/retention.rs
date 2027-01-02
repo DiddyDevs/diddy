@@ -194,6 +194,12 @@ impl RetentionCache {
         }
     }
 
+    /// The age at which `room`'s messages are hidden, checking the in-memory
+    /// cache before reading the store.
+    pub(crate) async fn known_hide_after(&self, room: &Room) -> Option<u64> {
+        hide_after(&self.known(room).await?)
+    }
+
     /// Asks the server, unless a request younger than `max_age` is on its way.
     /// It goes on when nobody waits for it, for the next time.
     fn ask(&self, room: &Room, max_age: Duration) -> watch::Receiver<Progress> {
@@ -358,12 +364,6 @@ async fn remember(cache: &RetentionCache, room: &Room, ticket: u64, content: &Va
 pub(crate) async fn known_cutoff(room: &Room) -> Option<u64> {
     let content = stored(room).await?;
     retention::cutoff(retention::now_ms(), hide_after(&content))
-}
-
-/// The age at which the room's messages are hidden from what the server said
-/// last, without asking it: for the room list.
-pub(crate) async fn known_hide_after(room: &Room) -> Option<u64> {
-    hide_after(&stored(room).await?)
 }
 
 /// Asks the server.

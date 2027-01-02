@@ -95,6 +95,10 @@ impl Bodies {
     /// Forgets the texts drawn longest ago, but none the reader did something
     /// to: a spoiler clicked open would be closed again.
     fn trim(&mut self, last: u64) {
+        // Fast path: avoid scanning and cloning every key on every scroll frame.
+        if self.bodies.len() <= KEPT_OFF_SCREEN * 2 {
+            return;
+        }
         let mut away: Vec<(u64, String)> = self
             .bodies
             .iter()

@@ -136,7 +136,12 @@ impl Previews {
 /// `reads` holds what earlier calls read of rooms that have not changed
 /// since; pass an empty one to read everything. The unread counts are left to
 /// [`count_unread`].
-pub(crate) async fn load(client: &Client, reads: &mut RoomReads, previews: Previews) -> RoomState {
+pub(crate) async fn load(
+    client: &Client,
+    reads: &mut RoomReads,
+    retention: &crate::service::RetentionCache,
+    previews: Previews,
+) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
     let mut successors = BTreeMap::new();
@@ -146,7 +151,7 @@ pub(crate) async fn load(client: &Client, reads: &mut RoomReads, previews: Previ
         .map(|room| room.room_id().to_owned())
         .collect();
     reads.retain(|room_id| joined_ids.contains(room_id));
-    reads.fetch_missing(&joined, previews).await;
+    reads.fetch_missing(&joined, retention, previews).await;
     let now_ms = retention::now_ms();
     for room in joined {
         let name = room_name(&room).await;
@@ -167,7 +172,7 @@ pub(crate) async fn load(client: &Client, reads: &mut RoomReads, previews: Previ
             successors.insert(room.room_id().to_string(), new.room_id.to_string());
         }
         let is_direct = direct::is_direct_chat(
-            room.is_direct().await.unwrap_or(false),
+            !room.direct_targets().is_empty(),
             room.active_members_count(),
         );
         // A group room left in `m.direct` keeps its own name and avatar.
@@ -571,6 +576,9 @@ pub(crate) struct RoomReads {
     space_children: HashMap<OwnedRoomId, SpaceChildren>,
     latest: HashMap<OwnedRoomId, Latest>,
     invites: HashMap<OwnedRoomId, InviteSummary>,
+    /// Cached sender display names for room-list previews, cleared whenever a
+    /// room's state or membership changes.
+    sender_names: HashMap<(OwnedRoomId, OwnedUserId), Option<String>>,
 }
 
 /// The last message of a room as it was read.
@@ -586,10 +594,14 @@ struct Latest {
 /// Reads the last message from what the SDK keeps of the room in memory, and
 /// its sender's name, where a row says it, from the store. Only for a message
 /// that is not encrypted, or that came with a mark, more has to be read.
-async fn read_latest(room: &Room) -> Latest {
+async fn read_latest(
+    room: &Room,
+    retention: &crate::service::RetentionCache,
+    cached_sender: Option<Option<String>>,
+) -> (Latest, Option<(OwnedUserId, Option<String>)>) {
     let event = room.latest_event();
     let Some((mut message, sender)) = latest_message::read(&event, room.own_user_id()) else {
-        return Latest::default();
+        return (Latest::default(), None);
     };
     let mut marked = None;
     if let LatestEventValue::Remote(event) = &event {
@@ -600,15 +612,26 @@ async fn read_latest(room: &Room) -> Latest {
         }
     }
     let is_direct = direct::is_direct_chat(dm_target(room).is_some(), room.active_members_count());
+    let mut learned_sender = None;
     if !message.own && !is_direct {
-        let name = member_display_name(room, &sender).await;
+        let name = match cached_sender {
+            Some(name) => name,
+            None => {
+                let name = member_display_name(room, &sender).await;
+                learned_sender = Some((sender.clone(), name.clone()));
+                name
+            }
+        };
         message.sender_name = Some(name.unwrap_or_else(|| sender.localpart().to_owned()));
     }
-    Latest {
-        message: Some(message),
-        marked,
-        hide_after: crate::service::known_hide_after(room).await,
-    }
+    (
+        Latest {
+            message: Some(message),
+            marked,
+            hide_after: retention.known_hide_after(room).await,
+        },
+        learned_sender,
+    )
 }
 
 /// What a row holds of a last message that is not read yet: when it was sent,
@@ -660,7 +683,12 @@ impl RoomReads {
     /// that is every direct chat and every space, and the room list waits for
     /// all of them. Last messages, spaces and partners do not depend on each
     /// other and are read side by side.
-    async fn fetch_missing(&mut self, rooms: &[Room], previews: Previews) {
+    async fn fetch_missing(
+        &mut self,
+        rooms: &[Room],
+        retention: &crate::service::RetentionCache,
+        previews: Previews,
+    ) {
         let mut changed = Vec::new();
         let mut spaces = Vec::new();
         let mut partners = Vec::new();
@@ -676,7 +704,14 @@ impl RoomReads {
                 room.active_members_count(),
             );
             if previews.reads(is_direct) && !self.latest.contains_key(room.room_id()) {
-                changed.push(room.clone());
+                let cached_sender = latest_message::read(&room.latest_event(), room.own_user_id())
+                    .filter(|(message, _)| !message.own && !is_direct)
+                    .and_then(|(_, sender)| {
+                        self.sender_names
+                            .get(&(room.room_id().to_owned(), sender))
+                            .cloned()
+                    });
+                changed.push((room.clone(), cached_sender));
             }
             if let Some(user) = dm_target(room)
                 && self.partner_profile(room.room_id(), &user).is_none()
@@ -685,7 +720,10 @@ impl RoomReads {
             }
         }
         let latest = stream::iter(changed)
-            .map(|room| async move { (room.room_id().to_owned(), read_latest(&room).await) })
+            .map(|(room, cached_sender)| async move {
+                let (latest, learned) = read_latest(&room, retention, cached_sender).await;
+                (room.room_id().to_owned(), latest, learned)
+            })
             .buffer_unordered(CONCURRENT_READS)
             .collect::<Vec<_>>();
         // A store error is not kept: the next rebuild tries again.
@@ -707,7 +745,12 @@ impl RoomReads {
             .collect::<Vec<_>>();
         let (latest, children, profiles) =
             futures_util::future::join3(latest, children, profiles).await;
-        self.latest.extend(latest);
+        for (room_id, entry, learned) in latest {
+            if let Some((sender, name)) = learned {
+                self.sender_names.insert((room_id.clone(), sender), name);
+            }
+            self.latest.insert(room_id, entry);
+        }
         self.space_children.extend(children);
         self.dm_partners.extend(profiles);
     }
@@ -718,6 +761,7 @@ impl RoomReads {
         self.space_children.remove(room_id);
         self.latest.remove(room_id);
         self.invites.remove(room_id);
+        self.sender_names.retain(|(id, _), _| id != room_id);
     }
 
     /// Takes in a room info update: what it may have changed is read again.
@@ -774,6 +818,7 @@ impl RoomReads {
         self.dm_partners.retain(|room_id, _| keep(room_id));
         self.space_children.retain(|room_id, _| keep(room_id));
         self.latest.retain(|room_id, _| keep(room_id));
+        self.sender_names.retain(|(room_id, _), _| keep(room_id));
     }
 
     /// Keep pending invites independently of the joined rooms.

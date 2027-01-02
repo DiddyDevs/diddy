@@ -137,7 +137,7 @@ impl TimelineView {
         cx.spawn(async move |this, cx| match request.await {
             Ok(info) => {
                 this.update(cx, |this, cx| {
-                    if this.is_current(&room_id) {
+                    if this.is_current(&room_id) && this.intro.as_ref() != Some(&info) {
                         this.intro = Some(info);
                         this.remeasure_first();
                         cx.notify();

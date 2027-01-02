@@ -158,7 +158,7 @@ impl Sidebar {
                 StateChange::Profile(user_id) => {
                     state.is_dm_partner(user_id) || state.calls.is_in_a_call(user_id)
                 }
-                StateChange::Toasts => false,
+                StateChange::Toasts | StateChange::RoomThreads { .. } => false,
             }
         });
         // "Invite" is enabled once the room menu has read the permission.

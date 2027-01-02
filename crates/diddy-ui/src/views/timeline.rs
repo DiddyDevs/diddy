@@ -498,7 +498,7 @@ impl TimelineView {
         cx.spawn(async move |this, cx| match request.await {
             Ok(permissions) => {
                 this.update(cx, |this, cx| {
-                    if this.is_current(&room_id) {
+                    if this.is_current(&room_id) && this.permissions != permissions {
                         this.permissions = permissions;
                         cx.notify();
                     }
@@ -1468,7 +1468,6 @@ impl TimelineView {
         self.room_id = selected.clone();
         if let Some(new) = selected {
             self.opening.start();
-            self.load_intro(new.clone(), cx);
             // Opened to show an event (a search result, a notification…):
             // start at that event rather than at the newest messages.
             let target = self
@@ -1494,6 +1493,14 @@ impl TimelineView {
                     self.open_live(new.clone(), kept, cx);
                     self.expire(cx);
                 }
+            }
+            if self.intro.is_none()
+                && matches!(
+                    self.items.first().map(|item| &item.kind),
+                    Some(ItemKind::TimelineStart)
+                )
+            {
+                self.load_intro(new.clone(), cx);
             }
             self.load_permissions(new, cx);
         }
@@ -1525,12 +1532,16 @@ impl TimelineView {
                 self.mark_read(window.is_window_active(), cx);
             }
             CoreEvent::RoomSenders { room_id, senders } if self.is_current(room_id) => {
-                self.senders = senders.clone();
-                cx.notify();
+                if self.senders != *senders {
+                    self.senders = senders.clone();
+                    cx.notify();
+                }
             }
             CoreEvent::Pins { room_id, ids } if self.is_current(room_id) => {
-                self.pinned = ids.clone();
-                cx.notify();
+                if self.pinned != *ids {
+                    self.pinned = ids.clone();
+                    cx.notify();
+                }
             }
             CoreEvent::Typing { room_id, users, .. } if self.is_current(room_id) => {
                 self.typing
@@ -1550,15 +1561,22 @@ impl TimelineView {
         window_active: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot { .. });
+        let mut refresh_runs =
+            matches!(update, TimelineUpdate::Snapshot { .. }) && !self.load.is_kept();
+        let mut changed = true;
         match update {
-            TimelineUpdate::Retention(hide_after) => self.hide_after = *hide_after,
+            TimelineUpdate::Retention(hide_after) => {
+                if self.hide_after == *hide_after {
+                    return;
+                }
+                self.hide_after = *hide_after;
+            }
             // Of the stream that ended when the room was left, or when the user
             // went back to its newest messages.
             TimelineUpdate::Snapshot { around: true, .. } if !self.load.is_around() => return,
             TimelineUpdate::Diffs(_) if !self.load.takes_changes() => return,
             TimelineUpdate::Snapshot { items, .. } if self.load.is_kept() => {
-                self.take_over(items, cx)
+                changed = self.take_over(items, cx);
             }
             TimelineUpdate::Snapshot { items, around, .. } => {
                 self.items = items.clone();
@@ -1663,7 +1681,9 @@ impl TimelineView {
                 self.stay_at_target(moved, cx);
             }
         }
+        let before_expired = self.filter.expired_before_ms;
         self.expire(cx);
+        changed |= self.filter.expired_before_ms != before_expired;
         if let TimelineUpdate::Snapshot { read_up_to, .. } = update
             && self.load.is_open()
         {
@@ -1677,9 +1697,11 @@ impl TimelineView {
                 &self.filter,
             );
         }
-        refresh_runs |= self.look_for_unread(window_active, cx);
+        let unread_moved = self.look_for_unread(window_active, cx);
+        refresh_runs |= unread_moved;
         if refresh_runs {
             self.refresh_runs();
+            changed = true;
         }
         self.look_below();
         if matches!(
@@ -1687,9 +1709,16 @@ impl TimelineView {
             Some(ItemKind::TimelineStart)
         ) {
             self.load.saw_start();
+            if self.intro.is_none()
+                && let Some(room_id) = self.room_id.clone()
+            {
+                self.load_intro(room_id, cx);
+            }
         }
         self.fill(cx);
-        cx.notify();
+        if changed {
+            cx.notify();
+        }
     }
 
     /// Takes note of which rows moved or must be measured again. The list hears of

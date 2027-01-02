@@ -225,7 +225,9 @@ impl TimelineView {
     /// opened at stays on screen, however many came after it. If the reader has
     /// scrolled up meanwhile, the row at the top of the view stays there, and so
     /// it does after reading on from an event to the newest message.
-    pub(super) fn take_over(&mut self, items: &[TimelineItem], cx: &mut Context<Self>) {
+    ///
+    /// Returns whether what is drawn changed.
+    pub(super) fn take_over(&mut self, items: &[TimelineItem], cx: &mut Context<Self>) -> bool {
         let target = self.jump_target.take();
         if let Some(target) = &target
             && !has_event(items, target)
@@ -233,7 +235,7 @@ impl TimelineView {
             // So much is new that the core starts after it. What was kept shows
             // until the messages around it are there.
             self.load_around(target.clone(), cx);
-            return;
+            return false;
         }
         self.load.snapshot(false);
         let from_around = std::mem::take(&mut self.from_around);
@@ -252,10 +254,12 @@ impl TimelineView {
         if self.items == items {
             if let Some(target) = target {
                 self.start_at_event(&target, cx);
+                return true;
             } else if from_around {
                 self.list.scroll_to(top);
+                return true;
             }
-            return;
+            return false;
         }
         let anchor = (!self.at_bottom)
             .then(|| row_in(items, &self.items, self.rows.item_at(top.item_ix)?))
@@ -282,7 +286,7 @@ impl TimelineView {
             // closest to where the reader was, and older messages load from there.
             self.list.scroll_to(ListOffset::default());
         }
-        cx.notify();
+        true
     }
 }
 

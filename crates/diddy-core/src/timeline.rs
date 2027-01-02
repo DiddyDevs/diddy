@@ -946,12 +946,85 @@ impl NameCache {
         }
     }
 
+    pub(crate) fn seed_names(
+        &mut self,
+        names: &HashMap<OwnedUserId, String>,
+        avatars: &HashMap<OwnedUserId, String>,
+    ) {
+        self.names
+            .extend(names.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.avatars
+            .extend(avatars.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+
+    pub(crate) fn cached_names(
+        &self,
+    ) -> (&HashMap<OwnedUserId, String>, &HashMap<OwnedUserId, String>) {
+        (&self.names, &self.avatars)
+    }
+
+    /// Whether a mapped [`TimelineItem`] for `item` depends only on `item`
+    /// itself and the room's member names/avatars (no polls, missing quotes,
+    /// trust marks or timeline-around clear-message dating), so it can be
+    /// reused by `Arc::ptr_eq` across room switches while room state is unchanged.
+    pub(crate) fn is_cacheable(&self, item: &SdkItem) -> bool {
+        if self.main.is_some() {
+            return false;
+        }
+        let Some(event) = item.as_event() else {
+            return true;
+        };
+        poll_state(event).is_none()
+            && stable_poll_start(event).is_none()
+            && stable_poll_relation_target(event).is_none()
+            && message_actions::missing_original(event).is_none()
+            && self.mark_keys(event).next().is_none()
+    }
+
     pub(crate) async fn map_items<'a>(
         &mut self,
         items: impl IntoIterator<Item = &'a Arc<SdkItem>> + Clone,
     ) -> Vec<TimelineItem> {
         self.warm_up(items.clone()).await;
         items.into_iter().map(|item| self.map_item(item)).collect()
+    }
+
+    /// Like [`Self::map_items`], reusing previously mapped items when the exact
+    /// same `Arc<SdkItem>` pointer is still in the SDK timeline and the item is
+    /// [`Self::is_cacheable`].
+    pub(crate) async fn map_items_cached<'a>(
+        &mut self,
+        items: impl IntoIterator<Item = &'a Arc<SdkItem>>,
+        previous: &[(Arc<SdkItem>, TimelineItem)],
+    ) -> Vec<TimelineItem> {
+        let items: Vec<&Arc<SdkItem>> = items.into_iter().collect();
+        if previous.is_empty() {
+            return self.map_items(items).await;
+        }
+        let by_ptr: HashMap<usize, &TimelineItem> = previous
+            .iter()
+            .map(|(sdk, mapped)| (Arc::as_ptr(sdk) as usize, mapped))
+            .collect();
+        let mut misses: Vec<&Arc<SdkItem>> = Vec::new();
+        let mut slots: Vec<Option<TimelineItem>> = Vec::with_capacity(items.len());
+        for &item in &items {
+            if self.is_cacheable(item)
+                && let Some(mapped) = by_ptr.get(&(Arc::as_ptr(item) as usize))
+            {
+                slots.push(Some((*mapped).clone()));
+            } else {
+                misses.push(item);
+                slots.push(None);
+            }
+        }
+        if !misses.is_empty() {
+            self.warm_up(misses.iter().copied()).await;
+        }
+        items
+            .into_iter()
+            .zip(slots)
+            .map(|(item, cached)| cached.unwrap_or_else(|| self.map_item(item)))
+            .collect()
     }
 
     pub(crate) async fn map_diffs(

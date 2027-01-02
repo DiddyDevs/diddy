@@ -47,9 +47,12 @@ impl ThreadList {
         let state = AppState::global(cx);
         let core = state.read(cx).core().clone();
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        // Profiles bring the avatars.
+        // Profiles bring the avatars; RoomThreads brings the list and unread badges.
         redraw_on(&state, cx, |_, change, _| {
-            matches!(change, StateChange::Profile(_))
+            matches!(
+                change,
+                StateChange::Profile(_) | StateChange::RoomThreads { .. }
+            )
         });
         Self {
             core,

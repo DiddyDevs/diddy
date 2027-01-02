@@ -92,8 +92,8 @@ pub struct Workspace {
     settings_open: bool,
     timeline: Entity<TimelineView>,
     typing: TypingNotifier,
-    /// Bumped on every edit; an idle timer only fires if it is still current.
-    typing_generation: u64,
+    /// Idle timer for stopping the typing notice; replacing it cancels the previous one.
+    typing_idle_task: Option<Task<()>>,
     /// Open while the user picks an emoji or sticker for the composer.
     board: Option<Entity<EmojiBoard>>,
     /// Cached sticker packs for the room they were loaded for, so reopening
@@ -165,7 +165,8 @@ pub struct Workspace {
     profile_card: Option<Entity<ProfileCard>>,
     /// Text and replies left in each room's composer, kept across restarts.
     drafts: drafts::Drafts,
-    drafts_generation: u64,
+    /// Debounce timer for saving drafts; replacing it cancels the previous one.
+    drafts_write_task: Option<Task<()>>,
     /// The "Seen by" dialog, if open, and whose readers it lists.
     readers: Option<ReadersDialog>,
     /// Takes the keys no field wants, to start writing or mark the room read.
@@ -295,6 +296,8 @@ impl Workspace {
 
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = AppState::global(cx);
+        cx.observe(&prefs::store(cx), |_, _, cx| cx.notify())
+            .detach();
         // A key let go of while another window has focus never arrives.
         cx.observe_window_activation(window, |_, window, cx| {
             if !window.is_window_active() {
@@ -336,6 +339,7 @@ impl Workspace {
             }
             // The badges of a phone's tabs.
             StateChange::RoomActivity | StateChange::AccountUnread => this.state.read(cx).phone,
+            StateChange::RoomThreads { unread_changed } => *unread_changed,
             StateChange::RoomTyping | StateChange::Toasts | StateChange::CallActivity => false,
         });
 
@@ -548,7 +552,7 @@ impl Workspace {
             window_drag: None,
             timeline,
             typing: TypingNotifier::default(),
-            typing_generation: 0,
+            typing_idle_task: None,
             board: None,
             sticker_packs_cache: None,
             sticker_packs_read: None,
@@ -582,7 +586,7 @@ impl Workspace {
             mentions_aside: Vec::new(),
             profile_card: None,
             drafts,
-            drafts_generation: 0,
+            drafts_write_task: None,
             readers: None,
             focus_handle,
             slash: commands::SlashUi::default(),
@@ -619,21 +623,18 @@ impl Workspace {
         for (room_id, typing) in self.typing.input(&room_id, has_text, Instant::now()) {
             self.send_typing(room_id, typing, cx);
         }
-        self.typing_generation += 1;
+        self.typing_idle_task = None;
         if !has_text {
             return;
         }
-        let generation = self.typing_generation;
-        cx.spawn(async move |this, cx| {
+        self.typing_idle_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(TYPING_IDLE).await;
             this.update(cx, |this, cx| {
-                if this.typing_generation == generation {
-                    this.stop_typing(cx);
-                }
+                this.typing_idle_task = None;
+                this.stop_typing(cx);
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     /// Opens the emoji board on `tab`, switches to that tab, or closes the

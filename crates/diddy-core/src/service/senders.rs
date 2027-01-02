@@ -42,9 +42,36 @@ impl Core {
         let sync_members = room.sync_members();
         tokio::pin!(sync_members);
         let mut members_pending = !room.are_members_synced();
+        let room_cache = self.inner.timelines.room_cache(room.room_id());
+        let mut use_cache = true;
         loop {
             let (tags, bots) = (updates.tags(), updates.bots());
-            let senders = senders_with(&room, &tags, &bots).await;
+            let cached = if use_cache {
+                room_cache.as_ref().and_then(|cache| {
+                    let guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    guard
+                        .senders
+                        .as_ref()
+                        .filter(|(t, b, _)| t == &tags && b == &bots)
+                        .map(|(_, _, senders)| senders.clone())
+                })
+            } else {
+                None
+            };
+            let senders = match cached {
+                Some(senders) => senders,
+                None => {
+                    let senders = senders_with(&room, &tags, &bots).await;
+                    if let Some(cache) = &room_cache {
+                        cache
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .senders = Some((tags, bots, senders.clone()));
+                    }
+                    senders
+                }
+            };
+            use_cache = false;
             self.emit(CoreEvent::RoomSenders {
                 room_id: room.room_id().to_string(),
                 senders,
@@ -88,15 +115,14 @@ pub(super) async fn load_senders(room: &Room, bots: &RoomBots) -> RoomSenders {
 
 async fn senders_with(room: &Room, tags: &Value, bots: &RoomBots) -> RoomSenders {
     // Routing only needs the ID index. Loading full members also decrypts
-    // every member event and profile each time the room is opened. Run all four
+    // every member event and profile each time the room is opened. Run all
     // local store lookups side by side instead of waiting on them one by one.
     let client = room.client();
     let state_store = client.state_store();
-    let (levels, create, members, direct) = tokio::join!(
+    let (levels, create, members) = tokio::join!(
         state_values(room, "m.room.power_levels"),
         state_values(room, "m.room.create"),
         state_store.get_user_ids(room.room_id(), RoomMemberships::JOIN),
-        room.is_direct(),
     );
     let levels = levels.first().map_or(Value::Null, |e| e["content"].clone());
     let create = create.first().cloned().unwrap_or(Value::Null);
@@ -104,6 +130,6 @@ async fn senders_with(room: &Room, tags: &Value, bots: &RoomBots) -> RoomSenders
     let members = members.unwrap_or_default();
     let via = via_servers(&levels, &creators, create["sender"].as_str(), &members);
     let mut senders = RoomSenders::new(&levels, tags, creators, bots.users(), via);
-    senders.direct = direct.unwrap_or(false);
+    senders.direct = !room.direct_targets().is_empty();
     senders
 }

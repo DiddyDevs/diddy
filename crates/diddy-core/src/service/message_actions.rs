@@ -409,7 +409,23 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = super::membership::find_room(&client, &room_id)?;
-            Ok(permissions_in(&room).await)
+            let room_cache = core.inner.timelines.room_cache(room.room_id());
+            if let Some(cached) = room_cache.as_ref().and_then(|cache| {
+                cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .permissions
+            }) {
+                return Ok(cached);
+            }
+            let permissions = permissions_in(&room).await;
+            if let Some(cache) = &room_cache {
+                cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .permissions = Some(permissions);
+            }
+            Ok(permissions)
         })
     }
 
