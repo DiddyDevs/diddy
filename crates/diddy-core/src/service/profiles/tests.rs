@@ -82,6 +82,24 @@ fn a_saved_profile_is_kept_in_the_account_and_public() {
 }
 
 #[test]
+fn saving_keeps_what_another_device_changed_meanwhile() {
+    let server = Profiles::default();
+    let elsewhere = json!({ "v": 1, "bio": "hi", "interests": ["tea"] });
+    server.set_account(OWN_PROFILE_EVENT, json!({ "profile": elsewhere }));
+    with_core(&server, async |core, client| {
+        // Opened before the interests were added.
+        let update = ProfileUpdate {
+            diddy_before: Some(bio("hi")),
+            ..saving(bio("new"))
+        };
+        core.save_own_profile(client, update).await.unwrap();
+    });
+    let both = json!({ "v": 1, "bio": "new", "interests": ["tea"] });
+    assert_eq!(server.account(OWN_PROFILE_EVENT)["profile"], both);
+    assert_eq!(server.field(ME, PROFILE_FIELD), Some(both));
+}
+
+#[test]
 fn nobody_takes_the_profile_back_and_everyone_shows_it_again() {
     let server = Profiles::default();
     server.set_account(OWN_PROFILE_EVENT, json!({ "profile": bio("hi").to_json() }));
