@@ -12,10 +12,11 @@ use gpui::{
     StyledText, canvas, div, px,
 };
 
+use super::layers::{self, BarSide, HoverRow};
 use super::{MessageIntent, TimelineView, dividers, full_time_tooltip};
 use crate::components::{Avatar, Button, h_flex, icon, skeleton, v_flex};
 use crate::failed_action::FailedAction;
-use crate::message_hover_model::Part;
+use crate::message_hover_model::{Part, Spot};
 use crate::message_model::Available;
 use crate::messenger_model;
 use crate::state_rows_model::{self as rows, UpdateRun};
@@ -292,16 +293,25 @@ impl TimelineView {
             .into_any_element();
 
         let available = Available::for_event(&event, self.permissions, false);
-        let hovered = self.hover.row() == Some(ix);
-        let bar = (available.any() && self.shows_bar(ix, &event))
-            .then(|| self.render_action_bar(ix, &event, available, false, cx));
-        let time = state_time(
+        let clock = self.time_labels.clock_label(event.timestamp_ms);
+        // What shows while the pointer is on the row is drawn over it, see `layers`.
+        self.hover_rows.built(
             ix,
-            self.time_labels.clock_label(event.timestamp_ms),
-            event.timestamp_ms,
-            &theme,
-        )
-        .when(!hovered, |time| time.invisible());
+            HoverRow {
+                event: event.clone(),
+                available,
+                ground: layers::ground(&theme, false, false, 1.),
+                opacity: 1.,
+                time: Some(clock.clone()),
+                bar: BarSide::Right,
+                reactions: true,
+            },
+        );
+        let bar = available.any().then(|| self.bar_corner(ix, false));
+        let time = state_time(ix, clock, event.timestamp_ms, &theme)
+            .relative()
+            .invisible()
+            .child(self.hover_rows.place(ix, Spot::Time));
         let row = state_row_shell(
             ElementId::named_usize("state-row", ix),
             rows::state_icon(content.kind),
@@ -312,7 +322,6 @@ impl TimelineView {
             &theme,
         )
         .relative()
-        .when(hovered, |row| row.bg(theme.list_hover))
         .on_hover(self.hover_listener(ix, Part::Row, cx))
         .when(available.any(), |row| {
             let context_event = event.clone();
@@ -323,7 +332,8 @@ impl TimelineView {
                 }),
             )
         })
-        .children(bar);
+        .children(bar)
+        .child(self.hover_rows.place(ix, Spot::Row));
         div().w_full().px(px(8.)).child(row).into_any_element()
     }
 
@@ -336,7 +346,7 @@ impl TimelineView {
             .w_full()
             .pt(px(24.))
             .children((0..rows::SKELETON_ROWS).map(|n| {
-                self.skeleton_message(n, &theme, |width, height| {
+                self.skeleton_message(n, self.columns, &theme, |width, height| {
                     div()
                         .flex_none()
                         .w(width)
@@ -350,7 +360,11 @@ impl TimelineView {
     }
 
     /// The room while its first messages load.
-    pub(super) fn render_opening(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_opening(
+        &self,
+        columns: model::Columns,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         v_flex()
             .absolute()
@@ -361,7 +375,9 @@ impl TimelineView {
             .justify_end()
             .pb(px(rows::TIMELINE_END_PADDING))
             .children((0..rows::OPENING_ROWS).map(|n| {
-                self.skeleton_message(n, &theme, |width, height| skeleton(width, height, &theme))
+                self.skeleton_message(n, columns, &theme, |width, height| {
+                    skeleton(width, height, &theme)
+                })
             }))
             .into_any_element()
     }
@@ -371,6 +387,7 @@ impl TimelineView {
     fn skeleton_message(
         &self,
         n: usize,
+        columns: model::Columns,
         theme: &crate::theme::Theme,
         bar: impl Fn(gpui::Pixels, gpui::Pixels) -> AnyElement,
     ) -> AnyElement {
@@ -381,7 +398,7 @@ impl TimelineView {
             let phone = theme.cell.is_some();
             let most = if self.width > 0. {
                 let shape = messenger_model::shape(own, true, true);
-                messenger_model::widest_bubble(self.width, shape, self.columns, phone)
+                messenger_model::widest_bubble(self.width, shape, columns, phone)
             } else {
                 // Not drawn before.
                 f32::MAX
@@ -408,11 +425,11 @@ impl TimelineView {
             .px(px(20.))
             .pt(px(model::group_gap(12., self.spacing) + 6.))
             .pb(px(2.))
-            .gap(px(self.columns.gutter - self.columns.avatar))
+            .gap(px(columns.gutter - columns.avatar))
             .child(
                 div()
                     .flex_none()
-                    .size(px(self.columns.avatar))
+                    .size(px(columns.avatar))
                     .rounded_full()
                     .bg(theme.foreground.opacity(0.07)),
             )

@@ -38,7 +38,7 @@ use super::poll_card::PollCard;
 use super::reaction_viewer::{self, ReactionViewer};
 use super::trust_mark;
 use crate::failed_action::FailedAction;
-use crate::message_hover_model::{MessageHover, Part};
+use crate::message_hover_model::{MessageHover, Part, Spot};
 use crate::message_menu_model::{bar_reactions, event_permalink};
 use crate::message_model::{
     Available, ComposerMode, edit_failed_text, edit_outgoing, is_for_me, last_editable,
@@ -71,6 +71,7 @@ use crate::timeline_model::{
 mod cover;
 mod edit_field;
 mod edit_save;
+mod layers;
 mod left_rooms;
 mod opening;
 pub(super) mod retention;
@@ -84,6 +85,8 @@ use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, MissedJump, Vis
 use crate::warm_rooms_model::WarmRooms;
 use edit_field::{EditField, EditFieldEvent};
 use edit_save::{Completion, Submission};
+pub use layers::with_layers;
+use layers::{BarSide, Floats, HoverLayer, HoverRow, HoverRows, SENDING, TINT};
 use left_rooms::LeftRooms;
 use opening::Opening;
 use reveal::{hold_at_end, reveal_row, shows_end, start_at_row};
@@ -176,8 +179,14 @@ pub struct TimelineView {
     reads: ReadRequests,
     /// Who is typing, drawn over the messages by the workspace.
     typing: Entity<TypingPill>,
-    /// The message whose action bar shows.
+    /// The message under the pointer.
     hover: MessageHover,
+    /// What shows at the rows on screen while the pointer is on them.
+    hover_rows: HoverRows,
+    /// Draws that over the messages, see [`layers`].
+    hover_layer: Entity<HoverLayer>,
+    /// The chips, notices and placeholders over the messages.
+    floats: Entity<Floats>,
     /// The message a finger drags aside to reply.
     swipe: Swipe,
     /// The room whose composer is replaced by a bar: nothing is answered there.
@@ -339,6 +348,9 @@ impl TimelineView {
             view.update(cx, |this, cx| this.on_scroll(event, active, cx))
                 .ok();
         });
+        let view = cx.weak_entity();
+        let hover_layer = cx.new(|_| HoverLayer(view.clone()));
+        let floats = cx.new(|_| Floats(view));
 
         Self {
             state,
@@ -369,6 +381,9 @@ impl TimelineView {
             typing: cx.new(|_| TypingPill::default()),
             under: Default::default(),
             hover: MessageHover::default(),
+            hover_rows: HoverRows::default(),
+            hover_layer,
+            floats,
             swipe: Swipe::default(),
             read_only: None,
             unseen: Unseen::default(),
@@ -1169,15 +1184,6 @@ impl TimelineView {
             .into_any_element()
     }
 
-    /// Whether row `ix` shows its action bar: the pointer is on it, or its
-    /// menu is open.
-    fn shows_bar(&self, ix: usize, event: &EventItem) -> bool {
-        match &self.menu {
-            Some((_, of)) => of.event_id.is_some() && of.event_id == event.event_id,
-            None => self.hover.row() == Some(ix),
-        }
-    }
-
     fn hover_listener(
         &self,
         ix: usize,
@@ -1191,34 +1197,15 @@ impl TimelineView {
             let over = *over && !touch;
             view.update(cx, |this, cx| {
                 if this.hover.on(ix, part, over) {
-                    cx.notify();
+                    // Not the messages: none of them looks different.
+                    this.hover_layer.update(cx, |_, cx| cx.notify());
                 }
             })
             .ok();
         }
     }
 
-    /// The action bar of row `ix`, over the row's top edge.
-    fn render_action_bar(
-        &self,
-        ix: usize,
-        event: &Rc<EventItem>,
-        available: Available,
-        group_start: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .absolute()
-            .top(px(model::action_bar_top(
-                group_start,
-                model::row_layout(self.layout, group_start).header_above,
-            )))
-            .right(px(12.))
-            .child(self.action_bar(ix, event, available, true, cx))
-            .into_any_element()
-    }
-
-    /// The bar itself, for whoever places it.
+    /// The action bar of row `ix`, for whoever places it.
     fn action_bar(
         &self,
         ix: usize,
@@ -1996,7 +1983,6 @@ impl TimelineView {
         };
         let line_height = fs(model::line_height(phone));
         let columns = self.columns;
-        let hovered = self.hover.row() == Some(ix);
         let header_time = || {
             let timestamp_ms = event.timestamp_ms;
             div()
@@ -2009,13 +1995,18 @@ impl TimelineView {
                 .tooltip(move |_, cx| full_time_tooltip(timestamp_ms, cx))
                 .child(time_label.clone())
         };
-        // The time of a follow-up message, beside its first line.
+        // The place for the time of a follow-up message, beside its first line.
+        // It shows while the pointer is on the row, see `layers`.
         let gutter_time = || {
-            header_time()
+            div()
+                .flex_none()
+                .relative()
                 .top(fs(model::baseline_drop(NAME_SIZE, font_size::CAPTION2)))
                 .whitespace_nowrap()
                 .text_size(fs(font_size::CAPTION2))
-                .when(!hovered, |time| time.invisible())
+                .invisible()
+                .child(time_label.clone())
+                .child(self.hover_rows.place(ix, Spot::Time))
         };
 
         let gutter = if !shape.avatar_column {
@@ -2200,7 +2191,9 @@ impl TimelineView {
             &event,
             &handler,
             available.react,
-            (!phone).then_some(hovered),
+            (!phone).then(|| {
+                actions::add_reaction_room(ix, self.hover_rows.place(ix, Spot::AddReaction))
+            }),
             &theme,
             Some(cx.entity_id()),
             cx,
@@ -2223,14 +2216,10 @@ impl TimelineView {
             _ => false,
         };
         let for_me = is_for_me(&event, self.state.read(cx).own_user_id(), pills_me);
-        let bar = (!phone && available.any() && self.shows_bar(ix, &event)).then(|| {
-            match place.map(|place| place.bar()) {
-                None => self.render_action_bar(ix, &event, available, group_start, cx),
-                Some(at) => {
-                    let reactions = at == BarPlace::Beside { reactions: true };
-                    self.action_bar(ix, &event, available, reactions, cx)
-                }
-            }
+        // Only the place of the action bar, see `layers`.
+        let bar = (!phone && available.any()).then(|| match place {
+            None => self.bar_corner(ix, group_start),
+            Some(_) => self.hover_rows.place(ix, Spot::Bar),
         });
         let stamp = place.map(|place| {
             let stamp = messenger::Stamp {
@@ -2284,7 +2273,34 @@ impl TimelineView {
         // In Messenger a line around the bubble marks what is for us, and the
         // bar beside it what is under the pointer.
         let tinted = for_me && place.is_none();
-        let lit = hovered && place.is_none();
+        let opacity = if sending && place.is_none() {
+            SENDING
+        } else {
+            1.
+        };
+        if !phone {
+            let own = place.is_some_and(|place| place.shape.own);
+            self.hover_rows.built(
+                ix,
+                HoverRow {
+                    event: event.clone(),
+                    available,
+                    ground: place
+                        .is_none()
+                        .then(|| layers::ground(&theme, tinted, highlighted, opacity))
+                        .flatten(),
+                    opacity,
+                    time: (!group_start && place.is_none()).then(|| time_label.clone()),
+                    bar: if place.is_none() || own {
+                        BarSide::Right
+                    } else {
+                        BarSide::Left
+                    },
+                    reactions: place
+                        .is_none_or(|place| place.bar() == BarPlace::Beside { reactions: true }),
+                },
+            );
+        }
         let (above, below) = model::row_padding(group_start, tinted, phone);
         let (inner, bar) = match place {
             Some(place) => {
@@ -2352,23 +2368,21 @@ impl TimelineView {
             .text_size(fs(NAME_SIZE))
             .line_height(line_height)
             .on_hover(self.hover_listener(ix, Part::Row, cx))
-            .when(lit, |row| row.bg(theme.list_hover))
             // Mentions of me and replies to me.
             .when(tinted, |row| {
-                row.bg(theme.primary.opacity(if hovered { 0.15 } else { 0.10 }))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(2.))
-                            .top(px(4.))
-                            .bottom(px(4.))
-                            .w(px(3.))
-                            .rounded_full()
-                            .bg(theme.primary),
-                    )
+                row.bg(theme.primary.opacity(TINT)).child(
+                    div()
+                        .absolute()
+                        .left(px(2.))
+                        .top(px(4.))
+                        .bottom(px(4.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(theme.primary),
+                )
             })
             .when(highlighted, |row| row.bg(theme.primary_container))
-            .when(sending && place.is_none(), |row| row.opacity(0.6))
+            .when(opacity < 1., |row| row.opacity(opacity))
             .when(available.any(), |row| {
                 let context_event = event.clone();
                 row.on_mouse_down(
@@ -2379,7 +2393,10 @@ impl TimelineView {
                 )
             })
             .child(inner)
-            .children(bar);
+            .children(bar)
+            .when(!phone, |row| {
+                row.child(self.hover_rows.place(ix, Spot::Row))
+            });
         let row = match event.event_id.clone().filter(|_| self.can_swipe(&event)) {
             Some(id) => {
                 let pose = self.swipe.pose(&id, cx.reduce_motion());
@@ -2426,6 +2443,11 @@ impl phone::Swipes for TimelineView {
         }
         self.reply_to(&id, cx);
     }
+}
+
+/// The columns of the rows at the text size of `window`.
+fn columns_now(phone: bool, window: &Window) -> model::Columns {
+    model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)), phone)
 }
 
 /// The size of the names and texts of messages.
@@ -2696,11 +2718,133 @@ impl TimelineView {
     }
 }
 
+impl TimelineView {
+    /// What floats over the messages and their action bar: the chips to jump,
+    /// the notices, and the placeholders while there are no messages.
+    fn render_floats(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let phone = self.state.read(cx).phone;
+        // The messages take these over only once they are drawn.
+        let columns = columns_now(phone, window);
+        let theme = cx.theme().clone();
+        // The last row is nearly always one that shows.
+        let visible = self.rows_up_to(1) > 0;
+        let body = self.load.body(visible);
+        let failure = self.load.failure().map(|(failure, _)| failure);
+        // Older history shows its own placeholders above the first message.
+        let busy = visible && failure.is_none() && !self.load.is_open() && !self.load.is_kept();
+        let opening = (body == Body::Placeholders).then(|| self.render_opening(columns, cx));
+        let not_opened = match body {
+            Body::Failed => Some(self.render_not_opened(cx)),
+            Body::Rows | Body::Placeholders => None,
+        };
+        let missed = (body != Body::Failed)
+            .then(|| self.render_missed_jump(cx))
+            .flatten();
+        let failure = failure
+            .filter(|_| visible && missed.is_none())
+            .map(|failure| {
+                let view = cx.weak_entity();
+                load_failure_notice(
+                    "timeline-load-failed",
+                    model::load_failure_text(failure, false),
+                    self.load
+                        .failure()
+                        .and_then(|(_, why)| why.map(str::to_owned)),
+                    move |_, cx| {
+                        view.update(cx, |this, cx| this.retry_load(cx)).ok();
+                    },
+                    None,
+                    cx,
+                )
+            })
+            .or(missed);
+        // At the end that is the number of rows.
+        let top = self.list.logical_scroll_top().item_ix;
+        let unread_chips = visible
+            && self.load.is_open()
+            && (self.unread_line).chip(&self.items, &self.index, &self.filter, top);
+        let latest_chip = visible && !self.at_bottom && (!phone || self.is_far_from_latest());
+        let new_below = if self.load.is_around() {
+            0
+        } else {
+            self.unseen.count()
+        };
+
+        div()
+            .absolute()
+            .top(self.under.0)
+            .bottom(self.under.1)
+            .left_0()
+            .right_0()
+            .children(opening)
+            .children(not_opened)
+            .when(busy, |el| el.child(loading_spinner(&theme)))
+            .children(failure)
+            .when(unread_chips, |el| {
+                el.child(
+                    h_flex()
+                        .absolute()
+                        .top(px(16.))
+                        .left_0()
+                        .right_0()
+                        .justify_center()
+                        .gap(px(8.))
+                        .child(floats::float_chip(
+                            "jump-to-unread",
+                            Icon::MessageUnread,
+                            diddy_i18n::t!("Jump to Unread"),
+                            true,
+                            cx.listener(|this, _, _, cx| this.jump_to_unread(cx)),
+                            &theme,
+                        ))
+                        .child(floats::float_chip(
+                            "mark-as-read",
+                            Icon::CheckTwice,
+                            diddy_i18n::t!("Mark as Read"),
+                            false,
+                            cx.listener(|this, _, _, cx| this.mark_all_read(cx)),
+                            &theme,
+                        )),
+                )
+            })
+            .when(latest_chip && phone, |el| {
+                el.child(div().absolute().bottom(px(12.)).right(px(12.)).child(
+                    floats::latest_button(
+                        new_below,
+                        cx.listener(|this, _, _, cx| {
+                            this.jump_to_latest(cx);
+                            this.mark_read(true, cx);
+                        }),
+                        &theme,
+                    ),
+                ))
+            })
+            .when(latest_chip && !phone, |el| {
+                el.child(h_flex().absolute().bottom(px(12.)).right(px(24.)).child(
+                    floats::float_chip(
+                        "jump-to-latest",
+                        Icon::ArrowBottom,
+                        latest_label(new_below),
+                        new_below > 0,
+                        cx.listener(|this, _, _, cx| {
+                            this.jump_to_latest(cx);
+                            // Changing follow mode does not emit a scroll event.
+                            this.mark_read(true, cx);
+                        }),
+                        &theme,
+                    ),
+                ))
+            })
+            .into_any_element()
+    }
+}
+
 impl Render for TimelineView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::media_budget::begin(cx);
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
+        self.hover_rows.begin_frame();
         #[cfg(target_family = "wasm")]
         if let Some(room) = &self.room_id {
             crate::browser_access::messages(room, &self.items, |i| {
@@ -2716,7 +2860,7 @@ impl Render for TimelineView {
             window.request_animation_frame();
         }
         let phone = self.state.read(cx).phone;
-        let columns = model::columns(window.rem_size() / fs(16.).to_pixels(px(16.)), phone);
+        let columns = columns_now(phone, window);
         // Without names and pictures the rows are of another height.
         let direct = (self.state.read(cx).selected_room()).is_some_and(|room| room.is_direct);
         let messenger = messenger_model::is_on(self.layout);
@@ -2755,49 +2899,6 @@ impl Render for TimelineView {
             .size_full()
         };
 
-        // The last row is nearly always one that shows.
-        let visible = self.rows_up_to(1) > 0;
-        let body = self.load.body(visible);
-        let failure = self.load.failure().map(|(failure, _)| failure);
-        // Older history shows its own placeholders above the first message.
-        let busy = visible && failure.is_none() && !self.load.is_open() && !self.load.is_kept();
-        let opening = (body == Body::Placeholders).then(|| self.render_opening(cx));
-        let not_opened = match body {
-            Body::Failed => Some(self.render_not_opened(cx)),
-            Body::Rows | Body::Placeholders => None,
-        };
-        let missed = (body != Body::Failed)
-            .then(|| self.render_missed_jump(cx))
-            .flatten();
-        let failure = failure
-            .filter(|_| visible && missed.is_none())
-            .map(|failure| {
-                let view = cx.weak_entity();
-                load_failure_notice(
-                    "timeline-load-failed",
-                    model::load_failure_text(failure, false),
-                    self.load
-                        .failure()
-                        .and_then(|(_, why)| why.map(str::to_owned)),
-                    move |_, cx| {
-                        view.update(cx, |this, cx| this.retry_load(cx)).ok();
-                    },
-                    None,
-                    cx,
-                )
-            })
-            .or(missed);
-        // At the end that is the number of rows.
-        let top = self.list.logical_scroll_top().item_ix;
-        let unread_chips = visible
-            && self.load.is_open()
-            && (self.unread_line).chip(&self.items, &self.index, &self.filter, top);
-        let latest_chip = visible && !self.at_bottom && (!phone || self.is_far_from_latest());
-        let new_below = if self.load.is_around() {
-            0
-        } else {
-            self.unseen.count()
-        };
         let menu = self.menu.clone().map(|(position, event)| {
             let mut available = self.available(&event);
             available.selection = self.menu_selection.is_some();
@@ -2877,108 +2978,34 @@ impl Render for TimelineView {
             .flex_1()
             .min_h_0()
             .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(
-                        div()
-                            .size_full()
-                            .flex()
-                            .flex_col()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
-                            )
-                            .child(measure)
-                            // Before the bounce, which keeps drags at the ends for itself.
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(self.under.0)
-                                    .bottom(self.under.1)
-                                    .left_0()
-                                    .right_0()
-                                    .child(phone::lets_go_of_keyboard(
-                                        "timeline-keyboard",
-                                        Way::Down,
-                                    )),
-                            )
-                            .child(bounce(
-                                "timeline-ends",
-                                Scrolls::list(self.list.clone(), self.under.1),
-                                rows,
-                            ))
-                            // After the rows, to know which one the finger is on.
-                            .child(phone::hear_swipes(cx.weak_entity())),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top(self.under.0)
-                            .bottom(self.under.1)
-                            .left_0()
-                            .right_0()
-                            .children(opening)
-                            .children(not_opened)
-                            .when(busy, |el| el.child(loading_spinner(&theme)))
-                            .children(failure)
-                            .when(unread_chips, |el| {
-                                el.child(
-                                    h_flex()
-                                        .absolute()
-                                        .top(px(16.))
-                                        .left_0()
-                                        .right_0()
-                                        .justify_center()
-                                        .gap(px(8.))
-                                        .child(floats::float_chip(
-                                            "jump-to-unread",
-                                            Icon::MessageUnread,
-                                            diddy_i18n::t!("Jump to Unread"),
-                                            true,
-                                            cx.listener(|this, _, _, cx| this.jump_to_unread(cx)),
-                                            &theme,
-                                        ))
-                                        .child(floats::float_chip(
-                                            "mark-as-read",
-                                            Icon::CheckTwice,
-                                            diddy_i18n::t!("Mark as Read"),
-                                            false,
-                                            cx.listener(|this, _, _, cx| this.mark_all_read(cx)),
-                                            &theme,
-                                        )),
-                                )
-                            })
-                            .when(latest_chip && phone, |el| {
-                                el.child(div().absolute().bottom(px(12.)).right(px(12.)).child(
-                                    floats::latest_button(
-                                        new_below,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.jump_to_latest(cx);
-                                            this.mark_read(true, cx);
-                                        }),
-                                        &theme,
-                                    ),
-                                ))
-                            })
-                            .when(latest_chip && !phone, |el| {
-                                el.child(h_flex().absolute().bottom(px(12.)).right(px(24.)).child(
-                                    floats::float_chip(
-                                        "jump-to-latest",
-                                        Icon::ArrowBottom,
-                                        latest_label(new_below),
-                                        new_below > 0,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.jump_to_latest(cx);
-                                            // Changing follow mode does not emit a scroll event.
-                                            this.mark_read(true, cx);
-                                        }),
-                                        &theme,
-                                    ),
-                                ))
-                            }),
-                    ),
+                div().relative().flex_1().min_h_0().child(
+                    div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| this.mark_read(true, cx)),
+                        )
+                        .child(measure)
+                        // Before the bounce, which keeps drags at the ends for itself.
+                        .child(
+                            div()
+                                .absolute()
+                                .top(self.under.0)
+                                .bottom(self.under.1)
+                                .left_0()
+                                .right_0()
+                                .child(phone::lets_go_of_keyboard("timeline-keyboard", Way::Down)),
+                        )
+                        .child(bounce(
+                            "timeline-ends",
+                            Scrolls::list(self.list.clone(), self.under.1),
+                            rows,
+                        ))
+                        // After the rows, to know which one the finger is on.
+                        .child(phone::hear_swipes(cx.weak_entity())),
+                ),
             )
             .children(menu)
             .children(picker)

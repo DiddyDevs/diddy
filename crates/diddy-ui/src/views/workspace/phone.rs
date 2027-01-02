@@ -4,8 +4,7 @@
 use diddy_core::RoomSummary;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, BackGestureEvent, BackGesturePhase, Div, Pixels, StyleRefinement, Window,
-    canvas, div, px,
+    AnyElement, App, BackGestureEvent, BackGesturePhase, Div, Pixels, Window, canvas, div, px,
 };
 use web_time::Instant;
 
@@ -17,6 +16,7 @@ use crate::phone_model::{Back, Open, Screen, back, screens, slide};
 use crate::rail::RailSelection;
 use crate::state::Page;
 use crate::theme::ActiveTheme as _;
+use crate::views::timeline::with_layers;
 use crate::views::{phone, sidebar, sync_banner};
 use crate::visits_model::Direction;
 
@@ -324,11 +324,10 @@ impl Workspace {
                 .relative()
                 .size_full()
                 .child(
-                    div().size_full().flex().child(
-                        self.timeline
-                            .clone()
-                            .cached(StyleRefinement::default().flex_1().min_h_0().w_full()),
-                    ),
+                    div()
+                        .size_full()
+                        .flex()
+                        .child(with_layers(&self.timeline, cx)),
                 )
                 .child(
                     v_flex()
