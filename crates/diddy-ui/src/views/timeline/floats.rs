@@ -15,22 +15,22 @@ use crate::timeline_model::{
 use diddy_i18n::t;
 
 /// Three 4 px dots that pulse one after another, at [`TYPING_DOTS_FPS`]
-/// rather than at the display's rate.
+/// rather than at the display's rate, and not while the window is inactive.
 fn typing_dots(theme: &Theme) -> AnyElement {
     h_flex()
         .gap(px(2.))
         .children((0..3).map(|index| {
-            div()
-                .size(px(4.))
-                .rounded_full()
-                .bg(theme.foreground.opacity(0.7))
-                .with_animation(
-                    ("typing-dot", index),
-                    Animation::new(TYPING_DOTS_CYCLE)
-                        .repeat()
-                        .with_max_fps(TYPING_DOTS_FPS),
-                    move |dot, phase| dot.opacity(typing_dot_opacity(phase, index)),
-                )
+            motion::repeating(
+                div()
+                    .size(px(4.))
+                    .rounded_full()
+                    .bg(theme.foreground.opacity(0.7)),
+                ("typing-dot", index),
+                Animation::new(TYPING_DOTS_CYCLE)
+                    .repeat()
+                    .with_max_fps(TYPING_DOTS_FPS),
+                move |dot, phase| dot.opacity(typing_dot_opacity(phase, index)),
+            )
         }))
         .into_any_element()
 }
