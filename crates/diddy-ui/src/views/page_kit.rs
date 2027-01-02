@@ -126,6 +126,21 @@ pub fn list_card(theme: &Theme) -> Div {
     card(theme).p(px(4.)).gap(px(2.))
 }
 
+/// The part of a [`list_card`] around one of its rows, for a list that builds only the rows on
+/// screen. `first` and `last` say which ends of the card the row is at.
+pub fn list_card_slice(theme: &Theme, first: bool, last: bool) -> Div {
+    let (fill, corner) = match theme.cell {
+        Some(cell) => (cell, px(RADIUS)),
+        None => (theme.surface_variant, radius::ROW),
+    };
+    v_flex()
+        .bg(fill)
+        .px(px(4.))
+        .pb(px(2.))
+        .when(first, |el| el.pt(px(4.)).rounded_t(corner))
+        .when(last, |el| el.pb(px(4.)).rounded_b(corner))
+}
+
 /// One clickable entry of a [`list_card`].
 pub fn list_row(id: impl Into<ElementId>, theme: &Theme) -> Stateful<Div> {
     let hover = theme.list_hover;
