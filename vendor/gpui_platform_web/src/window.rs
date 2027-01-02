@@ -664,7 +664,7 @@ fn document_visibility(browser_window: &web_sys::Window) -> WindowVisibility {
     }
 }
 
-fn document_is_active(browser_window: &web_sys::Window) -> bool {
+pub(crate) fn document_is_active(browser_window: &web_sys::Window) -> bool {
     document_visibility(browser_window).is_visible()
         && browser_window
             .document()
@@ -877,9 +877,10 @@ impl PlatformWindow for WebWindow {
         None
     }
 
-    fn activate(&self) {
-        self.inner.state.borrow_mut().is_active = true;
-    }
+    // Diddy patch: whether the window is active follows the page alone. Upstream marks it active
+    // here without telling GPUI, and the focus that comes later then changes nothing: no redraw, so
+    // what stood still stays so.
+    fn activate(&self) {}
 
     fn is_active(&self) -> bool {
         self.inner.state.borrow().is_active
