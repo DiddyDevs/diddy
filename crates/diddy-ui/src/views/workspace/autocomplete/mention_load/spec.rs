@@ -3,14 +3,27 @@ use diddy_spec::{Model, Rule, check};
 use super::*;
 
 /// One composer. Its room changes `world` times, the user looks at another
-/// room and comes back once, and switches the account there and back.
+/// room and comes back once, and switches the account there and back. A request
+/// made while nobody is shown reads the stored names too.
 struct Mentions;
 
 const CHANGES: u8 = 2;
 const SWITCHES: u8 = 2;
 
-/// Whose member list it is, and after which change it was read.
-type List = (bool, u8);
+/// Whose member list it is, after which change it was read, and whether it is
+/// the whole one and not only the stored names.
+type List = (bool, u8, bool);
+
+/// The stored names on their way. They arrive before or after the answer. Only
+/// one read is followed at a time: failing and asking again would pile them up
+/// without end.
+#[derive(Clone, Debug)]
+struct Read {
+    request: Request,
+    list: List,
+    /// Of the latest request since the room was opened.
+    current: bool,
+}
 
 #[derive(Clone, Debug)]
 struct Pending {
@@ -31,6 +44,7 @@ struct Pending {
 struct State {
     load: Load<List>,
     pending: Vec<Pending>,
+    reads: Vec<Read>,
     account: bool,
     /// An `@` word is being typed.
     open: bool,
@@ -46,6 +60,7 @@ enum Action {
     Type,
     Close,
     Sync,
+    Stored(usize),
     Answer(usize),
     Fail(usize),
     Rest(usize),
@@ -63,8 +78,13 @@ fn place(account: bool) -> Place {
 impl State {
     fn begin(&mut self) {
         if let Some(request) = self.load.begin(place(self.account)) {
-            for earlier in &mut self.pending {
-                earlier.current = false;
+            self.supersede();
+            if self.load.members().is_empty() && self.reads.is_empty() {
+                self.reads.push(Read {
+                    request: request.clone(),
+                    list: (self.account, self.world, false),
+                    current: true,
+                });
             }
             self.pending.push(Pending {
                 request,
@@ -78,9 +98,19 @@ impl State {
         }
     }
 
+    /// No earlier request is the latest one any more.
+    fn supersede(&mut self) {
+        for pending in &mut self.pending {
+            pending.current = false;
+        }
+        for read in &mut self.reads {
+            read.current = false;
+        }
+    }
+
     fn answer(&mut self, i: usize, arrived: bool) {
         let pending = &self.pending[i];
-        let members = arrived.then(|| vec![(pending.account, pending.world)]);
+        let members = arrived.then(|| vec![(pending.account, pending.world, true)]);
         if !arrived && pending.current {
             self.failed = true;
         }
@@ -124,6 +154,7 @@ impl Model for Mentions {
         if s.switches < SWITCHES {
             actions.push(Action::Switch);
         }
+        actions.extend((0..s.reads.len()).map(Action::Stored));
         for (i, pending) in s.pending.iter().enumerate() {
             if pending.resting {
                 actions.push(Action::Rest(i));
@@ -135,7 +166,10 @@ impl Model for Mentions {
     }
 
     fn must_happen(&self, action: &Action) -> bool {
-        matches!(action, Action::Answer(_) | Action::Rest(_))
+        matches!(
+            action,
+            Action::Stored(_) | Action::Answer(_) | Action::Rest(_)
+        )
     }
 
     fn apply(&self, s: &mut State, action: &Action) {
@@ -151,6 +185,11 @@ impl Model for Mentions {
                     s.begin();
                 }
             }
+            Action::Stored(i) => {
+                let read = s.reads.remove(i);
+                s.load
+                    .stored(&read.request, Some(&place(s.account)), vec![read.list]);
+            }
             Action::Answer(i) => s.answer(i, true),
             Action::Fail(i) => s.answer(i, false),
             Action::Rest(i) => {
@@ -163,9 +202,7 @@ impl Model for Mentions {
                 s.load = Load::default();
                 s.reopened = true;
                 s.failed = false;
-                for pending in &mut s.pending {
-                    pending.current = false;
-                }
+                s.supersede();
                 s.leave();
             }
             Action::Switch => {
@@ -197,7 +234,7 @@ impl Model for Mentions {
                         || s.load
                             .members()
                             .iter()
-                            .all(|(account, _)| *account != after.account)
+                            .all(|(account, ..)| *account != after.account)
                         || !after.load.members().is_empty()
                 },
             ),
@@ -209,7 +246,7 @@ impl Model for Mentions {
                         || s.load
                             .members()
                             .iter()
-                            .all(|(account, _)| *account == s.account)
+                            .all(|(account, ..)| *account == s.account)
                 },
             ),
             Rule::always(
@@ -219,8 +256,26 @@ impl Model for Mentions {
             ),
             Rule::settled(
                 "an open menu ends up with the latest members",
-                "◇□ (open ∧ ¬failed ⇒ shown = {(account, world)})",
-                |_, s: &State| !s.open || s.failed || s.load.members() == [(s.account, s.world)],
+                "◇□ (open ∧ ¬failed ⇒ shown = {(account, world, whole)})",
+                |_, s: &State| {
+                    !s.open || s.failed || s.load.members() == [(s.account, s.world, true)]
+                },
+            ),
+            Rule::step(
+                "stored names only fill an empty menu of their own request",
+                "□ (a = stored(r) ⇒ shown′ = if current(r) ∧ account(r) = account ∧ shown = ∅ \
+                 then names(r) else shown)",
+                |_, s: &State, action: &Action, after: &State| {
+                    let Action::Stored(i) = *action else {
+                        return true;
+                    };
+                    let read = &s.reads[i];
+                    if read.current && read.list.0 == s.account && s.load.members().is_empty() {
+                        after.load.members() == [read.list]
+                    } else {
+                        after.load.members() == s.load.members()
+                    }
+                },
             ),
         ]
     }

@@ -159,6 +159,26 @@ impl Core {
         })
     }
 
+    /// [`Core::room_members`] as far as the store knows them, without asking the
+    /// server: lazy loading only syncs the members that recent messages need, so
+    /// this is what a menu shows until the whole list is here. `None` if the
+    /// store has them all, as `room_members` then answers without the server.
+    pub fn room_members_stored(&self, room_id: String) -> super::CoreFuture<Option<RoomMembers>> {
+        let core = self.clone();
+        self.run(async move {
+            let client = core.client().await?;
+            let room = super::membership::find_room(&client, &room_id)?;
+            if room.are_members_synced() {
+                return Ok(None);
+            }
+            let tags = local_role_tags(&room).await;
+            let bots = core.inner.bots.known(room.room_id());
+            read_members(&room, false, &tags, &bots, false)
+                .await
+                .map(Some)
+        })
+    }
+
     /// Every member once, also those who left, were kicked or are banned, for
     /// the room settings. Like [`Core::room_members`] it leaves the member
     /// panel alone, which may show another room.

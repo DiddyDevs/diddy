@@ -1,6 +1,7 @@
 //! The members offered for `@` and the request that loads them: one at a time
 //! per composer. What is shown stays until newer members are here, so a busy
-//! room does not close the menu under somebody who is typing a name.
+//! room does not close the menu under somebody who is typing a name. While
+//! nobody is shown, the names already stored stand in for the answer.
 use std::rc::Rc;
 
 #[cfg(test)]
@@ -101,6 +102,22 @@ impl<M> Load<M> {
             return false;
         }
         self.can_notify_room = can_notify_room;
+        true
+    }
+
+    /// The names the store had when the request was made. They are part of the
+    /// list at most, so they only fill a menu that shows nobody, also if they
+    /// come after the answer. Returns whether they are shown now.
+    pub(super) fn stored(
+        &mut self,
+        request: &Request,
+        here: Option<&Place>,
+        members: Vec<M>,
+    ) -> bool {
+        if !self.accepts(request, here) || !self.members.is_empty() {
+            return false;
+        }
+        self.members = members;
         true
     }
 
@@ -210,6 +227,28 @@ mod tests {
         assert_eq!(load.members(), ["bob"]);
         assert!(load.can_notify_room());
         assert!(load.begin(here).is_some());
+    }
+
+    #[test]
+    fn stored_names_only_fill_an_empty_menu() {
+        let here = place("alice");
+        let mut load = Load::default();
+        let first = load.begin(here.clone()).unwrap();
+        assert!(load.stored(&first, Some(&here), vec!["bob"]));
+        assert_eq!(load.members(), ["bob"]);
+        // The request is still under way.
+        assert!(load.begin(here.clone()).is_none());
+        assert!(load.answer(&first, Some(&here), Some(vec!["bob", "carol"])));
+        assert_eq!(load.members(), ["bob", "carol"]);
+        assert!(!load.stored(&first, Some(&here), vec!["bob"]));
+        assert_eq!(load.members(), ["bob", "carol"]);
+
+        let mut load = Load::default();
+        let old = load.begin(here.clone()).unwrap();
+        assert!(!load.stored(&old, Some(&place("bob")), vec!["carol"]));
+        load.begin(place("bob")).unwrap();
+        assert!(!load.stored(&old, Some(&here), vec!["carol"]));
+        assert!(load.members().is_empty());
     }
 
     #[test]
