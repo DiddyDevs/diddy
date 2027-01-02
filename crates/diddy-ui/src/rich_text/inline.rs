@@ -109,10 +109,18 @@ pub struct EndRoom {
     pub extra: f32,
 }
 
+/// What a paragraph is drawn from.
+pub enum Source {
+    /// The flow is built in every frame, for it depends on more than the runs.
+    Runs(Vec<InlineRun>),
+    /// The flow of runs that are fixed ([`flow::is_fixed`]), built once.
+    Fixed(Rc<Flow>),
+}
+
 /// A paragraph of runs, drawn as one flow.
 pub struct InlineFlow {
     id: ElementId,
-    runs: Vec<InlineRun>,
+    source: Source,
     palette: Palette,
     env: Env,
     scope: String,
@@ -126,14 +134,14 @@ impl InlineFlow {
     pub fn new(
         id: impl Into<ElementId>,
         scope: String,
-        runs: Vec<InlineRun>,
+        source: Source,
         palette: Palette,
         env: Env,
         unit: usize,
     ) -> Self {
         Self {
             id: id.into(),
-            runs,
+            source,
             palette,
             env,
             scope,
@@ -212,8 +220,12 @@ impl Element for InlineFlow {
         let font_size = f32::from(style.font_size.to_pixels(window.rem_size()));
         // The size a note is drawn at (`note_element`).
         let note_size = f32::from(fs(flow::NOTE_SIZE).to_pixels(window.rem_size()));
-        let has_slots = self
-            .runs
+        // Fixed runs have nothing that is looked up below.
+        let runs: &[InlineRun] = match &self.source {
+            Source::Runs(runs) => runs,
+            Source::Fixed(_) => &[],
+        };
+        let has_slots = runs
             .iter()
             .any(|run| run.style.muted || run.image.as_ref().is_some_and(|image| image.emoticon));
         let (wide, narrow) = if has_slots || self.end.is_some() {
@@ -228,8 +240,7 @@ impl Element for InlineFlow {
         let revealed = flow::revealed_ordinals(&self.env.revealed.borrow(), &self.scope);
         let is_revealed = move |ordinal: usize| revealed.contains(&ordinal);
         let notes: Vec<(String, f32)> = if has_slots {
-            self.runs
-                .iter()
+            runs.iter()
                 .filter(|run| run.style.muted)
                 .map(|run| {
                     (
@@ -255,8 +266,7 @@ impl Element for InlineFlow {
             spaces(width)
         };
         let failed_images: HashSet<&str> = if has_slots {
-            self.runs
-                .iter()
+            runs.iter()
                 .filter_map(|run| run.image.as_ref())
                 .filter(|image| image.emoticon)
                 .filter(|image| {
@@ -275,16 +285,20 @@ impl Element for InlineFlow {
             HashSet::new()
         };
         let failed = |image: &InlineImage| failed_images.contains(image.mxc.as_str());
-        let mut flow = flow::build(
-            &self.runs,
-            &FlowContext {
-                mentions: &self.env.mentions,
-                revealed: &is_revealed,
-                reserve: &reserve,
-                failed: &failed,
-            },
-        );
+        let mut flow = match &self.source {
+            Source::Fixed(flow) => flow.clone(),
+            Source::Runs(runs) => Rc::new(flow::build(
+                runs,
+                &FlowContext {
+                    mentions: &self.env.mentions,
+                    revealed: &is_revealed,
+                    reserve: &reserve,
+                    failed: &failed,
+                },
+            )),
+        };
         if flow.text.is_empty() {
+            let flow = Rc::make_mut(&mut flow);
             // Nothing to draw, but the paragraph still needs a line.
             flow.text.push('\u{200B}');
             flow.parts.push(flow::Part {
@@ -295,7 +309,8 @@ impl Element for InlineFlow {
         if let Some(end) = &self.end {
             let size = f32::from(fs(end.size).to_pixels(window.rem_size()));
             let width = measure_text(window, cx, &end.text, size) + end.extra;
-            flow.leave_room(&spaces(width));
+            // A copy: how wide the room is can change.
+            Rc::make_mut(&mut flow).leave_room(&spaces(width));
         }
 
         let hovered_range = hovered
@@ -320,7 +335,6 @@ impl Element for InlineFlow {
             .with_highlights(highlights.collect::<Vec<_>>())
             .with_font_family_overrides(families);
         let (layout_id, ()) = styled.request_layout(None, inspector_id, window, cx);
-        let flow = Rc::new(flow);
         (layout_id, Laid { flow, styled })
     }
 
