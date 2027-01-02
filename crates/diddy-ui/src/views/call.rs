@@ -576,6 +576,11 @@ impl CallView {
             });
             if !keep && let Some(old) = painted.image.take() {
                 let _ = window.drop_image(old);
+                // The browser hands a still picture over once: without this, a preview that
+                // is shown again would stay empty.
+                if cfg!(target_family = "wasm") {
+                    painted.slot.release();
+                }
             }
             keep
         });

@@ -730,13 +730,17 @@ impl Actor {
                 (!is_ours).then(|| view.identities.get(member).cloned().unwrap_or_default());
             let screen = *source == VideoSource::ScreenShare;
             let request = video.slot.request_waiting();
-            if request.is_some()
-                && let Some(newest) = self.page.look(identities.clone(), screen)
-                && newest != video.newest
-                && let [_, width, height] = newest[..]
+            if let Some(request) = request
+                && let Some(mut newest) = self.page.look(identities.clone(), screen)
             {
-                video.demand.arrived((width as u32, height as u32));
-                video.newest = newest;
+                // A viewer who came anew has no picture: the same one is news to it.
+                newest.push(f64::from(request.viewer));
+                if newest != video.newest
+                    && let [_, width, height, _] = newest[..]
+                {
+                    video.demand.arrived((width as u32, height as u32));
+                    video.newest = newest;
+                }
             }
             let step = video.demand.step(request, now);
             if let (Some(size), Some(request)) = (step.convert, request) {
@@ -754,8 +758,12 @@ impl Actor {
                         };
                         video.slot.answer(request, frame);
                     }
-                    Ok(None) => {}
-                    Err(error) => debug!("no picture of {member}: {}", words(&error)),
+                    // A still picture is not new again by itself: look anew next time.
+                    Ok(None) => video.newest.clear(),
+                    Err(error) => {
+                        video.newest.clear();
+                        debug!("no picture of {member}: {}", words(&error));
+                    }
                 }
             }
             video.again_at = step.again_at;
