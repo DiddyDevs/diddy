@@ -84,6 +84,10 @@ impl Chain {
 const BROKEN_AFTER: u32 = 100;
 
 impl Processing {
+    pub fn cancels_echo(&self) -> bool {
+        self.echo_cancellation.load(Ordering::Relaxed)
+    }
+
     pub fn new(settings: VoiceSettings) -> Self {
         let aec = settings.processing().echo_cancellation;
         Self {
@@ -120,7 +124,7 @@ impl Processing {
     }
 
     fn far_end(&self, frame: &mut [i16]) {
-        if !self.echo_cancellation.load(Ordering::Relaxed) {
+        if !self.cancels_echo() {
             return;
         }
         let mut chain = self.chain.lock().unwrap_or_else(PoisonError::into_inner);
@@ -742,7 +746,7 @@ impl MixSource {
         crate::meter::output().record_f32(&mono);
         // The echo canceller needs to know what the speakers play (skip the
         // stack conversion + mutex entirely when echo cancellation is off).
-        if self.processing.echo_cancellation.load(Ordering::Relaxed) {
+        if self.processing.cancels_echo() {
             let mut reference = [0_i16; FRAME_SAMPLES];
             for (dst, &sample) in reference.iter_mut().zip(&mono) {
                 *dst = f32_to_i16(sample);

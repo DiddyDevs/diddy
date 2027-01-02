@@ -802,6 +802,7 @@ impl Actor {
             keyed: &self.keyed,
             refused: &self.refused,
             verified_only: self.options.verified_devices_only,
+            talking_muted: false,
             reactions: &self.reactions,
         });
         view.mic_problem = self.own.microphone.as_deref().map(rules::mic_problem);

@@ -8,7 +8,7 @@ use gpui::Action as _;
 use gpui::prelude::*;
 use gpui::{
     Anchor, AnyElement, Bounds, Div, FontWeight, MouseButton, Pixels, Point, SharedString,
-    Stateful, Window, canvas, div, point, px,
+    Stateful, Window, canvas, div, point, px, relative,
 };
 
 use super::companion_dialog::{CompanionDialog, CompanionDialogClosed};
@@ -538,6 +538,7 @@ impl CallView {
             .when(!phone, |card| card.child(divider(&theme)))
             .child(self.leave_button(session, bar.leave_label.then_some(label), cx));
         v_flex()
+            .relative()
             .flex_none()
             .items_center()
             .gap(px(8.))
@@ -623,6 +624,29 @@ impl CallView {
             self.dismissed_notice = None;
         }
         let mut toasts = Vec::new();
+        if call_state::muted_talk_shown(
+            session,
+            crate::push_to_talk::starts_closed(cx),
+            self.state.read(cx).calls.phone_microphone().is_some(),
+        ) {
+            // Float above the bar so the tiles keep their size when the hint expires.
+            toasts.push(
+                toast(
+                    diddy_i18n::t!("You are muted, nobody hears you.").into(),
+                    true,
+                )
+                .absolute()
+                .bottom(relative(1.))
+                .child(
+                    action(
+                        "muted-talk-unmute",
+                        diddy_i18n::t!("Turn on microphone").into(),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| press_microphone(&this.state, cx))),
+                )
+                .into_any_element(),
+            );
+        }
         if let Some(problem) = session
             .mic_problem
             .filter(|problem| self.dismissed_mic_problem != Some(*problem))

@@ -95,7 +95,16 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
     let room_id = session.room_id.clone();
     let sharing = session.screen_sharing;
     let camera = app.calls.phone_camera().unwrap_or(session.camera_on);
-    let status = status_label(&session.status);
+    let hint = call_state::muted_talk_shown(
+        &session,
+        crate::push_to_talk::starts_closed(cx),
+        app.calls.phone_microphone().is_some(),
+    );
+    let status = if hint {
+        Some(diddy_i18n::t!("You are muted"))
+    } else {
+        status_label(&session.status)
+    };
 
     let button = |id: &'static str, glyph: Icon, tone: Tone, tip: String| {
         let (bg, fg) = match tone {
@@ -158,7 +167,7 @@ pub fn call_panel(state: &Entity<AppState>, cx: &gpui::App) -> Option<AnyElement
                 h_flex()
                     .gap(px(6.))
                     .text_size(fs(font_size::CAPTION))
-                    .text_color(if session.status == CallStatus::Reconnecting {
+                    .text_color(if hint || session.status == CallStatus::Reconnecting {
                         theme.warning
                     } else {
                         theme.success
