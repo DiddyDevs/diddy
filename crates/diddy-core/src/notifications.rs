@@ -185,6 +185,7 @@ impl Notifications {
                             title,
                             body,
                             is_highlight: notification.actions.iter().any(Action::is_highlight),
+                            with_sound: with_sound(&notification.actions),
                         });
                     }
                 }
@@ -296,6 +297,10 @@ fn thread_root(content: &Value) -> Option<String> {
 
 fn should_notify(actions: &[Action]) -> bool {
     actions.iter().any(Action::should_notify)
+}
+
+fn with_sound(actions: &[Action]) -> bool {
+    actions.iter().any(|action| action.sound().is_some())
 }
 
 fn is_live(
@@ -414,6 +419,30 @@ mod tests {
         serde::Raw,
         uint,
     };
+
+    #[test]
+    fn only_sound_mode_requests_a_sound() {
+        use crate::notify_modes::{NotifyMode, actions_for};
+
+        for highlight in [false, true] {
+            assert!(with_sound(&actions_for(NotifyMode::Sound, highlight)));
+            assert!(!with_sound(&actions_for(NotifyMode::Silent, highlight)));
+            assert!(!with_sound(&actions_for(NotifyMode::Off, highlight)));
+        }
+    }
+
+    #[test]
+    fn default_rules_sound_for_direct_messages_and_personal_mentions() {
+        use matrix_sdk::ruma::push::ConditionalPushRule;
+
+        let me = UserId::parse(ME).unwrap();
+        assert!(with_sound(&ConditionalPushRule::room_one_to_one().actions));
+        assert!(!with_sound(&ConditionalPushRule::message().actions));
+        assert!(with_sound(
+            &ConditionalPushRule::is_user_mention(&me).actions
+        ));
+        assert!(!with_sound(&ConditionalPushRule::is_room_mention().actions));
+    }
 
     #[test]
     fn only_live_messages_from_other_users_are_eligible() {

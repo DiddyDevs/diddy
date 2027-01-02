@@ -1051,6 +1051,7 @@ impl AppState {
                 title,
                 body,
                 is_highlight,
+                with_sound,
             } => {
                 if !account.session_expired && account.core.notifications_allowed_in(&room_id) {
                     let account_id = account.account_id();
@@ -1064,13 +1065,15 @@ impl AppState {
                     );
                     let content = crate::settings::get(cx).notification_content;
                     let title = desktop::naming_account(content, &title, account.label());
-                    let sound = message_sound(is_highlight);
+                    let sound = message_sound(is_highlight, with_sound);
                     let alert = Alert {
-                        sound: Some(sound),
+                        sound,
                         behind: true,
                     };
                     desktop::show_notification(&account_id, room_id, title, body, alert, cx);
-                    phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    if let Some(sound) = sound {
+                        phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    }
                 }
                 return;
             }
@@ -2386,9 +2389,10 @@ impl AppState {
                 title,
                 body,
                 is_highlight,
+                with_sound,
             } => {
                 if !self.session_expired && self.core.notifications_allowed_in(&room_id) {
-                    let sound = message_sound(is_highlight);
+                    let sound = message_sound(is_highlight, with_sound);
                     let tag = desktop::notification_tag(&self.core.account_id(), &room_id);
                     self.notified.note_message(
                         tag.clone(),
@@ -2418,13 +2422,15 @@ impl AppState {
                             title,
                             body,
                             Alert {
-                                sound: Some(sound),
+                                sound,
                                 behind: false,
                             },
                             cx,
                         );
                     }
-                    phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    if let Some(sound) = sound {
+                        phone_alerts::play_arrival(sound, self.window_focused, cx);
+                    }
                 }
                 return;
             }
@@ -2592,12 +2598,12 @@ fn announce_incoming_call(
     }
 }
 
-fn message_sound(is_highlight: bool) -> AppSound {
-    if is_highlight {
+fn message_sound(is_highlight: bool, with_sound: bool) -> Option<AppSound> {
+    with_sound.then_some(if is_highlight {
         AppSound::Mention
     } else {
         AppSound::Message
-    }
+    })
 }
 
 #[cfg(test)]
@@ -2605,6 +2611,14 @@ mod tests {
     use diddy_core::InviteKind;
 
     use super::*;
+
+    #[test]
+    fn highlights_choose_the_sound_only_when_requested() {
+        assert_eq!(message_sound(false, false), None);
+        assert_eq!(message_sound(true, false), None);
+        assert_eq!(message_sound(false, true), Some(AppSound::Message));
+        assert_eq!(message_sound(true, true), Some(AppSound::Mention));
+    }
 
     #[test]
     fn reopening_stops_at_the_selected_room_even_when_open() {
