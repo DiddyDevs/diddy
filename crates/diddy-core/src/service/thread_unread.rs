@@ -748,7 +748,7 @@ impl Watch {
             if badge_event.is_read_position() {
                 continue;
             }
-            let Some((root, time)) = reply else {
+            let Some((root, time)) = reply.as_ref() else {
                 continue;
             };
             if !read_up_to.contains_key(root) {
