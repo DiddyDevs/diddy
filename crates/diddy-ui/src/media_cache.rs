@@ -172,11 +172,9 @@ fn still(
             return;
         }
         let decoded = match (result, decoder) {
-            (Ok(bytes), Some(worker)) => Some(
-                worker
-                    .run(move || crate::preview_shrink::decode(&bytes, side))
-                    .await,
-            ),
+            (Ok(bytes), Some(worker)) => {
+                Some(worker.still(bytes, side).await.map(|(frame, _)| frame))
+            }
             (Ok(_), None) => None,
             (Err(err), _) => {
                 tracing::debug!("loading preview failed: {err:#}");

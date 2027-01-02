@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use diddy_core::{LinkCard, PreviewImage, link_preview::Consent};
-use gpui::{App, AppContext as _, EntityId, Global, RenderImage};
+use gpui::{App, EntityId, Global, RenderImage};
 
 use crate::media_budget::{self, Key};
 use crate::picture_retry;
@@ -206,11 +206,7 @@ pub fn picture(image: &PreviewImage, view: Option<EntityId>, cx: &mut App) -> Op
         }
         let decoded = match result {
             Ok(bytes) => {
-                let frame = cx
-                    .background_spawn(async move {
-                        preview_shrink::decode(&bytes, preview_shrink::side())
-                    })
-                    .await;
+                let frame = crate::media_decoder::still(bytes, preview_shrink::side(), cx).await;
                 Some(frame.map(|frame| {
                     let size = frame.buffer().dimensions();
                     Picture {

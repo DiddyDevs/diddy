@@ -9,6 +9,7 @@
 use std::io::Cursor;
 
 use image::codecs::gif::GifDecoder;
+use image::metadata::Orientation;
 use image::{
     AnimationDecoder as _, DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, Limits,
 };
@@ -154,6 +155,54 @@ pub fn decode(bytes: &[u8]) -> Option<(PictureFormat, DynamicImage)> {
         picture.apply_orientation(orientation);
     }
     Some((PictureFormat::Image(format), picture))
+}
+
+/// A still picture, or the first frame of a moving one, as [`decode`] will
+/// return it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Upright {
+    pub format: ImageFormat,
+    pub width: u32,
+    pub height: u32,
+    /// The file has it turned or mirrored and says so.
+    pub turned: bool,
+}
+
+/// Reads from the headers what [`decode`] will return, for a decoder that
+/// has no limits of its own (a browser's). `None` for a picture that is
+/// too big, damaged, or not one the `image` crate reads.
+pub fn upright(bytes: &[u8]) -> Option<Upright> {
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let format = reader.format()?;
+    if format == ImageFormat::Gif {
+        check_gif(bytes)?;
+    }
+    reader.limits(limits());
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    let canvas = u64::from(width) * u64::from(height) * FRAME_PIXEL_BYTES;
+    if width.max(height) > MAX_SIDE || canvas.max(decoder.total_bytes()) > MAX_DECODED_BYTES {
+        return None;
+    }
+    let orientation = decoder.orientation().ok()?;
+    let (width, height) = match orientation {
+        Orientation::Rotate90
+        | Orientation::Rotate270
+        | Orientation::Rotate90FlipH
+        | Orientation::Rotate270FlipH => (height, width),
+        Orientation::NoTransforms
+        | Orientation::Rotate180
+        | Orientation::FlipHorizontal
+        | Orientation::FlipVertical => (width, height),
+    };
+    Some(Upright {
+        format,
+        width,
+        height,
+        turned: orientation != Orientation::NoTransforms,
+    })
 }
 
 /// How many frames a picture has, counted from its container: the image
@@ -442,6 +491,49 @@ mod tests {
         let wide = png_claiming(MAX_SIDE, MAX_SIDE);
         assert!(!fits(&wide, MAX_DECODED_BYTES));
         assert!(decode(&wide).is_none());
+        for refused in [bomb, wide] {
+            assert_eq!(upright(&refused), None);
+        }
+    }
+
+    /// A 40 × 30 JPEG with this EXIF orientation.
+    fn jpeg_turned(orientation: u8) -> Vec<u8> {
+        let mut jpeg = Vec::new();
+        DynamicImage::new_rgb8(40, 30)
+            .write_to(&mut Cursor::new(&mut jpeg), ImageFormat::Jpeg)
+            .expect("jpeg");
+        let mut exif = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01".to_vec();
+        // Tag 0x0112, one SHORT, padded; no further directory.
+        exif.extend_from_slice(&[1, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0]);
+        let mut turned = jpeg[..2].to_vec();
+        turned.extend_from_slice(&[0xFF, 0xE1, 0, exif.len() as u8 + 2]);
+        turned.extend_from_slice(&exif);
+        turned.extend_from_slice(&jpeg[2..]);
+        turned
+    }
+
+    #[test]
+    fn the_headers_tell_the_size_a_picture_is_decoded_to() {
+        for orientation in 1..=8 {
+            let bytes = jpeg_turned(orientation);
+            let upright = upright(&bytes).expect("header");
+            let (_, picture) = decode(&bytes).expect("jpeg");
+            assert_eq!(
+                (upright.width, upright.height),
+                (picture.width(), picture.height()),
+                "{orientation}"
+            );
+            assert_eq!(upright.width == 30, orientation >= 5, "{orientation}");
+            assert_eq!(upright.turned, orientation != 1, "{orientation}");
+        }
+        // A moving picture counts as its first frame.
+        let moving = upright(&gif(5, 8)).expect("gif");
+        assert_eq!((moving.width, moving.height, moving.turned), (8, 8, false));
+        // Left to our own decoder.
+        assert_eq!(upright(&gif_then(&[])), None);
+        assert_eq!(upright(b"not a picture"), None);
+        let heic = include_bytes!("fixtures/heif/rotated.heic");
+        assert_eq!(upright(heic), None);
     }
 
     #[test]

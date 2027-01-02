@@ -6,6 +6,7 @@ import "./background.js";
 import "./login.js";
 import "./sounds.js";
 import "./video.js";
+import "./pictures.js";
 import {preparePlugins} from "./plugins.js";
 import "./calls.js";
 // Loads the app and says in words what went wrong when it cannot. A module of

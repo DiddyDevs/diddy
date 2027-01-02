@@ -467,10 +467,7 @@ impl LoginView {
             let request = core.fetch_login_icon(url.clone());
             cx.spawn(async move |this, cx| {
                 let image = match request.await {
-                    Ok(bytes) => cx
-                        .background_spawn(async move {
-                            crate::preview_shrink::decode(&bytes, ICON_SIDE)
-                        })
+                    Ok(bytes) => crate::media_decoder::still(bytes, ICON_SIDE, cx)
                         .await
                         .map(|frame| Arc::new(RenderImage::new(vec![frame]))),
                     Err(err) => {

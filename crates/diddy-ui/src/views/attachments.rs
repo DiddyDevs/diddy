@@ -473,11 +473,20 @@ impl Attachments {
 
     fn load_preview(&self, id: u64, source: AttachmentSource, cx: &mut Context<Self>) {
         let film = self.is_film(id);
+        let side = crate::preview_shrink::side();
+        #[cfg(not(target_family = "wasm"))]
         let decoded = cx.background_spawn(async move {
             if film {
                 return diddy_core::video_picture(source).map(video_card);
             }
-            crate::preview_shrink::decode(&source.read()?, crate::preview_shrink::side())
+            crate::preview_shrink::decode(&source.read()?, side)
+        });
+        #[cfg(target_family = "wasm")]
+        let decoded = cx.spawn(async move |_, cx| {
+            if film {
+                return diddy_core::video_picture(source).map(video_card);
+            }
+            crate::media_decoder::still(source.read()?, side, cx).await
         });
         self.finish_preview(id, decoded, cx);
     }

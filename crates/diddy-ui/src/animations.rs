@@ -364,11 +364,14 @@ async fn decode_whole(
     pace: Pace,
     cx: &gpui::AsyncApp,
 ) -> Option<First> {
-    cx.background_executor()
+    let file = bytes.clone();
+    let first = cx
+        .background_executor()
         .spawn_with_priority(gpui::Priority::Low, async move {
             whole_film(&bytes, side, shape, pace).or_else(|| first_frame(bytes, side))
         })
-        .await
+        .await;
+    or_still(first, file, side, cx).await
 }
 
 /// Forgets a moving picture on its way that nothing shows any more, so that drawing it asks
@@ -476,7 +479,11 @@ fn load(reel: Reel, side: u32, view: Option<EntityId>, cx: &mut App) {
             (Ok(bytes), _) if let (Some(pace), Some(turn)) = (at_once, turn) => {
                 Some(decode_whole(turn, bytes, side, shape, pace, cx).await)
             }
-            (Ok(bytes), Some(worker)) => Some(worker.run(move || first_frame(bytes, side)).await),
+            (Ok(bytes), Some(worker)) => {
+                let file = bytes.clone();
+                let first = worker.run(move || first_frame(bytes, side)).await;
+                Some(or_still(first, file, side, cx).await)
+            }
             (Ok(_), None) => None,
             (Err(err), _) => {
                 tracing::debug!("loading a moving picture failed: {err:#}");
@@ -657,6 +664,17 @@ struct First {
     extra: usize,
 }
 
+impl First {
+    /// Of a picture that is not played.
+    fn still(frame: Frame) -> Self {
+        Self {
+            frame,
+            moves: None,
+            extra: 0,
+        }
+    }
+}
+
 enum Moves {
     Playable(Playable),
     /// The other frames.
@@ -693,7 +711,33 @@ pub(crate) fn moves(bytes: &[u8]) -> bool {
     image_limits::measure(bytes).is_some_and(|measure| playable(&measure))
 }
 
+/// The first frame of a picture, or all there is of a still one. In a browser `None` for a still
+/// one: see [`or_still`].
 fn first_frame(bytes: Arc<Vec<u8>>, side: u32) -> Option<First> {
+    film_start(bytes.clone(), side).or_else(|| {
+        if cfg!(target_family = "wasm") {
+            return None;
+        }
+        crate::preview_shrink::decode(&bytes, side).map(First::still)
+    })
+}
+
+/// `first`, or in a browser the still picture in `file`, which it decodes off the page's thread.
+async fn or_still(
+    first: Option<First>,
+    file: Arc<Vec<u8>>,
+    side: u32,
+    cx: &gpui::AsyncApp,
+) -> Option<First> {
+    if first.is_some() || !cfg!(target_family = "wasm") {
+        return first;
+    }
+    let still = crate::media_decoder::still(file, side, cx).await;
+    still.map(First::still)
+}
+
+/// The first frame of a picture that is played.
+fn film_start(bytes: Arc<Vec<u8>>, side: u32) -> Option<First> {
     let file = File(bytes);
     if let Some(measure) = image_limits::measure(&file.0).filter(playable) {
         // Scaling a frame takes longer than decoding it, twenty times a second:
@@ -714,11 +758,7 @@ fn first_frame(bytes: Arc<Vec<u8>>, side: u32) -> Option<First> {
             });
         }
     }
-    crate::preview_shrink::decode(&file.0, side).map(|frame| First {
-        frame,
-        moves: None,
-        extra: 0,
-    })
+    None
 }
 
 /// What of a picture is kept when all its frames are.
