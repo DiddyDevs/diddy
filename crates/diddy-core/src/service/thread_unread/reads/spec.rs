@@ -108,8 +108,10 @@ fn receipt(place: usize, event: usize) -> Vec<News> {
     let (target, _) = EVENTS[event];
     let content = json!({ target: { "m.read": { "@me:x": receipt } } });
     let raw = Raw::new(&json!({ "type": "m.receipt", "content": content }));
-    let mut update = JoinedRoomUpdate::default();
-    update.ephemeral = vec![raw.expect("JSON").cast_unchecked()];
+    let update = JoinedRoomUpdate {
+        ephemeral: vec![raw.expect("JSON").cast_unchecked()],
+        ..Default::default()
+    };
     News::of_sync(&update, user_id!("@me:x"))
 }
 
