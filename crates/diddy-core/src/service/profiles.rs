@@ -11,9 +11,9 @@ mod contacts;
 mod publish;
 
 use diddy_i18n::t;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 use web_time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -26,7 +26,7 @@ use matrix_sdk::ruma::{
     api::error::ErrorKind,
 };
 use serde_json::Value;
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tracing::{debug, warn};
 
 use super::{Core, CoreFuture};
@@ -45,17 +45,107 @@ use crate::profile::{
 const GIVER_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const MAX_CACHED_GIVERS: usize = 512;
 
+/// Which of those waiting gets the next free slot.
+#[derive(Clone, Copy)]
+enum Order {
+    /// Who asked last, as their row is the most likely to still be on screen.
+    /// The others are served when no newer one waits.
+    NewestFirst,
+    Arrival,
+}
+
+/// Lets a bounded number of requests run at a time, the others wait in [`Order`].
+struct Slots(Arc<std::sync::Mutex<Queue>>);
+
+struct Queue {
+    order: Order,
+    free: usize,
+    /// In the order they came. Empty while a slot is free.
+    waiting: VecDeque<oneshot::Sender<Slot>>,
+}
+
+/// One of the [`Slots`]; dropping it passes it on.
+struct Slot(Option<Arc<std::sync::Mutex<Queue>>>);
+
+impl Slots {
+    fn new(limit: usize, order: Order) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Queue {
+            order,
+            free: limit,
+            waiting: VecDeque::new(),
+        })))
+    }
+
+    /// Waits for a slot. Dropping the future gives up the place.
+    async fn acquire(&self) -> Result<Slot, oneshot::error::RecvError> {
+        let turn = {
+            let mut queue = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            if queue.free > 0 {
+                queue.free -= 1;
+                return Ok(Slot(Some(self.0.clone())));
+            }
+            let (sender, turn) = oneshot::channel();
+            queue.waiting.push_back(sender);
+            turn
+        };
+        turn.await
+    }
+
+    #[cfg(test)]
+    fn available_permits(&self) -> usize {
+        self.0.lock().unwrap().free
+    }
+
+    #[cfg(test)]
+    fn try_acquire_many(&self, count: u32) -> Option<Vec<Slot>> {
+        let mut queue = self.0.lock().unwrap();
+        queue.free = queue.free.checked_sub(count as usize)?;
+        Some((0..count).map(|_| Slot(Some(self.0.clone()))).collect())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let Some(shared) = self.0.take() else {
+            return;
+        };
+        loop {
+            let next = {
+                let mut queue = shared.lock().unwrap_or_else(PoisonError::into_inner);
+                let next = match queue.order {
+                    Order::NewestFirst => queue.waiting.pop_back(),
+                    Order::Arrival => queue.waiting.pop_front(),
+                };
+                if next.is_none() {
+                    queue.free += 1;
+                }
+                next
+            };
+            let Some(next) = next else {
+                return;
+            };
+            // A slot sent to a waiter that is dropped before taking it passes
+            // itself on.
+            match next.send(Slot(Some(shared.clone()))) {
+                Ok(()) => return,
+                // It gave up before; this one goes to the next.
+                Err(mut unsent) => unsent.0 = None,
+            }
+        }
+    }
+}
+
 /// Looking at the givers of badges must not block other users' profiles.
 struct ProfileLoads {
-    matrix: Semaphore,
-    extra: Semaphore,
+    matrix: Slots,
+    extra: Slots,
 }
 
 impl ProfileLoads {
-    fn new(limit: usize) -> Self {
+    fn new(limit: usize, order: Order) -> Self {
         Self {
-            matrix: Semaphore::new(limit),
-            extra: Semaphore::new(limit),
+            matrix: Slots::new(limit, order),
+            extra: Slots::new(limit, order),
         }
     }
 }
@@ -68,7 +158,8 @@ pub(crate) struct Profiles {
     /// The badge fields seen, by person.
     givers: std::sync::Mutex<GiverCache>,
     // Keep a card or a refresh after an edit out of the queue of rows
-    // scrolled past. Both queues are bounded and serve in arrival order.
+    // scrolled past. Both queues are bounded. Every request gets its turn: the
+    // UI does not ask again until its cache entry expires.
     rows: ProfileLoads,
     refreshes: ProfileLoads,
     /// Held while the own profile is read, changed, written back and published.
@@ -91,8 +182,8 @@ impl Default for Profiles {
         Self {
             cache: Default::default(),
             givers: Default::default(),
-            rows: ProfileLoads::new(4),
-            refreshes: ProfileLoads::new(2),
+            rows: ProfileLoads::new(4, Order::NewestFirst),
+            refreshes: ProfileLoads::new(2, Order::Arrival),
             writing: Default::default(),
             source: Default::default(),
             keeping_keys: Default::default(),
@@ -756,6 +847,117 @@ fn parse_mime(mime: &str) -> Result<mime::Mime> {
 /// room with the user, or it knows no presence of them.
 fn tells_no_presence(kind: Option<&ErrorKind>) -> bool {
     matches!(kind, Some(ErrorKind::Forbidden | ErrorKind::NotFound))
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use std::pin::pin;
+
+    use futures_util::FutureExt as _;
+
+    use super::*;
+
+    const ALICE: &str = "@alice:mock";
+    const BOB: &str = "@bob:mock";
+
+    /// The slot, if `waiter` has its turn. The first call puts it in the queue.
+    fn turn<F>(waiter: &mut F) -> Option<Slot>
+    where
+        F: Future<Output = Result<Slot, oneshot::error::RecvError>> + Unpin,
+    {
+        waiter.now_or_never().map(Result::unwrap)
+    }
+
+    /// Every order of eight times asking, finishing and giving up.
+    #[test]
+    fn rows_are_served_newest_first_and_all_of_them() {
+        const LIMIT: usize = 2;
+        const STEPS: u32 = 8;
+        for mut script in 0..4_u32.pow(STEPS) {
+            let slots = Slots::new(LIMIT, Order::NewestFirst);
+            let mut held = Vec::new();
+            // Oldest first.
+            let mut waiting = Vec::new();
+            for _ in 0..STEPS {
+                match script % 4 {
+                    0 => {
+                        let mut row = Box::pin(slots.acquire());
+                        match turn(&mut row) {
+                            Some(slot) => held.push(slot),
+                            None => waiting.push(row),
+                        }
+                    }
+                    1 => {
+                        let finished = held.pop().map(drop).is_some();
+                        if finished && let Some(mut newest) = waiting.pop() {
+                            held.push(turn(&mut newest).expect("the newest is next"));
+                        }
+                    }
+                    2 if !waiting.is_empty() => drop(waiting.remove(0)),
+                    3 => drop(waiting.pop()),
+                    _ => {}
+                }
+                script /= 4;
+                assert!(waiting.iter_mut().all(|row| turn(row).is_none()));
+                assert_eq!(held.len() + slots.available_permits(), LIMIT);
+                assert!(waiting.is_empty() || held.len() == LIMIT);
+            }
+            while let Some(done) = held.pop() {
+                drop(done);
+                if let Some(mut newest) = waiting.pop() {
+                    held.push(turn(&mut newest).expect("the newest is next"));
+                }
+            }
+            assert!(waiting.is_empty());
+            assert_eq!(slots.available_permits(), LIMIT);
+        }
+    }
+
+    #[test]
+    fn refreshes_are_served_in_arrival_order() {
+        let slots = Slots::new(1, Order::Arrival);
+        let held = slots.try_acquire_many(1).unwrap();
+        let mut first = pin!(slots.acquire());
+        let mut second = pin!(slots.acquire());
+        assert!(turn(&mut first).is_none());
+        assert!(turn(&mut second).is_none());
+        drop(held);
+        assert!(turn(&mut second).is_none());
+        drop(turn(&mut first).expect("the first is next"));
+        assert!(turn(&mut second).is_some());
+    }
+
+    #[test]
+    fn a_slot_handed_to_a_request_that_is_gone_passes_on() {
+        let slots = Slots::new(1, Order::NewestFirst);
+        let held = slots.try_acquire_many(1).unwrap();
+        let mut older = pin!(slots.acquire());
+        let mut newer = Box::pin(slots.acquire());
+        assert!(turn(&mut older).is_none());
+        assert!(turn(&mut newer).is_none());
+        drop(held);
+        // It had its turn but never looked.
+        drop(newer);
+        drop(turn(&mut older).expect("the slot is not lost"));
+        assert_eq!(slots.available_permits(), 1);
+    }
+
+    #[test]
+    fn a_row_passed_by_newer_ones_still_counts() {
+        let profiles = Profiles::default();
+        let older = profiles.begin(ALICE, false).unwrap();
+        let newer = profiles.begin(BOB, false).unwrap();
+        // Drawn again while it waits: nothing more is queued.
+        assert_eq!(profiles.begin(ALICE, false), None);
+        assert!(profiles.end(BOB, newer));
+        assert!(profiles.end(ALICE, older));
+
+        // A card replaces the waiting row, whichever is served first.
+        let row = profiles.begin(ALICE, false).unwrap();
+        let card = profiles.begin(ALICE, true).unwrap();
+        assert!(!profiles.end(ALICE, row));
+        assert!(profiles.end(ALICE, card));
+    }
 }
 
 #[cfg(test)]
