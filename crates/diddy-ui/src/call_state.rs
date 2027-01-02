@@ -202,13 +202,12 @@ pub fn session_change(shown: &CallSessionView, now: &CallSessionView) -> Session
         && shown.notice == *notice
         && shown.mic_problem == *mic_problem
         && shown.missing_keys == *missing_keys
-        && shown.unverified_device == *unverified_device;
+        && shown.unverified_device == *unverified_device
+        // Rare, and also on a phone's strips, which do not follow the activity in a call.
+        && shown.talking_muted == *talking_muted;
     if !same {
         SessionChange::More
-    } else if shown.participants != *participants
-        || shown.ping_ms != *ping_ms
-        || shown.talking_muted != *talking_muted
-    {
+    } else if shown.participants != *participants || shown.ping_ms != *ping_ms {
         SessionChange::Activity
     } else {
         SessionChange::Nothing
@@ -1542,14 +1541,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn muted_talk_is_local_activity_only_for_the_regular_microphone() {
+    fn muted_talk_redraws_all_and_is_said_only_for_the_regular_microphone() {
         let mut shown = session("!a", CallStatus::Connected);
         shown.muted = true;
         assert!(!muted_talk_shown(&shown, false, false));
         let mut now = shown.clone();
         now.talking_muted = true;
-        assert_eq!(session_change(&shown, &now), SessionChange::Activity);
-        assert_eq!(session_change(&now, &shown), SessionChange::Activity);
+        assert_eq!(session_change(&shown, &now), SessionChange::More);
+        assert_eq!(session_change(&now, &shown), SessionChange::More);
         assert!(muted_talk_shown(&now, false, false));
         assert!(!muted_talk_shown(&now, true, false));
         assert!(!muted_talk_shown(&now, false, true));

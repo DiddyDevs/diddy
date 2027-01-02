@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use diddy_rtc::media::AudioFrame;
 use nnnoiseless::DenoiseState;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time;
 use tracing::debug;
@@ -29,14 +29,17 @@ use muted_talk::MutedTalk;
 
 pub(crate) mod access;
 pub(crate) mod diagnosis;
-mod muted_talk;
+pub(crate) mod muted_talk;
 
 const FRAME_TIME: Duration = Duration::from_millis(10);
 /// Without a frame for this long, the microphone no longer sets the pace.
 const MIC_STALLED: Duration = Duration::from_millis(100);
 
 pub(crate) enum MicCommand {
-    Mute(bool),
+    /// Muted or not, and the number of the switches, for the reminder.
+    Mute(bool, u64),
+    /// The reminder for talking while muted is up.
+    Reminded,
     Deafen(bool),
     /// The speakers the clip is also played on, which change with the device.
     Playback(Option<PlaybackMix>),
@@ -57,14 +60,14 @@ pub(crate) fn spawn(
     playback: Option<PlaybackMix>,
     audio: CallAudio,
     processing: Processing,
-    hint: Arc<Notify>,
+    heard: async_channel::Sender<u64>,
 ) -> (async_channel::Sender<MicCommand>, JoinHandle<()>) {
     let (commands, receiver) = async_channel::unbounded();
     let task = tokio::spawn(
         Microphone {
             track,
             processing,
-            hint,
+            heard,
             talk: MutedTalk::default(),
             judge: None,
             playback,
@@ -83,7 +86,8 @@ pub(crate) fn spawn(
 
 struct Microphone {
     processing: Processing,
-    hint: Arc<Notify>,
+    /// Where to tell that somebody talks into the muted microphone.
+    heard: async_channel::Sender<u64>,
     talk: MutedTalk,
     judge: Option<Box<DenoiseState<'static>>>,
     track: Arc<dyn LocalTrack>,
@@ -133,14 +137,17 @@ impl Microphone {
 
     fn command(&mut self, command: MicCommand) {
         match command {
-            MicCommand::Mute(muted) if muted != self.muted => {
-                self.muted = muted;
-                self.talk = MutedTalk::default();
-                self.judge = None;
-                self.restore_mute_at = None;
-                self.mute_track(muted);
+            MicCommand::Mute(muted, switches) => {
+                let changed = muted != self.muted;
+                self.talk.switched(switches, changed);
+                if changed {
+                    self.muted = muted;
+                    self.judge = None;
+                    self.restore_mute_at = None;
+                    self.mute_track(muted);
+                }
             }
-            MicCommand::Mute(_) => {}
+            MicCommand::Reminded => self.talk.reminded(),
             MicCommand::Deafen(deafened) => {
                 self.deafened = deafened;
                 if deafened {
@@ -180,30 +187,37 @@ impl Microphone {
     async fn microphone_frame(&mut self, mut frame: AudioFrame) {
         self.mic_at = Some(Instant::now());
         if self.muted {
-            if !self.deafened && self.processing.cancels_echo() && frame.data.len() == FRAME_SAMPLES
-            {
-                let power = frame
-                    .data
-                    .iter()
-                    .map(|&s| f32::from(s).powi(2))
-                    .sum::<f32>();
-                let rms = (power / FRAME_SAMPLES as f32).sqrt();
-                if self.talk.frame(rms, || {
-                    let mut input = [0.0; FRAME_SAMPLES];
-                    crate::pcm::i16_to_pcm_f32(&frame.data, &mut input);
-                    self.judge
-                        .get_or_insert_with(DenoiseState::new)
-                        .process_frame(&mut [0.0; FRAME_SAMPLES], &input)
-                }) {
-                    self.hint.notify_one();
-                }
-            }
+            self.listen_while_muted(&frame.data);
             return;
         }
         if self.soundboard.is_playing() {
             self.mix(&mut frame.data);
         }
         self.forward(frame, true).await;
+    }
+
+    /// Judges whether somebody talks. Nothing of the frame is kept or sent.
+    fn listen_while_muted(&mut self, data: &[i16]) {
+        if data.len() != FRAME_SAMPLES {
+            return;
+        }
+        let listens = !self.deafened && self.processing.cancels_echo();
+        if !listens {
+            // What it heard so far is of no use later.
+            self.judge = None;
+        }
+        let power: f32 = data.iter().map(|&s| f32::from(s).powi(2)).sum();
+        let rms = (power / FRAME_SAMPLES as f32).sqrt();
+        let heard = self.talk.frame(listens, rms, || {
+            let mut input = [0.0; FRAME_SAMPLES];
+            crate::pcm::i16_to_pcm_f32(data, &mut input);
+            self.judge
+                .get_or_insert_with(DenoiseState::new)
+                .process_frame(&mut [0.0; FRAME_SAMPLES], &input)
+        });
+        if let Some(switches) = heard {
+            let _ = self.heard.try_send(switches);
+        }
     }
 
     /// Sends the clip on its own where there is no microphone to mix it into.
@@ -371,7 +385,7 @@ mod tests {
                 deafened: false,
             },
             processing,
-            Arc::default(),
+            async_channel::unbounded().0,
         );
         for _ in 0..300 {
             sender
@@ -399,9 +413,9 @@ mod tests {
             None,
             CallAudio::default(),
             Processing::default(),
-            Arc::default(),
+            async_channel::unbounded().0,
         );
-        commands.try_send(MicCommand::Mute(true)).unwrap();
+        commands.try_send(MicCommand::Mute(true, 1)).unwrap();
 
         play(&commands, 5).await;
         eventually(|| track.sent.lock().unwrap().len() == 5 && track.muted.load(Ordering::SeqCst))
@@ -423,7 +437,7 @@ mod tests {
             Some(old.clone()),
             CallAudio::default(),
             Processing::default(),
-            Arc::default(),
+            async_channel::unbounded().0,
         );
 
         play(&commands, 300).await;
@@ -457,10 +471,10 @@ mod tests {
             None,
             CallAudio::default(),
             Processing::default(),
-            Arc::default(),
+            async_channel::unbounded().0,
         );
         time::sleep(Duration::from_millis(200)).await;
-        commands.try_send(MicCommand::Mute(true)).unwrap();
+        commands.try_send(MicCommand::Mute(true, 1)).unwrap();
 
         let started = Instant::now();
         play(&commands, 3).await;
@@ -484,7 +498,7 @@ mod tests {
             None,
             CallAudio::default(),
             Processing::default(),
-            Arc::default(),
+            async_channel::unbounded().0,
         );
 
         play(&commands, 4).await;
@@ -511,7 +525,7 @@ mod tests {
             None,
             audio,
             Processing::default(),
-            Arc::default(),
+            async_channel::unbounded().0,
         );
 
         let playing = play(&commands, 500).await;
@@ -544,7 +558,7 @@ mod tests {
             None,
             audio,
             Processing::default(),
-            Arc::default(),
+            async_channel::unbounded().0,
         );
 
         play(&commands, 500).await;

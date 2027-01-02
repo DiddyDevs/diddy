@@ -24,6 +24,7 @@ use crate::camera::{self, CameraInput};
 use crate::early_camera::EarlyCamera;
 use crate::failure::{CallFailure, CallNotice};
 use crate::microphone::diagnosis::{self, MicAccess, OpenFailure, Watchdog};
+use crate::microphone::muted_talk::Reminder;
 use crate::microphone::{self, MicCommand};
 use crate::model::{self, Capturing, LocalFlags, SessionInputs};
 use crate::pcm;
@@ -182,14 +183,14 @@ pub async fn join(
     };
     // What was said before the others could hear us.
     while frames_rx.try_recv().is_ok() {}
-    let muted_talk = Arc::new(Notify::new());
+    let (heard_muted, muted_talk) = async_channel::unbounded();
     let (mic_commands, mic_pump) = microphone::spawn(
         mic,
         frames_rx,
         playback.as_ref().map(Playback::mix),
         options.audio,
         processing.clone(),
-        muted_talk.clone(),
+        heard_muted,
     );
 
     if let Some(playback) = &playback {
@@ -214,7 +215,7 @@ pub async fn join(
         speaking: HashSet::new(),
         lingering: model::Lingering::default(),
         muted_talk,
-        muted_talk_until: None,
+        reminder: Reminder::default(),
         reactions: Reactions::default(),
         encrypted,
         keyed: HashSet::new(),
@@ -372,8 +373,10 @@ struct Actor {
     speaking: HashSet<String>,
     /// Remote members without a media connection, to leave out once gone.
     lingering: model::Lingering,
-    muted_talk: Arc<Notify>,
-    muted_talk_until: Option<Instant>,
+    /// Speech into the muted microphone, with the number of the switches it was heard under.
+    muted_talk: async_channel::Receiver<u64>,
+    /// The reminder that answers it.
+    reminder: Reminder,
     /// The emoji on the tiles.
     reactions: Reactions,
     /// Whether the call's media is end-to-end encrypted.
@@ -454,11 +457,12 @@ impl Actor {
         ping_due.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
         let video_changed = self.video_changed.clone();
+        let muted_talk = self.muted_talk.clone();
 
         let mut leaving: Option<oneshot::Sender<()>> = None;
         loop {
             let gone_at = self.lingering.next_change(Instant::now());
-            let muted_talk_until = self.muted_talk_until;
+            let reminder_over_at = self.reminder.until();
             let reaction_over_at = self.reactions.next_change();
             tokio::select! {
                 command = commands.recv() => match command {
@@ -524,19 +528,14 @@ impl Actor {
                         None => std::future::pending().await,
                     }
                 } => self.publish(),
-                () = self.muted_talk.notified() => {
-                    if self.can_show_muted_talk() {
-                        self.muted_talk_until = Some(Instant::now() + Duration::from_secs(6));
-                        self.publish();
-                    }
-                }
+                Ok(heard) = muted_talk.recv() => self.remind(heard),
                 () = async move {
-                    match muted_talk_until {
+                    match reminder_over_at {
                         Some(at) => tokio::time::sleep_until(at.into()).await,
                         None => std::future::pending().await,
                     }
                 } => {
-                    self.muted_talk_until = None;
+                    self.reminder.expire();
                     self.publish();
                 }
                 () = async move {
@@ -697,12 +696,9 @@ impl Actor {
             .update(&participants, connected, Instant::now());
     }
 
-    fn can_show_muted_talk(&self) -> bool {
-        self.local.muted
-            && !self.local.deafened
-            && !self.agent.muted
-            && !self.agent.deafened
-            && self.processing.cancels_echo()
+    /// Somebody talks into the muted microphone. Says so if there is anybody to miss it.
+    fn remind(&mut self, heard: u64) {
+        let usable = self.processing.cancels_echo()
             && self.call.as_ref().is_some_and(|call| {
                 let gone = self.lingering.gone(Instant::now());
                 model::status(&call.status()) == crate::view::CallStatus::Connected
@@ -710,18 +706,33 @@ impl Actor {
                         .participants()
                         .iter()
                         .any(|p| !p.is_local && !gone.contains(&p.member_id))
-            })
+            });
+        let now = Instant::now();
+        if self
+            .reminder
+            .heard(heard, &self.local, self.agent, usable, now)
+        {
+            let _ = self.mic_commands.try_send(MicCommand::Reminded);
+            self.publish();
+        }
+    }
+
+    /// Passes on to the microphone whether it is muted, after any of the switches: what it
+    /// heard before one of them no longer counts.
+    fn mute_microphone(&mut self) {
+        let muted = self.local.muted || self.agent.muted;
+        let switches = self.reminder.switched(&self.local, self.agent);
+        let _ = self
+            .mic_commands
+            .try_send(MicCommand::Mute(muted, switches));
     }
 
     async fn command(&mut self, command: Command) {
         match command {
             Command::AgentAudio(mask) => {
                 self.agent = mask;
-                if mask.muted || mask.deafened {
-                    self.muted_talk_until = None;
-                }
+                self.mute_microphone();
                 let flags = effective_audio(&self.local, mask);
-                let _ = self.mic_commands.try_send(MicCommand::Mute(flags.muted));
                 let _ = self
                     .mic_commands
                     .try_send(MicCommand::Deafen(flags.deafened));
@@ -732,12 +743,7 @@ impl Actor {
             }
             Command::SetMuted(muted) => {
                 self.local.muted = muted;
-                if !muted {
-                    self.muted_talk_until = None;
-                }
-                let _ = self
-                    .mic_commands
-                    .try_send(MicCommand::Mute(muted || self.agent.muted));
+                self.mute_microphone();
                 self.publish();
             }
             Command::SetVoice(voice) => self.processing.configure(voice),
@@ -749,9 +755,7 @@ impl Actor {
             }
             Command::SetDeafened(deafened) => {
                 self.local.deafened = deafened;
-                if deafened {
-                    self.muted_talk_until = None;
-                }
+                self.mute_microphone();
                 let _ = self
                     .mic_commands
                     .try_send(MicCommand::Deafen(deafened || self.agent.deafened));
@@ -1365,9 +1369,7 @@ impl Actor {
             keyed: &self.keyed,
             refused: &self.refused,
             verified_only: self.verified_only,
-            talking_muted: self
-                .muted_talk_until
-                .is_some_and(|until| until > Instant::now())
+            talking_muted: self.reminder.shown(Instant::now())
                 && model::status(&status) == crate::view::CallStatus::Connected
                 && participants.iter().any(|p| !p.is_local),
             reactions: &self.reactions,

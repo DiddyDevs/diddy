@@ -105,8 +105,8 @@ fn wants_key(settings: &Settings, cx: &App) -> bool {
 /// Whether a call we join starts with the microphone closed for push to
 /// talk.
 pub(crate) fn starts_closed(cx: &App) -> bool {
-    let settings = settings::current(cx);
-    wants_key(&settings, cx) && parse_hotkey(&settings.push_to_talk_key).is_some()
+    let settings = settings::get(cx);
+    wants_key(settings, cx) && parse_hotkey(&settings.push_to_talk_key).is_some()
 }
 
 fn held(source: Source, down: bool, cx: &mut App) {
