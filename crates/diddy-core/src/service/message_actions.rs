@@ -515,10 +515,10 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let timeline = core.scoped_timeline(&room_id, Some(&root_event_id)).await?;
-            timeline
-                .paginate_backwards(count)
-                .await
-                .map_err(crate::tasks::error)
+            let loaded = timeline.paginate_backwards(count).await;
+            // Also after an error: some pages may have come before it.
+            core.thread_paginated(&room_id);
+            loaded.map_err(crate::tasks::error)
         })
     }
 
