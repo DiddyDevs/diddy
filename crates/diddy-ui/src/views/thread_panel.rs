@@ -1591,11 +1591,11 @@ impl ThreadPanel {
 
     fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix) else {
-            return div().into_any_element();
+            return gpui::Empty.into_any_element();
         };
         // Card commands, expired messages and the dividers that only had those.
         if !is_shown(&self.items, ix, &self.filter) {
-            return div().into_any_element();
+            return gpui::Empty.into_any_element();
         }
         let theme = cx.theme().clone();
         match &item.kind {
@@ -1638,7 +1638,7 @@ impl ThreadPanel {
                     timeline::dividers::day_divider(label, &theme)
                 }
             }
-            ItemKind::ReadMarker | ItemKind::TimelineStart => div().into_any_element(),
+            ItemKind::ReadMarker | ItemKind::TimelineStart => gpui::Empty.into_any_element(),
         }
     }
 

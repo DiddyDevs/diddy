@@ -4,6 +4,7 @@
 //! placeholder rows while history loads. Pure, so it can be
 //! tested without a window.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use diddy_core::state_text::{StateContent, StateKind, StateSpan};
@@ -225,6 +226,17 @@ pub fn run_at(runs: &[UpdateRun], ix: usize) -> Option<&UpdateRun> {
     runs.get(index).filter(|run| run.range.start <= ix)
 }
 
+/// The run row `ix` is in and whether it is unfolded. Every row of a run asks in
+/// every frame and a run lists all its updates, so the run is lent, not copied.
+pub fn run_row<'a>(
+    runs: &'a [UpdateRun],
+    open: &HashSet<String>,
+    ix: usize,
+) -> Option<(&'a UpdateRun, bool)> {
+    let run = run_at(runs, ix)?;
+    Some((run, open.contains(&run.key)))
+}
+
 /// "Created by @ava on 9 December 2026 9:43 AM".
 pub fn created_by_line(creator: &str, time: &ZonedDateTime) -> String {
     diddy_i18n::t!(
@@ -436,6 +448,26 @@ mod tests {
                 runs.iter().find(|run| run.range.contains(&ix))
             );
         }
+    }
+
+    #[test]
+    fn the_rows_of_a_run_share_it_and_follow_its_key() {
+        let items = [
+            message("a"),
+            state("1", StateKind::Join),
+            state("2", StateKind::Join),
+            state("3", StateKind::Join),
+        ];
+        let runs = find_update_runs(&items, &TimelineFilter::SHOW_ALL, None);
+        let mut open = HashSet::new();
+        assert_eq!(run_row(&runs, &open, 0), None);
+        for ix in 1..items.len() {
+            let (run, unfolded) = run_row(&runs, &open, ix).unwrap();
+            assert!(std::ptr::eq(run, &runs[0]));
+            assert!(!unfolded);
+        }
+        open.insert("1".to_owned());
+        assert_eq!(run_row(&runs, &open, 3), Some((&runs[0], true)));
     }
 
     #[test]

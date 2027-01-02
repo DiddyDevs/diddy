@@ -212,7 +212,7 @@ pub struct TimelineView {
     /// Whether a page hides the room.
     covered: bool,
     /// Runs of room updates folded into one row, and the ones shown open.
-    runs: Vec<crate::state_rows_model::UpdateRun>,
+    runs: Rc<Vec<crate::state_rows_model::UpdateRun>>,
     open_runs: HashSet<String>,
     /// Creator, predecessor and invite permission, for the room intro.
     intro: Option<diddy_core::RoomIntroInfo>,
@@ -385,7 +385,7 @@ impl TimelineView {
             failed_votes: Default::default(),
             editing: None,
             covered: false,
-            runs: Vec::new(),
+            runs: Rc::default(),
             open_runs: HashSet::new(),
             intro: None,
             joining_old_room: false,
@@ -1447,7 +1447,7 @@ impl TimelineView {
         self.editing = None;
         self.permissions = RoomPermissions::default();
         self.senders = RoomSenders::default();
-        self.runs.clear();
+        self.runs = Rc::default();
         self.open_runs.clear();
         self.intro = None;
         self.joining_old_room = false;
@@ -1911,10 +1911,10 @@ impl TimelineView {
 
     fn render_item(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(item) = self.items.get(ix) else {
-            return div().into_any_element();
+            return gpui::Empty.into_any_element();
         };
         if !model::is_shown(&self.items, ix, &self.filter) {
-            return div().into_any_element();
+            return gpui::Empty.into_any_element();
         }
         let theme = cx.theme().clone();
         match &item.kind {
@@ -1934,7 +1934,7 @@ impl TimelineView {
                     dividers::day_divider(label, &theme)
                 }
             }
-            ItemKind::ReadMarker => div().into_any_element(),
+            ItemKind::ReadMarker => gpui::Empty.into_any_element(),
             ItemKind::TimelineStart => self.render_intro(cx),
         }
     }
