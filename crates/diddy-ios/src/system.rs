@@ -148,7 +148,7 @@ fn set_app_icon(name: Option<&'static str>, answer: IconAnswer) {
 }
 
 /// Runs `call` on the main thread once what runs there now is done.
-fn later(call: impl FnOnce() + 'static) {
+pub(crate) fn later(call: impl FnOnce() + 'static) {
     let call = Cell::new(Some(call));
     let block = RcBlock::new(move || {
         if let Some(call) = call.take() {
@@ -256,50 +256,4 @@ fn extension_id() -> Option<Retained<NSString>> {
     let plugins = NSBundle::mainBundle().builtInPlugInsPath()?;
     let path = format!("{plugins}/DiddyBroadcast.appex");
     NSBundle::bundleWithPath(&NSString::from_str(&path))?.bundleIdentifier()
-}
-
-/// Follow the scene rather than gravity so rotation lock also applies to video.
-pub fn read_orientation() {
-    use diddy_core::Held;
-    use objc2_ui_kit::UIInterfaceOrientation as Orientation;
-
-    let Some(scene) = MainThreadMarker::new()
-        .and_then(key_window)
-        .and_then(|window| window.windowScene())
-    else {
-        return;
-    };
-    #[allow(deprecated)] // effectiveGeometry requires iOS 26.
-    let held = match scene.interfaceOrientation() {
-        Orientation::Portrait => Held::Portrait,
-        Orientation::PortraitUpsideDown => Held::UpsideDown,
-        Orientation::LandscapeLeft => Held::LandscapeLeft,
-        Orientation::LandscapeRight => Held::LandscapeRight,
-        _ => return,
-    };
-    diddy_core::set_held(held);
-}
-
-pub fn follow_orientation() {
-    use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
-    use objc2_ui_kit::{UIDevice, UIDeviceOrientationDidChangeNotification};
-
-    let Some(main) = MainThreadMarker::new() else {
-        return;
-    };
-    UIDevice::currentDevice(main).beginGeneratingDeviceOrientationNotifications();
-    // UIKit updates the scene after announcing the device turn.
-    let changed = RcBlock::new(|_: std::ptr::NonNull<NSNotification>| later(read_orientation));
-    // SAFETY: UIKit supplies the notification. The center retains the block for
-    // the life of the app and runs it on the main queue.
-    unsafe {
-        NSNotificationCenter::defaultCenter().addObserverForName_object_queue_usingBlock(
-            UIDeviceOrientationDidChangeNotification,
-            None,
-            Some(&NSOperationQueue::mainQueue()),
-            &changed,
-        );
-    }
-    // GPUI opens the window asynchronously.
-    later(read_orientation);
 }

@@ -14,6 +14,7 @@ use image::{Frame, RgbaImage};
 
 use super::call::tile::asks_for_pictures;
 use super::settings::kit;
+use crate::call_state::offers_camera_switch;
 use crate::components::{Button, Modal, Toggle, h_flex, icon, v_flex};
 use crate::icons::Icon;
 use crate::state::AppState;
@@ -25,6 +26,9 @@ pub struct PhoneRoleSheet {
     choice: Option<(String, CompanionMedia)>,
     /// The last picture of the own camera.
     picture: Option<Arc<RenderImage>>,
+    /// Whether the camera was on when last looked, and how many there were then.
+    camera_on: bool,
+    cameras: usize,
 }
 
 impl PhoneRoleSheet {
@@ -38,6 +42,17 @@ impl PhoneRoleSheet {
             if asked.map(|question| &question.id) != this.choice.as_ref().map(|(id, _)| id) {
                 this.choice = asked.map(|question| (question.id.clone(), question.wanted));
                 cx.notify();
+            }
+            let calls = &state.read(cx).calls;
+            let camera_on = calls.phone_role.work.is_some()
+                && calls
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.camera_on);
+            let came_on = camera_on && !this.camera_on;
+            this.camera_on = camera_on;
+            if came_on {
+                this.count_cameras(cx);
             }
             if shown || this.picture.is_some() {
                 cx.notify();
@@ -54,7 +69,22 @@ impl PhoneRoleSheet {
             state,
             choice: None,
             picture: None,
+            camera_on: false,
+            cameras: 0,
         }
+    }
+
+    fn count_cameras(&self, cx: &mut Context<Self>) {
+        let listing = self.state.read(cx).core().call_camera_devices();
+        cx.spawn(async move |this, cx| {
+            let cameras = listing.await.map_or(0, |cameras| cameras.len());
+            this.update(cx, |this, cx| {
+                this.cameras = cameras;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn question(&self, request: &ComputerRequest, cx: &mut Context<Self>) -> AnyElement {
@@ -209,6 +239,13 @@ impl PhoneRoleSheet {
         )
     }
 
+    /// Whether the camera this phone really sends can be swapped for another one.
+    fn offers_switch(&self, work: &WorkView, cx: &Context<Self>) -> bool {
+        let session = self.state.read(cx).calls.session.as_ref();
+        let on = session.is_some_and(|s| s.camera_on && s.room_id == work.room_id);
+        offers_camera_switch(on, self.cameras)
+    }
+
     fn work(&mut self, work: &WorkView, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let picture = self.camera_picture(window, cx);
@@ -267,7 +304,7 @@ impl PhoneRoleSheet {
                 .id("phone-role-camera-column")
                 .on_click(move |_, _, cx| {
                     AppState::global(cx).update(cx, |state, cx| {
-                        state.calls.clear_error();
+                        state.calls.clear_camera_error();
                         cx.notify();
                     });
                     switch_camera.switch_for_computer(None, Some(!camera));
@@ -334,7 +371,7 @@ impl PhoneRoleSheet {
                         }),
                 ),
             })
-            .when(camera && !work.waiting, |stage| {
+            .when(!work.waiting && self.offers_switch(work, cx), |stage| {
                 stage.child(
                     h_flex()
                         .absolute()
@@ -382,12 +419,8 @@ impl PhoneRoleSheet {
                     ),
             )
             .when_some(
-                self.state
-                    .read(cx)
-                    .calls
-                    .error_in(&work.room_id)
-                    .map(str::to_owned),
-                |el, error| el.child(div().text_color(theme.danger).child(error)),
+                self.state.read(cx).calls.work_problem(&work.room_id),
+                |el, problem| el.child(div().text_color(theme.danger).child(problem)),
             )
             .child(stage)
             .child(controls)

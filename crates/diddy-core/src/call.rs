@@ -438,7 +438,22 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             #[cfg(any(feature = "livekit", target_family = "wasm"))]
-            let _lifecycle = core.calls().lifecycle.lock().await;
+            let lifecycle = core.calls().lifecycle.lock().await;
+            // A camera takes as long to start as the app is away: the call has the
+            // command, and leaving it must not wait for the answer.
+            #[cfg(any(feature = "livekit", target_family = "wasm"))]
+            {
+                let camera = core.calls().current();
+                match camera.filter(|_| kind == CallDeviceKind::Camera) {
+                    Some(call) => {
+                        let switched = call.set_camera_device(id.clone());
+                        drop(lifecycle);
+                        switched.await?;
+                    }
+                    None => core.switch_device(kind, id.clone()).await?,
+                }
+            }
+            #[cfg(not(any(feature = "livekit", target_family = "wasm")))]
             core.switch_device(kind, id.clone()).await?;
             core.calls()
                 .devices
@@ -1224,6 +1239,19 @@ impl Core {
         call.set_camera(on).await
     }
 
+    /// Asks the system for the camera, whatever the call does meanwhile.
+    pub(crate) async fn camera_permission(&self) -> Result<()> {
+        session::camera_permission().await
+    }
+
+    /// Hands the call "camera on" before returning; permission has to be there.
+    pub(crate) fn turn_camera_on(&self) -> CoreFuture<()> {
+        match self.calls().current() {
+            Some(call) => Box::pin(call.turn_camera(true)),
+            None => Box::pin(async { Err(CallFailure::NotInCall.into()) }),
+        }
+    }
+
     async fn set_hand_raised_inner(&self, raised: bool) -> Result<()> {
         let call = self.calls().current().context(CallFailure::NotInCall)?;
         call.set_hand_raised(raised).await
@@ -1241,7 +1269,8 @@ impl Core {
         match kind {
             CallDeviceKind::Microphone => call.set_input_device(id).await,
             CallDeviceKind::Speakers => call.set_output_device(id).await,
-            CallDeviceKind::Camera => call.set_camera_device(id).await,
+            // Handed over by the caller, which does not wait under the lock.
+            CallDeviceKind::Camera => Ok(()),
         }
     }
 }
@@ -1348,6 +1377,14 @@ impl Core {
 
     async fn set_camera_inner(&self, _on: bool) -> Result<()> {
         bail!(UNSUPPORTED)
+    }
+
+    pub(crate) async fn camera_permission(&self) -> Result<()> {
+        bail!(UNSUPPORTED)
+    }
+
+    pub(crate) fn turn_camera_on(&self) -> CoreFuture<()> {
+        Box::pin(async { bail!(UNSUPPORTED) })
     }
 
     async fn set_hand_raised_inner(&self, _raised: bool) -> Result<()> {

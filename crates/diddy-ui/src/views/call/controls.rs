@@ -895,13 +895,11 @@ impl CallView {
                 cx.listener(|this, _, _, cx| press_sound(&this.state, cx)),
             );
         }
-        if on_phone(cx)
-            && session.camera_on
-            && self
-                .device_menu
-                .as_ref()
-                .is_some_and(|devices| devices.read(cx).has_multiple_devices())
-        {
+        let cameras = self
+            .device_menu
+            .as_ref()
+            .map_or(0, |devices| devices.read(cx).device_count());
+        if on_phone(cx) && call_state::offers_camera_switch(session.camera_on, cameras) {
             menu =
                 menu.item_with_icon(diddy_i18n::t!("Switch camera"), Icon::Reload, |_, _, cx| {
                     super::devices::switch_camera(cx)

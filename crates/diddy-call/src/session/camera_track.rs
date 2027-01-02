@@ -7,6 +7,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use super::{convert, retract};
+use crate::away;
 use crate::camera::{self, CameraInput};
 use crate::encoder_demand::{self, EncoderDemand, Send, Watchers};
 use crate::failure::CallFailure;
@@ -34,8 +35,10 @@ impl Opening {
         (&mut self.0).await.context(CallFailure::CameraStart)?
     }
 
-    pub async fn close(self) {
-        if let Ok(input) = self.input().await {
+    /// Without waiting for the camera to open, or for the user to allow it.
+    pub async fn close(mut self) {
+        self.0.abort();
+        if let Ok(Ok(input)) = (&mut self.0).await {
             input.close().await;
         }
     }
@@ -47,6 +50,76 @@ impl Drop for Opening {
     }
 }
 
+/// A camera on its way to being published. Opening it and waiting for its first picture takes
+/// seconds, or as long as a phone's app is away, so the call does not wait for it.
+pub(super) struct Starting(JoinHandle<Result<(CameraInput, VideoFrame)>>);
+
+impl Starting {
+    pub fn new(mut early: Option<Opening>, device: Option<String>) -> Self {
+        Self(tokio::spawn(away::retried(away::follow(), move || {
+            with_first_frame(early.take(), device.clone())
+        })))
+    }
+
+    /// The camera and its first picture. Must not be asked again once it has answered.
+    pub async fn ready(&mut self) -> Result<(CameraInput, VideoFrame)> {
+        (&mut self.0).await.context(CallFailure::CameraStart)?
+    }
+
+    /// Returns once the camera is closed again.
+    pub async fn cancel(mut self) {
+        self.0.abort();
+        if let Ok(Ok((input, _))) = (&mut self.0).await {
+            input.close().await;
+        }
+    }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(test)]
+impl Starting {
+    /// One that waits for its first picture until it is cancelled, which `_held` tells.
+    pub fn without_a_picture(held: oneshot::Receiver<()>) -> Self {
+        Self(tokio::spawn(async move {
+            let _held = held;
+            std::future::pending().await
+        }))
+    }
+}
+
+#[cfg(test)]
+impl Opening {
+    /// One whose camera never opens.
+    pub fn never(held: oneshot::Receiver<()>) -> Self {
+        Self(tokio::spawn(async move {
+            let _held = held;
+            std::future::pending().await
+        }))
+    }
+}
+
+async fn with_first_frame(
+    early: Option<Opening>,
+    device: Option<String>,
+) -> Result<(CameraInput, VideoFrame)> {
+    let mut input = match early {
+        Some(early) => early.input().await?,
+        None => CameraInput::open(device.as_deref()).await?,
+    };
+    match input.next_frame().await {
+        Ok(frame) => Ok((input, frame)),
+        Err(error) => {
+            input.close().await;
+            Err(error)
+        }
+    }
+}
+
 pub(super) struct CameraTrack {
     stop: oneshot::Sender<()>,
     pub task: JoinHandle<Result<()>>,
@@ -54,9 +127,13 @@ pub(super) struct CameraTrack {
 }
 
 impl CameraTrack {
-    pub async fn start(call: &Call, mut input: CameraInput) -> Result<Self> {
-        let (track, first_frame) = match publish(call, &mut input).await {
-            Ok(published) => published,
+    pub async fn start(
+        call: Option<&Call>,
+        mut input: CameraInput,
+        first_frame: VideoFrame,
+    ) -> Result<Self> {
+        let track = match publish(call, &first_frame).await {
+            Ok(track) => track,
             Err(error) => {
                 input.close().await;
                 return Err(error);
@@ -85,21 +162,16 @@ impl CameraTrack {
     }
 }
 
-async fn publish(
-    call: &Call,
-    input: &mut CameraInput,
-) -> Result<(Arc<dyn LocalTrack>, VideoFrame)> {
+async fn publish(call: Option<&Call>, first: &VideoFrame) -> Result<Arc<dyn LocalTrack>> {
     // Use the converted frame's actual dimensions for the simulcast layers.
-    let first = input.next_frame().await?;
-    let track = call
+    call.context(CallFailure::CallEnded)?
         .publish(PublishOptions::video(
             StreamKind::Camera,
             (first.buffer.width, first.buffer.height),
             true,
         ))
         .await
-        .context(CallFailure::CameraPublish)?;
-    Ok((track, first))
+        .context(CallFailure::CameraPublish)
 }
 
 async fn pump(

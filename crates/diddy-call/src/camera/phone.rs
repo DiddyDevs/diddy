@@ -1,8 +1,6 @@
 //! iOS camera policy. The orientation follows the interface, including rotation lock.
+use super::{CallFailure, MediaDevice, VideoRotation};
 use camera::{CameraFacing, DeviceInfo};
-use tokio::sync::watch;
-
-use super::{CallFailure, FRAME_TIMEOUT, MediaDevice, VideoRotation};
 
 pub(super) fn ordered(mut devices: Vec<DeviceInfo>) -> Vec<DeviceInfo> {
     devices.sort_by_key(|device| match device.facing {
@@ -42,8 +40,8 @@ pub(super) fn turn(held: Held, front: bool) -> VideoRotation {
 }
 
 #[cfg(target_os = "ios")]
-mod lifecycle {
-    use super::{Held, watch};
+mod orientation {
+    use super::Held;
     use std::sync::atomic::{AtomicU8, Ordering};
 
     static HELD: AtomicU8 = AtomicU8::new(Held::Portrait as u8);
@@ -59,35 +57,11 @@ mod lifecycle {
             _ => Held::Portrait,
         }
     }
-
-    // A watch also wakes a pending frame wait, even if suspension spans the deadline.
-    pub(crate) static AWAY: std::sync::LazyLock<watch::Sender<bool>> =
-        std::sync::LazyLock::new(|| watch::channel(false).0);
-
-    pub fn set_away(away: bool) {
-        AWAY.send_if_modified(|value| std::mem::replace(value, away) != away);
-    }
 }
 #[cfg(target_os = "ios")]
-pub(super) use lifecycle::{AWAY, held};
+pub(super) use orientation::held;
 #[cfg(target_os = "ios")]
-pub use lifecycle::{set_away, set_held};
-
-pub(super) async fn wait<T>(
-    next: impl Future<Output = T>,
-    mut away: watch::Receiver<bool>,
-) -> Result<T, tokio::time::error::Elapsed> {
-    tokio::pin!(next);
-    loop {
-        // Keep the same capture request alive, but start a fresh timeout on resume.
-        let paused = *away.borrow_and_update();
-        tokio::select! {
-            biased;
-            Ok(()) = away.changed() => continue,
-            result = tokio::time::timeout(FRAME_TIMEOUT, &mut next), if !paused => return result,
-        }
-    }
-}
+pub use orientation::set_held;
 
 #[cfg(test)]
 mod tests {
@@ -155,30 +129,5 @@ mod tests {
                     .ok_or(CallFailure::NoCamera)
             );
         }
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn camera_keeps_a_pending_frame_until_the_app_returns() {
-        let (tx, rx) = watch::channel(true);
-        let task = tokio::spawn(wait(std::future::ready(42), rx));
-        tokio::time::sleep(FRAME_TIMEOUT * 2).await;
-        assert!(!task.is_finished());
-        tx.send_replace(false);
-        assert_eq!(task.await.expect("frame task").expect("frame"), 42);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn camera_gets_a_full_timeout_after_resuming() {
-        use tokio::time::{Instant, sleep};
-        let (tx, rx) = watch::channel(false);
-        let start = Instant::now();
-        let task = tokio::spawn(wait(std::future::pending::<()>(), rx));
-        sleep(FRAME_TIMEOUT / 2).await;
-        tx.send_replace(true);
-        sleep(FRAME_TIMEOUT * 3).await;
-        assert!(!task.is_finished());
-        tx.send_replace(false);
-        assert!(task.await.expect("frame task").is_err());
-        assert!(start.elapsed() >= FRAME_TIMEOUT * 4 + FRAME_TIMEOUT / 2);
     }
 }

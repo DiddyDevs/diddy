@@ -40,6 +40,8 @@ pub mod view;
 
 #[cfg(feature = "livekit")]
 pub mod audio;
+#[cfg(feature = "livekit")]
+mod away;
 #[cfg(all(
     feature = "livekit",
     any(target_os = "ios", feature = "test-control", test)
@@ -59,7 +61,9 @@ mod browser_rules;
 )]
 mod camera;
 #[cfg(all(feature = "livekit", target_os = "ios"))]
-pub use camera::{Held, set_away, set_held};
+pub use away::set_away;
+#[cfg(all(feature = "livekit", target_os = "ios"))]
+pub use camera::{Held, set_held};
 #[cfg(feature = "livekit")]
 mod microphone;
 

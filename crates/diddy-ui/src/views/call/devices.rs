@@ -25,6 +25,12 @@ fn select_device(
     cx.spawn(async move |cx| {
         switching.await?;
         cx.update(|cx| {
+            if kind == CallDeviceKind::Camera {
+                AppState::global(cx).update(cx, |state, cx| {
+                    state.calls.clear_camera_error();
+                    cx.notify();
+                });
+            }
             prefs::edit(cx, |settings| settings.call_devices.set_device(kind, id));
             crate::audio::device_changed(kind, cx);
         });
@@ -37,7 +43,7 @@ pub(in crate::views) fn switch_camera(cx: &mut gpui::App) {
     let room = super::command_room(state.read(cx));
     let list = state.read(cx).core().call_camera_devices();
     state.update(cx, |state, cx| {
-        state.calls.clear_error();
+        state.calls.clear_camera_error();
         cx.notify();
     });
     cx.spawn(async move |cx| {
@@ -151,8 +157,12 @@ impl DeviceMenu {
         cx.notify();
     }
 
-    pub(super) fn has_multiple_devices(&self) -> bool {
-        matches!(&self.devices, Some(Ok(devices)) if devices.len() >= 2)
+    /// None while they are still being listed.
+    pub(super) fn device_count(&self) -> usize {
+        match &self.devices {
+            Some(Ok(devices)) => devices.len(),
+            _ => 0,
+        }
     }
 
     fn title(&self) -> &'static str {

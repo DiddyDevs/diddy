@@ -279,3 +279,264 @@ fn a_computer_and_its_phone() {
         clicks: 5,
     });
 }
+
+/// The computer's camera button, the app going to the background and back, and the user's
+/// answer to the system's question, around a phone that is at work.
+struct Camera {
+    start: Instant,
+    clicks: u8,
+}
+
+#[derive(Clone, Debug)]
+struct Lens {
+    phone: PhoneRole,
+    tasks: VecDeque<Task>,
+    /// "Camera on"s that wait for the permission.
+    asking: u8,
+    /// What the user said to the system's question.
+    answer: Option<bool>,
+    /// "Camera on"s the call has, whose first picture is not there yet.
+    starting: u8,
+    sending: bool,
+    /// The computer's last word.
+    asked: bool,
+    background: bool,
+    clicks: u8,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Computer(bool),
+    Background(bool),
+    Work,
+    Answer(bool),
+    /// The permission is there: the phone looks whether the camera is still wanted.
+    Allowed,
+    Picture,
+    /// The system cut the start off, as it may while the app is away.
+    Interrupted,
+    Clock,
+}
+
+const CAMERA: CompanionMedia = CompanionMedia {
+    camera: true,
+    microphone: false,
+    screen: false,
+};
+
+impl Camera {
+    fn later(&self) -> Instant {
+        self.start + FOLLOWS_WITHIN
+    }
+}
+
+impl Lens {
+    fn todo(&mut self, tasks: Vec<Task>) {
+        self.tasks.extend(
+            tasks
+                .into_iter()
+                .filter(|t| matches!(t, Task::Switch { .. })),
+        );
+    }
+
+    fn done(&mut self, failed: bool, now: Instant) {
+        let tasks = self.phone.camera_done("1", failed, now);
+        self.todo(tasks);
+    }
+
+    /// The call says what it sends.
+    fn observe(&mut self, now: Instant) {
+        let sends = CompanionMedia {
+            camera: self.sending,
+            ..CompanionMedia::default()
+        };
+        let tasks = self.phone.observe(sends, true, now);
+        self.todo(tasks);
+    }
+}
+
+impl Model for Camera {
+    type State = Lens;
+    type Action = Step;
+
+    /// Joined and confirmed, the camera not asked for yet.
+    fn start(&self) -> Lens {
+        let now = self.start;
+        let mut computer = Companion::default();
+        let request = Request {
+            id: "1".into(),
+            room_id: "!r".into(),
+            room_name: String::new(),
+            own_device: "PC".into(),
+            wanted: CAMERA,
+            devices: vec!["PHONE".into()],
+        };
+        let asks = computer.ask(request, 1, now);
+        let mut phone = PhoneRole::new("PHONE".into());
+        phone.ask(parse_request(&asks[0].content).expect("a request"), 1, now);
+        let _ = phone.accept(CompanionMedia::default(), now);
+        let _ = phone.joined("1", now);
+        let confirmed = json!({ "v": 1, "request_id": "1", "confirmed": true });
+        let _ = phone.control(parse_control(&confirmed).expect("a control"), now);
+        let _ = phone.observe(CompanionMedia::default(), true, now);
+        Lens {
+            phone,
+            tasks: VecDeque::new(),
+            asking: 0,
+            answer: None,
+            starting: 0,
+            sending: false,
+            asked: false,
+            background: false,
+            clicks: 0,
+        }
+    }
+
+    fn actions(&self, s: &Lens) -> Vec<Step> {
+        let mut actions = Vec::new();
+        if s.clicks < self.clicks {
+            actions.push(Step::Computer(!s.asked));
+            actions.push(Step::Background(!s.background));
+        }
+        if !s.tasks.is_empty() {
+            actions.push(Step::Work);
+        }
+        if s.asking > 0 {
+            match s.answer {
+                None => actions.extend([true, false].map(Step::Answer)),
+                Some(_) => actions.push(Step::Allowed),
+            }
+        }
+        if s.starting > 0 {
+            actions.push(if s.background {
+                Step::Interrupted
+            } else {
+                Step::Picture
+            });
+        }
+        // The call follows a switch well within the time the phone gives it.
+        let mut ticked = s.phone.clone();
+        let _ = ticked.tick(self.later());
+        if s.tasks.is_empty() && format!("{ticked:?}") != format!("{:?}", s.phone) {
+            actions.push(Step::Clock);
+        }
+        actions
+    }
+
+    fn must_happen(&self, action: &Step) -> bool {
+        !matches!(
+            action,
+            Step::Computer(_) | Step::Background(_) | Step::Interrupted
+        )
+    }
+
+    fn apply(&self, s: &mut Lens, action: &Step) {
+        let now = self.start;
+        match *action {
+            Step::Computer(on) => {
+                s.clicks += 1;
+                s.asked = on;
+                let content = json!({ "v": 1, "request_id": "1", "camera": on });
+                let control = parse_control(&content).expect("a control");
+                let tasks = s.phone.control(control, now);
+                s.todo(tasks);
+            }
+            Step::Background(away) => {
+                s.clicks += 1;
+                s.background = away;
+                let tasks = s.phone.set_background(away, now);
+                s.todo(tasks);
+            }
+            Step::Work => match s.tasks.pop_front().expect("a task") {
+                Task::Switch {
+                    camera: Some(true), ..
+                } => s.asking += 1,
+                Task::Switch {
+                    camera: Some(false),
+                    ..
+                } => {
+                    s.sending = false;
+                    // The call answers whoever waited for the start it calls off.
+                    for _ in 0..std::mem::take(&mut s.starting) {
+                        s.done(false, now);
+                    }
+                    s.observe(now);
+                }
+                _ => {}
+            },
+            Step::Answer(granted) => s.answer = Some(granted),
+            Step::Allowed => {
+                s.asking -= 1;
+                if s.answer != Some(true) {
+                    s.done(true, now);
+                } else if !s.phone.wants_camera("1") || s.sending {
+                    s.done(false, now);
+                } else {
+                    s.starting += 1;
+                }
+            }
+            Step::Picture => {
+                s.sending = true;
+                for _ in 0..std::mem::take(&mut s.starting) {
+                    s.done(false, now);
+                }
+                s.observe(now);
+            }
+            Step::Interrupted => {
+                for _ in 0..std::mem::take(&mut s.starting) {
+                    s.done(true, now);
+                }
+            }
+            Step::Clock => {
+                let tasks = s.phone.tick(self.later());
+                s.todo(tasks);
+            }
+        }
+    }
+
+    fn rules(&self) -> Vec<Rule<Self>> {
+        vec![
+            Rule::step(
+                "a camera is only started for the computer's last word, with the app there",
+                "□ (starting′ > starting ⇒ asked ∧ ¬background)",
+                |_, before: &Lens, _, after: &Lens| {
+                    after.starting <= before.starting || before.asked && !before.background
+                },
+            ),
+            Rule::settled(
+                "a camera called off stays off",
+                "◇□ (sending ⇒ asked)",
+                |_, s: &Lens| !s.sending || s.asked,
+            ),
+            Rule::settled(
+                "a camera that is asked for and allowed comes on once the app is there",
+                "◇□ (asked ∧ allowed ∧ ¬background ⇒ sending)",
+                |_, s: &Lens| !s.asked || s.answer == Some(false) || s.background || s.sending,
+            ),
+            Rule::settled(
+                "the computer is told what the camera does once the app is there",
+                "◇□ (¬background ⇒ told = sending)",
+                |_, s: &Lens| {
+                    s.background
+                        || s.phone
+                            .view()
+                            .work
+                            .is_some_and(|work| work.sends.camera == s.sending)
+                },
+            ),
+            Rule::possible(
+                "the camera gets to send",
+                "∃◇ sending",
+                |_, s: &Lens| s.sending,
+            ),
+        ]
+    }
+}
+
+#[test]
+fn a_camera_the_app_leaves_and_returns_to() {
+    check(&Camera {
+        start: Instant::now(),
+        clicks: 5,
+    });
+}

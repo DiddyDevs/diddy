@@ -42,11 +42,11 @@ pub async fn request_permission() -> Result<()> {
     {
         use camera::{BackendId, PermissionStatus};
 
-        let system = CameraSystem::new();
-        let backend = BackendId::AV_FOUNDATION;
-        let granted = match system.permission_status(&backend)? {
+        // `camera-rs` would wait for the answer on the thread that asks.
+        static QUESTION: permission::Question = permission::Question::new();
+        let granted = match CameraSystem::new().permission_status(&BackendId::AV_FOUNDATION)? {
             PermissionStatus::Authorized => true,
-            PermissionStatus::NotDetermined => system.request_permission(&backend).await?,
+            PermissionStatus::NotDetermined => QUESTION.ask(permission::system).await,
             _ => false,
         };
         ensure!(granted, CallFailure::CameraPermission);
@@ -64,10 +64,12 @@ fn start_error(error: CameraError) -> anyhow::Error {
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
+mod permission;
 #[cfg(any(target_os = "ios", test))]
 mod phone;
 #[cfg(target_os = "ios")]
-pub use phone::{Held, set_away, set_held};
+pub use phone::{Held, set_held};
 
 pub struct CameraInput {
     #[cfg(target_os = "ios")]
@@ -135,11 +137,9 @@ impl CameraInput {
                 }
             }
         };
-        #[cfg(target_os = "ios")]
-        let frame = phone::wait(next, phone::AWAY.subscribe()).await;
-        #[cfg(not(target_os = "ios"))]
-        let frame = tokio::time::timeout(FRAME_TIMEOUT, next).await;
-        frame.context(CallFailure::CameraVideo)?
+        crate::away::wait(next, crate::away::follow(), FRAME_TIMEOUT)
+            .await
+            .context(CallFailure::CameraVideo)?
     }
 
     pub async fn close(&self) {
