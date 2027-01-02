@@ -6,12 +6,13 @@ mod keys;
 mod listen;
 mod rules;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use diddy_rtc::port::{Failure, Origin, Outgoing, Place, Reply, Request, RoomEvent};
 use matrix_sdk::config::RequestConfig;
+use matrix_sdk::executor::{AbortOnDrop, JoinHandleExt as _, spawn};
 use matrix_sdk::room::{IncludeRelations, RelationsOptions};
 use matrix_sdk::ruma::api::client::delayed_events::{
     DelayParameters, delayed_state_event,
@@ -54,6 +55,9 @@ pub struct Matrix {
 struct Learned {
     /// It only takes delayed events as they were asked for before MSC4140 had its own endpoints.
     old_delays: AtomicBool,
+    /// The media servers, asked for ahead of the call's first question and only good for that
+    /// one: nothing is cached.
+    early_transports: Mutex<Option<AbortOnDrop<Result<Reply, Failure>>>>,
 }
 
 /// A restart that hangs is worth less than the next one.
@@ -91,7 +95,31 @@ impl Matrix {
         &self,
         with_slots: bool,
     ) -> anyhow::Result<(Listener, diddy_rtc::port::CallRoom)> {
+        // Asking for the slots takes a round trip, which the list of media servers can share.
+        // The call asks for it as soon as it has the room.
+        if with_slots {
+            let client = self.room.client();
+            let asked = spawn(async move { http::transports(&client).await });
+            *self.early_transports() = Some(asked.abort_on_drop());
+        }
         listen::listen(self.room.clone(), self.trust, with_slots).await
+    }
+
+    fn early_transports(&self) -> MutexGuard<'_, Option<AbortOnDrop<Result<Reply, Failure>>>> {
+        let early = &self.learned.early_transports;
+        early.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The first question gets what [`Matrix::listen`] asked ahead, a failure too. Every later
+    /// one asks anew.
+    async fn transports(&self) -> Result<Reply, Failure> {
+        let early = self.early_transports().take();
+        if let Some(early) = early
+            && let Ok(answer) = early.await
+        {
+            return answer;
+        }
+        http::transports(&self.room.client()).await
     }
 
     /// Does what `request` asks.
@@ -116,7 +144,7 @@ impl Matrix {
                 to,
             } => keys::send(&self.room.client(), self.trust, event_type, content.0, to).await,
             Request::Token(request) => http::token(&self.room, request).await,
-            Request::Transports => http::transports(&self.room.client()).await,
+            Request::Transports => self.transports().await,
             Request::Hands { event_id } => self.hands(&event_id).await,
         }
     }
