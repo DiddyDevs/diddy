@@ -50,21 +50,18 @@ mod soundboard {
 /// What the page has made of a picture: a canvas with it, or its pixels as RGBA where the browser
 /// cannot copy a canvas to the window.
 fn to_frame(picture: js_sys::Object, width: u32, height: u32) -> VideoFrame {
-    let (bgra, canvas) = match picture.dyn_into::<js_sys::Uint8Array>() {
+    match picture.dyn_into::<js_sys::Uint8Array>() {
         Ok(pixels) => {
             let mut bgra = pixels.to_vec();
             for pixel in bgra.as_chunks_mut::<4>().0 {
                 pixel.swap(0, 2);
             }
-            (bgra, None)
+            VideoFrame::new(width, height, bgra)
         }
-        Err(canvas) => (Vec::new(), Some(Canvas::new(canvas))),
-    };
-    VideoFrame {
-        width,
-        height,
-        bgra,
-        canvas,
+        Err(canvas) => VideoFrame {
+            canvas: Some(Canvas::new(canvas)),
+            ..VideoFrame::new(width, height, Vec::new())
+        },
     }
 }
 

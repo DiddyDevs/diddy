@@ -150,11 +150,7 @@ pub(super) fn convert(frame: &VideoFrame, size: (u32, u32)) -> Option<view::Vide
         };
         bgra[dest * 4..dest * 4 + 4].copy_from_slice(pixel);
     }
-    Some(view::VideoFrame {
-        width,
-        height,
-        bgra,
-    })
+    Some(view::VideoFrame::new(width, height, bgra))
 }
 
 #[cfg(test)]

@@ -102,21 +102,13 @@ pub fn i420_to_bgra(image: &I420<'_>, size: (u32, u32)) -> Option<VideoFrame> {
     let mut bgra = vec![0u8; out_w as usize * out_h as usize * 4];
     #[cfg(feature = "livekit")]
     if size == (width, height) && whole_to_bgra(image, &mut bgra) {
-        return Some(VideoFrame {
-            width,
-            height,
-            bgra,
-        });
+        return Some(VideoFrame::new(width, height, bgra));
     }
     // The colours come at half the size: scaled like this, a picture drawn
     // small has a colour of its own for every pixel.
     let [y, u, v] = [y, u, v].map(|plane| scale(plane, out_w as usize, out_h as usize));
     planes_to_bgra(&y, &u, &v, out_w, out_h, &mut bgra);
-    Some(VideoFrame {
-        width: out_w,
-        height: out_h,
-        bgra,
-    })
+    Some(VideoFrame::new(out_w, out_h, bgra))
 }
 
 /// Converts the whole image with libyuv's SIMD code (AVX2, SSE, NEON), whose
@@ -204,11 +196,7 @@ pub fn bgra_subsample(
             bgra.extend_from_slice(&[row[at], row[at + 1], row[at + 2], 255]);
         }
     }
-    Some(VideoFrame {
-        width: out_w,
-        height: out_h,
-        bgra,
-    })
+    Some(VideoFrame::new(out_w, out_h, bgra))
 }
 
 #[cfg(test)]

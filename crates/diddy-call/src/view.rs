@@ -19,6 +19,18 @@ pub struct VideoFrame {
     pub canvas: Option<crate::session::Canvas>,
 }
 
+impl VideoFrame {
+    pub fn new(width: u32, height: u32, bgra: Vec<u8>) -> Self {
+        Self {
+            width,
+            height,
+            bgra,
+            #[cfg(target_family = "wasm")]
+            canvas: None,
+        }
+    }
+}
+
 /// How large a video is on the screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Drawn {
@@ -530,11 +542,7 @@ mod tests {
     use super::*;
 
     fn frame(width: u32) -> VideoFrame {
-        VideoFrame {
-            width,
-            height: 1,
-            bgra: vec![0; width as usize * 4],
-        }
+        VideoFrame::new(width, 1, vec![0; width as usize * 4])
     }
 
     const TILE: Drawn = Drawn {
