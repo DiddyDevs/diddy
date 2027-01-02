@@ -4,8 +4,14 @@
 use diddy_core::RoomSummary;
 
 /// Whether the same rooms as before differ in nothing but their last message, its time and their
-/// unread counts.
-pub fn only_activity(before: &[RoomSummary], after: &[RoomSummary]) -> bool {
+/// unread counts. A room for which `details_shown` says no may differ in its member count and topic
+/// as well: joins and leaves come all the time, and only the sidebar and Home show these of a room
+/// that is not open, which follow activity anyway.
+pub fn only_activity(
+    before: &[RoomSummary],
+    after: &[RoomSummary],
+    details_shown: impl Fn(&str) -> bool,
+) -> bool {
     if before.len() != after.len() {
         return false;
     }
@@ -13,7 +19,7 @@ pub fn only_activity(before: &[RoomSummary], after: &[RoomSummary]) -> bool {
     let mut others = None;
     before.iter().zip(after).all(|(at, room)| {
         if at.id == room.id {
-            return same_room(at, room);
+            return same_room(at, room, details_shown(&room.id));
         }
         others
             .get_or_insert_with(|| {
@@ -23,12 +29,12 @@ pub fn only_activity(before: &[RoomSummary], after: &[RoomSummary]) -> bool {
                     .collect::<std::collections::HashMap<_, _>>()
             })
             .get(room.id.as_str())
-            .is_some_and(|known| same_room(known, room))
+            .is_some_and(|known| same_room(known, room, details_shown(&room.id)))
     })
 }
 
 /// Whether they agree in everything that is not activity. A new field has to be sorted in here.
-fn same_room(before: &RoomSummary, after: &RoomSummary) -> bool {
+fn same_room(before: &RoomSummary, after: &RoomSummary, details_shown: bool) -> bool {
     let RoomSummary {
         id,
         name,
@@ -62,8 +68,7 @@ fn same_room(before: &RoomSummary, after: &RoomSummary) -> bool {
         && before.dm_avatar_url == *dm_avatar_url
         && before.avatar_url == *avatar_url
         && before.notification_level == *notification_level
-        && before.topic == *topic
-        && before.member_count == *member_count
+        && (!details_shown || before.topic == *topic && before.member_count == *member_count)
         && before.is_encrypted == *is_encrypted
         && before.is_public == *is_public
         && before.is_call_room == *is_call_room
@@ -93,9 +98,9 @@ mod tests {
         after[0].recency = Some(9);
         after[0].unread_notifications = 1;
         after[0].unread_highlights = 1;
-        assert!(only_activity(&before, &after));
-        assert!(only_activity(&before, &before));
-        assert!(only_activity(&[], &[]));
+        assert!(only_activity(&before, &after, |_| true));
+        assert!(only_activity(&before, &before, |_| true));
+        assert!(only_activity(&[], &[], |_| true));
     }
 
     #[test]
@@ -117,9 +122,39 @@ mod tests {
             |room| room.parent_space_ids = vec!["!space".into()],
             |room| room.id = "new".into(),
         ] {
-            assert!(!only_activity(&before, &changed(change)));
+            assert!(!only_activity(&before, &changed(change), |_| true));
         }
-        assert!(!only_activity(&before, &before[..1]));
-        assert!(!only_activity(&before[..1], &before));
+        assert!(!only_activity(&before, &before[..1], |_| true));
+        assert!(!only_activity(&before[..1], &before, |_| true));
+    }
+
+    #[test]
+    fn members_and_topic_count_only_where_they_are_shown() {
+        let before = [room("a"), room("b")];
+        let open = |id: &str| id == "a";
+        for change in [
+            (|room| room.member_count = 3) as fn(&mut RoomSummary),
+            |room| room.topic = Some("New".into()),
+        ] {
+            // In place, and moved up by the same update.
+            for order in [["a", "b"], ["b", "a"]] {
+                let changed = |id: &str| {
+                    let mut after = order.map(room);
+                    change(after.iter_mut().find(|room| room.id == id).unwrap());
+                    after
+                };
+                assert!(only_activity(&before, &changed("b"), open));
+                assert!(!only_activity(&before, &changed("a"), open));
+            }
+        }
+        // Names and pictures also stand in the messages of the open room.
+        for change in [
+            (|room| room.name = "New".into()) as fn(&mut RoomSummary),
+            |room| room.avatar_url = Some("mxc://new".into()),
+        ] {
+            let mut after = before.clone();
+            change(&mut after[1]);
+            assert!(!only_activity(&before, &after, open));
+        }
     }
 }

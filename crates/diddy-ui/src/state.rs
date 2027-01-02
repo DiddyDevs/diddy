@@ -349,7 +349,7 @@ enum Wake {
 /// Its rooms are not on screen, so activity in them matters only if it changes
 /// what is unread.
 fn background_rooms_wake(before: &[RoomSummary], after: &[RoomSummary]) -> Wake {
-    if !only_activity(before, after) {
+    if !only_activity(before, after, |_| true) {
         Wake::Everything
     } else if Unread::of_rooms(before) != Unread::of_rooms(after) {
         Wake::Unread
@@ -447,8 +447,9 @@ pub enum StateChange {
     Toasts,
     /// Who speaks or reacts in our call, or its ping.
     CallActivity,
-    /// The last message, its time and the unread counts of [`AppState::rooms`], and nothing else
-    /// about them. It follows each message in any room, so it is not worth a redraw of everything.
+    /// The last message, its time and the unread counts of [`AppState::rooms`], the member count
+    /// and topic of those that are not selected, and nothing else about them. It follows each
+    /// message, join or leave in any room, so it is not worth a redraw of everything.
     RoomActivity,
     /// The unread counts of an account in the background.
     AccountUnread,
@@ -2462,7 +2463,9 @@ impl AppState {
                     self.update_focused_room();
                     moved = true;
                 }
-                let activity = !moved && only_activity(&self.rooms, &rooms);
+                let selected = self.selected_room.as_deref();
+                let activity =
+                    !moved && only_activity(&self.rooms, &rooms, |id| selected == Some(id));
                 let read: Vec<String> = withdraw_model::newly_read(&self.rooms, &rooms)
                     .into_iter()
                     .map(str::to_owned)
