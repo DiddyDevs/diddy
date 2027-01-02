@@ -4,6 +4,9 @@
 //! `/healthz` answers `ok`. `diddy-web --health` asks that of the server running on `PORT` and
 //! exits with 0 or 1: the container health check, as the image has no shell or curl.
 
+// A server has no proxy of a user's, and reqwest follows the environment by itself.
+#![allow(clippy::disallowed_methods)]
+
 mod icons;
 mod pages;
 mod release;

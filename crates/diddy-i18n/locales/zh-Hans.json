@@ -3212,7 +3212,7 @@
     "call voice audio sound microphone encryption keys verified unverified verification cross-signing msc4153 trust quiet loud gain agc agent dictation video camera webcam ptt push to talk voice activity hold key soundboard clip myinstants download automatically not downloaded": "通话 语音 音频 声音 麦克风 加密 密钥 已验证 未验证 验证 交叉签名 msc4153 信任 安静 响亮 增益 agc 代理 听写 视频 摄像头 网络摄像头 ptt 按键通话 语音活动 按住 按键 声音板 片段 myinstants 自动下载 未下载",
     "Keys also in the background": "按键在后台也有效",
     "theme dark light colour color font emoji app icon dock taskbar tray wallpaper transparent transparency translucent glass animation animated gif language sprache langue idioma translate translation startup ram memory performance": "主题 深色 浅色 颜色 字体 表情 应用图标 dock 任务栏 托盘 壁纸 透明 半透明 毛玻璃 动画 动态 gif 语言 sprache langue idioma 翻译 启动 内存 性能",
-    "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs": "数据 共享 存储 输入 已读回执 链接预览 通知内容 更新检查 诊断 本地数据 缓存 日志",
+    "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs network connection socks http vpn blocked": "数据 共享 存储 输入 已读回执 链接预览 通知内容 更新检查 诊断 本地数据 缓存 日志 网络 连接 代理 socks http vpn 屏蔽",
     "sound mention keyword push alert": "声音 提及 关键词 推送 提醒",
     "avatar picture name colour color banner badge card bio links pronouns facts location age education work job hobbies": "头像 图片 名字 颜色 横幅 徽章 卡片 简介 链接 代词 事实 位置 年龄 教育 工作 职业 爱好",
     "matrix id email password contact ignored users": "matrix id 邮箱 密码 联系人 已忽略的用户",
@@ -3399,7 +3399,18 @@
     "Poll": "投票",
     "Your gradient, picture or video covers the desktop.": "你的渐变、图片或视频遮住了桌面。",
     "The text of this theme is only readable on an opaque window.": "此主题的文字只有在不透明的窗口上才清晰可读。",
-    "Shows the desktop behind the window, blurred.": "以模糊效果显示窗口背后的桌面。"
+    "Shows the desktop behind the window, blurred.": "以模糊效果显示窗口背后的桌面。",
+    "Proxy": "代理",
+    "Use a proxy": "使用代理",
+    "Server blocked?": "服务器被屏蔽？",
+    "This is not the address of a proxy. Enter it like socks5://127.0.0.1:1080.": "这不是代理地址。请按此格式输入：socks5://127.0.0.1:1080。",
+    "Diddy can use HTTP and SOCKS5 proxies.": "Diddy 支持 HTTP 和 SOCKS5 代理。",
+    "Diddy connects through {{proxy}}.": "Diddy 通过 {{proxy}} 连接。",
+    "Reach your server through an HTTP or SOCKS5 proxy, for example where it is blocked.": "通过 HTTP 或 SOCKS5 代理访问你的服务器，例如在服务器被屏蔽时。",
+    "Enter the address of an HTTP or SOCKS5 proxy. Leave it empty to connect without one.": "输入 HTTP 或 SOCKS5 代理的地址。留空则不使用代理。",
+    "With a name and password: socks5://name:password@host:port": "带用户名和密码：socks5://用户名:密码@主机:端口",
+    "Calls and embedded videos do not go through the proxy. Connections that are already open change only when Diddy starts again.": "通话和嵌入视频不经过代理。已打开的连接在 Diddy 重新启动后才会切换。",
+    "Connection": "连接"
   },
   "contexts": {
     "menu": {

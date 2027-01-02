@@ -225,7 +225,10 @@ async fn come_back(address: &str) -> Outcome<()> {
     if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") || url.query().is_none() {
         return Err(wrong());
     }
-    let answer = reqwest::get(url).await;
+    let answer = match diddy_proxy::client().build() {
+        Ok(client) => client.get(url).send().await,
+        Err(err) => Err(err),
+    };
     match answer {
         Ok(answer) if answer.status().is_success() => Ok(()),
         _ => Err(Failure::new(

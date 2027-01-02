@@ -30,6 +30,7 @@ path = "src/main.rs"
 [dependencies]
 diddy-core = { path = "../diddy-core", default-features = false }
 diddy-keychain.workspace = true
+diddy-proxy.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 base64 = "0.23"

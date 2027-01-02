@@ -27,6 +27,7 @@ diddy-rtc = { path = "crates/diddy-rtc" }
 diddy-plugins = { path = "crates/diddy-plugins" }
 diddy-idle = { path = "crates/diddy-idle" }
 diddy-keychain = { path = "crates/diddy-keychain" }
+diddy-proxy = { path = "crates/diddy-proxy" }
 diddy-cli = { path = "crates/diddy-cli" }
 diddy-i18n = { path = "crates/diddy-i18n" }
 diddy-spec = { path = "crates/diddy-spec" }

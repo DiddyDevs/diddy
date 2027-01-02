@@ -32,6 +32,7 @@ diddy-i18n.workspace = true
 diddy-plugins.workspace = true
 diddy-idle.workspace = true
 diddy-spell.workspace = true
+diddy-proxy.workspace = true
 diddy-video.workspace = true
 gpui.workspace = true
 unicode-normalization.workspace = true

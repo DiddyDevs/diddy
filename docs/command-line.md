@@ -154,6 +154,7 @@ When it is stopped, `serve` takes no more requests, ends the event streams, answ
 | `DIDDY_TOKEN` | The token; without it one is made and kept in `serve-token` in the profile |
 | `DIDDY_LISTEN`, `DIDDY_ALLOW`, `DIDDY_WEBHOOK`, `DIDDY_WEBHOOK_SECRET`, `DIDDY_ACCOUNT` | As the options of `serve` |
 | `DIDDY_LOG` | How much is logged, e.g. `debug` |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | The proxy, as for other programs: `http://…` or `socks5://…`. One set in the app on the same profile comes first |
 
 Each of the secrets can be read from a file instead: `DIDDY_TOKEN_FILE` and so on.
 

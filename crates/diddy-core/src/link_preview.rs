@@ -282,6 +282,9 @@ fn checked_public_addrs(
 /// resolver, reject the whole answer if any address is non-public, and hand
 /// reqwest only the checked addresses to connect to. DNS rebinding after the
 /// check therefore cannot swap in a local address.
+///
+/// Through a proxy only the proxy's own name is looked up here, and it may be in the local
+/// network. The proxy looks up the others, so their addresses are not checked then.
 pub(crate) struct PublicDnsResolver;
 
 #[cfg(not(target_family = "wasm"))]
@@ -293,6 +296,10 @@ impl Resolve for PublicDnsResolver {
                 .trim_start_matches('[')
                 .trim_end_matches(']')
                 .trim_end_matches('.');
+            if diddy_proxy::is_proxy_host(host_ref) {
+                let addrs: Vec<_> = tokio::net::lookup_host((host_ref, 0)).await?.collect();
+                return Ok(Box::new(addrs.into_iter()) as Addrs);
+            }
             if !is_public_host(host_ref) {
                 return Err("refusing to resolve a non-public host".into());
             }
@@ -1071,7 +1078,7 @@ fn web_client() -> Result<&'static reqwest::Client> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let client = reqwest::Client::builder()
+    let client = diddy_proxy::client()
         // Many sites only put OpenGraph tags into pages for known crawlers.
         .user_agent(
             "Mozilla/5.0 (compatible; Diddy/1.0; +https://github.com/DiddyDevs/diddy) facebookexternalhit/1.1",
@@ -1090,7 +1097,7 @@ fn post_client() -> Result<&'static reqwest::Client> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let client = reqwest::Client::builder()
+    let client = diddy_proxy::client()
         .user_agent(POST_USER_AGENT)
         .dns_resolver(PublicDnsResolver)
         .timeout(POST_TIMEOUT)

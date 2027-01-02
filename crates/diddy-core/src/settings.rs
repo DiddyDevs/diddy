@@ -575,6 +575,9 @@ pub struct Settings {
     pub update_channel_explicit: bool,
     /// GitHub `owner/name` that publishes the releases; empty means Diddy's own.
     pub update_repository: String,
+    /// The address of the proxy that requests go through, with its password if it has one; empty
+    /// for none (see `diddy_proxy`). It belongs to this device's network, so it is not synced.
+    pub proxy: String,
     /// The release the user chose not to be offered again.
     pub skipped_update_version: String,
     /// Share theme, layout and similar settings between devices through
@@ -686,6 +689,7 @@ impl Default for Settings {
             update_channel: UpdateChannel::of_build(env!("CARGO_PKG_VERSION")),
             update_channel_explicit: false,
             update_repository: String::new(),
+            proxy: String::new(),
             skipped_update_version: String::new(),
             sync_settings: false,
         }

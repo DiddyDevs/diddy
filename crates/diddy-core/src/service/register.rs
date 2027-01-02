@@ -638,7 +638,7 @@ impl Core {
         self.run(async move {
             let username = normalize_registration_username(&username)?;
             let builder = core
-                .client_builder()
+                .client_builder()?
                 .server_name_or_homeserver_url(&homeserver);
             let client = super::homeserver::build(builder, &homeserver).await?;
             Ok(availability(&client, &username).await)
@@ -655,7 +655,7 @@ impl Core {
         let core = self.clone();
         self.run(async move {
             let builder = core
-                .client_builder()
+                .client_builder()?
                 .server_name_or_homeserver_url(&homeserver);
             let client = super::homeserver::build(builder, &homeserver).await?;
             let Err(err) = client.send(register::v3::Request::new()).await else {

@@ -1,0 +1,22 @@
+[package]
+name = "diddy-proxy"
+description = "The proxy the user set, and the HTTP clients that go through it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls", "socks"] }
+
+# A browser decides itself how it connects.
+[target.'cfg(target_family = "wasm")'.dependencies]
+reqwest = { version = "0.13.5", default-features = false }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }

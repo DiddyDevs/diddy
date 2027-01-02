@@ -88,6 +88,7 @@ mod tests {
 
     /// The real error, so that this fails should its wording ever change.
     #[cfg(not(target_family = "wasm"))]
+    #[allow(clippy::disallowed_methods)]
     #[tokio::test]
     async fn a_request_without_an_answer_says_so_and_no_url() {
         let refused = || async {
