@@ -2457,6 +2457,7 @@ dependencies = [
  "matrix-sdk-base",
  "matrix-sdk-common",
  "matrix-sdk-indexeddb",
+ "matrix-sdk-sqlite",
  "matrix-sdk-ui",
  "mime",
  "mime_guess",

@@ -400,13 +400,40 @@ const BACKGROUND_STORE_CACHE: u32 = 100_000;
 /// The store configuration every client of this process opens (#594): the
 /// SDK's low-memory defaults with an even smaller connection pool — a
 /// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
-/// would take the machine-wide defaults. The path, the passphrase and the
-/// encryption settings stay as they were.
+/// would take the machine-wide defaults.
+///
+/// A random passphrase is used as a key. The SDK still opens a store that was
+/// written with it as a passphrase, and rewrites its cipher for the key then,
+/// after which versions of Diddy before that cannot open the store any more.
 #[cfg(not(target_family = "wasm"))]
 fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
-    matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
-        .pool_max_size(STORE_CONNECTIONS)
-        .passphrase(Some(passphrase))
+    let config = matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
+        .pool_max_size(STORE_CONNECTIONS);
+    match random_store_key(passphrase) {
+        Some(key) => config.high_entropy_passphrase(
+            Some(&key),
+            // How the SDK gets back from the key to the passphrase.
+            matrix_sdk_sqlite::Base64Variant::Unpadded,
+        ),
+        None => config.passphrase(Some(passphrase)),
+    }
+}
+
+/// The key in a passphrase made by `random_string(32)`: 32 letters and digits
+/// are also the base64 of 24 bytes, and those encode to the same text again.
+/// Too random to guess, it needs none of the slow hashing that protects a
+/// passphrase someone chose. `None` for any other shape, which keeps it.
+#[cfg(not(target_family = "wasm"))]
+fn random_store_key(passphrase: &str) -> Option<[u8; 24]> {
+    use base64::Engine as _;
+    if !passphrase.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return None;
+    }
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(passphrase)
+        .ok()?
+        .try_into()
+        .ok()
 }
 
 /// Which of an account's four SQLite stores is being configured.
@@ -535,10 +562,10 @@ impl Core {
 }
 
 /// Opens the stores of a session as the SDK's builder does, but all at the same
-/// time. Each derives its key from the passphrase first, with 200,000 rounds of
-/// hashing that take a few hundred milliseconds of computing; the builder
-/// opens them in one task, where one waits for the other, and nothing shows
-/// until the last one is open.
+/// time: the builder opens them in one task, where one waits for the other, and
+/// nothing shows until the last one is open. A store from before
+/// [`random_store_key`] takes 200,000 rounds of hashing the first time, a few
+/// hundred milliseconds of computing.
 #[cfg(not(target_family = "wasm"))]
 async fn open_stores(
     path: &Path,
@@ -546,8 +573,8 @@ async fn open_stores(
     on_screen: bool,
     lock: CrossProcessLockConfig,
 ) -> Result<StoreConfig> {
-    /// Runs `open` on a thread of its own: the key takes too long for the
-    /// threads that serve everything else.
+    /// Runs `open` on a thread of its own: the key of an old store takes too
+    /// long for the threads that serve everything else.
     async fn elsewhere<S: Send + 'static, E: Into<anyhow::Error> + Send + 'static>(
         open: impl Future<Output = Result<S, E>> + Send + 'static,
     ) -> Result<S> {
@@ -2196,27 +2223,96 @@ mod tests {
         assert_eq!(changed_mention_rooms(&updates), [a.as_str()]);
     }
 
+    /// Passphrases of the shape `random_string(32)` makes.
+    const STORE_PASSPHRASE: &str = "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3uPi";
+    const OTHER_PASSPHRASE: &str = "Hk2WvN8rXeB5yTq1ZsMj7CgUo4DaLf9P";
+
+    #[test]
+    fn random_store_passphrases_are_keys() {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD_NO_PAD;
+
+        let random = (0..1_000).map(|_| session::random_string(32));
+        for passphrase in random.chain([STORE_PASSPHRASE.into(), OTHER_PASSPHRASE.into()]) {
+            let key = random_store_key(&passphrase).unwrap();
+            // The SDK opens an old store with this text.
+            assert_eq!(STANDARD_NO_PAD.encode(key), passphrase);
+        }
+    }
+
+    #[test]
+    fn other_store_passphrases_stay_passphrases() {
+        for passphrase in [
+            "",
+            "pass",
+            "right",
+            "correct horse battery staple",
+            // 31, 33 and 36 characters.
+            &STORE_PASSPHRASE[1..],
+            &format!("{STORE_PASSPHRASE}A"),
+            &format!("{STORE_PASSPHRASE}AAAA"),
+            // 32, but not only letters and digits.
+            "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3u+/",
+            "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3u==",
+            "q7ZbT0xKc4VnR2mY-E9sLhJ6dGfA3u_i",
+            "q7ZbT0xKc4VnR2mYwE9sLhJ6dGfA3uä",
+        ] {
+            assert_eq!(random_store_key(passphrase), None, "{passphrase}");
+        }
+    }
+
     #[allow(clippy::disallowed_methods)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn stores_open_for_the_builder_and_for_us_with_the_same_passphrase() {
+    async fn stores_of_previous_versions_open_and_then_take_the_key() {
         let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
         // Written by the SDK's builder, as in previous versions.
+        let old_config =
+            || matrix_sdk::SqliteStoreConfig::new(path).passphrase(Some(STORE_PASSPHRASE));
         Client::builder()
             .homeserver_url("http://127.0.0.1:1")
-            .sqlite_store_with_config_and_cache_path(
-                store_config(dir.path(), "right"),
-                None::<&Path>,
-            )
+            .sqlite_store_with_config_and_cache_path(old_config(), None::<&Path>)
             .build()
             .await
             .unwrap();
-        let lock = CrossProcessLockConfig::SingleProcess;
-        assert!(
-            open_stores(dir.path(), "right", true, lock.clone())
-                .await
-                .is_ok()
-        );
-        assert!(open_stores(dir.path(), "wrong", true, lock).await.is_err());
+        let open = |passphrase| {
+            open_stores(
+                path,
+                passphrase,
+                true,
+                CrossProcessLockConfig::SingleProcess,
+            )
+        };
+        // The wrong one neither opens the stores nor changes them.
+        assert!(open(OTHER_PASSPHRASE).await.is_err());
+        // The first time rewrites the ciphers, the second finds them rewritten.
+        for _ in 0..2 {
+            drop(open(STORE_PASSPHRASE).await.unwrap());
+        }
+        assert!(open(OTHER_PASSPHRASE).await.is_err());
+        // None of the four is left that still takes the passphrase, and its hashing.
+        let old = old_config();
+        assert!(SqliteStateStore::open_with_config(&old).await.is_err());
+        assert!(SqliteCryptoStore::open_with_config(&old).await.is_err());
+        assert!(SqliteEventCacheStore::open_with_config(&old).await.is_err());
+        assert!(SqliteMediaStore::open_with_config(&old).await.is_err());
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stores_with_another_kind_of_passphrase_still_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = |passphrase| {
+            open_stores(
+                dir.path(),
+                passphrase,
+                true,
+                CrossProcessLockConfig::SingleProcess,
+            )
+        };
+        drop(open("right").await.unwrap());
+        assert!(open("right").await.is_ok());
+        assert!(open("wrong").await.is_err());
     }
 
     #[allow(clippy::disallowed_methods)]
@@ -2225,7 +2321,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let lock = CrossProcessLockConfig::SingleProcess;
         drop(
-            open_stores(dir.path(), "right", true, lock.clone())
+            open_stores(dir.path(), STORE_PASSPHRASE, true, lock.clone())
                 .await
                 .unwrap(),
         );
@@ -2233,7 +2329,7 @@ mod tests {
             .cross_process_store_config(lock)
             .homeserver_url("http://127.0.0.1:1")
             .sqlite_store_with_config_and_cache_path(
-                store_config(dir.path(), "right"),
+                store_config(dir.path(), STORE_PASSPHRASE),
                 None::<&Path>,
             )
             .build()

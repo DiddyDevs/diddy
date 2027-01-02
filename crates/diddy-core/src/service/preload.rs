@@ -1,5 +1,5 @@
 //! The stored session and its stores, opened while the app still builds its window: neither needs
-//! the settings or the UI, and deriving the keys of the stores is the slowest part of a start.
+//! the settings or the UI, and the room list waits for the stores.
 //!
 //! The stores have one owner at a time. Whoever opens them next, or changes the session, takes
 //! what was preloaded first and waits until nothing is opening them any more ([`Slot`]).
