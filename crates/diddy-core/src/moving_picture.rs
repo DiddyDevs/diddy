@@ -5,25 +5,26 @@
 //! whether a picture moves is only known from its file. Of a still one no more is read than says
 //! so, and that is remembered in the media store: what an `mxc://` address names never changes.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use anyhow::{Context as _, Result, bail};
 use matrix_sdk::Client;
 use matrix_sdk::media::{MediaFormat, MediaRequestParameters};
 use matrix_sdk::ruma::events::room::MediaSource;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::watch;
 
 use crate::image_limits;
 use crate::media::{STILL_PICTURE_SERVER, stored, validate_mxc};
 use crate::media_fetch;
 use crate::service::{Core, CoreFuture};
+use crate::slots::{Order, Place, Slots};
 
 /// Bigger originals stand still.
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
 
 /// So that they do not hold up the pictures of messages.
-static PARALLEL: Semaphore = Semaphore::const_new(2);
+static PARALLEL: LazyLock<Slots> = LazyLock::new(|| Slots::new(2, Order::NewestFirst));
 
 /// Whether the start of a file is enough to say that the picture does not move.
 fn stands_still(head: &[u8]) -> bool {
@@ -91,8 +92,9 @@ async fn download(
     let authenticated = media_fetch::uses_authenticated_media(client).await?;
     let url = media_fetch::media_url(&client.homeserver(), uri, authenticated, None)?;
     let mut retried = false;
+    let place = Place::take();
     loop {
-        let permit = PARALLEL.acquire().await?;
+        let permit = PARALLEL.acquire_at(place).await?;
         let attempt = async {
             media_fetch::mark_unchanged(&mut connected);
             let response = media_fetch::get_media_attempt(
