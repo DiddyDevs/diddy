@@ -3,7 +3,9 @@
 //! each of which can keep its own free heap pages after a long scroll.
 
 use async_channel::{Receiver, Sender, bounded};
-use std::sync::LazyLock;
+use gpui::{AppContext as _, AsyncApp};
+use image::Frame;
+use std::sync::{Arc, LazyLock};
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -67,6 +69,19 @@ impl Decoder {
             .ok()?;
         result.recv().await.ok().flatten()
     }
+
+    /// [`crate::preview_shrink::decode_with_size`] on this worker.
+    pub async fn still(self, bytes: Arc<Vec<u8>>, side: u32) -> Option<(Frame, (u32, u32))> {
+        self.run(move || crate::preview_shrink::decode_with_size(&bytes, side))
+            .await
+    }
+}
+
+/// [`crate::preview_shrink::decode`] off the UI thread, for the pictures that do not wait for a
+/// worker.
+pub async fn still(bytes: Arc<Vec<u8>>, side: u32, cx: &AsyncApp) -> Option<Frame> {
+    cx.background_spawn(async move { crate::preview_shrink::decode(&bytes, side) })
+        .await
 }
 
 #[cfg(test)]

@@ -149,17 +149,16 @@ pub fn load(source: &MediaSourceRef, side: u32, cx: &mut App) -> Loading {
         // Share the preview workers: stepping away can cancel a wait for a
         // slot, but cannot interrupt a full-size decode already in progress.
         let worker = crate::media_decoder::Decoder::acquire().await?;
-        worker.run(move || decode(&bytes, side)).await
+        worker.still(bytes, side).await.map(original)
     })
     .shared()
 }
 
-fn decode(bytes: &[u8], side: u32) -> Option<Original> {
-    let (frame, natural) = crate::preview_shrink::decode_with_size(bytes, side)?;
-    Some(Original {
+fn original((frame, natural): (image::Frame, (u32, u32))) -> Original {
+    Original {
         image: Arc::new(RenderImage::new(vec![frame])),
         natural,
-    })
+    }
 }
 
 #[cfg(test)]
@@ -172,6 +171,8 @@ mod tests {
         image::RgbImage::new(400, 200)
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .expect("encode");
+        let decode =
+            |bytes: &[u8], side| crate::preview_shrink::decode_with_size(bytes, side).map(original);
         let size = |side| {
             let original = decode(&png, side).expect("a picture");
             let size = original.image.size(0);

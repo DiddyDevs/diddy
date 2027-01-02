@@ -54,6 +54,7 @@ pub mod jump_to_time_model;
 /// The credential store of the system, which the app installs before the first session is read.
 #[cfg(not(target_family = "wasm"))]
 pub use diddy_keychain as keychain;
+mod chat_player;
 mod keep_awake;
 mod language_model;
 mod licenses;
@@ -70,18 +71,8 @@ mod media_cache;
 #[cfg(not(target_family = "wasm"))]
 mod media_decoder;
 #[cfg(target_family = "wasm")]
-mod media_decoder {
-    pub struct Decoder;
-    impl Decoder {
-        pub async fn acquire() -> Option<Self> {
-            Some(Self)
-        }
-        pub async fn run<T>(self, decode: impl FnOnce() -> Option<T>) -> Option<T> {
-            decode()
-        }
-    }
-}
-mod chat_player;
+#[path = "browser_media_decoder.rs"]
+mod media_decoder;
 pub mod media_model;
 pub mod members_page_model;
 pub mod membership_model;

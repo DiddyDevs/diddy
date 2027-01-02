@@ -62,6 +62,10 @@ Alt+Shift+D, or the first Tab stop of the page, opens plain HTML controls instea
 rooms, the last 50 messages, sending text, the microphone and sound of a call, and the
 notifications that arrive while Diddy is closed. Everything else needs the canvas.
 
+Still pictures are decoded by the browser in a worker (`web/pictures.js`). On that one thread, and
+so in the way of everything else, are still moving pictures, backgrounds, profile frames, HEIC
+photos, and all pictures in a browser that falsifies what a page reads from a canvas.
+
 Link and music previews come straight from the linked site, so that an encrypted room's links
 stay between the browser and that site. Most sites do not allow such requests: their links
 have no preview.
