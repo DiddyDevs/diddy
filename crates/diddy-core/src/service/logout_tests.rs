@@ -60,3 +60,38 @@ fn retry_logout(keychain: bool) {
     wait(core.logout_locally()).unwrap();
     assert_eq!(logged_out(), 0);
 }
+
+#[test]
+fn recovery_dismissal_stays_with_the_user_after_logout() {
+    let server = MockServer::start();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = AppPaths::in_dir(dir.path());
+    let (core, _events) = Core::new(paths.clone()).unwrap();
+    let login = |name: &str| {
+        let mut request = login_request(server.url.clone());
+        request.username = name.to_owned();
+        wait(core.login(request)).unwrap();
+        let stored = session::load(&paths.session_file()).unwrap().unwrap();
+        stored.session.meta().user_id.to_string()
+    };
+    let alice = login("alice");
+    wait(core.edit_onboarding(move |state| {
+        state.finish();
+        state.dismiss_recovery(&alice);
+    }))
+    .unwrap();
+    assert!(
+        wait(core.onboarding())
+            .unwrap()
+            .recovery_dismissed("@alice:localhost")
+    );
+    wait(core.logout_locally()).unwrap();
+
+    server.set_user_id("@bob:localhost");
+    let bob = login("bob");
+    assert_eq!(bob, "@bob:localhost");
+    let state = wait(core.onboarding()).unwrap();
+    assert!(state.done);
+    assert!(!state.recovery_dismissed(&bob));
+    wait(core.logout_locally()).unwrap();
+}

@@ -1966,10 +1966,13 @@ impl Core {
         })
     }
 
-    pub fn save_onboarding(&self, state: crate::Onboarding) -> CoreFuture<()> {
+    pub fn edit_onboarding(
+        &self,
+        change: impl FnOnce(&mut crate::Onboarding) + Send + 'static,
+    ) -> CoreFuture<()> {
         let path = self.inner.paths.onboarding_file();
         self.run(async move {
-            crate::tasks::task::spawn_blocking(move || state.save(&path))
+            crate::tasks::task::spawn_blocking(move || crate::Onboarding::edit(&path, change))
                 .await
                 .map_err(crate::tasks::error)
                 .context("saving the welcome guide state was interrupted")??;
