@@ -787,6 +787,15 @@ impl WgpuContext {
         self.color_texture_format
     }
 
+    /// Diddy patch: whether this graphics card is to convert the planes of videos.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn can_convert_planes(&self) -> bool {
+        let features = self
+            .adapter
+            .get_texture_format_features(self.color_texture_format);
+        crate::can_convert_planes(self.adapter.get_info().device_type, features.allowed_usages)
+    }
+
     /// Returns true if the GPU device was lost (e.g., due to driver crash, suspend/resume).
     /// When this returns true, the context should be recreated.
     pub fn device_lost(&self) -> bool {

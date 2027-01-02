@@ -399,6 +399,14 @@ pub(super) fn to_image(frame: VideoFrame) -> Option<Arc<RenderImage>> {
         let canvas = wasm_bindgen::JsCast::dyn_into(canvas.element()?).ok()?;
         return Some(crate::canvas_image::image_on(canvas));
     }
+    #[cfg(target_os = "linux")]
+    if let Some(planes) = frame.planes {
+        return Some(crate::canvas_image::image_of(
+            planes,
+            frame.width,
+            frame.height,
+        ));
+    }
     // `video` hands over BGRA, which is what GPUI paints.
     let buffer = RgbaImage::from_raw(frame.width, frame.height, frame.bgra)?;
     Some(Arc::new(RenderImage::new(vec![Frame::new(buffer)])))
@@ -566,6 +574,11 @@ impl CallView {
                 let _ = window.drop_image(old);
             }
         }
+        // Asked anew each time: the renderer gives up on it after an error.
+        #[cfg(target_os = "linux")]
+        entry
+            .slot
+            .accept_planes(gpui_renderer_wgpu::converts_planes());
         if let Some(frame) = entry.slot.take_latest()
             && let Some(image) = to_image(frame)
             && let Some(old) = entry.image.replace(image)

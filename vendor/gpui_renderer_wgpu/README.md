@@ -72,6 +72,12 @@ The changes, each marked "Diddy patch":
   video was read back from the graphics card, copied into WebAssembly and written out again. The
   textures of images can be drawn to there, which WebGPU asks for. The caller must check that the
   browser can copy canvases (`crates/diddy-browser/web/frames.js`), as wgpu panics without the call.
+- `src/planar.rs` and `src/planar.wgsl`, with `get_or_insert_with` and `show_planes` in
+  `src/wgpu_atlas.rs` (not in the browser): `show_planes` gives an image the picture of a video in the
+  planes it was decoded to. They are written to one texture, and a pass of its own draws them to the
+  texture of the image, converted and scaled. Upstream takes only BGRA. Software adapters are left
+  out, and after an error the processor converts the pictures again (`converts_planes`). The tests
+  are in `crates/diddy/tests/planar_video.rs`.
 - `src/wgpu_renderer.rs`: no pipeline for `surfaces`, which this renderer never
   draws. The graphics context goes with the last window (`impl Drop for
   WgpuRenderer`), so an app in the tray keeps no driver memory; the next

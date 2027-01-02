@@ -1,22 +1,74 @@
-//! Pictures of videos in the browser that are on a canvas: the browser copies it to the window
-//! itself, and their pixels never come to Rust.
+//! Pictures of videos whose pixels GPUI never gets to see. In the browser they are on a canvas,
+//! which the browser copies to the window itself. On Linux they are still as the decoder made them,
+//! and the graphics card converts them.
 
-#[cfg(target_family = "wasm")]
+#[cfg(target_os = "linux")]
+use {
+    diddy_core::{I420, Planar, i420_to_bgra},
+    gpui_renderer_wgpu::{PlanarPicture, Plane, Planes},
+};
+#[cfg(any(target_family = "wasm", target_os = "linux"))]
 use {
     gpui::RenderImage,
     image::{Frame, RgbaImage},
     std::sync::Arc,
-    web_sys::HtmlCanvasElement,
 };
+
+#[cfg(target_family = "wasm")]
+use web_sys::HtmlCanvasElement;
+
+/// GPUI takes the proportions from the pixels of an image, so it gets a few empty ones.
+#[cfg(any(target_family = "wasm", target_os = "linux"))]
+fn stand_in(width: u32, height: u32) -> Arc<RenderImage> {
+    let (width, height) = same_proportions(width, height);
+    let pixels = RgbaImage::new(width, height);
+    Arc::new(RenderImage::new(vec![Frame::new(pixels)]))
+}
+
+/// An image that shows `picture` in this size.
+#[cfg(target_os = "linux")]
+pub(crate) fn image_of(picture: Arc<dyn Planar>, width: u32, height: u32) -> Arc<RenderImage> {
+    let image = stand_in(width, height);
+    gpui_renderer_wgpu::show_planes(&image, Arc::new(Decoded(picture)), width, height);
+    image
+}
+
+/// A picture of a call, for the renderer.
+#[cfg(target_os = "linux")]
+struct Decoded(Arc<dyn Planar>);
+
+#[cfg(target_os = "linux")]
+impl PlanarPicture for Decoded {
+    fn planes(&self) -> Option<Planes<'_>> {
+        let I420 {
+            width,
+            height,
+            y,
+            u,
+            v,
+            stride_y,
+            stride_u,
+            stride_v,
+        } = self.0.planes()?;
+        let plane = |data, stride| Plane { data, stride };
+        Some(Planes {
+            width,
+            height,
+            y: plane(y, stride_y),
+            u: plane(u, stride_u),
+            v: plane(v, stride_v),
+        })
+    }
+
+    fn bgra(&self, width: u32, height: u32) -> Option<Vec<u8>> {
+        Some(i420_to_bgra(&self.0.planes()?, (width, height))?.bgra)
+    }
+}
 
 /// An image that shows what is on `canvas`. The canvas must keep its size.
 #[cfg(target_family = "wasm")]
 pub(crate) fn image_on(canvas: HtmlCanvasElement) -> Arc<RenderImage> {
-    // GPUI takes the proportions from the pixels of an image, so it gets a few empty ones.
-    let (width, height) = same_proportions(canvas.width(), canvas.height());
-    let image = Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(
-        width, height,
-    ))]));
+    let image = stand_in(canvas.width(), canvas.height());
     gpui_renderer_wgpu::show_canvas(&image, canvas);
     image
 }
