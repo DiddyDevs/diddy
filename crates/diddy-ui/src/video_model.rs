@@ -10,6 +10,26 @@ pub const FRAME_TICK: Duration = Duration::from_millis(15);
 /// While a video plays without new frames (a still picture), the position
 /// on screen still moves this often.
 pub const POSITION_REFRESH: Duration = Duration::from_millis(250);
+/// What of a playing video has to be drawn again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Redraw {
+    Nothing,
+    /// Only the picture: a new frame.
+    Frame,
+    /// Also what says where it is and what it does.
+    All,
+}
+
+/// `change`, and all of it if the position of a `running` video was last drawn
+/// `since` [`POSITION_REFRESH`] ago.
+pub fn refreshed(change: Redraw, running: bool, since: Duration) -> Redraw {
+    if running && since >= POSITION_REFRESH {
+        Redraw::All
+    } else {
+        change
+    }
+}
+
 /// Largest frame decoded, in device pixels: a 4K screen in the full-size
 /// view gets 1080p frames scaled up rather than a decoder that cannot keep up.
 const MAX_DECODE: (u32, u32) = (1920, 1920);
@@ -290,5 +310,25 @@ mod tests {
         assert_eq!(skip_fraction(Duration::from_secs(18), length, true), 1.);
         assert_eq!(skip_fraction(Duration::from_secs(2), length, false), 0.);
         assert_eq!(skip_fraction(Duration::ZERO, Duration::ZERO, true), 0.);
+    }
+
+    #[test]
+    fn a_new_frame_draws_the_position_only_now_and_then() {
+        let soon = POSITION_REFRESH / 2;
+        assert_eq!(refreshed(Redraw::Frame, true, soon), Redraw::Frame);
+        assert_eq!(refreshed(Redraw::Nothing, true, soon), Redraw::Nothing);
+        assert_eq!(
+            refreshed(Redraw::Frame, true, POSITION_REFRESH),
+            Redraw::All
+        );
+        assert_eq!(
+            refreshed(Redraw::Nothing, true, POSITION_REFRESH),
+            Redraw::All
+        );
+        assert_eq!(
+            refreshed(Redraw::Frame, false, POSITION_REFRESH),
+            Redraw::Frame
+        );
+        assert_eq!(refreshed(Redraw::All, false, soon), Redraw::All);
     }
 }

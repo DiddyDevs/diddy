@@ -9,14 +9,15 @@ use std::time::Duration;
 use diddy_core::MediaContent;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, DispatchPhase, ElementId, EntityId, EventEmitter, FontWeight, Hsla,
-    ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    SharedString, canvas, div, hsla, px,
+    AnyElement, App, Context, Corners, DispatchPhase, ElementId, EntityId, EventEmitter,
+    FontWeight, Hsla, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ObjectFit, SharedString, canvas, div, hsla, px,
 };
 
 use super::media_message::{
     OpenViewer, file_row, held_back, play_failure, spoiler_cover, upload_overlay, view_cover,
 };
+use super::timeline::Lift;
 use crate::audio_model::{at_fraction, audio_time, progress, seek_fraction};
 use crate::components::{Spinner, Tooltip, h_flex, icon, v_flex};
 use crate::icons::Icon;
@@ -26,6 +27,7 @@ use crate::media_model::{
     PICTURE_RADIUS, fit_within, format_duration, has_file_row, video_box, view_key,
 };
 use crate::messenger_model;
+use crate::moving_layer_model::Depth;
 use crate::theme::{ActiveTheme as _, font_size, fs, img};
 use crate::video_model::{Remedy, VideoFailure, fits_words, play_label};
 use crate::video_player::{self, VideoPlayback};
@@ -142,11 +144,13 @@ fn length_note(ms: u64) -> AnyElement {
         .into_any_element()
 }
 
-/// The video of a message, and the file row where there is one.
+/// The video of a message, and the file row where there is one. With a `lift`
+/// its frames are painted under the messages.
 pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
     key: &str,
     media: &MediaContent,
     max_width: f32,
+    lift: Option<&Lift>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
@@ -181,10 +185,21 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
         .flex_none()
         .rounded(px(PICTURE_RADIUS))
         .overflow_hidden()
-        .bg(if state.active {
-            hsla(0., 0., 0., 1.)
-        } else {
-            theme.list_hover
+        .map(|el| {
+            let ground = if state.active {
+                hsla(0., 0., 0., 1.)
+            } else {
+                theme.list_hover
+            };
+            match lift {
+                Some(lift) => {
+                    let corners = Corners::all(px(PICTURE_RADIUS));
+                    el.child(lift.fill(Depth::Box, ground, corners, px(0.)))
+                        .child(lift.picture())
+                        .child(watchers::watch(Watched::VideoState))
+                }
+                None => el.bg(ground),
+            }
         })
         .when(hidden || held, |el| {
             el.cursor_pointer().on_click(move |_, _, cx| {
@@ -230,15 +245,18 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
                     .object_fit(ObjectFit::Contain),
             )
         })
-        .when_some(state.frame.clone(), |el, frame| {
-            el.child(
-                img(ImageSource::Render(frame))
-                    .absolute()
-                    .size_full()
-                    .rounded(px(PICTURE_RADIUS))
-                    .object_fit(ObjectFit::Contain),
-            )
-        })
+        .when_some(
+            state.frame.clone().filter(|_| lift.is_none()),
+            |el, frame| {
+                el.child(
+                    img(ImageSource::Render(frame))
+                        .absolute()
+                        .size_full()
+                        .rounded(px(PICTURE_RADIUS))
+                        .object_fit(ObjectFit::Contain),
+                )
+            },
+        )
         .when(theme.cell.is_some(), |el| {
             el.child(thumbnails::note(key, cx.entity_id()))
         })
@@ -255,7 +273,7 @@ pub(super) fn render_video<V: EventEmitter<OpenViewer> + 'static>(
         })
         .when(playable && state.active, |el| {
             el.when(!phone, |el| el.child(controls(key, media, &state, cx)))
-                .child(paint_hook(media))
+                .when(lift.is_none(), |el| el.child(paint_hook(media)))
         })
         .when_some(
             media.duration_ms.filter(|_| {
@@ -598,7 +616,7 @@ fn scrub_area(media: &MediaContent) -> AnyElement {
     canvas(
         |bounds, _, _| bounds,
         move |bounds, _, window, cx| {
-            watchers::note(Watched::Video, window, cx);
+            watchers::note(Watched::VideoState, window, cx);
             let fraction_at = move |x: gpui::Pixels| {
                 seek_fraction(x.into(), bounds.left().into(), bounds.size.width.into())
             };

@@ -20,8 +20,11 @@ use gpui::{App, EntityId, Global, IntoElement, Window, canvas};
 pub enum Watched {
     /// The audio file or voice message that plays.
     Track,
-    /// The video that plays.
+    /// The frames of the video that plays, and its position.
     Video,
+    /// The position and state of the video that plays, for what draws them
+    /// without its frames.
+    VideoState,
     /// The position of music bots' cards.
     CardClock,
     /// How far the files being saved are.

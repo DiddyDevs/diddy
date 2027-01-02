@@ -85,6 +85,7 @@ mod message_hover_model;
 mod message_menu_model;
 pub mod message_model;
 mod messenger_model;
+mod moving_layer_model;
 mod myinstants_model;
 mod name_search;
 pub mod name_style_model;

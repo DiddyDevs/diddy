@@ -15,7 +15,7 @@ use diddy_core::{
 };
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, Entity, EventEmitter, Focusable, FollowMode,
+    AnyElement, App, ClickEvent, Corners, ElementId, Entity, EventEmitter, Focusable, FollowMode,
     FontWeight, ListAlignment, ListScrollEvent, ListState, MouseButton, MouseDownEvent, Pixels,
     Point, SharedString, Subscription, Task, Window, canvas, div, list, px,
 };
@@ -25,7 +25,7 @@ pub(super) mod floats;
 pub(super) mod sender;
 
 use super::link_cards;
-use super::media_message::{CaptionPlace, covers_the_edge, render_media};
+use super::media_message::{self, CaptionPlace, covers_the_edge, render_media};
 use super::message_actions::{
     self as actions, ActionHandler, MessageAction, MessageIntent, ReactionPicker,
 };
@@ -45,6 +45,7 @@ use crate::message_model::{
     message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
 };
 use crate::messenger_model::{self, BarPlace};
+use crate::moving_layer_model::Depth;
 use crate::phone_model::let_go::Way;
 use crate::phone_model::swipe::Swipe;
 
@@ -73,6 +74,7 @@ mod edit_field;
 mod edit_save;
 mod layers;
 mod left_rooms;
+mod moving;
 mod opening;
 pub(super) mod retention;
 pub(super) mod reveal;
@@ -88,6 +90,8 @@ use edit_save::{Completion, Submission};
 pub use layers::with_layers;
 use layers::{BarSide, Floats, HoverLayer, HoverRow, HoverRows, SENDING, TINT};
 use left_rooms::LeftRooms;
+pub(super) use moving::{Lift, Moves};
+use moving::{MovingLayer, MovingRows};
 use opening::Opening;
 use reveal::{hold_at_end, reveal_row, shows_end, start_at_row};
 pub use typing::TypingPill;
@@ -187,6 +191,9 @@ pub struct TimelineView {
     hover_layer: Entity<HoverLayer>,
     /// The chips, notices and placeholders over the messages.
     floats: Entity<Floats>,
+    /// What moves under the messages, and the view that paints it there.
+    moving: MovingRows,
+    moving_layer: Entity<MovingLayer>,
     /// The message a finger drags aside to reply.
     swipe: Swipe,
     /// The room whose composer is replaced by a bar: nothing is answered there.
@@ -350,7 +357,12 @@ impl TimelineView {
         });
         let view = cx.weak_entity();
         let hover_layer = cx.new(|_| HoverLayer(view.clone()));
-        let floats = cx.new(|_| Floats(view));
+        let floats = cx.new(|_| Floats(view.clone()));
+        let moving = MovingRows::default();
+        let moving_layer = cx.new(|_| MovingLayer {
+            rows: moving.clone(),
+            timeline: view,
+        });
 
         Self {
             state,
@@ -384,6 +396,8 @@ impl TimelineView {
             hover_rows: HoverRows::default(),
             hover_layer,
             floats,
+            moving,
+            moving_layer,
             swipe: Swipe::default(),
             read_only: None,
             unseen: Unseen::default(),
@@ -2121,6 +2135,18 @@ impl TimelineView {
             available = Available::default();
         }
         let handler = self.action_handler(event.clone(), cx);
+        // What moves by itself is painted under the messages, see `moving`. A
+        // message on its way is faded as a whole, which it would not be there.
+        let lift = match &event.content {
+            EventContent::Media(media)
+                if editor.is_none()
+                    && event.card.is_none()
+                    && matches!(event.send_state, SendState::Sent) =>
+            {
+                media_message::moves(&event, media, cx).map(|moves| self.moving.lift(ix, moves))
+            }
+            _ => None,
+        };
         let inside = place.map(|place| {
             let own = place.shape.own;
             let ground = messenger_model::fill(&theme, own);
@@ -2266,6 +2292,7 @@ impl TimelineView {
                     caption,
                     jumbo,
                     theme,
+                    lift.as_ref(),
                     cx,
                 )
             }
@@ -2322,6 +2349,7 @@ impl TimelineView {
                     bar,
                     below: [chips, thread, not_sent].into_iter().flatten().collect(),
                     for_me: for_me && !self.direct,
+                    lift: lift.clone(),
                 };
                 (messenger::message(parts, &theme), None)
             }
@@ -2337,7 +2365,7 @@ impl TimelineView {
                                 .min_w_0()
                                 .children(header)
                                 .child(trust_mark::beside(
-                                    bubble(shape, &theme, content, link_cards),
+                                    bubble(shape, &theme, content, link_cards, lift.as_ref()),
                                     mark,
                                 ))
                                 .children(chips)
@@ -2368,9 +2396,23 @@ impl TimelineView {
             .text_size(fs(NAME_SIZE))
             .line_height(line_height)
             .on_hover(self.hover_listener(ix, Part::Row, cx))
+            // The colour of a message for us or of the one jumped to, which would
+            // cover a picture that moves under the messages.
+            .when_some(
+                highlighted
+                    .then_some(theme.primary_container)
+                    .or_else(|| tinted.then(|| theme.primary.opacity(TINT))),
+                |row, color| match &lift {
+                    Some(lift) => {
+                        let corners = Corners::all(if phone { px(0.) } else { radius::ROW });
+                        row.child(lift.fill(Depth::Row, color, corners, px(0.)))
+                    }
+                    None => row.bg(color),
+                },
+            )
             // Mentions of me and replies to me.
             .when(tinted, |row| {
-                row.bg(theme.primary.opacity(TINT)).child(
+                row.child(
                     div()
                         .absolute()
                         .left(px(2.))
@@ -2381,7 +2423,6 @@ impl TimelineView {
                         .bg(theme.primary),
                 )
             })
-            .when(highlighted, |row| row.bg(theme.primary_container))
             .when(opacity < 1., |row| row.opacity(opacity))
             .when(available.any(), |row| {
                 let context_event = event.clone();
@@ -2472,6 +2513,7 @@ fn bubble(
     theme: &crate::theme::Theme,
     body: AnyElement,
     link_cards: Option<AnyElement>,
+    lift: Option<&Lift>,
 ) -> AnyElement {
     if !shape.bubble {
         return v_flex().child(body).children(link_cards).into_any_element();
@@ -2486,13 +2528,27 @@ fn bubble(
                 .rounded(radius::PANEL)
                 .when(shape.bubble_points, |bubble| bubble.rounded_tl(px(4.)))
                 // Shows on the timeline and on a row under the pointer.
-                .bg(theme.foreground.opacity(0.07))
+                .map(|bubble| {
+                    let fill = theme.foreground.opacity(0.07);
+                    let Some(lift) = lift else {
+                        return bubble.bg(fill);
+                    };
+                    // It would cover the picture that moves under the messages.
+                    let mut corners = Corners::all(radius::PANEL);
+                    if shape.bubble_points {
+                        corners.top_left = px(4.);
+                    }
+                    bubble
+                        .relative()
+                        .child(lift.fill(Depth::Bubble, fill, corners, px(0.)))
+                })
                 .child(body)
                 .children(link_cards),
         )
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_content(
     event: &EventItem,
     text: Option<(Rc<RichText>, MentionContext)>,
@@ -2500,6 +2556,7 @@ fn render_content(
     caption: CaptionPlace,
     jumbo: f32,
     theme: &crate::theme::Theme,
+    lift: Option<&Lift>,
     cx: &mut Context<TimelineView>,
 ) -> AnyElement {
     let muted = theme.muted_foreground;
@@ -2514,7 +2571,7 @@ fn render_content(
             }
             None => body.clone().into_any_element(),
         },
-        EventContent::Media(media) => render_media(event, media, widest, caption, theme, cx),
+        EventContent::Media(media) => render_media(event, media, widest, caption, theme, lift, cx),
         EventContent::Placeholder(text) => italic_line(text.clone(), muted),
         // Drawn by the row, which knows who may vote.
         EventContent::Poll(poll) => italic_line(format!("📊 {}", poll.question), muted),
@@ -2845,6 +2902,7 @@ impl Render for TimelineView {
         super::image_viewer::thumbnails::begin(cx.entity_id());
         self.rich.begin_frame();
         self.hover_rows.begin_frame();
+        self.moving.begin_frame();
         #[cfg(target_family = "wasm")]
         if let Some(room) = &self.room_id {
             crate::browser_access::messages(room, &self.items, &self.index, |i| {

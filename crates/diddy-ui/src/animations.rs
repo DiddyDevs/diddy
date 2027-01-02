@@ -145,9 +145,21 @@ impl Global for Films {}
 /// `side` pixels long; loads it on first use. `view` is redrawn once it is
 /// there and when the frame is over.
 pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> Moving {
+    moving_under(reel, side, view, sheet::covers_this(), cx)
+}
+
+/// [`moving`] while painting, when only the caller knows whether a sheet or
+/// another screen lies over it (`covered`).
+pub(crate) fn moving_under(
+    reel: &Reel,
+    side: u32,
+    view: Option<EntityId>,
+    covered: bool,
+    cx: &mut App,
+) -> Moving {
     let key = Key::Film(reel.clone());
     media_budget::draw(&key, view, cx);
-    let playing = may_play(reel, view, cx);
+    let playing = may_play(reel, view, covered, cx);
     let films = cx.default_global::<Films>();
     let now = films.now_ms();
     match films.entries.get_mut(reel) {
@@ -221,8 +233,7 @@ pub fn moving(reel: &Reel, side: u32, view: Option<EntityId>, cx: &mut App) -> M
 
 /// Whether `reel` moves now where `view` draws it. A view under a sheet is drawn
 /// again once that is gone.
-fn may_play(reel: &Reel, view: Option<EntityId>, cx: &mut App) -> bool {
-    let covered = sheet::covers_this();
+fn may_play(reel: &Reel, view: Option<EntityId>, covered: bool, cx: &mut App) -> bool {
     if covered && let Some(view) = view {
         cx.default_global::<Films>().held.hold(view);
     }
@@ -281,7 +292,7 @@ fn file_that_moves(
     cx: &mut App,
 ) -> Option<Arc<RenderImage>> {
     if !cx.default_global::<Films>().entries.contains_key(reel) {
-        if !may_play(reel, view, cx) {
+        if !may_play(reel, view, sheet::covers_this(), cx) {
             return None;
         }
         let films = cx.default_global::<Films>();
