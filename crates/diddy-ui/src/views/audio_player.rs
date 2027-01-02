@@ -11,7 +11,8 @@ use gpui::{
 use super::file_card::{self, CARD_PADDING, CARD_WIDTH};
 use super::media_message::{save_button, save_status, upload_bar};
 use crate::audio_model::{
-    BAR_COUNT, audio_time, progress, rate_label, seek_fraction, voice_time, waveform_bars,
+    BAR_COUNT, audio_time, bar_played, progress, rate_label, seek_fraction, voice_time,
+    waveform_bars,
 };
 use crate::components::finger::follow_finger;
 use crate::components::{IconButton, IconButtonSize, Spinner, Tooltip, h_flex, icon, v_flex};
@@ -53,6 +54,8 @@ fn scrub_area(media: Rc<Track>, fingers: bool) -> AnyElement {
         |bounds, _, _| bounds,
         move |bounds, _, window, cx| {
             watchers::note(Watched::Track, window, cx);
+            let length = f32::from(bounds.size.width) * window.scale_factor();
+            track_player::painted(&media, length, cx);
             let fraction_at = move |position: Point<Pixels>| {
                 seek_fraction(
                     position.x.into(),
@@ -215,7 +218,7 @@ pub(super) fn render_voice(
                         .justify_between()
                         .gap(px(2.))
                         .children(bars.iter().enumerate().map(|(index, bar)| {
-                            let played = (index as f32 + 0.5) / bars.len() as f32 <= fraction;
+                            let played = bar_played(index, fraction);
                             div()
                                 .flex_1()
                                 .max_w(px(2.))
