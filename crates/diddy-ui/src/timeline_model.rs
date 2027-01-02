@@ -60,15 +60,21 @@ pub fn replaces_rows(change: &RowChange) -> bool {
     matches!(change, RowChange::Splice { range, .. } if !range.is_empty())
 }
 
-/// Keep every positional edit at its original boundary. Only adjacent
-/// prepends can share a front splice.
+/// Keep every positional edit at its original boundary. Only adjacent prepends,
+/// and inserts that each go right below the one before, can share a splice. A
+/// page of history comes as such inserts, one for each message.
 pub(crate) fn diff_groups(diffs: &[TimelineDiff]) -> impl Iterator<Item = &[TimelineDiff]> {
-    diffs.chunk_by(|a, b| {
-        matches!(a, TimelineDiff::PushFront(_)) && matches!(b, TimelineDiff::PushFront(_))
+    diffs.chunk_by(|a, b| match (a, b) {
+        (TimelineDiff::PushFront(_), TimelineDiff::PushFront(_)) => true,
+        (TimelineDiff::Insert { index: a, .. }, TimelineDiff::Insert { index: b, .. }) => {
+            a.checked_add(1) == Some(*b)
+        }
+        _ => false,
     })
 }
 
-/// Apply one group from [`diff_groups`]. The last prepend becomes row zero.
+/// Apply one group from [`diff_groups`]. The last prepend becomes row zero,
+/// inserts keep their order.
 pub(crate) fn apply_group(
     items: &mut Vec<TimelineItem>,
     group: &[TimelineDiff],
@@ -76,13 +82,24 @@ pub(crate) fn apply_group(
     if let [diff] = group {
         return apply_diff(items, diff.clone());
     }
-    let rows = group.iter().rev().map(|diff| match diff {
-        TimelineDiff::PushFront(item) => item.clone(),
-        _ => unreachable!("only prepends are grouped"),
+    let rows = group.iter().map(|diff| match diff {
+        TimelineDiff::PushFront(item) | TimelineDiff::Insert { item, .. } => item.clone(),
+        _ => unreachable!("only prepends and inserts are grouped"),
     });
-    items.splice(0..0, rows);
+    let at = match group.first()? {
+        TimelineDiff::Insert { index, .. } => {
+            // Past the end, each of them would be clamped to the end in turn.
+            let at = (*index).min(items.len());
+            items.splice(at..at, rows);
+            at
+        }
+        _ => {
+            items.splice(0..0, rows.rev());
+            0
+        }
+    };
     Some(RowChange::Splice {
-        range: 0..0,
+        range: at..at,
         count: group.len(),
     })
 }
@@ -1682,6 +1699,49 @@ mod tests {
         index
     }
 
+    /// Applies `diffs` in groups and one by one, compares the two after each
+    /// group and returns the sizes of the groups.
+    fn compare_with_sequential(mut items: Vec<TimelineItem>, diffs: &[TimelineDiff]) -> Vec<usize> {
+        let mut expected = items.clone();
+        let mut index = from_scratch(&items);
+        let mut batch = IndexBatch::default();
+        let mut sizes = Vec::new();
+        for group in diff_groups(diffs) {
+            sizes.push(group.len());
+            let mut appended = false;
+            let mut changes = Vec::new();
+            for diff in group {
+                let change = apply_diff(&mut expected, diff.clone()).unwrap();
+                appended |= adds_at_end(&change, expected.len());
+                changes.push(change);
+            }
+            let change = apply_group(&mut items, group).unwrap();
+            assert_eq!(items, expected);
+            assert_eq!(adds_at_end(&change, items.len()), appended);
+            if let [single] = changes.as_slice() {
+                assert_eq!(&change, single);
+            } else {
+                // The rows put in one by one, as one block from the topmost.
+                let top = changes.iter().map(|change| match change {
+                    RowChange::Splice { range, count: 1 } if range.is_empty() => range.start,
+                    other => panic!("grouped {other:?}"),
+                });
+                let top = top.min().unwrap();
+                assert_eq!(
+                    change,
+                    RowChange::Splice {
+                        range: top..top,
+                        count: group.len()
+                    }
+                );
+            }
+            batch.note(&change, items.len());
+        }
+        index.update(&items, batch);
+        assert_eq!(index, from_scratch(&expected));
+        sizes
+    }
+
     #[test]
     fn grouped_prepends_match_sequential_edits_at_each_boundary() {
         let front = |id| TimelineDiff::PushFront(text(id, "al", 0));
@@ -1700,35 +1760,61 @@ mod tests {
             front("h"),
             front("g"),
         ];
-        for mut items in [vec![], vec![text("old", "al", 2)]] {
-            let mut expected = items.clone();
-            let mut index = from_scratch(&items);
-            let mut batch = IndexBatch::default();
-            let mut sizes = Vec::new();
-            for group in diff_groups(&diffs) {
-                sizes.push(group.len());
-                let mut appended = false;
-                for diff in group {
-                    let change = apply_diff(&mut expected, diff.clone()).unwrap();
-                    appended |= adds_at_end(&change, expected.len());
-                }
-                let change = apply_group(&mut items, group).unwrap();
-                assert_eq!(items, expected);
-                assert_eq!(adds_at_end(&change, items.len()), appended);
-                if group.len() > 1 {
-                    assert_eq!(
-                        change,
-                        RowChange::Splice {
-                            range: 0..0,
-                            count: group.len()
-                        }
-                    );
-                }
-                batch.note(&change, items.len());
-            }
-            assert_eq!(sizes, [2, 1, 2, 1, 1, 1, 2]);
-            index.update(&items, batch);
-            assert_eq!(index, from_scratch(&expected));
+        for items in [vec![], vec![text("old", "al", 2)]] {
+            assert_eq!(
+                compare_with_sequential(items, &diffs),
+                [2, 1, 2, 1, 1, 1, 2]
+            );
+        }
+    }
+
+    #[test]
+    fn grouped_inserts_match_sequential_edits_at_each_boundary() {
+        let insert = |index, id| TimelineDiff::Insert {
+            index,
+            item: text(id, "al", 0),
+        };
+        let diffs = [
+            insert(1, "a"),
+            insert(2, "b"),
+            insert(3, "c"),
+            // The same place again: above the one before, not below it.
+            insert(3, "d"),
+            // Further up, and a run of its own.
+            insert(0, "e"),
+            insert(1, "f"),
+            // A gap.
+            insert(3, "g"),
+            TimelineDiff::Set {
+                index: 4,
+                item: text("set", "bo", 1),
+            },
+            insert(4, "h"),
+            insert(5, "i"),
+            // The next index, but the rows moved in between.
+            TimelineDiff::Remove { index: 2 },
+            insert(6, "j"),
+            // Prepends and inserts do not mix.
+            TimelineDiff::PushFront(text("k", "al", 0)),
+            TimelineDiff::PushFront(text("l", "al", 0)),
+            insert(1, "m"),
+            insert(2, "n"),
+            TimelineDiff::Clear,
+            // Past the end.
+            insert(5, "o"),
+            insert(6, "p"),
+            TimelineDiff::PushBack(text("q", "al", 0)),
+            insert(3, "r"),
+            insert(usize::MAX, "s"),
+            insert(0, "t"),
+        ];
+        let old = ["x", "y", "z"].map(|id| text(id, "al", 2));
+        for loaded in 0..=old.len() {
+            assert_eq!(
+                compare_with_sequential(old[..loaded].to_vec(), &diffs),
+                [3, 1, 2, 1, 1, 2, 1, 1, 2, 2, 1, 2, 1, 1, 1, 1],
+                "{loaded} loaded"
+            );
         }
     }
 
@@ -1773,7 +1859,9 @@ mod tests {
         for round in 0..2000 {
             // Every other batch only adds at the end, which is read in part.
             let tail_only = round % 2 == 0;
-            let diffs = (0..random(8))
+            // Right below the last insert, as in a page of history.
+            let mut below = 0;
+            let diffs: Vec<_> = (0..random(8))
                 .map(|changes| {
                     // Sometimes past the end, which `apply_diff` must stand.
                     let at = random(items.len() + changes + 2);
@@ -1782,10 +1870,14 @@ mod tests {
                         0 => TimelineDiff::PushBack(make(&mut random)),
                         1 => TimelineDiff::Append(vec![make(&mut random), make(&mut random)]),
                         2 => TimelineDiff::PushFront(make(&mut random)),
-                        3 | 4 => TimelineDiff::Insert {
-                            index: at,
-                            item: make(&mut random),
-                        },
+                        kind @ (3 | 4) => {
+                            let index = if kind == 3 { at } else { below };
+                            below = index + 1;
+                            TimelineDiff::Insert {
+                                index,
+                                item: make(&mut random),
+                            }
+                        }
                         5 | 6 => TimelineDiff::Set {
                             index: at,
                             item: make(&mut random),
@@ -1800,7 +1892,12 @@ mod tests {
                     }
                 })
                 .collect();
+            let mut expected = items.clone();
+            for diff in &diffs {
+                apply_diff(&mut expected, diff.clone());
+            }
             apply_batch(&mut items, &mut index, diffs);
+            assert_eq!(items, expected, "round {round}");
             assert_eq!(index, from_scratch(&items), "round {round}");
         }
     }
@@ -1825,6 +1922,8 @@ mod tests {
             index: i,
             item: text(&format!("set{i}"), "bea", 0),
         }));
+        // The rows go in together.
+        assert_eq!(diff_groups(&page).count(), 1 + 68);
         assert_eq!(rebuilds(page), 1);
         // New messages are only added.
         let new = vec![
