@@ -1652,9 +1652,26 @@ impl AppState {
             };
             this.update(cx, |state, cx| {
                 state.restore_place.loaded(turn, saved);
+                state.prepare_last_room(turn, cx);
                 state.try_restore_place(cx);
             })
             .ok();
+        })
+        .detach();
+    }
+
+    /// Builds the timeline of the room about to be restored while the room list is still under
+    /// way. Opening the room then takes it over.
+    fn prepare_last_room(&self, turn: u64, cx: &App) {
+        let Some(room_id) = self.restore_place.room_to_prepare(turn, self.phone) else {
+            return;
+        };
+        let request = self.core.prepare_room(room_id.to_owned());
+        crate::spawn_request(cx, async move {
+            // The room may have been left since.
+            if let Err(err) = request.await {
+                tracing::debug!("preparing the last room failed: {err:#}");
+            }
         })
         .detach();
     }
