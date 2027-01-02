@@ -130,17 +130,32 @@ pub struct BadgeEvent {
     pub reply_read: Option<bool>,
 }
 
+impl BadgeEvent {
+    /// The room has been read up to here.
+    pub fn is_read_position(self) -> bool {
+        self.is_receipt_target || self.is_own
+    }
+
+    /// Nothing older can change what [`catch_up_target`] finds: this is the
+    /// read position, or a message of the main timeline that is unread.
+    pub fn ends_catch_up(self) -> bool {
+        self.is_read_position() || (self.counts && self.reply_read.is_none())
+    }
+}
+
 /// Where an unthreaded receipt has to go so that the badge of a room that has
 /// been read entirely goes away: the position, from the newest event, of the
 /// newest reply that is still counted. `None` if there is nothing to clear, or
 /// something is unread.
 ///
-/// The events are read only as far as the room's read position. If that is not
-/// among them, nothing is known about what lies before, so nothing is sent.
+/// The events need not go further back than the first one that
+/// [`BadgeEvent::ends_catch_up`], and those that neither count nor are the
+/// read position may be left out. If the read position is not among them,
+/// nothing is known about what lies before, so nothing is sent.
 pub fn catch_up_target(newest_first: impl IntoIterator<Item = BadgeEvent>) -> Option<usize> {
     let mut target = None;
     for (position, event) in newest_first.into_iter().enumerate() {
-        if event.is_receipt_target || event.is_own {
+        if event.is_read_position() {
             return target;
         }
         if !event.counts {
@@ -421,6 +436,43 @@ mod tests {
     fn an_unknown_read_position_sends_nothing() {
         // Older messages that were never loaded may be unread.
         assert_eq!(catch_up_target([READ_REPLY, READ_REPLY]), None);
+    }
+
+    #[test]
+    fn stopping_early_and_leaving_events_out_changes_nothing() {
+        let kinds = [MESSAGE, READ_UP_TO, OWN, READ_REPLY, UNREAD_REPLY, REACTION];
+        // Every order of four events.
+        for code in 0..kinds.len().pow(4) {
+            let events: Vec<_> = (0..4)
+                .map(|place| kinds[code / kinds.len().pow(place) % kinds.len()])
+                .collect();
+            let mut kept = Vec::new();
+            for (position, event) in events.iter().enumerate() {
+                if event.counts || event.is_read_position() {
+                    kept.push(position);
+                }
+                if event.ends_catch_up() {
+                    break;
+                }
+            }
+            let shortened = catch_up_target(kept.iter().map(|&position| events[position]))
+                .map(|position| kept[position]);
+            assert_eq!(
+                shortened,
+                catch_up_target(events.iter().copied()),
+                "{events:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn events_are_read_back_to_the_first_that_settles_it() {
+        for event in [MESSAGE, READ_UP_TO, OWN] {
+            assert!(event.ends_catch_up(), "{event:?}");
+        }
+        for event in [REACTION, READ_REPLY, UNREAD_REPLY] {
+            assert!(!event.ends_catch_up(), "{event:?}");
+        }
     }
 
     fn entry(id: &str, last_activity_ms: u64, is_unread: bool) -> ThreadListEntry {
