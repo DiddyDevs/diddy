@@ -39,6 +39,7 @@ mod custom_theme_model;
 mod decor_picker_model;
 mod desktop;
 mod download_mark;
+mod drawn_rows_model;
 pub mod emoji;
 mod emoji_font_model;
 pub mod explore_model;

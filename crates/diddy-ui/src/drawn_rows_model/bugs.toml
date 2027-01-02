@@ -1,0 +1,36 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "drawn-rows-stay-at-the-item-number"
+file = "drawn_rows_model.rs"
+find = "kept.row.item - range.len() + count"
+plant = "kept.row.item"
+rule = "the row at the top of the view stays there"
+
+[[bug]]
+name = "drawn-rows-take-a-removed-row-for-the-next-one"
+file = "drawn_rows_model.rs"
+find = "kept.gone = true"
+plant = "()"
+rule = "the row at the top of the view stays there"
+
+[[bug]]
+name = "drawn-rows-keep-folded-updates"
+file = "drawn_rows_model.rs"
+find = "unfolded.then_some(Draws::Item)"
+plant = "Some(Draws::Item)"
+rule = "the list has the rows that draw something and no others"
+
+[[bug]]
+name = "drawn-rows-forget-the-rows-beside-new-ones"
+file = "drawn_rows_model.rs"
+find = "start.saturating_sub(1)..(to + 1).min(rows.len())"
+plant = "start..to"
+rule = "a row that looks different is measured again"
+
+[[bug]]
+name = "drawn-rows-forget-the-rows-beside-a-changed-one"
+file = "drawn_rows_model.rs"
+find = "row.saturating_sub(1)..(row + 2).min(self.0.len())"
+plant = "row..row + 1"
+rule = "a row that looks different is measured again"

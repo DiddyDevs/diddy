@@ -25,32 +25,29 @@ use crate::timeline_model as model;
 use diddy_i18n::t;
 
 impl TimelineView {
-    /// Finds the runs of updates again after the items changed and tells the
-    /// list which rows now look different.
+    /// Finds the runs of updates again after the items changed, and tells the
+    /// list which rows there are now.
     pub(super) fn refresh_runs(&mut self) {
         let runs = rows::find_update_runs(&self.items, &self.filter, self.line_row());
-        if runs == *self.runs {
-            return;
+        if runs != *self.runs {
+            self.runs = Rc::new(runs);
         }
-        for run in self.runs.iter().chain(runs.iter()) {
-            let end = run.range.end.min(self.items.len());
-            if run.range.start < end {
-                self.list.remeasure_items(run.range.start..end);
-            }
-        }
-        self.runs = Rc::new(runs);
+        self.sync_rows();
     }
 
-    /// Renders row `ix`: items in a folded run are hidden but for the summary
-    /// on top; the first row also carries the skeleton while history loads,
-    /// and the last one the room above the composer.
-    pub(super) fn render_row(&mut self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// Renders row `row` of the list: an item, or the summary of a folded run.
+    /// The first row also carries the skeleton while history loads, and the
+    /// last one the room above the composer.
+    pub(super) fn render_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+        let Some(ix) = self.rows.item_at(row) else {
+            return gpui::Empty.into_any_element();
+        };
+        let (is_first, bottom) = (row == 0, rows::row_bottom_padding(row, self.rows.len()));
         // Held apart from `self`, which drawing the row changes.
         let runs = Rc::clone(&self.runs);
         let row = match rows::run_row(&runs, &self.open_runs, ix) {
             Some((run, open)) => {
-                let first = ix == run.range.start;
-                let summary = first.then(|| {
+                let summary = (ix == run.range.start).then(|| {
                     let ts = match self.items.get(ix).map(|item| &item.kind) {
                         Some(diddy_core::ItemKind::Event(event)) => event.timestamp_ms,
                         _ => 0,
@@ -59,6 +56,7 @@ impl TimelineView {
                 });
                 match (open, summary) {
                     (false, Some(summary)) => summary,
+                    // Has no row.
                     (false, None) => gpui::Empty.into_any_element(),
                     (true, Some(summary)) => v_flex()
                         .w_full()
@@ -79,7 +77,7 @@ impl TimelineView {
         } else {
             row
         };
-        let row = if ix == 0 && self.load.loads_older() && self.rows_up_to(1) > 0 {
+        let row = if is_first && self.load.loads_older() && self.rows_up_to(1) > 0 {
             v_flex()
                 .w_full()
                 .child(self.render_skeleton(cx))
@@ -88,7 +86,7 @@ impl TimelineView {
         } else {
             row
         };
-        let row = if ix == 0 && self.under.0 > px(0.) {
+        let row = if is_first && self.under.0 > px(0.) {
             div()
                 .w_full()
                 .pt(self.under.0)
@@ -98,10 +96,9 @@ impl TimelineView {
             row
         };
         // Room between the newest message and the composer. A new last row
-        // remeasures the one above it (`neighbours`), which drops this again.
-        let padding = rows::row_bottom_padding(ix, self.items.len());
-        if padding > 0. {
-            div().w_full().pb(px(padding)).child(row).into_any_element()
+        // remeasures the one above it (`DrawnRows::update`), which drops this again.
+        if bottom > 0. {
+            div().w_full().pb(px(bottom)).child(row).into_any_element()
         } else {
             row
         }
@@ -142,7 +139,7 @@ impl TimelineView {
                 this.update(cx, |this, cx| {
                     if this.is_current(&room_id) {
                         this.intro = Some(info);
-                        this.list.remeasure_items(0..1);
+                        this.remeasure_first();
                         cx.notify();
                     }
                 })
@@ -171,14 +168,14 @@ impl TimelineView {
             return;
         }
         self.joining_old_room = true;
-        self.list.remeasure_items(0..1);
+        self.remeasure_first();
         cx.notify();
         let request = self.state.read(cx).core().join_room(old_id.clone());
         cx.spawn(async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
                 this.joining_old_room = false;
-                this.list.remeasure_items(0..1);
+                this.remeasure_first();
                 match result {
                     Ok(_) => {
                         if let Some(intro) = this
@@ -198,13 +195,13 @@ impl TimelineView {
         .detach();
     }
 
-    /// Unfolds the run row `ix` is in, so a message jumped to is not hidden
+    /// Unfolds the run item `ix` is in, so a message jumped to is not hidden
     /// in a folded run.
     pub(super) fn open_run_at(&mut self, ix: usize) {
         self.refresh_runs();
         if let Some(run) = rows::run_at(&self.runs, ix) {
             self.open_runs.insert(run.key.clone());
-            self.list.remeasure_items(run.range.clone());
+            self.sync_rows();
         }
     }
 
@@ -212,9 +209,7 @@ impl TimelineView {
         if !self.open_runs.remove(key) {
             self.open_runs.insert(key.to_owned());
         }
-        if let Some(run) = self.runs.iter().find(|run| run.key == key) {
-            self.list.remeasure_items(run.range.clone());
-        }
+        self.sync_rows();
         cx.notify();
     }
 

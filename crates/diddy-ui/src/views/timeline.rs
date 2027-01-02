@@ -58,6 +58,7 @@ use crate::components::bounce::{Scrolls, bounce, list_room};
 use crate::components::{
     Avatar, Button, EmptyState, IconButton, Spinner, Tooltip, h_flex, icon, v_flex,
 };
+use crate::drawn_rows_model::DrawnRows;
 use crate::emoji;
 use crate::icons::Icon;
 use crate::rich_text::{MentionContext, RichText};
@@ -65,7 +66,7 @@ use crate::state::{AppState, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{
     self as model, IndexBatch, LoadFailure, RowChange, TimeContext, TimeLabelCache, TimelineIndex,
-    diff_groups, is_group_start, neighbours, wants_newer_page,
+    diff_groups, is_group_start, wants_newer_page,
 };
 
 mod cover;
@@ -76,6 +77,7 @@ mod left_rooms;
 mod opening;
 pub(super) mod retention;
 pub(super) mod reveal;
+mod rows;
 mod state_rows;
 mod typing;
 mod warm;
@@ -138,7 +140,10 @@ pub struct TimelineView {
     /// Cached readers of our newest sent message, invalidated when `items`
     /// changes so typing and cursor blinks in the workspace never rescan.
     readers_cache: RefCell<Option<CachedReaders>>,
+    /// Has a row for each item that draws something, see `rows`.
     list: ListState,
+    /// Which items those are.
+    rows: DrawnRows,
     /// How much of the top and of the bottom lies under something that floats over it, as the bars
     /// of glass on a phone. What is there shows through, but the ends of the messages keep clear.
     under: (Pixels, Pixels),
@@ -330,7 +335,7 @@ impl TimelineView {
             let layout_changed = std::mem::replace(&mut this.layout, settings.message_layout)
                 != settings.message_layout;
             if std::mem::replace(&mut this.filter, filter) != filter {
-                this.list.reset(this.items.len());
+                this.reset_rows();
                 this.refresh_runs();
                 cx.notify();
             } else if spacing_changed || layout_changed {
@@ -361,6 +366,7 @@ impl TimelineView {
             time_labels: TimeLabelCache::default(),
             readers_cache: RefCell::new(None),
             list,
+            rows: DrawnRows::default(),
             load: Loading::default(),
             left_rooms: LeftRooms::default(),
             warm: WarmRooms::default(),
@@ -424,9 +430,9 @@ impl TimelineView {
     /// Sets what floats over the `top` and the `bottom` of the messages.
     pub fn lie_under(&mut self, top: Pixels, bottom: Pixels, cx: &mut Context<Self>) {
         let before = std::mem::replace(&mut self.under, (top, bottom));
-        if before.0 != top && !self.items.is_empty() {
+        if before.0 != top {
             // The first row keeps clear of it.
-            self.list.remeasure_items(0..1);
+            self.remeasure_first();
         }
         if before != self.under {
             cx.notify();
@@ -633,7 +639,7 @@ impl TimelineView {
         // Whether the end shows is known once the rows are laid out, and the
         // core's next messages may come before that.
         self.at_bottom = false;
-        start_at_row(&self.list, ix);
+        start_at_row(&self.list, self.rows.row_at(ix));
         self.revealed = true;
     }
 
@@ -652,9 +658,11 @@ impl TimelineView {
         }
     }
 
-    /// Brings row `ix` on screen, also from the end of the room.
+    /// Brings item `ix` on screen, also from the end of the room.
     fn reveal(&mut self, ix: usize) {
-        reveal_row(&self.list, ix);
+        // The settings may hide it, and all after it.
+        let last = self.rows.len().saturating_sub(1);
+        reveal_row(&self.list, self.rows.row_at(ix).min(last));
         self.revealed = true;
     }
 
@@ -1104,7 +1112,7 @@ impl TimelineView {
 
     fn remeasure_event(&self, event_id: Option<&str>) {
         if let Some(ix) = event_id.and_then(|id| self.index.event_at(id)) {
-            self.list.remeasure_items(ix..ix + 1);
+            self.remeasure_item(ix);
         }
     }
 
@@ -1415,7 +1423,7 @@ impl TimelineView {
         self.time_labels.clear();
         self.invalidate_readers();
         self.rich.clear();
-        self.list.reset(0);
+        self.reset_rows();
         self.list.set_follow_mode(FollowMode::Tail);
         self.load.close();
         self.jump_target = None;
@@ -1543,7 +1551,7 @@ impl TimelineView {
                 self.event_rcs = vec![None; self.items.len()];
                 self.index.rebuild(&self.items);
                 self.invalidate_readers();
-                self.list.reset(self.items.len());
+                self.reset_rows();
                 self.hover.clear();
                 self.load.snapshot(*around);
                 self.from_around = false;
@@ -1569,7 +1577,7 @@ impl TimelineView {
                         self.start_at_event(&target, cx);
                     } else if let Some(ix) = self.index.event_at(&target) {
                         self.open_run_at(ix);
-                        start_at_row(&self.list, ix);
+                        start_at_row(&self.list, self.rows.row_at(ix));
                         self.highlight(target, cx);
                     }
                 }
@@ -1618,11 +1626,17 @@ impl TimelineView {
                         self.update_rows(&change, &mut thread_roots);
                     }
                 }
+                self.index.update(&self.items, batch);
+                // What follows looks for rows.
+                if std::mem::take(&mut refresh_runs) {
+                    self.refresh_runs();
+                } else {
+                    self.sync_rows();
+                }
                 if held && !appended {
                     // Nothing came below: still at the end.
                     self.list.scroll_to_end();
                 }
-                self.index.update(&self.items, batch);
                 for root in &thread_roots {
                     self.remeasure_event(Some(root));
                 }
@@ -1664,17 +1678,13 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Tells the list which rows must be measured again. Neighbours too, since
-    /// whether a row shows a header depends on the row above it.
+    /// Takes note of which rows moved or must be measured again. The list hears of
+    /// new ones and of those that went with [`Self::sync_rows`].
     fn update_rows(&mut self, change: &RowChange, thread_roots: &mut HashSet<String>) {
         self.hover.rows_changed(change);
-        match change {
-            RowChange::Splice { range, count } => self.list.splice(range.clone(), *count),
-            RowChange::Update(ix) => self.list.remeasure_items(*ix..*ix + 1),
-        }
-        let around = neighbours(change, self.items.len());
-        if around.start < around.end {
-            self.list.remeasure_items(around);
+        self.rows.follow(change);
+        if let RowChange::Update(ix) = change {
+            self.remeasure_rows(self.rows.around(*ix));
         }
         // A reply in a thread changes the line under the thread's root.
         let changed = match change {
@@ -1704,7 +1714,7 @@ impl TimelineView {
         let newer = self.load.is_around()
             && wants_newer_page(
                 event.visible_range.end,
-                self.items.len(),
+                self.rows.len(),
                 PAGINATE_WITHIN_ROWS,
             );
         // The very end: the list lets go of its rows there. `visible_range` is from before the
@@ -1752,9 +1762,7 @@ impl TimelineView {
         let (Some(visit), Some(room_id)) = (visit, self.room_id.clone()) else {
             return;
         };
-        if !self.items.is_empty() {
-            self.list.remeasure_items(0..1);
-        }
+        self.remeasure_first();
         cx.notify();
         let request = self
             .state
@@ -1816,9 +1824,7 @@ impl TimelineView {
         if !self.load.older_done(visit, outcome) {
             return;
         }
-        if !self.items.is_empty() {
-            self.list.remeasure_items(0..1);
-        }
+        self.remeasure_first();
         if let Err(err) = result {
             tracing::warn!("loading older messages failed: {err:#}");
         } else if self.load.reached_start() && !had_start {
@@ -2758,8 +2764,9 @@ impl TimelineView {
                 )
             })
             .or(missed);
-        // At the end that is the number of rows.
-        let top = self.list.logical_scroll_top().item_ix;
+        // At the end there is no row, and all items are above.
+        let top = self.rows.item_at(self.list.logical_scroll_top().item_ix);
+        let top = top.unwrap_or(self.items.len());
         let unread_chips = visible
             && self.load.is_open()
             && (self.unread_line).chip(&self.items, &self.index, &self.filter, top);
@@ -2881,7 +2888,7 @@ impl Render for TimelineView {
         let theme = cx.theme().clone();
         let rows = list(
             self.list.clone(),
-            cx.processor(|this, ix, _window, cx| this.render_row(ix, cx)),
+            cx.processor(|this, row, _window, cx| this.render_row(row, cx)),
         )
         .size_full()
         .pb(self.under.1);

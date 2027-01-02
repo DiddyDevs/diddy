@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use diddy_core::{
     ItemKind, RoomIntroInfo, RoomMessages, RoomPermissions, RoomSenders, TimelineItem,
 };
-use gpui::{Context, FollowMode, ListOffset};
+use gpui::{Context, FollowMode, ListOffset, px};
 
 use super::TimelineView;
 use super::reveal::hold_at_end;
@@ -216,7 +216,7 @@ impl TimelineView {
         self.pinned = room.pinned;
         self.intro = room.intro;
         self.hide_after = room.hide_after;
-        self.list.reset(self.items.len());
+        self.reset_rows();
         self.refresh_runs();
         true
     }
@@ -258,20 +258,24 @@ impl TimelineView {
             return;
         }
         let anchor = (!self.at_bottom)
-            .then(|| row_in(items, &self.items, top.item_ix))
+            .then(|| row_in(items, &self.items, self.rows.item_at(top.item_ix)?))
             .flatten();
         self.items = items.to_vec();
         self.hover.clear();
         self.event_rcs = vec![None; self.items.len()];
         self.index.rebuild(&self.items);
         self.invalidate_readers();
-        self.list.reset(self.items.len());
+        self.reset_rows();
+        self.refresh_runs();
         if let Some(target) = target {
             self.start_at_event(&target, cx);
-        } else if let Some(item_ix) = anchor {
+        } else if let Some(item) = anchor {
+            let row = self.rows.row_at(item);
+            // One that is folded now has no height to be scrolled into.
+            let is_there = self.rows.row_of(item).is_some();
             self.list.scroll_to(ListOffset {
-                item_ix,
-                offset_in_item: top.offset_in_item,
+                item_ix: row,
+                offset_in_item: if is_there { top.offset_in_item } else { px(0.) },
             });
         } else if from_around {
             // None of the rows on screen are among the live ones. Their first one is the
