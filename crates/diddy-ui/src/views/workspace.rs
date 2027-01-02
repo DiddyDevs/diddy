@@ -959,7 +959,8 @@ impl Workspace {
         let header = self
             .render_header(&room, wide, layout.compact_search, at_edge, cx)
             .into_any_element();
-        let mut messages = Some(self.render_messages(window, cx));
+        // A call with the chat closed shows no messages, and video redraws it every frame.
+        let mut messages = (!call_view || chat).then(|| self.render_messages(window, cx));
         let column = if call_view {
             v_flex()
                 .flex_1()
