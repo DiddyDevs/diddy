@@ -20,9 +20,10 @@ use matrix_sdk_ui::timeline::{
     TimelineFocus, TimelineReadReceiptTracking, default_event_filter,
 };
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tracing::debug;
 
+use self::kept::Kept;
 use super::pins::RoomPins;
 use super::{Core, CoreEvent, CoreFuture};
 use crate::events::RoomSummary;
@@ -205,19 +206,51 @@ impl<T> TimelineCache<T> {
     }
 }
 
-/// Per-room cached mapping & state metadata kept alongside a cached timeline.
-/// Cleared whenever the room's state, members, or device trust changes.
+/// The messages of a live timeline as they were mapped the last time its room was opened.
+#[derive(Default)]
+pub(super) struct Mapped {
+    names: HashMap<matrix_sdk::ruma::OwnedUserId, String>,
+    avatars: HashMap<matrix_sdk::ruma::OwnedUserId, String>,
+    /// Those that depend on nothing but the SDK's item and these names.
+    items: Vec<(Arc<matrix_sdk_ui::timeline::TimelineItem>, TimelineItem)>,
+}
+
+/// The role tags and bots that senders were read with, and the senders.
+type KeptSenders = (
+    serde_json::Value,
+    crate::bot_announcements::RoomBots,
+    crate::senders::RoomSenders,
+);
+
+/// What was read to open a room, kept beside its timeline until the room's state or members
+/// change.
 #[derive(Default)]
 pub(super) struct RoomCache {
-    pub names: HashMap<matrix_sdk::ruma::OwnedUserId, String>,
-    pub avatars: HashMap<matrix_sdk::ruma::OwnedUserId, String>,
-    pub mapped: Vec<(Arc<matrix_sdk_ui::timeline::TimelineItem>, TimelineItem)>,
-    pub senders: Option<(
-        serde_json::Value,
-        crate::bot_announcements::RoomBots,
-        crate::senders::RoomSenders,
-    )>,
-    pub permissions: Option<crate::message_actions::RoomPermissions>,
+    mapped: Mutex<Kept<Arc<Mapped>>>,
+    senders: Mutex<Kept<KeptSenders>>,
+    /// Tells a room that shows what was kept that it has to be read after all.
+    forgotten: watch::Sender<()>,
+}
+
+impl RoomCache {
+    pub(super) fn mapped(&self) -> MutexGuard<'_, Kept<Arc<Mapped>>> {
+        self.mapped.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn senders(&self) -> MutexGuard<'_, Kept<KeptSenders>> {
+        self.senders.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Subscribe before looking at what is kept.
+    pub(super) fn forgotten(&self) -> watch::Receiver<()> {
+        self.forgotten.subscribe()
+    }
+
+    fn forget(&self) {
+        self.mapped().forget();
+        self.senders().forget();
+        self.forgotten.send_replace(());
+    }
 }
 
 struct Entry<T> {
@@ -236,8 +269,8 @@ struct Entry<T> {
     /// The messages quoted in the live timeline that it does not have itself.
     originals: Originals,
     pins: Arc<RoomPins>,
-    /// Cached names, mapped items, senders and permissions for fast room switches.
-    cache: Arc<Mutex<RoomCache>>,
+    /// What was read of the room, for the next time it is opened.
+    cache: Arc<RoomCache>,
 }
 
 /// One batch per room. Take the target *before* starting the request so a
@@ -618,33 +651,25 @@ impl<T> Timelines<T> {
         entry.map_or_else(Arc::default, |entry| entry.pins.clone())
     }
 
-    /// Cached per-room metadata and mapped items for `room_id`, if its timeline is cached.
-    pub(super) fn room_cache(&self, room_id: &RoomId) -> Option<Arc<Mutex<RoomCache>>> {
+    /// What was kept of `room_id`, if its timeline is.
+    pub(super) fn room_cache(&self, room_id: &RoomId) -> Option<Arc<RoomCache>> {
         Some(self.lock().entries.get(room_id)?.cache.clone())
     }
 
-    /// Drops cached per-room metadata and mapped items for `room_id`.
-    pub(super) fn invalidate_room_caches(&self, room_id: &RoomId) {
-        let cache = self
-            .lock()
-            .entries
-            .get(room_id)
-            .map(|entry| entry.cache.clone());
-        if let Some(cache) = cache {
-            *cache.lock().unwrap_or_else(PoisonError::into_inner) = RoomCache::default();
+    /// The state or the members of `room_id` changed.
+    pub(super) fn forget_read(&self, room_id: &RoomId) {
+        if let Some(cache) = self.room_cache(room_id) {
+            cache.forget();
         }
     }
 
-    /// Drops cached per-room metadata and mapped items for all cached timelines.
-    pub(super) fn invalidate_all_room_caches(&self) {
-        let caches: Vec<_> = self
-            .lock()
-            .entries
-            .values()
+    /// Those of any room may have.
+    pub(super) fn forget_all_read(&self) {
+        let caches: Vec<_> = (self.lock().entries.values())
             .map(|entry| entry.cache.clone())
             .collect();
         for cache in caches {
-            *cache.lock().unwrap_or_else(PoisonError::into_inner) = RoomCache::default();
+            cache.forget();
         }
     }
 
@@ -1241,31 +1266,9 @@ impl Core {
         let room_cache = (!around)
             .then(|| self.inner.timelines.room_cache(&room_id))
             .flatten();
-        let snapshot = if let Some(cache) = &room_cache {
-            let (cached_names, cached_avatars, prev_mapped) = {
-                let guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-                (
-                    guard.names.clone(),
-                    guard.avatars.clone(),
-                    guard.mapped.clone(),
-                )
-            };
-            names.seed_names(&cached_names, &cached_avatars);
-            let mapped = names.map_items_cached(items.iter(), &prev_mapped).await;
-            let cacheable: Vec<_> = items
-                .iter()
-                .zip(mapped.iter())
-                .filter(|(sdk, _)| names.is_cacheable(sdk))
-                .map(|(sdk, item)| (sdk.clone(), item.clone()))
-                .collect();
-            let (cur_names, cur_avatars) = names.cached_names();
-            let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
-            guard.names = cur_names.clone();
-            guard.avatars = cur_avatars.clone();
-            guard.mapped = cacheable;
-            mapped
-        } else {
-            names.map_items(items.iter()).await
+        let snapshot = match &room_cache {
+            Some(cache) => map_kept(cache, &mut names, &items).await,
+            None => names.map_items(items.iter()).await,
         };
         names.want_failed_originals();
         self.load_originals(&mut names, &on_loaded);
@@ -1312,9 +1315,6 @@ impl Core {
                     if diffs.is_empty() {
                         continue;
                     }
-                    if let Some(cache) = &room_cache {
-                        cache.lock().unwrap_or_else(PoisonError::into_inner).mapped.clear();
-                    }
                     TimelineUpdate::Diffs(diffs)
                 }
                 Ok(()) = connected.changed() => {
@@ -1327,18 +1327,12 @@ impl Core {
                     if diffs.is_empty() {
                         continue;
                     }
-                    if let Some(cache) = &room_cache {
-                        cache.lock().unwrap_or_else(PoisonError::into_inner).mapped.clear();
-                    }
                     TimelineUpdate::Diffs(diffs)
                 }
                 Some(changed) = trust_changes.next() => {
                     let diffs = names.refresh_marks(&items, &changed).await;
                     if diffs.is_empty() {
                         continue;
-                    }
-                    if let Some(cache) = &room_cache {
-                        cache.lock().unwrap_or_else(PoisonError::into_inner).mapped.clear();
                     }
                     TimelineUpdate::Diffs(diffs)
                 }
@@ -1382,6 +1376,32 @@ impl Core {
             }
         }
     }
+}
+
+/// Maps the `items` of a live timeline, those that are still the same with what `cache` has of
+/// them, and keeps them for the next time.
+async fn map_kept(
+    cache: &RoomCache,
+    names: &mut NameCache,
+    items: &Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) -> Vec<TimelineItem> {
+    let (ticket, kept) = {
+        let mapped = cache.mapped();
+        (mapped.ticket(), mapped.get().unwrap_or_default())
+    };
+    names.seed_names(&kept.names, &kept.avatars);
+    let mapped = names.map_items_cached(items.iter(), &kept.items).await;
+    let (known, avatars) = names.cached_names();
+    let keep = Mapped {
+        names: known.clone(),
+        avatars: avatars.clone(),
+        items: (items.iter().zip(&mapped))
+            .filter(|(sdk, _)| names.is_cacheable(sdk))
+            .map(|(sdk, item)| (sdk.clone(), item.clone()))
+            .collect(),
+    };
+    cache.mapped().keep(ticket, Arc::new(keep));
+    mapped
 }
 
 /// Limit concurrent requests to the homeserver.
@@ -1552,6 +1572,7 @@ async fn send_read_receipts(timeline: &Timeline, public: bool) -> Result<bool> {
     }
 }
 
+mod kept;
 #[cfg(test)]
 mod spec;
 

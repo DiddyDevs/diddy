@@ -180,7 +180,7 @@ impl RenderOnce for Avatar {
         let seed = self.seed.as_ref().unwrap_or(&self.name);
         let color = theme.user_color(seed);
         let (fill, text) = if self.tinted {
-            (color.opacity(0.18), color)
+            (theme.tint(color), color)
         } else if theme.cell.is_some() {
             (
                 crate::phone_theme::initials_disc(theme, seed),

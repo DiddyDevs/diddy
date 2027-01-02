@@ -1,7 +1,7 @@
 #![cfg_attr(target_family = "wasm", allow(dead_code, unused_imports))]
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use web_time::{Duration, Instant};
 
 use anyhow::{Result, bail};
@@ -16,7 +16,6 @@ use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
-use tokio::sync::Semaphore;
 
 mod social;
 use social::Source;
@@ -24,6 +23,7 @@ pub use social::{Consent, Embeds, player_url};
 
 use crate::media;
 use crate::service::{Core, CoreFuture};
+use crate::slots::{Order, Place, Slots};
 
 /// Cards shown under one message at most; a message full of links must not
 /// make the app (or the homeserver) fetch dozens of pages.
@@ -282,6 +282,9 @@ fn checked_public_addrs(
 /// resolver, reject the whole answer if any address is non-public, and hand
 /// reqwest only the checked addresses to connect to. DNS rebinding after the
 /// check therefore cannot swap in a local address.
+///
+/// Through a proxy only the proxy's own name is looked up here, and it may be in the local
+/// network. The proxy looks up the others, so their addresses are not checked then.
 pub(crate) struct PublicDnsResolver;
 
 #[cfg(not(target_family = "wasm"))]
@@ -293,6 +296,10 @@ impl Resolve for PublicDnsResolver {
                 .trim_start_matches('[')
                 .trim_end_matches(']')
                 .trim_end_matches('.');
+            if diddy_proxy::is_proxy_host(host_ref) {
+                let addrs: Vec<_> = tokio::net::lookup_host((host_ref, 0)).await?.collect();
+                return Ok(Box::new(addrs.into_iter()) as Addrs);
+            }
             if !is_public_host(host_ref) {
                 return Err("refusing to resolve a non-public host".into());
             }
@@ -996,25 +1003,28 @@ const MAX_SERVER_PREVIEWS: usize = 12;
 const MAX_CONCURRENT_LINK_FETCHES: usize = 6;
 
 /// How many requests for cards may be on their way at once, for each of the two
-/// who are asked: links that keep one waiting must not hold up the other.
+/// who are asked: links that keep one waiting must not hold up the other. The
+/// links asked for last come first, as the others may be scrolled past.
 struct Turns {
-    server: Semaphore,
-    web: Semaphore,
+    server: Slots,
+    web: Slots,
 }
 
 impl Turns {
-    const fn new(server: usize, web: usize) -> Self {
+    fn new(server: usize, web: usize) -> Self {
         Self {
-            server: Semaphore::const_new(server),
-            web: Semaphore::const_new(web),
+            server: Slots::new(server, Order::NewestFirst),
+            web: Slots::new(web, Order::NewestFirst),
         }
     }
 }
 
-static TURNS: Turns = Turns::new(MAX_SERVER_PREVIEWS, MAX_CONCURRENT_LINK_FETCHES);
+static TURNS: LazyLock<Turns> =
+    LazyLock::new(|| Turns::new(MAX_SERVER_PREVIEWS, MAX_CONCURRENT_LINK_FETCHES));
 
 /// A post is exclusive. Only ordinary web pages can try the homeserver
-/// first and the site second. Each request releases its own turn.
+/// first and the site second. Each request releases its own turn, and keeps
+/// its place among the links from one queue to the next.
 /// `known` is what another request for the link found in the meantime.
 async fn make_card(
     turns: &Turns,
@@ -1023,8 +1033,9 @@ async fn make_card(
     server: Option<impl Future<Output = Result<Option<LinkPreview>>>>,
     page: Option<impl Future<Output = Result<Option<LinkCard>>>>,
 ) -> Result<Option<Arc<LinkCard>>> {
+    let place = Place::take();
     if let Some(post) = post {
-        let _turn = turns.web.acquire().await?;
+        let _turn = turns.web.acquire_at(place).await?;
         if let Some(card) = known() {
             return Ok(card);
         }
@@ -1036,7 +1047,7 @@ async fn make_card(
         return Ok(None);
     }
     if let Some(server) = server {
-        let _turn = turns.server.acquire().await?;
+        let _turn = turns.server.acquire_at(place).await?;
         if let Some(card) = known() {
             return Ok(card);
         }
@@ -1050,7 +1061,7 @@ async fn make_card(
     let Some(page) = page else {
         return Ok(None);
     };
-    let _turn = turns.web.acquire().await?;
+    let _turn = turns.web.acquire_at(place).await?;
     if let Some(card) = known() {
         return Ok(card);
     }
@@ -1067,7 +1078,7 @@ fn web_client() -> Result<&'static reqwest::Client> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let client = reqwest::Client::builder()
+    let client = diddy_proxy::client()
         // Many sites only put OpenGraph tags into pages for known crawlers.
         .user_agent(
             "Mozilla/5.0 (compatible; Diddy/1.0; +https://github.com/DiddyDevs/diddy) facebookexternalhit/1.1",
@@ -1086,7 +1097,7 @@ fn post_client() -> Result<&'static reqwest::Client> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let client = reqwest::Client::builder()
+    let client = diddy_proxy::client()
         .user_agent(POST_USER_AGENT)
         .dns_resolver(PublicDnsResolver)
         .timeout(POST_TIMEOUT)
@@ -1507,7 +1518,7 @@ mod tests {
     async fn a_card_made_while_waiting_is_not_asked_for_again() {
         let turns = Turns::new(1, 1);
         let made = std::cell::RefCell::new(None::<Option<Arc<LinkCard>>>);
-        let turn = turns.web.try_acquire().unwrap();
+        let turn = turns.web.try_acquire_many(1).unwrap();
         let late = make_card(&turns, || made.borrow().clone(), none(), none(), needless());
         tokio::pin!(late);
         assert!(futures_util::poll!(&mut late).is_pending());
@@ -1515,6 +1526,32 @@ mod tests {
         *made.borrow_mut() = Some(Some(card.clone()));
         drop(turn);
         assert_eq!(late.await.unwrap(), Some(card));
+    }
+
+    #[tokio::test]
+    async fn links_scrolled_past_come_after_those_on_screen() {
+        let turns = Turns::new(2, 1);
+        let busy = turns.web.try_acquire_many(1).unwrap();
+        // The homeserver takes long to say that it has nothing for this one.
+        let (answer, answered) = tokio::sync::oneshot::channel::<()>();
+        let server = async move {
+            answered.await?;
+            anyhow::Ok(None::<LinkPreview>)
+        };
+        let past = make_card(&turns, unknown, none(), Some(server), nothing());
+        tokio::pin!(past);
+        assert!(futures_util::poll!(&mut past).is_pending());
+        let shown = make_card(&turns, unknown, none(), nothing(), nothing());
+        tokio::pin!(shown);
+        assert!(futures_util::poll!(&mut shown).is_pending());
+        // It joins the queue for the web last and is still the older one.
+        answer.send(()).unwrap();
+        assert!(futures_util::poll!(&mut past).is_pending());
+
+        drop(busy);
+        assert!(futures_util::poll!(&mut past).is_pending());
+        assert!(futures_util::poll!(&mut shown).is_ready());
+        assert!(futures_util::poll!(&mut past).is_ready());
     }
 
     #[test]

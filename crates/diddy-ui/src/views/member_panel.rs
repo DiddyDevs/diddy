@@ -976,7 +976,7 @@ fn render_member(
         .place(crate::avatar_motion_model::AvatarPlace::MemberList)
         .image(member.avatar_url.clone())
         .size(if phone { px(42.) } else { AVATAR_SIZE })
-        .presence_ring(theme.side_panel);
+        .presence_ring(theme.solid(theme.side_panel));
     let avatar = match member_badge(shown_presence(matrix, status)) {
         Some(presence) => avatar.presence(presence),
         None => avatar,

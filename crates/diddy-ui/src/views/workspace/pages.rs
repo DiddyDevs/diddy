@@ -17,7 +17,7 @@ use crate::views::message_search::MessageSearchView;
 
 /// How long a page that is kept while hidden stays: its results and pictures
 /// are of no use to somebody who does not come back.
-const KEEP_HIDDEN: Duration = Duration::from_secs(10 * 60);
+const KEEP_HIDDEN: Duration = Duration::from_secs(2 * 60);
 
 #[derive(Default)]
 pub(super) struct Pages {

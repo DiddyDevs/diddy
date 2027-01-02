@@ -80,6 +80,7 @@ impl Background {
                 return;
             }
         };
+        diddy_proxy::set(&settings.proxy);
         core.set_privacy(
             settings.send_typing_notifications,
             settings.send_read_receipts,

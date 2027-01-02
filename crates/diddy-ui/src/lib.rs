@@ -170,6 +170,7 @@ pub mod timeline_model;
 mod toast_model;
 mod track_player;
 mod unread_line_model;
+mod unsaved_edit_model;
 mod unseen_model;
 mod unsent_model;
 mod unwatched;
@@ -186,6 +187,7 @@ mod waiting_room_model;
 mod wake;
 mod warm_rooms_model;
 mod watchers;
+mod window_blur;
 mod window_bounds;
 mod withdraw_model;
 

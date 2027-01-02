@@ -50,6 +50,8 @@ impl SettingsStore {
         let (file, settings) = SettingsFile::open(path);
         let mut update_source = crate::update_model::UpdateSource::default();
         update_source.select(&settings.update_repository, settings.update_channel);
+        // Before the first request.
+        diddy_proxy::set(&settings.proxy);
         Self {
             update_source,
             preview_consent: Default::default(),
@@ -231,6 +233,7 @@ impl SettingsStore {
             &self.settings.update_repository,
             self.settings.update_channel,
         );
+        diddy_proxy::set(&self.settings.proxy);
         // Refreshes the windows itself when it changed.
         let less = less_motion(&self.settings, cx);
         cx.set_reduce_motion(less);
@@ -278,6 +281,7 @@ fn theme_changed(before: &Settings, after: &Settings) -> bool {
         || before.gradient_angle != after.gradient_angle
         || before.background_file != after.background_file
         || before.panel_opacity != after.panel_opacity
+        || before.blur_behind_window != after.blur_behind_window
 }
 
 /// Settings that redraw views across the app without observing `SettingsStore`.
@@ -521,6 +525,10 @@ mod tests {
         let mut accent = base.clone();
         accent.accent = diddy_core::settings::Accent::Blue;
         assert_eq!(redraw_scope(&base, &accent), RedrawScope::ReapplyTheme);
+
+        let mut blur = base.clone();
+        blur.blur_behind_window = true;
+        assert_eq!(redraw_scope(&base, &blur), RedrawScope::ReapplyTheme);
     }
 
     #[test]

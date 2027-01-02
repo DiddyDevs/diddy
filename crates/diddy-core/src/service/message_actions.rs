@@ -409,23 +409,7 @@ impl Core {
         self.run(async move {
             let client = core.client().await?;
             let room = super::membership::find_room(&client, &room_id)?;
-            let room_cache = core.inner.timelines.room_cache(room.room_id());
-            if let Some(cached) = room_cache.as_ref().and_then(|cache| {
-                cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .permissions
-            }) {
-                return Ok(cached);
-            }
-            let permissions = permissions_in(&room).await;
-            if let Some(cache) = &room_cache {
-                cache
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .permissions = Some(permissions);
-            }
-            Ok(permissions)
+            Ok(permissions_in(&room).await)
         })
     }
 
@@ -659,7 +643,8 @@ impl Core {
 
     /// Loads the messages that replies quote and that their timeline does not
     /// have; `loaded` hears of each. Concurrency is bounded so opening a
-    /// reply-heavy room does not flood the homeserver.
+    /// reply-heavy room does not flood the homeserver, and those of the room
+    /// opened last come first.
     pub(super) fn load_originals(
         &self,
         names: &mut NameCache,
@@ -670,35 +655,31 @@ impl Core {
             return;
         }
         let room = names.room().clone();
-        let semaphore = self.inner.reply_fetches.clone();
         let loaded = loaded.clone();
         let connected = self.inner.connected.subscribe();
-        self.spawn(async move {
-            futures_util::stream::iter(wanted)
-                .for_each_concurrent(4, |id| {
-                    let (room, originals) = (room.clone(), originals.clone());
-                    let (semaphore, loaded) = (semaphore.clone(), loaded.clone());
-                    let mut connected = connected.clone();
-                    async move {
-                        let Ok(_permit) = semaphore.acquire_owned().await else {
-                            return;
-                        };
-                        let original = loop {
-                            connected.mark_unchanged();
-                            let original = quotes::load(&room, &id).await;
-                            // Over a connection that was lost, while there is a new one already.
-                            let again = matches!(original, Loaded::Failed)
-                                && connected.has_changed().unwrap_or(false);
-                            if !again {
-                                break original;
-                            }
-                        };
-                        originals.add(id.clone(), original);
-                        let _ = loaded.try_send(id);
+        let slots = self.inner.reply_fetches.clone();
+        self.spawn(slots.for_each(wanted, move |id| {
+            let (room, originals) = (room.clone(), originals.clone());
+            let (loaded, mut connected) = (loaded.clone(), connected.clone());
+            async move {
+                // Nobody shows the timeline any more. Opened again, it asks again.
+                if loaded.is_closed() {
+                    return;
+                }
+                let original = loop {
+                    connected.mark_unchanged();
+                    let original = quotes::load(&room, &id).await;
+                    // Over a connection that was lost, while there is a new one already.
+                    let again = matches!(original, Loaded::Failed)
+                        && connected.has_changed().unwrap_or(false);
+                    if !again {
+                        break original;
                     }
-                })
-                .await;
-        });
+                };
+                originals.add(id.clone(), original);
+                let _ = loaded.try_send(id);
+            }
+        }));
     }
 }
 

@@ -1525,6 +1525,7 @@
     "Saturation": "Sättigung",
     "Lightness": "Helligkeit",
     "Choose File…": "Datei wählen …",
+    "Blur Behind Window": "Hintergrund des Fensters weichzeichnen",
     "Gradient Background": "Farbverlauf als Hintergrund",
     "Gradient Start": "Farbverlauf Anfang",
     "Gradient End": "Farbverlauf Ende",
@@ -2020,8 +2021,8 @@
     "No sounds yet": "Noch keine Töne",
     "Add short clips and play them for everyone from a call.": "Füge kurze Clips hinzu und spiele sie in einem Anruf für alle ab.",
     "Keys also in the background": "Tasten auch im Hintergrund",
-    "theme dark light colour color font emoji app icon dock taskbar tray wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance": "theme thema farbschema dunkel hell dunkelmodus farbe schrift schriftart schriftgröße größe zoom emoji app icon symbol dock taskleiste tray infobereich hintergrundbild animation animiert gif rahmen effekte sprache language langue idioma übersetzen übersetzung start ram arbeitsspeicher speicher leistung",
-    "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs": "datenschutz daten teilen speicher speicherung tippen schreibt gelesen lesebestätigung bestätigungen link vorschau benachrichtigung inhalt update prüfung diagnose lokale daten cache log protokoll",
+    "theme dark light colour color font emoji app icon dock taskbar tray wallpaper transparent transparency translucent glass animation animated gif language sprache langue idioma translate translation startup ram memory performance": "theme thema farbschema dunkel hell dunkelmodus farbe schrift schriftart schriftgröße größe zoom emoji app icon symbol dock taskleiste tray infobereich hintergrundbild durchsichtig transparent transparenz glas unscharf animation animiert gif rahmen effekte sprache language langue idioma übersetzen übersetzung start ram arbeitsspeicher speicher leistung",
+    "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs network connection socks http vpn blocked": "datenschutz daten teilen speicher speicherung tippen schreibt gelesen lesebestätigung bestätigungen link vorschau benachrichtigung inhalt update prüfung diagnose lokale daten cache log protokoll netzwerk verbindung proxy socks http vpn gesperrt blockiert",
     "sound mention keyword push alert": "ton töne klang erwähnung stichwort schlüsselwort push hinweis meldung stummschalten blockieren sperren",
     "matrix id email password contact ignored users": "matrix id e-mail mail passwort kennwort kontakt ignorierte benutzer nutzer sperren anmelden abmelden",
     "sessions verification encryption backup keys security recovery secret storage": "sitzung sitzungen verifizierung verifizieren verschlüsselung sicherung backup schlüssel sicherheit wiederherstellung wiederherstellungsschlüssel geheimnis speicher abmelden",
@@ -3322,7 +3323,21 @@
       "one": "Der Server bremst gerade Anfragen. Bitte warte {{count}} Minute.",
       "other": "Der Server bremst gerade Anfragen. Bitte warte {{count}} Minuten."
     },
-    "optional": "optional"
+    "optional": "optional",
+    "Your gradient, picture or video covers the desktop.": "Dein Farbverlauf, Bild oder Video verdeckt den Desktop.",
+    "The text of this theme is only readable on an opaque window.": "Der Text dieses Designs ist nur auf einem undurchsichtigen Fenster lesbar.",
+    "Shows the desktop behind the window, blurred.": "Zeigt den Desktop hinter dem Fenster, weichgezeichnet.",
+    "Proxy": "Proxy",
+    "Use a proxy": "Proxy verwenden",
+    "Server blocked?": "Server gesperrt?",
+    "This is not the address of a proxy. Enter it like socks5://127.0.0.1:1080.": "Das ist keine Proxy-Adresse. Gib sie so ein: socks5://127.0.0.1:1080.",
+    "Diddy can use HTTP and SOCKS5 proxies.": "Diddy kann HTTP- und SOCKS5-Proxys verwenden.",
+    "Diddy connects through {{proxy}}.": "Diddy verbindet sich über {{proxy}}.",
+    "Reach your server through an HTTP or SOCKS5 proxy, for example where it is blocked.": "Erreiche deinen Server über einen HTTP- oder SOCKS5-Proxy, zum Beispiel wenn er gesperrt ist.",
+    "Enter the address of an HTTP or SOCKS5 proxy. Leave it empty to connect without one.": "Gib die Adresse eines HTTP- oder SOCKS5-Proxys ein. Leer lassen, um dich ohne Proxy zu verbinden.",
+    "With a name and password: socks5://name:password@host:port": "Mit Name und Passwort: socks5://name:passwort@host:port",
+    "Calls and embedded videos do not go through the proxy. Connections that are already open change only when Diddy starts again.": "Anrufe und eingebettete Videos laufen nicht über den Proxy. Bereits offene Verbindungen wechseln erst, wenn Diddy neu startet.",
+    "Connection": "Verbindung"
   },
   "contexts": {
     "button": {

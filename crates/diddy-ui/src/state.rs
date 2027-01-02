@@ -336,26 +336,11 @@ fn invite_notification(count: usize) -> (String, String) {
     )
 }
 
-/// Which views a new room list of an account in the background wakes.
-#[derive(Debug, PartialEq, Eq)]
-enum Wake {
-    Nothing,
-    /// Those that show what is unread in it, see [`StateChange::AccountUnread`].
-    Unread,
-    /// All of them, by a notify.
-    Everything,
-}
-
-/// Its rooms are not on screen, so activity in them matters only if it changes
-/// what is unread.
-fn background_rooms_wake(before: &[RoomSummary], after: &[RoomSummary]) -> Wake {
-    if !only_activity(before, after, |_| true) {
-        Wake::Everything
-    } else if Unread::of_rooms(before) != Unread::of_rooms(after) {
-        Wake::Unread
-    } else {
-        Wake::Nothing
-    }
+/// Whether a new room list of an account in the background is worth a redraw.
+/// Its rooms are not on screen, only what is unread in it is (see
+/// [`StateChange::AccountUnread`]); switching to it redraws everything.
+fn background_unread_changed(before: &[RoomSummary], after: &[RoomSummary]) -> bool {
+    Unread::of_rooms(before) != Unread::of_rooms(after)
 }
 
 /// The first known presence can enable the offline section, even if the
@@ -1044,16 +1029,12 @@ impl AppState {
                         desktop::withdraw_notification(&tag, cx);
                     }
                 }
-                let wake = background_rooms_wake(&account.rooms, &rooms);
+                let unread_changed = background_unread_changed(&account.rooms, &rooms);
                 account.rooms = rooms;
-                match wake {
-                    Wake::Nothing => return,
-                    Wake::Unread => {
-                        cx.emit(StateChange::AccountUnread);
-                        return;
-                    }
-                    Wake::Everything => {}
+                if unread_changed {
+                    cx.emit(StateChange::AccountUnread);
                 }
+                return;
             }
             CoreEvent::RoomsListed => {
                 account.rooms_listed = true;
@@ -2852,42 +2833,62 @@ mod tests {
     }
 
     #[test]
-    fn activity_in_the_background_wakes_nothing_while_unread_stays() {
+    fn activity_in_the_background_redraws_nothing_while_unread_stays() {
         let before = [listed("!a:x"), listed("!b:x")];
-        assert_eq!(background_rooms_wake(&before, &before), Wake::Nothing);
+        assert!(!background_unread_changed(&before, &before));
         // A message: its room moves to the top.
         let mut after = [listed("!b:x"), listed("!a:x")];
         after[0].recency = Some(9);
-        assert_eq!(background_rooms_wake(&before, &after), Wake::Nothing);
+        assert!(!background_unread_changed(&before, &after));
         // A muted room counts only its mentions.
         let mut before = before;
         before[1].notification_level = diddy_core::NotificationLevel::Mute;
         after[0].notification_level = diddy_core::NotificationLevel::Mute;
         after[0].unread_notifications = 3;
-        assert_eq!(background_rooms_wake(&before, &after), Wake::Nothing);
+        assert!(!background_unread_changed(&before, &after));
     }
 
     #[test]
-    fn other_unread_counts_in_the_background_wake_their_badges() {
+    fn other_unread_counts_in_the_background_redraw_their_badges() {
         let read = [listed("!a:x")];
         let mut unread = [listed("!a:x")];
         unread[0].unread_notifications = 1;
-        assert_eq!(background_rooms_wake(&read, &unread), Wake::Unread);
-        assert_eq!(background_rooms_wake(&unread, &read), Wake::Unread);
+        assert!(background_unread_changed(&read, &unread));
+        assert!(background_unread_changed(&unread, &read));
         // The same count, now with a mention among it.
         let mut mentioned = unread.clone();
         mentioned[0].unread_highlights = 1;
-        assert_eq!(background_rooms_wake(&unread, &mentioned), Wake::Unread);
+        assert!(background_unread_changed(&unread, &mentioned));
+        // The first list of an account, and an unread room that is left.
+        assert!(background_unread_changed(&[], &unread));
+        assert!(background_unread_changed(&unread, &[]));
+        // Muting a room takes its messages off the badge.
+        let mut muted = unread.clone();
+        muted[0].notification_level = diddy_core::NotificationLevel::Mute;
+        assert!(background_unread_changed(&unread, &muted));
     }
 
     #[test]
-    fn more_than_activity_in_the_background_wakes_everything() {
-        let before = [listed("!a:x")];
-        let mut renamed = before.clone();
-        renamed[0].name = "New".into();
-        assert_eq!(background_rooms_wake(&before, &renamed), Wake::Everything);
-        assert_eq!(background_rooms_wake(&[], &before), Wake::Everything);
-        assert_eq!(background_rooms_wake(&before, &[]), Wake::Everything);
+    fn other_changes_to_rooms_in_the_background_redraw_nothing_by_themselves() {
+        let before = [listed("!a:x"), listed("!b:x")];
+        for change in [
+            (|room| room.member_count = 3) as fn(&mut RoomSummary),
+            |room| room.topic = Some("New".into()),
+            |room| room.name = "New".into(),
+            |room| room.avatar_url = Some("mxc://new".into()),
+            |room| room.dm_display_name = Some("New".into()),
+            |room| room.dm_avatar_url = Some("mxc://new".into()),
+        ] {
+            let mut after = before.clone();
+            change(&mut after[1]);
+            assert!(!background_unread_changed(&before, &after));
+            // The badges still follow when the same update brings a message.
+            after[1].unread_notifications = 1;
+            assert!(background_unread_changed(&before, &after));
+        }
+        // Joined and left rooms with nothing unread.
+        assert!(!background_unread_changed(&before[..1], &before));
+        assert!(!background_unread_changed(&before, &before[..1]));
     }
 
     #[test]

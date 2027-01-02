@@ -12,6 +12,7 @@ use crate::settings;
 use crate::theme_choice_model::active_theme_id;
 use crate::theme_colors;
 use crate::theme_data::{THEMES, ThemeDef};
+use crate::window_blur;
 
 /// Browser-style default: 16 px is 100 % text size.
 const BASE_REM_PX: f32 = 16.;
@@ -147,7 +148,8 @@ pub struct Theme {
     pub window: Hsla,
     /// The colour behind the card and the space rail: the theme's backdrop
     /// colour ([`crate::theme_data::backdrop`]: the Diddy and occasion themes
-    /// paint glows on it), otherwise [`Theme::window`].
+    /// paint glows on it), otherwise [`Theme::window`]. Translucent while the
+    /// desktop shows through ([`Theme::over_desktop`]).
     pub window_bg: Hsla,
     /// Folds `Background.ContainerActive`: the dots on [`Theme::window`]
     /// behind the sign-in and loading pages.
@@ -249,7 +251,22 @@ impl Theme {
         if self.cell.is_some() {
             self.foreground.opacity(0.06)
         } else {
-            self.card
+            self.solid(self.card)
+        }
+    }
+
+    /// Whether the desktop behind the window shows through it.
+    pub fn sees_through(&self) -> bool {
+        self.window_bg.a < 1.
+    }
+
+    /// `fill` for what has to cover something of ours, such as a drawer over the messages or the
+    /// ring around a badge. [`Self::over_desktop`] makes the fills too translucent for it.
+    pub fn solid(&self, fill: Hsla) -> Hsla {
+        if self.sees_through() {
+            fill.alpha(1.)
+        } else {
+            fill
         }
     }
 
@@ -478,6 +495,28 @@ impl Theme {
         self
     }
 
+    /// The fill behind initials in `color`. Over the desktop it has a ground of its own: a colour
+    /// that is only just apart from the panels is not apart from everything behind them.
+    pub fn tint(&self, color: Hsla) -> Hsla {
+        let tint = color.opacity(0.18);
+        if self.sees_through() {
+            self.sidebar.blend(tint)
+        } else {
+            tint
+        }
+    }
+
+    /// With the blurred desktop behind the window ([`window_blur`]): the window's colour and the
+    /// panels on it let it through, as far as the text stays readable.
+    pub fn over_desktop(mut self, panel_percent: u8) -> Self {
+        let percent = panel_percent.max(window_blur::least_opacity(&self));
+        let (window, panel) = window_blur::alphas(percent);
+        self.window_bg = self.window_bg.opacity(window);
+        self.card = self.background.opacity(panel);
+        self.side_panel = self.sidebar.opacity(panel);
+        self
+    }
+
     /// The palette for the user's settings. `appearance` is the OS setting,
     /// used only when the mode is [`ThemeMode::System`].
     pub fn resolve(settings: &Settings, appearance: WindowAppearance) -> Self {
@@ -512,12 +551,21 @@ impl Theme {
     }
 
     pub fn user_color(&self, seed: &str) -> Hsla {
+        self.nth_user_color(color_index(seed))
+    }
+
+    /// Every colour that [`Self::user_color`] can give.
+    pub fn user_colors(&self) -> [Hsla; 8] {
+        std::array::from_fn(|index| self.nth_user_color(index))
+    }
+
+    fn nth_user_color(&self, index: usize) -> Hsla {
         let users = if self.dark {
             theme_colors::USERS_DARK
         } else {
             theme_colors::USERS_LIGHT
         };
-        let color: Hsla = rgb(users[color_index(seed)]).into();
+        let color: Hsla = rgb(users[index]).into();
         if self.monochrome {
             color.grayscale()
         } else {
@@ -594,7 +642,10 @@ pub fn is_dark(mode: ThemeMode, appearance: WindowAppearance) -> bool {
 pub fn apply(appearance: WindowAppearance, settings: &Settings, cx: &mut App) {
     let mut theme = Theme::resolve(settings, appearance);
     if crate::state::on_phone(cx) {
+        // Its pages slide over each other, so they stay opaque.
         theme = crate::phone_theme::on_phone(theme);
+    } else if window_blur::wanted(settings) && window_blur::offered() {
+        theme = theme.over_desktop(settings.panel_opacity);
     }
     MONOCHROME_PICTURES.store(theme.monochrome, Ordering::Relaxed);
     cx.set_global(theme);
@@ -639,7 +690,8 @@ pub fn init(cx: &mut App) {
 }
 
 /// Keeps `window` in line with the settings and, under `System`, with the OS
-/// appearance while it is open.
+/// appearance while it is open. Also hears when the compositor starts or stops
+/// to blur what is behind a window, see [`window_blur::offered`].
 pub fn follow_system_appearance(window: &mut Window) {
     window
         .observe_window_appearance(|window, cx| {
@@ -857,6 +909,28 @@ mod tests {
                 .a
                 < 1.
         );
+    }
+
+    #[test]
+    fn the_desktop_shows_through_the_window_and_its_panels_only() {
+        let plain = Theme::dark(None);
+        assert!(!plain.sees_through());
+        assert_eq!(plain.solid(plain.card.opacity(0.5)).a, 0.5);
+        let through = Theme::dark(None).over_desktop(80);
+        assert!(through.sees_through());
+        for fill in [through.window_bg, through.card, through.side_panel] {
+            assert!(fill.a > 0. && fill.a < 1.);
+            assert_eq!(through.solid(fill).a, 1.);
+        }
+        assert_eq!(through.on_sheet(), plain.background);
+        // Menus, dialogs, the settings and the sign-in stay as they are.
+        assert_eq!(through.window, plain.window);
+        assert_eq!(through.background, plain.background);
+        assert_eq!(through.menu, plain.menu);
+        // A fully opaque window needs no blur.
+        let solid = Theme::dark(None).over_desktop(100);
+        assert!(!solid.sees_through());
+        assert_eq!(solid.card, plain.background);
     }
 
     #[test]

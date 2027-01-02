@@ -2176,10 +2176,7 @@ impl Render for TextInput {
         let cursor = self.selected_range.is_empty().then(|| self.cursor_offset());
         let cached = self.spelling_cache.borrow().as_ref().is_some_and(|cache| {
             cache.content_version == Some(self.content_version)
-                && cache
-                    .skipped_cursor_word
-                    .as_ref()
-                    .is_none_or(|range| Some(range.end) == cursor)
+                && still_skipped(cache.skipped_cursor_word.as_ref(), cursor)
                 && (spelling::current_generation(cx) == Some(cache.generation)
                     || spelling::reloading(cx) == Some(cache.generation))
         });
@@ -2460,10 +2457,7 @@ impl TextInput {
         // dictionaries from unloading after 5 minutes.
         if let Some(cache) = slot.as_ref()
             && cache.content_version == Some(self.content_version)
-            && cache
-                .skipped_cursor_word
-                .as_ref()
-                .is_none_or(|range| Some(range.end) == cursor)
+            && still_skipped(cache.skipped_cursor_word.as_ref(), cursor)
             && (spelling::current_generation(cx) == Some(cache.generation)
                 || spelling::reloading(cx) == Some(cache.generation))
         {
@@ -2526,6 +2520,12 @@ impl TextInput {
         });
         (filtered, pending)
     }
+}
+
+/// Whether the word that was not checked, because the caret was at its end, is still being typed.
+/// Once the caret is elsewhere it has to be checked.
+fn still_skipped(skipped: Option<&Range<usize>>, cursor: Option<usize>) -> bool {
+    skipped.is_none_or(|word| Some(word.end) == cursor)
 }
 
 /// Drops the misspelled word the caret is currently at the end of without
@@ -3119,6 +3119,15 @@ fn unmasked_offset(text: &str, masked: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_checked_once_the_caret_left_its_end() {
+        assert!(still_skipped(None, Some(3)));
+        assert!(still_skipped(Some(&(0..4)), Some(4)));
+        assert!(!still_skipped(Some(&(0..4)), Some(2)));
+        // Something is selected.
+        assert!(!still_skipped(Some(&(0..4)), None));
+    }
 
     #[test]
     fn navigation_before_repaint_rejects_a_row_start_inside_an_emoji() {

@@ -77,7 +77,7 @@ impl Core {
                 Some(resend) => resend,
                 None => {
                     let builder = core
-                        .client_builder()
+                        .client_builder()?
                         .server_name_or_homeserver_url(&homeserver);
                     let client = super::homeserver::build(builder, &homeserver).await?;
                     if let Some(start) = account_page(&client).await {

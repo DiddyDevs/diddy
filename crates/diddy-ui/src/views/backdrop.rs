@@ -374,7 +374,9 @@ impl Render for BackdropView {
             return user_background(chosen, picture, cx);
         }
         let theme_id = cx.theme().id;
-        let Some(backdrop) = backdrop(theme_id) else {
+        // The desktop takes its place.
+        let through = cx.theme().sees_through();
+        let Some(backdrop) = backdrop(theme_id).filter(|_| !through) else {
             self.drop_pictures(cx);
             self.ticker = None;
             return div().into_any_element();

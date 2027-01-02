@@ -482,7 +482,7 @@ async fn a_quote_has_the_mark_of_its_original() {
     // What `Core::load_originals` does.
     let (wanted, originals) = names.take_wanted_originals();
     assert_eq!(wanted.len(), 3);
-    for id in wanted {
+    for (_, id) in wanted {
         let original = quotes::load(&room, &id).await;
         originals.add(id.clone(), original);
         replace(&mut shown, names.show_original(&items, &id).await);
@@ -531,7 +531,7 @@ async fn a_quote_is_emptied_when_its_original_is_deleted() {
     let mut shown = names.map_items(items.iter()).await;
     let mut deleted = names.deleted_originals();
     let (wanted, originals) = names.take_wanted_originals();
-    let id = wanted[0].clone();
+    let id = wanted[0].1.clone();
     let original = quotes::load(&room, &id).await;
     originals.add(id.clone(), original.clone());
     replace(&mut shown, names.show_original(&items, &id).await);
@@ -584,7 +584,7 @@ async fn a_quote_that_failed_to_load_is_asked_for_again() {
         .await;
     let (wanted, originals) = names.take_wanted_originals();
     assert_eq!(wanted.len(), 2);
-    for id in wanted {
+    for (_, id) in wanted {
         originals.add(id.clone(), quotes::load(&room, &id).await);
         replace(&mut shown, names.show_original(&items, &id).await);
     }
@@ -596,13 +596,50 @@ async fn a_quote_that_failed_to_load_is_asked_for_again() {
     names.want_failed_originals();
     // Not the one the server does not have.
     let (wanted, originals) = names.take_wanted_originals();
-    assert_eq!(wanted, ["$later:example.org"]);
-    originals.add(wanted[0].clone(), quotes::load(&room, &wanted[0]).await);
-    replace(&mut shown, names.show_original(&items, &wanted[0]).await);
+    assert_eq!(wanted.len(), 1);
+    let (_, id) = &wanted[0];
+    assert_eq!(*id, "$later:example.org");
+    originals.add(id.clone(), quotes::load(&room, id).await);
+    replace(&mut shown, names.show_original(&items, id).await);
     let clear = Some(TrustReason::SentInClear);
     assert_eq!(quote_marks(&shown), [Some(clear), None]);
     names.want_failed_originals();
     assert!(names.take_wanted_originals().0.is_empty());
+}
+
+/// They may fail again, and the messages on screen would wait for that.
+#[tokio::test]
+async fn quotes_that_failed_before_come_after_the_new_ones() {
+    let talk = Talk::new().await;
+    let mut replies = Vec::new();
+    for id in ["older", "newer", "failed"] {
+        let mut reply = message(&format!("$reply-to-{id}:example.org"), 5_000);
+        let original = json!({ "event_id": format!("${id}:example.org") });
+        reply["content"]["m.relates_to"] = json!({ "m.in_reply_to": original });
+        replies.push(reply);
+    }
+    sync_room(&talk.server, &talk.bob, "1", &replies).await;
+    let room = joined_room(&talk.bob);
+    let timeline = room.timeline().await.unwrap();
+    // The room was open before.
+    let originals = quotes::Originals::default();
+    let failed = event_id!("$failed:example.org").to_owned();
+    originals.add(failed, quotes::Loaded::Failed);
+    let mut names = NameCache::new(room).with_originals(originals);
+    names.map_items(timeline.items().await.iter()).await;
+    names.want_failed_originals();
+    let (mut wanted, _) = names.take_wanted_originals();
+    // The last one is loaded first.
+    wanted.sort_by_key(|(place, _)| *place);
+    let wanted: Vec<_> = wanted.iter().map(|(_, id)| id.as_str()).collect();
+    assert_eq!(
+        wanted,
+        [
+            "$failed:example.org",
+            "$older:example.org",
+            "$newer:example.org"
+        ]
+    );
 }
 
 #[tokio::test]

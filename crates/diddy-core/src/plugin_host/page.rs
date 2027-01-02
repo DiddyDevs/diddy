@@ -457,6 +457,7 @@ async fn serve(listener: TcpListener, state: Arc<ServerState>) {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)]
 mod tests {
     use super::*;
 

@@ -145,6 +145,8 @@ DIDDY_PROFILE_DIR=/data DIDDY_HOMESERVER=matrix.example.org DIDDY_USER=bot \
 
 Keep the profile on a volume, or the container is a new device after every start. `serve` only listens inside of the container; for the outside set `DIDDY_LISTEN=0.0.0.0:7878`. `diddy serve --check` is a health check.
 
+When it is stopped, `serve` takes no more requests, ends the event streams, answers each `event wait` with `"gap": true` and a cursor to go on from, and waits up to five seconds for the other answers it still owes; a second Ctrl-C skips that. Then the accounts are closed. That is usually quick, but can take 17 seconds in all if a command hangs, and Docker kills a container after ten. Give it 20: `docker run --stop-timeout 20`, or `stop_grace_period: 20s` in a compose file.
+
 | Variable | |
 | --- | --- |
 | `DIDDY_PROFILE_DIR` | Where everything is kept |
@@ -152,6 +154,7 @@ Keep the profile on a volume, or the container is a new device after every start
 | `DIDDY_TOKEN` | The token; without it one is made and kept in `serve-token` in the profile |
 | `DIDDY_LISTEN`, `DIDDY_ALLOW`, `DIDDY_WEBHOOK`, `DIDDY_WEBHOOK_SECRET`, `DIDDY_ACCOUNT` | As the options of `serve` |
 | `DIDDY_LOG` | How much is logged, e.g. `debug` |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NO_PROXY` | The proxy, as for other programs: `http://…` or `socks5://…`. One set in the app on the same profile comes first |
 
 Each of the secrets can be read from a file instead: `DIDDY_TOKEN_FILE` and so on.
 

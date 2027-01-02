@@ -381,6 +381,7 @@ mod tests {
             "sync_settings",
             "check_updates_at_start",
             "background_file",
+            "blur_behind_window",
             "share_system_sound",
             "share_smooth",
         ] {

@@ -41,8 +41,8 @@ use crate::failed_action::FailedAction;
 use crate::message_hover_model::{MessageHover, Part, Spot};
 use crate::message_menu_model::{bar_reactions, event_permalink};
 use crate::message_model::{
-    Available, ComposerMode, edit_failed_text, edit_outgoing, is_for_me, last_editable,
-    message_text, outgoing_text, quote_warning, thread_root_quote_from_event,
+    Available, edit_outgoing, is_for_me, last_editable, message_text, outgoing_text, quote_warning,
+    thread_root_quote_from_event,
 };
 use crate::messenger_model::{self, BarPlace};
 use crate::moving_layer_model::Depth;
@@ -50,6 +50,7 @@ use crate::phone_model::let_go::Way;
 use crate::phone_model::swipe::Swipe;
 
 use crate::unread_line_model::{self, Goal, UnreadLine};
+use crate::unsaved_edit_model::{EditPlace, UnsavedEdit, UnsavedEdits};
 use crate::unseen_model::{Unseen, latest_label};
 
 use super::message_body::{
@@ -82,13 +83,14 @@ pub(super) mod reveal;
 mod rows;
 mod state_rows;
 mod typing;
+mod unsaved;
 mod warm;
 
 use crate::read_request_model::{ReadRequests, Ticket};
 use crate::room_loading_model::{Again, Body, FULL_ROWS, Loading, MissedJump, Visit};
 use crate::warm_rooms_model::WarmRooms;
 use edit_field::{EditField, EditFieldEvent};
-use edit_save::{Completion, Submission};
+use edit_save::Submission;
 pub use layers::with_layers;
 use layers::{BarSide, Floats, HoverLayer, HoverRow, HoverRows, SENDING, TINT};
 use left_rooms::LeftRooms;
@@ -121,6 +123,8 @@ struct InlineEdit {
     saving: bool,
     /// Why the last save failed; the text stays in the editor.
     error: Option<SharedString>,
+    /// The revision of the field that came back with the room.
+    returned: Option<u64>,
     _subscription: Subscription,
 }
 
@@ -231,6 +235,8 @@ pub struct TimelineView {
     /// Polls whose last vote could not be sent.
     failed_votes: std::collections::HashSet<String>,
     editing: Option<InlineEdit>,
+    /// What is typed there, for when something else takes its place before it is saved.
+    edits: Entity<UnsavedEdits>,
     /// Whether a page hides the room.
     covered: bool,
     /// Runs of room updates folded into one row, and the ones shown open.
@@ -238,6 +244,8 @@ pub struct TimelineView {
     open_runs: HashSet<String>,
     /// Creator, predecessor and invite permission, for the room intro.
     intro: Option<diddy_core::RoomIntroInfo>,
+    /// Whether that was asked for since the room was opened.
+    intro_asked: bool,
     joining_old_room: bool,
     /// Which events the timeline settings hide, and the room's retention time.
     filter: TimelineFilter,
@@ -287,11 +295,11 @@ impl TimelineView {
         }
     }
 
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(edits: Entity<UnsavedEdits>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::memory_report::count_messages(cx, Self::message_counts);
         let state = AppState::global(cx);
         cx.observe_in(&state, window, |this, state, window, cx| {
-            this.sync_room(cx);
+            this.sync_room(window, cx);
             this.follow_event_target(cx);
             this.follow_core(window.is_window_active(), cx);
             // Messages that arrived behind a page count as read once it closes.
@@ -420,10 +428,12 @@ impl TimelineView {
             picker: None,
             failed_votes: Default::default(),
             editing: None,
+            edits,
             covered: false,
             runs: Rc::default(),
             open_runs: HashSet::new(),
             intro: None,
+            intro_asked: false,
             joining_old_room: false,
             filter: TimelineFilter::from_settings(&crate::settings::current(cx)),
             hide_after: None,
@@ -963,18 +973,13 @@ impl TimelineView {
     /// Turns `event` into an editor in place. Does nothing for a message that
     /// cannot be edited.
     pub fn begin_edit(&mut self, event: &EventItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ComposerMode::Edit {
-            event_id,
-            original,
-            named,
-        }) = ComposerMode::edit(event)
-        else {
+        let Some(message) = UnsavedEdit::of(event) else {
             return;
         };
         if self
             .editing
             .as_ref()
-            .is_some_and(|edit| edit.event_id == event_id)
+            .is_some_and(|edit| edit.event_id == message.event_id)
         {
             if let Some(edit) = &self.editing {
                 edit.field.focus_handle(cx).focus(window, cx);
@@ -984,33 +989,18 @@ impl TimelineView {
         let Some(room_id) = self.room_id.clone() else {
             return;
         };
+        // The text of another edit stays for when its message is edited again.
+        self.keep_edit(cx);
         let previous = self.editing.take().map(|edit| edit.event_id);
-        let mentions = named.clone();
-        let field = cx.new(|cx| EditField::new(room_id, &original, mentions, window, cx));
-        let subscription = cx.subscribe_in(
-            &field,
-            window,
-            |this, _, event: &EditFieldEvent, window, cx| match event {
-                EditFieldEvent::Save => this.save_edit(window, cx),
-                EditFieldEvent::Cancel => this.cancel_edit(cx),
-                EditFieldEvent::Changed => {
-                    if let Some(edit) = this.editing.as_mut() {
-                        edit.error = None;
-                    }
-                    this.remeasure_edited(cx)
-                }
-            },
-        );
-        field.focus_handle(cx).focus(window, cx);
-        self.editing = Some(InlineEdit {
-            event_id: event_id.clone(),
-            original,
-            named,
-            field,
-            saving: false,
-            error: None,
-            _subscription: subscription,
+        let event_id = message.event_id.clone();
+        let edit = self.edits.update(cx, |edits, cx| {
+            cx.notify();
+            edits.begin(&EditPlace::room(&room_id), message)
         });
+        self.open_editor(room_id, edit, window, cx);
+        if let Some(edit) = &self.editing {
+            edit.field.focus_handle(cx).focus(window, cx);
+        }
         self.menu = None;
         self.menu_selection = None;
         self.remeasure_event(previous.as_deref());
@@ -1021,9 +1011,53 @@ impl TimelineView {
         cx.notify();
     }
 
-    /// Closes the editor and shows the message as it was.
+    /// Puts the editor with `edit` in the place of its message in `room_id`.
+    fn open_editor(
+        &mut self,
+        room_id: String,
+        edit: UnsavedEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let UnsavedEdit {
+            event_id,
+            text,
+            mentions,
+            original,
+            named,
+        } = edit;
+        let field = cx.new(|cx| EditField::new(room_id, &text, mentions, window, cx));
+        let subscription = cx.subscribe_in(
+            &field,
+            window,
+            |this, _, event: &EditFieldEvent, window, cx| match event {
+                EditFieldEvent::Save => this.save_edit(window, cx),
+                EditFieldEvent::Cancel => this.cancel_edit(cx),
+                EditFieldEvent::Changed => {
+                    if let Some(edit) = this.editing.as_mut() {
+                        edit.error = None;
+                    }
+                    this.keep_edit(cx);
+                    this.remeasure_edited(cx)
+                }
+            },
+        );
+        self.editing = Some(InlineEdit {
+            event_id,
+            original,
+            named,
+            field,
+            saving: false,
+            error: None,
+            returned: None,
+            _subscription: subscription,
+        });
+    }
+
+    /// Closes the editor for good and shows the message as it was.
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(edit) = self.editing.take() {
+            self.forget_edit(&edit.event_id, cx);
             self.remeasure_event(Some(&edit.event_id));
             cx.notify();
         }
@@ -1070,8 +1104,15 @@ impl TimelineView {
         };
         edit.saving = true;
         edit.error = None;
+        let place = EditPlace::room(&room_id);
+        let sent = UnsavedEdit {
+            event_id: event_id.clone(),
+            text: value,
+            mentions: mentions.clone(),
+            original: edit.original.clone(),
+            named: edit.named.clone(),
+        };
         let markdown = crate::settings::get(cx).markdown_formatting;
-        let sent = mentions.clone();
         let request = self.state.read(cx).core().edit_message(
             room_id,
             None,
@@ -1085,32 +1126,7 @@ impl TimelineView {
         cx.spawn_in(window, async move |this, cx| {
             let result = request.await;
             this.update(cx, |this, cx| {
-                let Some(edit) = &mut this.editing else {
-                    return;
-                };
-                let current = Submission {
-                    field: edit.field.entity_id(),
-                    revision: edit.field.read(cx).revision(cx),
-                };
-                match submitted.complete(current, result.is_ok()) {
-                    Completion::Ignore => return,
-                    Completion::Close => return this.cancel_edit(cx),
-                    Completion::Keep => {
-                        // A later save may now revert to the pre-save text.
-                        if result.is_ok() {
-                            edit.original = text;
-                            edit.named = sent;
-                        }
-                    }
-                    Completion::ShowError => {
-                        if let Err(err) = result {
-                            tracing::warn!("editing the message failed: {err:#}");
-                            edit.error = Some(edit_failed_text(&format!("{err:#}")).into());
-                        }
-                    }
-                }
-                edit.saving = false;
-                this.remeasure_edited(cx);
+                this.edit_answered(&place, sent, submitted, result, cx)
             })
             .ok();
         })
@@ -1405,11 +1421,13 @@ impl TimelineView {
     }
 
     /// Follows the selected room: closes the old timeline, opens the new one.
-    fn sync_room(&mut self, cx: &mut Context<Self>) {
+    fn sync_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.state.read(cx).selected_room.clone();
         if selected == self.room_id {
             return;
         }
+        // What is typed in the editor is there again when the room is opened again.
+        self.keep_edit(cx);
         crate::rich_text::forget_selection(cx.entity_id(), cx);
         let state = self.state.read(cx);
         let core = state.core().clone();
@@ -1460,6 +1478,7 @@ impl TimelineView {
         self.runs = Rc::default();
         self.open_runs.clear();
         self.intro = None;
+        self.intro_asked = false;
         self.joining_old_room = false;
         self.pinned.clear();
         self.hide_after = None;
@@ -1494,15 +1513,9 @@ impl TimelineView {
                     self.expire(cx);
                 }
             }
-            if self.intro.is_none()
-                && matches!(
-                    self.items.first().map(|item| &item.kind),
-                    Some(ItemKind::TimelineStart)
-                )
-            {
-                self.load_intro(new.clone(), cx);
-            }
+            self.want_intro(cx);
             self.load_permissions(new, cx);
+            self.return_to_edit(window, cx);
         }
         cx.notify();
     }
@@ -1561,8 +1574,9 @@ impl TimelineView {
         window_active: bool,
         cx: &mut Context<Self>,
     ) {
-        let mut refresh_runs =
-            matches!(update, TimelineUpdate::Snapshot { .. }) && !self.load.is_kept();
+        let load = self.load.clone();
+        let mut refresh_runs = matches!(update, TimelineUpdate::Snapshot { .. }) && !load.is_kept();
+        // Whether what is drawn did; messages kept from an earlier visit are mostly still the same.
         let mut changed = true;
         match update {
             TimelineUpdate::Retention(hide_after) => {
@@ -1684,18 +1698,24 @@ impl TimelineView {
         let before_expired = self.filter.expired_before_ms;
         self.expire(cx);
         changed |= self.filter.expired_before_ms != before_expired;
+        self.follow_edited(cx);
         if let TimelineUpdate::Snapshot { read_up_to, .. } = update
             && self.load.is_open()
         {
             // Nothing is marked read before this, so the count is still the one from before.
             self.had_unread = self.has_unread(cx);
-            (self.unread_line).open(
+            let there = (self.unread_line).open(
                 read_up_to.as_deref(),
                 self.had_unread,
                 &self.items,
                 &self.index,
                 &self.filter,
             );
+            if there {
+                // Folded updates end at the line, and its row is higher than without it.
+                refresh_runs = true;
+                self.remeasure_event(self.unread_line.line());
+            }
         }
         let unread_moved = self.look_for_unread(window_active, cx);
         refresh_runs |= unread_moved;
@@ -1704,19 +1724,12 @@ impl TimelineView {
             changed = true;
         }
         self.look_below();
-        if matches!(
-            self.items.first().map(|item| &item.kind),
-            Some(ItemKind::TimelineStart)
-        ) {
+        if self.shows_start() {
             self.load.saw_start();
-            if self.intro.is_none()
-                && let Some(room_id) = self.room_id.clone()
-            {
-                self.load_intro(room_id, cx);
-            }
+            self.want_intro(cx);
         }
         self.fill(cx);
-        if changed {
+        if changed || !self.load.looks_as(&load) {
             cx.notify();
         }
     }
@@ -1814,10 +1827,8 @@ impl TimelineView {
             .paginate_backwards(room_id.clone(), self.load.page_size());
         cx.spawn(async move |this, cx| {
             let result = request.await;
-            this.update(cx, |this, cx| {
-                this.pagination_done(room_id, visit, result, cx)
-            })
-            .ok();
+            this.update(cx, |this, cx| this.pagination_done(visit, result, cx))
+                .ok();
         })
         .detach();
     }
@@ -1857,12 +1868,10 @@ impl TimelineView {
 
     fn pagination_done(
         &mut self,
-        room_id: String,
         visit: Visit,
         result: anyhow::Result<bool>,
         cx: &mut Context<Self>,
     ) {
-        let had_start = self.load.reached_start();
         let outcome = result.as_ref().map(|start| *start).map_err(|_| ());
         if !self.load.older_done(visit, outcome) {
             return;
@@ -1870,8 +1879,8 @@ impl TimelineView {
         self.remeasure_first();
         if let Err(err) = result {
             tracing::warn!("loading older messages failed: {err:#}");
-        } else if self.load.reached_start() && !had_start {
-            self.load_intro(room_id, cx);
+        } else {
+            self.want_intro(cx);
         }
         self.fill(cx);
         cx.notify();
@@ -2729,6 +2738,18 @@ pub(super) fn loading_spinner(theme: &crate::theme::Theme) -> impl IntoElement {
                 .border_color(theme.border)
                 .child(Spinner::new().size(px(16.))),
         )
+}
+
+/// The event with this ID, if it is loaded.
+pub(super) fn event_of<'a>(
+    items: &'a [TimelineItem],
+    index: &TimelineIndex,
+    event_id: &str,
+) -> Option<&'a EventItem> {
+    match &items.get(index.event_at(event_id)?)?.kind {
+        ItemKind::Event(event) => Some(event),
+        _ => None,
+    }
 }
 
 pub(super) fn event_rc(

@@ -24,8 +24,8 @@ pub fn configure_allocator() {
             return;
         }
         for (variable, parameter, value) in [
-            ("MALLOC_ARENA_MAX", libc::M_ARENA_MAX, 4),
-            ("MALLOC_MMAP_THRESHOLD_", libc::M_MMAP_THRESHOLD, 128 * 1024),
+            ("MALLOC_ARENA_MAX", libc::M_ARENA_MAX, 2),
+            ("MALLOC_MMAP_THRESHOLD_", libc::M_MMAP_THRESHOLD, 64 * 1024),
         ] {
             if std::env::var_os(variable).is_none() {
                 // SAFETY: documented glibc parameters, called once during
@@ -41,7 +41,7 @@ pub fn configure_allocator() {
 
 /// How often the heap is trimmed. A trim costs a few milliseconds.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
-const TRIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+const TRIM_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How long after the last window closed: what it held is freed by then.
 #[cfg(all(target_os = "linux", target_env = "gnu"))]

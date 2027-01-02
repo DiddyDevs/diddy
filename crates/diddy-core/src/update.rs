@@ -331,7 +331,7 @@ impl Config {
 
 #[cfg(not(target_family = "wasm"))]
 fn http_client() -> Result<Client> {
-    Ok(Client::builder()
+    Ok(diddy_proxy::client()
         .user_agent(concat!("Diddy/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))

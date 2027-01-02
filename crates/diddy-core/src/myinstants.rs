@@ -321,7 +321,7 @@ fn client() -> Result<&'static reqwest::Client> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let client = reqwest::Client::builder()
+    let client = diddy_proxy::client()
         .user_agent("Diddy/1.0 (soundboard import)")
         .timeout(TIMEOUT)
         // Redirects must stay on myinstants.com as well.
@@ -349,7 +349,8 @@ async fn get(url: &str) -> Result<reqwest::Response> {
         let origin = web_sys::window()
             .and_then(|window| window.location().origin().ok())
             .context("Missing browser origin")?;
-        reqwest::Client::new()
+        diddy_proxy::client()
+            .build()?
             .get(format!(
                 "{origin}/myinstants{}",
                 url.as_str()

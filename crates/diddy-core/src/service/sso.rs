@@ -76,7 +76,7 @@ impl Core {
                 matches!(url.scheme(), "http" | "https"),
                 "not a web address"
             );
-            let builder = reqwest::Client::builder();
+            let builder = diddy_proxy::client();
             #[cfg(not(target_family = "wasm"))]
             let builder = builder.timeout(ICON_TIMEOUT);
             let response = builder.build()?.get(url).send().await?.error_for_status()?;

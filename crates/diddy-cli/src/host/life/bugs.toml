@@ -3,15 +3,22 @@
 [[bug]]
 name = "cli-host-ends-with-commands-running"
 file = "host/life.rs"
-find = "self.leaving && self.running == 0"
+find = "self.leaving && self.unanswered == 0"
 plant = "self.leaving"
-rule = "what has begun is answered before the end"
+rule = "every request is answered before the end"
+
+[[bug]]
+name = "cli-host-forgets-requests-while-leaving"
+file = "host/life.rs"
+find = "self.unanswered += 1"
+plant = "self.unanswered += usize::from(!self.leaving)"
+rule = "every request is answered before the end"
 
 [[bug]]
 name = "cli-host-forgets-who-is-connected"
 file = "host/life.rs"
-find = "self.clients == 0 && self.running == 0"
-plant = "self.running == 0"
+find = "self.clients == 0 && self.unanswered == 0"
+plant = "self.unanswered == 0"
 rule = "a timer ends it only while nobody needs it"
 
 [[bug]]

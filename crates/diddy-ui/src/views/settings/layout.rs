@@ -74,6 +74,7 @@ pub enum Setting {
     StartupStats,
     AccessToken,
     TerminalCommand,
+    Proxy,
 }
 
 impl Setting {
@@ -153,6 +154,7 @@ impl Setting {
             Self::StartupStats => t_mark!("Startup Time & Memory"),
             Self::AccessToken => t_mark!("Access Token"),
             Self::TerminalCommand => t_mark!("Diddy in a terminal"),
+            Self::Proxy => t_mark!("Proxy"),
         }
     }
 
@@ -171,6 +173,8 @@ impl Setting {
             // Voice processing includes both.
             Self::EchoCancellation | Self::AutoMicVolume => !settings.voice_processing,
             Self::StartupStats | Self::AccessToken => settings.developer_tools,
+            // A browser decides itself how it connects.
+            Self::Proxy => !cfg!(target_family = "wasm"),
             _ => true,
         }
     }
@@ -421,6 +425,7 @@ impl Screen {
                     )),
                     Part::Group(group(&[Go(Screen::ProfileAudience)])),
                     Part::Group(noted(&[Set(S::HideActivity)], &[S::HideActivity])),
+                    Part::Group(noted(&[Set(S::Proxy)], &[S::Proxy])),
                     Part::Group(group(&[Go(Screen::Blocked), Go(Screen::Overview)])),
                 ];
                 PARTS
@@ -1106,7 +1111,7 @@ mod tests {
 
     /// Titles of the search index ([`super::search_index`]) that a phone leaves out: keys, the
     /// window behind the chat, and updates, which an app on a phone gets from its store.
-    const COMPUTER_TITLES: [&str; 36] = [
+    const COMPUTER_TITLES: [&str; 37] = [
         // Nobody types commands on a phone.
         "Command Line",
         "Diddy in a terminal",
@@ -1114,6 +1119,7 @@ mod tests {
         "Update checks",
         "Dynamic Page Title",
         "Background",
+        "Blur Behind Window",
         "Gradient Background",
         "Gradient Start",
         "Gradient End",

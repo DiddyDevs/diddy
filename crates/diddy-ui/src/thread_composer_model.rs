@@ -5,6 +5,7 @@
 use diddy_core::Mention;
 
 use crate::message_model::ComposerMode;
+use crate::unsaved_edit_model::UnsavedEdit;
 use crate::unsent_model::{self, Unsent};
 
 #[derive(Clone, Debug, Default)]
@@ -43,6 +44,32 @@ impl ThreadComposer {
             ComposerMode::Edit { .. } => (&self.before_edit.0, self.before_edit.1.as_str()),
             _ => (&self.mode, typed),
         }
+    }
+
+    /// The edit in the composer, which holds `typed`.
+    pub fn edit(&self, typed: &str) -> Option<UnsavedEdit> {
+        let ComposerMode::Edit {
+            event_id,
+            original,
+            named,
+        } = &self.mode
+        else {
+            return None;
+        };
+        Some(UnsavedEdit {
+            event_id: event_id.clone(),
+            text: typed.to_owned(),
+            mentions: self.edit_mentions.clone(),
+            original: original.clone(),
+            named: named.clone(),
+        })
+    }
+
+    /// `edit` takes the composer, which holds `typed`, or the place of the edit
+    /// there. Returns the text for the composer.
+    pub fn take_edit(&mut self, edit: UnsavedEdit, typed: &str) -> String {
+        self.begin_edit(edit.mode(), edit.mentions, typed);
+        edit.text
     }
 
     /// An edit takes the composer, which holds `typed`.
@@ -172,6 +199,26 @@ mod tests {
         assert_eq!(composer.draft("the newer text"), (&reply("$1"), "half"));
         composer.cancel();
         assert_eq!(composer.draft("half"), (&reply("$1"), "half"));
+    }
+
+    #[test]
+    fn an_edit_that_was_left_comes_back_over_the_draft() {
+        let mut composer = ThreadComposer::default();
+        assert_eq!(composer.edit("half"), None);
+        composer.begin_reply(reply("$1"));
+        let left = UnsavedEdit {
+            event_id: "$2".into(),
+            text: "the new text".into(),
+            mentions: named(),
+            original: "old".into(),
+            named: Vec::new(),
+        };
+        assert_eq!(composer.take_edit(left.clone(), "half"), "the new text");
+        assert_eq!(composer.mode(), &edit("$2"));
+        assert_eq!(composer.edit("the new text"), Some(left));
+        assert_eq!(composer.draft("the new text"), (&reply("$1"), "half"));
+        assert_eq!(composer.cancel(), Some("half".into()));
+        assert_eq!(composer.edit("half"), None);
     }
 
     #[test]

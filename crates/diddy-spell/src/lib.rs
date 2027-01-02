@@ -86,7 +86,7 @@ fn verify_text(bytes: Vec<u8>, expected: &str) -> Result<String, String> {
 
 #[cfg(not(target_family = "wasm"))]
 fn fetch_german() -> Result<(String, String), String> {
-    let client = reqwest::blocking::Client::builder()
+    let client = diddy_proxy::blocking_client()
         .user_agent(concat!("Diddy/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))
         .build()
@@ -213,7 +213,7 @@ impl Speller {
 
 /// Most words a [`WordMemo`] keeps besides those of the text on screen; see
 /// [`WordMemo::trim`].
-const MEMO_WORDS: usize = 4096;
+const MEMO_WORDS: usize = 512;
 
 /// Which words were spelled right, as far as they have been checked. Only
 /// valid for one [`Speller`] and one word list of the user's: start a new one

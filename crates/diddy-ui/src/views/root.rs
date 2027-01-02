@@ -7,8 +7,9 @@ use web_time::{Duration, Instant};
 use diddy_core::SessionState;
 use gpui::prelude::*;
 use gpui::{
-    DismissEvent, DispatchPhase, Edges, Entity, FocusHandle, Focusable as _, MouseButton,
-    MouseDownEvent, NavigationDirection, StyleRefinement, Task, Window, canvas, div, px,
+    App, DismissEvent, DispatchPhase, Edges, Entity, FocusHandle, Focusable as _, MouseButton,
+    MouseDownEvent, NavigationDirection, StyleRefinement, Task, Window, WindowBackgroundAppearance,
+    canvas, div, px,
 };
 
 use super::backdrop::BackdropView;
@@ -18,6 +19,7 @@ use super::intro::{Intro, IntroOpen, OpenIntro};
 use super::login::{CreateAccount, ResetPassword, password_reset};
 use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
 use super::phone::{self, Insets};
+use super::proxy::{OpenProxy, ProxyClosed, ProxyDialog};
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
@@ -67,12 +69,16 @@ pub struct DiddyRoot {
     connections: Option<Entity<ConnectionsView>>,
     /// The "Import from MyInstants" dialog, while open.
     myinstants: Option<Entity<MyInstantsImport>>,
+    /// The "Proxy" dialog, while open.
+    proxy: Option<Entity<ProxyDialog>>,
     /// [`AppState::core_generation`] the views below were made for.
     core_generation: u64,
     /// The glows and shapes of the Diddy and occasion themes.
     backdrop: Entity<BackdropView>,
     /// The in-app notification toasts.
     toasts: Entity<ToastHost>,
+    /// Whether the system was asked to blur what is behind the window.
+    sees_through: bool,
     /// The window title last set, so it is only set again when it changes.
     window_title: String,
     /// Whether the connection card is due, see [`Recovery`].
@@ -219,12 +225,16 @@ impl DiddyRoot {
             }
         })
         .detach();
+        cx.observe_global_in::<theme::Theme>(window, |this, window, cx| {
+            this.follow_theme(window, cx);
+        })
+        .detach();
         let workspace = cx.new(|cx| Workspace::new(window, cx));
         let intro = (!prefs::get(cx).matrix_intro_seen).then(|| Self::intro(window, cx));
         cx.set_global(IntroOpen(intro.is_some()));
         #[cfg(target_family = "wasm")]
         let browser_back = browser_back::BrowserBack::start(window, cx);
-        Self {
+        let mut root = Self {
             state,
             focus: cx.focus_handle(),
             workspace_shown: false,
@@ -240,14 +250,31 @@ impl DiddyRoot {
             intro,
             connections: None,
             myinstants: None,
+            proxy: None,
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
             toasts: cx.new(|cx| ToastHost::new(window, cx)),
+            sees_through: false,
             window_title: crate::desktop::current_window_title(cx),
             recovery: Recovery::new(Instant::now()),
             was_logged_in: false,
             #[cfg(target_family = "wasm")]
             browser_back,
+        };
+        root.follow_theme(window, cx);
+        root
+    }
+
+    /// Has the system blur what is behind the window while the theme lets it show through.
+    fn follow_theme(&mut self, window: &Window, cx: &App) {
+        let through = cx.theme().sees_through();
+        if self.sees_through != through {
+            self.sees_through = through;
+            window.set_background_appearance(if through {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
         }
     }
 
@@ -602,6 +629,33 @@ impl DiddyRoot {
         cx.notify();
     }
 
+    fn open_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.proxy.is_some() {
+            return;
+        }
+        // Closing gives the keyboard back, to the settings or the sign-in.
+        let before = window.focused(cx);
+        let dialog = cx.new(|cx| ProxyDialog::new(window, cx));
+        cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, closed: &ProxyClosed, window, cx| {
+                this.proxy = None;
+                if closed.changed && this.state.read(cx).session == SessionState::LoggedOut {
+                    // The server may answer now.
+                    this.login.update(cx, |login, cx| login.ask_again(cx));
+                }
+                if let Some(before) = &before {
+                    before.focus(window, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.proxy = Some(dialog);
+        cx.notify();
+    }
+
     fn intro(window: &mut Window, cx: &mut Context<Self>) -> Entity<Intro> {
         let before = window.focused(cx);
         let intro = cx.new(|cx| Intro::new(window, cx));
@@ -823,7 +877,9 @@ impl Render for DiddyRoot {
             .when(!narrow, |app| {
                 app.child(div().absolute().size_0().track_focus(&self.focus))
             })
-            .bg(theme.window_bg)
+            // Otherwise the element around it has the colour already, and a translucent one must
+            // not be painted twice.
+            .when(narrow, |app| app.bg(theme.window_bg))
             .text_color(theme.foreground)
             .font_family(theme::ui_font())
             // Emoji are drawn from the system's colour emoji font.
@@ -869,6 +925,9 @@ impl Render for DiddyRoot {
             .on_action(cx.listener(|this, _: &OpenMyInstantsImport, window, cx| {
                 this.open_myinstants(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenProxy, window, cx| {
+                this.open_proxy(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
                 this.toggle_quick_search(window, cx);
             }))
@@ -900,6 +959,7 @@ impl Render for DiddyRoot {
                 el.child(connections)
             })
             .children(self.myinstants.clone())
+            .children(self.proxy.clone())
             .children(self.intro.clone())
             .children(incoming_calls)
             .children(super::settings_notice::render(cx))
@@ -915,7 +975,7 @@ impl Render for DiddyRoot {
                         .px(px(6.))
                         .py(px(2.))
                         .rounded(px(4.))
-                        .bg(theme.window_bg.opacity(0.7))
+                        .bg(theme.solid(theme.window_bg).opacity(0.7))
                         .text_size(gpui::rems(11. / 16.))
                         .text_color(theme.muted_foreground)
                         .child(text),

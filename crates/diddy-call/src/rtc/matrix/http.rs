@@ -24,7 +24,7 @@ fn client() -> Result<reqwest::Client, Failure> {
     if let Some(client) = CLIENT.get() {
         return Ok(client.clone());
     }
-    let builder = reqwest::Client::builder();
+    let builder = diddy_proxy::client();
     // What goes to a service is for it alone. A browser follows redirects by itself.
     #[cfg(not(target_family = "wasm"))]
     let builder = builder.redirect(reqwest::redirect::Policy::none());

@@ -45,6 +45,7 @@ use crate::room_notifications::NotificationRules;
 use crate::room_state;
 use crate::session::{self, StoredAuth, StoredSession};
 use crate::session_end::server_ended_session;
+use crate::slots::{Order, Slots};
 use crate::space_hierarchy::SpaceListings;
 use crate::sync_state::SyncControl;
 use crate::update::{self, UpdateAsset, UpdateOutcome};
@@ -179,6 +180,15 @@ const RUNTIME_THREAD_STACK: usize = 16 << 20;
 #[cfg(not(target_family = "wasm"))]
 const HEADLESS_WORKERS: usize = 2;
 
+/// The most threads for work that blocks. They come when they are needed and go
+/// after ten seconds without work, so a lower limit saves no memory at rest. All
+/// accounts open their four stores at the same time, each on such a thread that
+/// waits for others ([`open_stores`]): with too few, nothing opens any more.
+#[cfg(not(target_family = "wasm"))]
+const BLOCKING_THREADS: usize = 32;
+#[cfg(not(target_family = "wasm"))]
+const _: () = assert!(BLOCKING_THREADS > 4 * (1 + crate::accounts::MAX_BACKGROUND_ACCOUNTS));
+
 /// Shared across all accounts of one process so background accounts do not
 /// spin up duplicate multi-threaded Tokio runtimes and thread pools.
 #[cfg(not(target_family = "wasm"))]
@@ -195,7 +205,7 @@ impl SharedRuntime {
             builder.worker_threads(workers);
         }
         let runtime = builder
-            .max_blocking_threads(32)
+            .max_blocking_threads(BLOCKING_THREADS)
             .thread_stack_size(RUNTIME_THREAD_STACK)
             .thread_name("diddy-core")
             .enable_all()
@@ -301,7 +311,7 @@ struct Inner {
     /// `m.room.retention` per room, which sync does not bring.
     retention: retention::RetentionCache,
     /// Caps concurrent reply-quote fetches when opening or paginating timelines.
-    reply_fetches: Arc<tokio::sync::Semaphore>,
+    reply_fetches: Slots,
     /// Changes whenever the sync runs again: what failed without a connection
     /// can be asked for once more.
     connected: tokio::sync::watch::Sender<()>,
@@ -387,23 +397,25 @@ struct Active {
 #[cfg(not(target_family = "wasm"))]
 pub type CoreFuture<T> = std::pin::Pin<Box<dyn Future<Output = Result<T>> + Send + 'static>>;
 
-/// Connections per SQLite database, one of them for writing. An account has
-/// four databases and a connection, once opened, keeps its page cache and
-/// buffers for the session. The SDK would allow one per CPU core.
+/// Connections per SQLite database, one for writing and one for concurrent
+/// reads. An account has four databases and each open connection keeps its own
+/// page cache and buffers for the session. The SDK clamps pools to at least 2.
 #[cfg(not(target_family = "wasm"))]
-const STORE_CONNECTIONS: usize = 4;
+const STORE_CONNECTIONS: usize = 2;
+#[cfg(not(target_family = "wasm"))]
+const STORE_CACHE: u32 = 128_000;
 
 /// The same for an account that starts in the background, which only syncs:
-/// one connection to write and one to read, each with less cache.
+/// two connections per database with less cache.
 #[cfg(not(target_family = "wasm"))]
 const BACKGROUND_STORE_CONNECTIONS: usize = 2;
 #[cfg(not(target_family = "wasm"))]
-const BACKGROUND_STORE_CACHE: u32 = 100_000;
+const BACKGROUND_STORE_CACHE: u32 = 64_000;
 
 /// The store configuration every client of this process opens (#594): the
-/// SDK's low-memory defaults with an even smaller connection pool — a
-/// 500 KB page cache and a 2 MB journal limit — where `sqlite_store`
-/// would take the machine-wide defaults.
+/// SDK's low-memory defaults, among them a 2 MB journal limit, with a smaller
+/// connection pool and page cache. Values are encrypted one by one, so a larger
+/// page cache speeds up little and is there once per connection.
 ///
 /// A random passphrase is used as a key. The SDK still opens a store that was
 /// written with it as a passphrase, and rewrites its cipher for the key then,
@@ -411,7 +423,8 @@ const BACKGROUND_STORE_CACHE: u32 = 100_000;
 #[cfg(not(target_family = "wasm"))]
 fn store_config(path: &Path, passphrase: &str) -> matrix_sdk::SqliteStoreConfig {
     let config = matrix_sdk::SqliteStoreConfig::with_low_memory_config(path)
-        .pool_max_size(STORE_CONNECTIONS);
+        .pool_max_size(STORE_CONNECTIONS)
+        .cache_size(STORE_CACHE);
     match random_store_key(passphrase) {
         Some(key) => config.high_entropy_passphrase(
             Some(&key),
@@ -504,6 +517,22 @@ fn session_store_configs(path: &Path, passphrase: &str, on_screen: bool) -> Sess
         events: for_store(SqliteStoreKind::EventCache),
         media: for_store(SqliteStoreKind::Media),
     }
+}
+
+/// What the SDK's requests go through: its own client (`HttpSettings::make_client`) with the
+/// user's proxy. The SDK's setting for one holds for everything, a server on this computer too,
+/// until the next start, and it logs the address with its password.
+#[cfg(not(target_family = "wasm"))]
+fn matrix_http_client() -> Result<reqwest::Client> {
+    Ok(diddy_proxy::client()
+        .user_agent("matrix-rust-sdk")
+        .tls_version_min(reqwest::tls::Version::TLS_1_2)
+        // Finds out that a connection is dead, for instance after a change of the network.
+        .http2_keep_alive_interval(Duration::from_secs(10))
+        .http2_keep_alive_timeout(Duration::from_secs(5))
+        .http2_keep_alive_while_idle(true)
+        .timeout(Duration::from_secs(30))
+        .build()?)
 }
 
 /// The stores of a client in the browser.
@@ -690,7 +719,7 @@ impl Core {
                 bots: Default::default(),
                 packs: Default::default(),
                 retention: Default::default(),
-                reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
+                reply_fetches: Slots::new(4, Order::NewestFirst),
                 connected: tokio::sync::watch::Sender::new(()),
                 stale_counts: Default::default(),
                 local_reads: Default::default(),
@@ -989,6 +1018,7 @@ impl Core {
         self.inner.bots.drop_unwatched();
         self.inner.packs.drop_unwatched();
         self.inner.profiles.release_memory();
+        self.inner.thread_watch.invalidate_lists();
         self.inner.members.release_memory();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
@@ -1247,20 +1277,20 @@ impl Core {
     }
 
     /// Clients that let the SDK open their stores need only the builder.
-    pub(crate) fn client_builder(&self) -> ClientBuilder {
-        self.builder_and_lock().0
+    pub(crate) fn client_builder(&self) -> Result<ClientBuilder> {
+        Ok(self.builder_and_lock()?.0)
     }
 
     /// Every client starts here (`clippy.toml` refuses `Client::builder`).
     /// The client and its separately opened stores must use the same lock,
     /// even if another process releases the profile while we open them.
     #[allow(clippy::disallowed_methods)]
-    fn builder_and_lock(&self) -> (ClientBuilder, CrossProcessLockConfig) {
+    fn builder_and_lock(&self) -> Result<(ClientBuilder, CrossProcessLockConfig)> {
         let lock = self.store_lock();
-        (
-            Client::builder().cross_process_store_config(lock.clone()),
-            lock,
-        )
+        let builder = Client::builder().cross_process_store_config(lock.clone());
+        #[cfg(not(target_family = "wasm"))]
+        let builder = builder.http_client(matrix_http_client()?);
+        Ok((builder, lock))
     }
 
     fn store_lock(&self) -> CrossProcessLockConfig {
@@ -1294,7 +1324,7 @@ impl Core {
         self.emit(CoreEvent::Session(SessionState::Restoring));
         info!(?stored, "restoring session");
 
-        let builder = self.client_builder().homeserver_url(&stored.homeserver);
+        let builder = self.client_builder()?.homeserver_url(&stored.homeserver);
         #[cfg(not(target_family = "wasm"))]
         let stores = match stores {
             Some(stores) => stores.await.ok().flatten(),
@@ -1520,7 +1550,8 @@ impl Core {
         let sync = Arc::new(
             SyncService::builder(client.clone())
                 .with_offline_mode()
-                // A burst of messages can arrive between sync responses.
+                // A burst of messages can arrive between sync responses. What is
+                // past the limit is in no response, and nobody is notified of it.
                 .with_room_list_timeline_limit(20)
                 .build()
                 .await
@@ -1664,7 +1695,7 @@ impl Core {
                         self.inner.bots.missed_updates();
                         self.inner.packs.missed_updates();
                         self.inner.thread_watch.invalidate_lists();
-                        self.inner.timelines.invalidate_all_room_caches();
+                        self.inner.timelines.forget_all_read();
                     }
                     Err(RecvError::Closed) => break,
                 },
@@ -1676,7 +1707,7 @@ impl Core {
                         reads.apply_info(&info.room_id, info.reasons);
                         drop(reads);
                         if room_state::members_may_have_changed(info.reasons) {
-                            self.inner.timelines.invalidate_room_caches(&info.room_id);
+                            self.inner.timelines.forget_read(&info.room_id);
                         }
                         if !room_state::list_may_have_changed(info.reasons) {
                             continue;
@@ -1684,12 +1715,11 @@ impl Core {
                     }
                     Err(RecvError::Lagged(_)) => {
                         self.inner.room_reads.lock().await.clear();
-                        self.inner.timelines.invalidate_all_room_caches();
+                        self.inner.timelines.forget_all_read();
                     }
                     Err(RecvError::Closed) => break,
                 },
                 Some(changed) = trust_changes.next() => {
-                    self.inner.timelines.invalidate_all_room_caches();
                     if !self.inner.room_reads.lock().await.trust_changed(&changed) {
                         continue;
                     }
@@ -1724,7 +1754,7 @@ impl Core {
                             self.inner.bots.missed_updates();
                             self.inner.packs.missed_updates();
                             self.inner.thread_watch.invalidate_lists();
-                            self.inner.timelines.invalidate_all_room_caches();
+                            self.inner.timelines.forget_all_read();
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
@@ -1734,12 +1764,12 @@ impl Core {
                         Ok(info) => {
                             reads.apply_info(&info.room_id, info.reasons);
                             if room_state::members_may_have_changed(info.reasons) {
-                                self.inner.timelines.invalidate_room_caches(&info.room_id);
+                                self.inner.timelines.forget_read(&info.room_id);
                             }
                         }
                         Err(TryRecvError::Lagged(_)) => {
                             reads.clear();
-                            self.inner.timelines.invalidate_all_room_caches();
+                            self.inner.timelines.forget_all_read();
                         }
                         Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                     }
@@ -2259,7 +2289,7 @@ fn forget_rooms(
         let unchanged = joined.is_some_and(|joined| !room_state::state_may_have_changed(joined));
         if !unchanged {
             reads.forget(room_id);
-            timelines.invalidate_room_caches(room_id);
+            timelines.forget_read(room_id);
         }
         match joined {
             Some(joined) => {
@@ -2502,6 +2532,30 @@ mod tests {
         assert!(open("wrong").await.is_err());
     }
 
+    /// Every store is opened on a blocking thread that waits for other blocking threads. With
+    /// too few of them all accounts wait for each other, and the app never gets past its start.
+    #[test]
+    fn all_accounts_open_their_stores_at_the_same_time() {
+        let accounts = 1 + crate::accounts::MAX_BACKGROUND_ACCOUNTS;
+        let dirs: Vec<_> = (0..accounts)
+            .map(|_| tempfile::tempdir().unwrap())
+            .collect();
+        let runtime = SharedRuntime::new(Some(crate::accounts::FOREGROUND_WORKERS)).unwrap();
+        let (opened, results) = std::sync::mpsc::channel();
+        for dir in &dirs {
+            let (path, opened) = (dir.path().to_owned(), opened.clone());
+            runtime.spawn(async move {
+                let lock = CrossProcessLockConfig::SingleProcess;
+                let stores = open_stores(&path, STORE_PASSPHRASE, false, lock).await;
+                let _ = opened.send(stores.map(drop));
+            });
+        }
+        for _ in 0..accounts {
+            let stores = results.recv_timeout(std::time::Duration::from_secs(60));
+            stores.expect("the accounts wait for each other").unwrap();
+        }
+    }
+
     #[allow(clippy::disallowed_methods)]
     #[tokio::test(flavor = "multi_thread")]
     async fn stores_created_in_parallel_still_open_with_the_sdk_builder() {
@@ -2539,7 +2593,7 @@ mod tests {
         );
 
         for (on_screen, expected_pool, expected_cache) in [
-            (true, STORE_CONNECTIONS, 500_000u32),
+            (true, STORE_CONNECTIONS, STORE_CACHE),
             (false, BACKGROUND_STORE_CONNECTIONS, BACKGROUND_STORE_CACHE),
         ] {
             let configs = session_store_configs(Path::new("store"), "pass", on_screen);

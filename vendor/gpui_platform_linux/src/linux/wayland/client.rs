@@ -1161,6 +1161,8 @@ impl WaylandConnection {
         let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
         // Diddy patch: for `set_toplevel_icon`.
         super::toplevel_icon::remember_client(pointer.clone());
+        // Diddy patch: before the roundtrip below, which brings what the compositor can do.
+        super::background_blur::connected(&client.0.borrow().globals);
 
         client.register_source(
             handle.insert_source(frame_ping_source, {
@@ -1722,7 +1724,6 @@ delegate_noop!(WaylandClientStatePtr: ignore zxdg_decoration_manager_v1::ZxdgDec
 delegate_noop!(WaylandClientStatePtr: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
 delegate_noop!(WaylandClientStatePtr: ignore xdg_positioner::XdgPositioner);
 delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur_manager::OrgKdeKwinBlurManager);
-delegate_noop!(WaylandClientStatePtr: ignore ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1);
 delegate_noop!(WaylandClientStatePtr: ignore ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1);
 delegate_noop!(WaylandClientStatePtr: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
 delegate_noop!(WaylandClientStatePtr: ignore org_kde_kwin_blur::OrgKdeKwinBlur);

@@ -42,36 +42,32 @@ impl Core {
         let sync_members = room.sync_members();
         tokio::pin!(sync_members);
         let mut members_pending = !room.are_members_synced();
-        let room_cache = self.inner.timelines.room_cache(room.room_id());
-        let mut use_cache = true;
+        let cache = self.inner.timelines.room_cache(room.room_id());
+        let mut forgotten = cache.as_ref().map(|cache| cache.forgotten());
+        let mut kept = cache.as_ref().and_then(|cache| cache.senders().get());
         loop {
             let (tags, bots) = (updates.tags(), updates.bots());
-            let cached = if use_cache {
-                room_cache.as_ref().and_then(|cache| {
-                    let guard = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard
-                        .senders
-                        .as_ref()
-                        .filter(|(t, b, _)| t == &tags && b == &bots)
-                        .map(|(_, _, senders)| senders.clone())
-                })
-            } else {
-                None
-            };
-            let senders = match cached {
+            // What was kept is for the first report: each after that is because of a change.
+            let known = (kept.take())
+                .filter(|(with_tags, with_bots, _)| *with_tags == tags && *with_bots == bots)
+                .map(|(_, _, senders)| RoomSenders {
+                    // From the account, so no change of the room tells of it.
+                    direct: !room.direct_targets().is_empty(),
+                    ..senders
+                });
+            let from_kept = known.is_some();
+            let senders = match known {
                 Some(senders) => senders,
                 None => {
+                    let ticket = cache.as_ref().map(|cache| cache.senders().ticket());
                     let senders = senders_with(&room, &tags, &bots).await;
-                    if let Some(cache) = &room_cache {
-                        cache
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .senders = Some((tags, bots, senders.clone()));
+                    if let (Some(cache), Some(ticket)) = (&cache, ticket) {
+                        let keep = (tags, bots, senders.clone());
+                        cache.senders().keep(ticket, keep);
                     }
                     senders
                 }
             };
-            use_cache = false;
             self.emit(CoreEvent::RoomSenders {
                 room_id: room.room_id().to_string(),
                 senders,
@@ -84,6 +80,13 @@ impl Core {
                             break;
                         }
                     }
+                    // A change from before the room was opened, which the updates do not tell of.
+                    Some(Ok(())) = async {
+                        match &mut forgotten {
+                            Some(forgotten) => Some(forgotten.changed().await),
+                            None => std::future::pending().await,
+                        }
+                    }, if from_kept => break,
                     changed = updates.changed() => {
                         if !changed {
                             return;

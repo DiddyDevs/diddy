@@ -9,6 +9,9 @@
 //! `diddy-browser-server --push-gateway` is the push gateway instead (see `push.rs`), on `PORT`
 //! (default 8081); `--vapid-keys` prints a new key pair for it.
 
+// A server has no proxy of a user's, and reqwest follows the environment by itself.
+#![allow(clippy::disallowed_methods)]
+
 mod body;
 mod files;
 mod myinstants;
@@ -29,11 +32,16 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
 use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 use crate::body::Body;
 use crate::site::Site;
+
+/// How long the requests that are being answered may take once the server is stopped. Docker kills
+/// a container after ten seconds.
+const LAST_ANSWERS: Duration = Duration::from_secs(8);
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -97,7 +105,6 @@ async fn listen(port: u16, service: Service) -> anyhow::Result<()> {
         .with_context(|| format!("cannot listen on port {port}"))?;
     tracing::info!("diddy-browser-server listening on :{port}");
     serve(listener, Arc::new(service), shutdown()).await;
-    tracing::info!("shutting down");
     Ok(())
 }
 
@@ -126,8 +133,10 @@ impl Service {
     }
 }
 
-/// Answers connections until `shutdown` resolves.
+/// Answers connections until `shutdown` resolves, and then ends what it is answering, unless that
+/// takes too long.
 async fn serve(listener: TcpListener, service: Arc<Service>, shutdown: impl Future<Output = ()>) {
+    let connections = GracefulShutdown::new();
     tokio::pin!(shutdown);
     loop {
         let (stream, _) = tokio::select! {
@@ -140,22 +149,32 @@ async fn serve(listener: TcpListener, service: Arc<Service>, shutdown: impl Futu
                     continue;
                 }
             },
-            () = &mut shutdown => return,
+            () = &mut shutdown => break,
         };
         let service = Arc::clone(&service);
+        let answer = service_fn(move |request| {
+            let service = Arc::clone(&service);
+            async move { Ok::<_, Infallible>(service.respond(request).await) }
+        });
+        let connection = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(10))
+            .serve_connection(TokioIo::new(stream), answer);
+        let connection = connections.watch(connection);
         tokio::spawn(async move {
-            let answer = service_fn(move |request| {
-                let service = Arc::clone(&service);
-                async move { Ok::<_, Infallible>(service.respond(request).await) }
-            });
-            let connection = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(10))
-                .serve_connection(TokioIo::new(stream), answer);
             if let Err(error) = connection.await {
                 tracing::debug!("connection ended: {error}");
             }
         });
+    }
+    tracing::info!("shutting down");
+    // Whoever comes now is refused at once.
+    drop(listener);
+    if tokio::time::timeout(LAST_ANSWERS, connections.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("a request takes too long to wait for its end");
     }
 }
 
@@ -283,6 +302,39 @@ mod tests {
         assert!(post.starts_with("HTTP/1.1 405"), "{post}");
         assert!(post.contains("allow: GET, HEAD\r\n"), "{post}");
         assert!(health(port).await.expect("health"));
+    }
+
+    #[tokio::test]
+    async fn a_request_is_answered_before_the_server_stops() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.expect("bind");
+        let address = listener.local_addr().expect("address");
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let service = Service::Push(Box::new(push::tests::gateway()));
+        let mut serving = tokio::spawn(serve(listener, Arc::new(service), async {
+            let _ = stopped.await;
+        }));
+
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("connect");
+        let head = "POST /_matrix/push/v1/notify HTTP/1.1\r\nHost: localhost\r\n\
+                    Content-Length: 2\r\nExpect: 100-continue\r\n\r\n";
+        stream.write_all(head.as_bytes()).await.expect("write");
+        // Says that the gateway has begun with the request, and waits for its body.
+        let mut begun = [0; 25];
+        stream.read_exact(&mut begun).await.expect("read");
+        assert_eq!(&begun, b"HTTP/1.1 100 Continue\r\n\r\n");
+
+        stop.send(()).expect("still serving");
+        let ended = tokio::time::timeout(Duration::from_millis(100), &mut serving).await;
+        assert!(ended.is_err(), "it does not wait for the answer");
+        stream.write_all(b"{}").await.expect("write");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.expect("read");
+        assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        let ended = tokio::time::timeout(LAST_ANSWERS / 2, serving).await;
+        ended.expect("it ends after the answer").expect("serve");
     }
 
     #[test]

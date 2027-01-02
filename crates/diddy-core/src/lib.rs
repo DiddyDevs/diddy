@@ -118,6 +118,7 @@ pub mod settings_file;
 pub mod settings_sync;
 mod shared_rooms;
 pub mod slash_commands;
+mod slots;
 pub mod soundboard_sync;
 pub mod space_access;
 pub mod space_hierarchy;

@@ -189,7 +189,7 @@ impl Token {
 }
 
 /// How long the grammars stay after a block was highlighted.
-pub const KEEP_GRAMMARS: std::time::Duration = std::time::Duration::from_secs(30);
+pub const KEEP_GRAMMARS: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The grammars, as long as somebody holds them ([`grammars`]): with their
 /// compiled patterns they take several megabytes, and the result is kept with

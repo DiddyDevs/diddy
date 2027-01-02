@@ -40,6 +40,7 @@ use crate::settings as prefs;
 use crate::state::{AppState, Page, StateChange, redraw_on};
 use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 use crate::timeline_model::{TYPING_IDLE, TypingNotifier};
+use crate::unsaved_edit_model::UnsavedEdits;
 use crate::unsent_model::{self, Unsent, UnsentFile};
 
 mod actions;
@@ -167,6 +168,9 @@ pub struct Workspace {
     drafts: drafts::Drafts,
     /// Debounce timer for saving drafts; replacing it cancels the previous one.
     drafts_write_task: Option<Task<()>>,
+    draft_writes: drafts::Writes,
+    /// The messages being edited in rooms and threads, and not saved yet.
+    edits: Entity<UnsavedEdits>,
     /// The "Seen by" dialog, if open, and whose readers it lists.
     readers: Option<ReadersDialog>,
     /// Takes the keys no field wants, to start writing or mark the room read.
@@ -451,7 +455,11 @@ impl Workspace {
 
         let security = cx.new(|cx| SecurityCenter::new(window, cx));
         cx.observe(&security, |_, _, cx| cx.notify()).detach();
-        let timeline = cx.new(|cx| TimelineView::new(window, cx));
+        let drafts = drafts::Drafts::load(&state.read(cx).core().drafts_file());
+        let edits = cx.new(|_| drafts.edits().clone());
+        cx.observe(&edits, |this, _, cx| this.edits_changed(cx))
+            .detach();
+        let timeline = cx.new(|cx| TimelineView::new(edits.clone(), window, cx));
         let membership = membership::MembershipUi::new(cx);
         let room_menu = cx.new(RoomMenu::new);
         let sidebar =
@@ -538,7 +546,6 @@ impl Workspace {
 
         let data_dir = state.read(cx).core().data_dir();
         emoji::prepare_recents(data_dir.join("emoji-recents.json"), cx);
-        let drafts = drafts::Drafts::load(&state.read(cx).core().drafts_file());
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
         let send_later = send_later::SendLaterUi::new(state.clone(), cx);
@@ -587,6 +594,8 @@ impl Workspace {
             profile_card: None,
             drafts,
             drafts_write_task: None,
+            draft_writes: Default::default(),
+            edits,
             readers: None,
             focus_handle,
             slash: commands::SlashUi::default(),
@@ -973,7 +982,7 @@ impl Workspace {
                         .top_0()
                         .max_w_full()
                         .rounded_r(radius::CARD_INNER)
-                        .bg(theme.card)
+                        .bg(theme.solid(theme.card))
                         .occlude()
                 })
                 .flex_none()
@@ -1259,7 +1268,8 @@ impl Workspace {
             .rounded(radius::CARD)
             .border_1()
             .border_color(theme.border)
-            .shadow(theme.shadow_2())
+            // A shadow is also painted under its card, where it would darken the desktop.
+            .when(!theme.sees_through(), |card| card.shadow(theme.shadow_2()))
             .relative()
             .child(super::sidebar::cached(&self.sidebar))
             .map(|row| match page {
@@ -1274,7 +1284,7 @@ impl Workspace {
                                 .right_0()
                                 .h_full()
                                 .rounded_r(radius::CARD_INNER)
-                                .bg(theme.card)
+                                .bg(theme.solid(theme.card))
                                 .occlude()
                                 .child(panel)
                                 .into_any_element()

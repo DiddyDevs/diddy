@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use diddy_core::private_file::{self, Stored};
 use diddy_core::{CoreFuture, PrivateQuote, ScheduledDraft, VoiceClip};
@@ -10,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::Workspace;
 use crate::components::InputEvent;
 use crate::message_model::ComposerMode;
+use crate::unsaved_edit_model::UnsavedEdits;
 use crate::unsent_model::{self, Place, Unsent};
 use crate::views::thread_panel::ThreadPanel;
 
@@ -190,6 +192,9 @@ pub(super) struct Drafts {
     map: BTreeMap<String, (u64, Draft)>,
     /// By room ID and the ID of the thread's first message.
     threads: BTreeMap<(String, String), (u64, Draft)>,
+    /// The messages being edited, as they go to the disk. They are no drafts:
+    /// the editors have them from [`Workspace::edits`].
+    edits: UnsavedEdits,
     clock: u64,
     /// Changed since the last write.
     dirty: bool,
@@ -203,6 +208,9 @@ struct File {
     /// Missing in files of older versions, which drop it when they write.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     threads: Vec<StoredThreadDraft>,
+    /// Likewise.
+    #[serde(default, skip_serializing_if = "UnsavedEdits::is_empty")]
+    edits: UnsavedEdits,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -249,6 +257,19 @@ impl Drafts {
         let changed = keep(&mut self.threads, &mut self.clock, thread, draft);
         self.dirty |= changed;
         changed
+    }
+
+    /// The messages that were being edited when the drafts were written.
+    pub fn edits(&self) -> &UnsavedEdits {
+        &self.edits
+    }
+
+    /// Has `edits` written with the drafts.
+    pub fn set_edits(&mut self, edits: &UnsavedEdits) {
+        if self.edits != *edits {
+            self.edits = edits.clone();
+            self.dirty = true;
+        }
     }
 
     /// `sent` went out from the composer of `room_id`, maybe a while ago:
@@ -309,6 +330,7 @@ impl Drafts {
         }
         self.dirty = false;
         let file = File {
+            edits: self.edits.clone(),
             threads: self
                 .threads
                 .iter()
@@ -352,6 +374,8 @@ impl Drafts {
         for StoredThreadDraft { room, root, draft } in threads {
             drafts.set_thread(&room, &root, draft.draft);
         }
+        drafts.edits = file.edits;
+        drafts.edits.limit();
         drafts.dirty = false;
         drafts
     }
@@ -397,6 +421,33 @@ fn keep<K: Ord + Clone>(
         };
     }
     true
+}
+
+/// The writes of the drafts, which run in the background and may overtake each other: an older one
+/// does not replace what a newer one wrote.
+#[derive(Default)]
+pub(super) struct Writes {
+    begun: u64,
+    /// The newest that is done.
+    done: Arc<Mutex<u64>>,
+}
+
+impl Writes {
+    /// The next write, to be run on any thread.
+    fn begin(
+        &mut self,
+    ) -> impl FnOnce(&Path, &str) -> std::io::Result<()> + Send + 'static + use<> {
+        self.begun += 1;
+        let (number, done) = (self.begun, self.done.clone());
+        move |path, json| {
+            let mut done = done.lock().unwrap_or_else(PoisonError::into_inner);
+            if *done < number {
+                private_file::write(path, json)?;
+                *done = number;
+            }
+            Ok(())
+        }
+    }
 }
 
 /// How long the drafts rest before they are written: typing does not hit the disk.
@@ -631,6 +682,16 @@ impl Workspace {
         self.add_to_draft(room_id, message.into(), window, cx);
     }
 
+    /// What is typed in an edit is written soon, as a draft is. An edit that is saved, cancelled or
+    /// whose message was deleted goes from the disk at once.
+    pub(super) fn edits_changed(&mut self, cx: &mut Context<Self>) {
+        if self.edits.read(cx).lacks_one_of(self.drafts.edits()) {
+            self.write_drafts(cx);
+        } else {
+            self.write_drafts_soon(cx);
+        }
+    }
+
     fn write_drafts_soon(&mut self, cx: &mut Context<Self>) {
         self.drafts_write_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(WRITE_DELAY).await;
@@ -643,6 +704,7 @@ impl Workspace {
     }
 
     fn write_drafts(&mut self, cx: &mut Context<Self>) {
+        self.drafts.set_edits(self.edits.read(cx));
         if !self.drafts.is_dirty() {
             return;
         }
@@ -650,7 +712,8 @@ impl Workspace {
             return;
         };
         let path = self.state.read(cx).core().drafts_file();
-        let write = cx.background_spawn(async move { private_file::write(&path, json) });
+        let write = self.draft_writes.begin();
+        let write = cx.background_spawn(async move { write(&path, &json) });
         cx.spawn(async move |this, cx| {
             if let Err(err) = write.await {
                 tracing::warn!("saving the drafts failed: {err}");
@@ -815,6 +878,7 @@ fn typed_text(key_char: Option<&str>, control: bool, alt: bool, platform: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unsaved_edit_model::{EditPlace, UnsavedEdit};
 
     fn draft(text: &str) -> Draft {
         Draft {
@@ -1003,6 +1067,19 @@ mod tests {
     }
 
     #[test]
+    fn an_older_write_does_not_replace_a_newer_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("drafts.json");
+        let mut writes = Writes::default();
+        let (first, second, third) = (writes.begin(), writes.begin(), writes.begin());
+        second(&path, "second").unwrap();
+        first(&path, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        third(&path, "third").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "third");
+    }
+
+    #[test]
     fn a_file_that_cannot_be_used_is_not_lost() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("drafts.json");
@@ -1132,6 +1209,37 @@ mod tests {
         let read = Drafts::from_file(serde_json::from_str(old).unwrap());
         assert_eq!(read.get("!a:x"), Some(&draft("hi")));
         assert_eq!(read.thread("!a:x", "$1"), None);
+    }
+
+    #[test]
+    fn an_unsaved_edit_survives_the_file_and_is_no_draft() {
+        let here = EditPlace::room("!a:x");
+        let mut edits = UnsavedEdits::default();
+        edits.keep(
+            &here,
+            UnsavedEdit {
+                event_id: "$e".into(),
+                text: "the new text".into(),
+                mentions: Vec::new(),
+                original: "old".into(),
+                named: Vec::new(),
+            },
+        );
+        let mut drafts = Drafts::default();
+        drafts.set_edits(&edits);
+        assert!(drafts.is_dirty());
+        let json = drafts.take_json().unwrap();
+        drafts.set_edits(&edits);
+        assert!(!drafts.is_dirty());
+
+        let read = Drafts::from_file(serde_json::from_str(&json).unwrap());
+        assert_eq!(read.edits(), &edits);
+        assert_eq!(read.get("!a:x"), None);
+        assert!(!read.is_dirty());
+
+        // A file without them is as before, for older versions too.
+        drafts.set_edits(&UnsavedEdits::default());
+        assert_eq!(drafts.take_json().as_deref(), Some(r#"{"drafts":{}}"#));
     }
 
     #[test]
