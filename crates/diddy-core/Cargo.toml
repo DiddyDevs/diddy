@@ -20,6 +20,8 @@ livekit = ["diddy-call/livekit"]
 test-control = ["livekit", "diddy-call/test-control"]
 
 [dependencies]
+# Every HTTP client starts there, for the proxy the user set.
+diddy-proxy.workspace = true
 web-time = "1"
 diddy-call.workspace = true
 # Encrypted to-device messages that survive an expired token (#839).

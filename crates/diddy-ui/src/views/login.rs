@@ -414,6 +414,11 @@ impl LoginView {
         }));
     }
 
+    /// Asks the homeserver again, which may be reached in another way now.
+    pub(super) fn ask_again(&mut self, cx: &mut Context<Self>) {
+        self.discover(Duration::ZERO, cx);
+    }
+
     /// Asks the homeserver (after `delay`) whether it offers browser login
     /// and whether passwords still work.
     fn discover(&mut self, delay: Duration, cx: &mut Context<Self>) {
@@ -845,6 +850,19 @@ impl Render for LoginView {
             }),
         );
         content = content.child(auth::question(cx, diddy_i18n::t!("New here?"), create));
+        // A browser decides itself how it connects.
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let proxy = auth::text_link(
+                cx,
+                "sign-in-proxy",
+                diddy_i18n::t!("Use a proxy"),
+                self.busy || waiting,
+                |_, window, cx| window.dispatch_action(Box::new(super::proxy::OpenProxy), cx),
+            );
+            let question = diddy_i18n::t!("Server blocked?");
+            content = content.child(auth::question(cx, question, proxy));
+        }
 
         auth::page(cx, diddy_i18n::t!("Welcome to Diddy"), content)
             .children(self.render_server_menu(cx))

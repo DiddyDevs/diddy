@@ -302,6 +302,7 @@ impl SettingsView {
             .or_else(|| self.calls_row(setting, cx))
             .or_else(|| self.about_row(setting, cx))
             .or_else(|| self.developer_row(setting, cx))
+            .or_else(|| self.privacy_setting(setting, cx))
     }
 
     /// The row of `setting` on a card of a phone, and what goes wrong with it.

@@ -3,4 +3,11 @@ disallowed-methods = [
     # A builder that does not say how its stores are locked writes to them 18
     # times a second while the app is idle.
     { path = "matrix_sdk::Client::builder", reason = "use Core::client_builder" },
+    # They go past the proxy the user set. `allow-invalid`: a browser has no blocking ones.
+    { path = "reqwest::Client::builder", reason = "use diddy_proxy::client" },
+    { path = "reqwest::Client::new", reason = "use diddy_proxy::client" },
+    { path = "reqwest::get", reason = "use diddy_proxy::client" },
+    { path = "reqwest::blocking::Client::builder", reason = "use diddy_proxy::blocking_client", allow-invalid = true },
+    { path = "reqwest::blocking::Client::new", reason = "use diddy_proxy::blocking_client", allow-invalid = true },
+    { path = "reqwest::blocking::get", reason = "use diddy_proxy::blocking_client", allow-invalid = true },
 ]

@@ -57,6 +57,7 @@ livekit = [
 
 [dependencies]
 diddy-rtc.workspace = true
+diddy-proxy.workspace = true
 # The names of the sound devices, and what their errors mean.
 diddy-audio = { workspace = true, optional = true }
 rand.workspace = true

@@ -507,6 +507,22 @@ fn session_store_configs(path: &Path, passphrase: &str, on_screen: bool) -> Sess
     }
 }
 
+/// What the SDK's requests go through: its own client (`HttpSettings::make_client`) with the
+/// user's proxy. The SDK's setting for one holds for everything, a server on this computer too,
+/// until the next start, and it logs the address with its password.
+#[cfg(not(target_family = "wasm"))]
+fn matrix_http_client() -> Result<reqwest::Client> {
+    Ok(diddy_proxy::client()
+        .user_agent("matrix-rust-sdk")
+        .tls_version_min(reqwest::tls::Version::TLS_1_2)
+        // Finds out that a connection is dead, for instance after a change of the network.
+        .http2_keep_alive_interval(Duration::from_secs(10))
+        .http2_keep_alive_timeout(Duration::from_secs(5))
+        .http2_keep_alive_while_idle(true)
+        .timeout(Duration::from_secs(30))
+        .build()?)
+}
+
 /// The stores of a client in the browser.
 #[cfg(target_family = "wasm")]
 impl Core {
@@ -1248,20 +1264,20 @@ impl Core {
     }
 
     /// Clients that let the SDK open their stores need only the builder.
-    pub(crate) fn client_builder(&self) -> ClientBuilder {
-        self.builder_and_lock().0
+    pub(crate) fn client_builder(&self) -> Result<ClientBuilder> {
+        Ok(self.builder_and_lock()?.0)
     }
 
     /// Every client starts here (`clippy.toml` refuses `Client::builder`).
     /// The client and its separately opened stores must use the same lock,
     /// even if another process releases the profile while we open them.
     #[allow(clippy::disallowed_methods)]
-    fn builder_and_lock(&self) -> (ClientBuilder, CrossProcessLockConfig) {
+    fn builder_and_lock(&self) -> Result<(ClientBuilder, CrossProcessLockConfig)> {
         let lock = self.store_lock();
-        (
-            Client::builder().cross_process_store_config(lock.clone()),
-            lock,
-        )
+        let builder = Client::builder().cross_process_store_config(lock.clone());
+        #[cfg(not(target_family = "wasm"))]
+        let builder = builder.http_client(matrix_http_client()?);
+        Ok((builder, lock))
     }
 
     fn store_lock(&self) -> CrossProcessLockConfig {
@@ -1295,7 +1311,7 @@ impl Core {
         self.emit(CoreEvent::Session(SessionState::Restoring));
         info!(?stored, "restoring session");
 
-        let builder = self.client_builder().homeserver_url(&stored.homeserver);
+        let builder = self.client_builder()?.homeserver_url(&stored.homeserver);
         #[cfg(not(target_family = "wasm"))]
         let stores = match stores {
             Some(stores) => stores.await.ok().flatten(),

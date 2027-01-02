@@ -11,11 +11,14 @@ use gpui::{AnyElement, Context, FontWeight, SharedString, Window, div, px};
 
 use super::cells::{Cell, Cells, End};
 use super::kit::{Tone, button, card, error_line, fs, hint, row_with, section, segmented};
-use super::layout::Screen;
+use super::layout::{Screen, Setting};
+use super::rows::Row;
 use super::{Page, SettingsView};
 use crate::components::v_flex;
 use crate::profile_sharing_model::{self, AUDIENCES};
+use crate::settings as prefs;
 use crate::theme::ActiveTheme as _;
+use crate::views::proxy::{OpenProxy, proxy_note};
 
 /// One choice that touches privacy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,7 +323,7 @@ impl SettingsView {
 
     pub(super) fn privacy_page(
         &mut self,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let items = self.privacy_items(cx);
@@ -354,10 +357,30 @@ impl SettingsView {
             ),
         );
         groups.insert(0, note);
-        vec![section(
+        let mut sections = vec![section(
             diddy_i18n::t!("What Diddy shares and stores"),
             groups,
-        )]
+        )];
+        let connection = self.desktop_rows(&[Setting::Proxy], window, cx);
+        if !connection.is_empty() {
+            let connection = card(cx, connection);
+            sections.push(section(diddy_i18n::t!("Connection"), vec![connection]));
+        }
+        sections
+    }
+
+    pub(super) fn privacy_setting(&self, setting: Setting, cx: &Context<Self>) -> Option<Row> {
+        (setting == Setting::Proxy).then(|| {
+            Row::new(setting.title())
+                .note(proxy_note(&prefs::get(cx).proxy))
+                .button(
+                    "proxy",
+                    diddy_i18n::t!("Change"),
+                    Tone::Secondary,
+                    |_, window, cx| window.dispatch_action(Box::new(OpenProxy), cx),
+                )
+                .leads()
+        })
     }
 
     fn privacy_row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {

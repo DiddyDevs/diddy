@@ -52,13 +52,13 @@ pub(super) async fn new_session(
     let address = probe(homeserver).await?;
     #[cfg(not(target_family = "wasm"))]
     let builder = {
-        let (builder, lock) = core.builder_and_lock();
+        let (builder, lock) = core.builder_and_lock()?;
         let stores = super::open_stores(path, passphrase, true, lock).await?;
         core.with_sender_trust(builder.store_config(stores))
     };
     #[cfg(target_family = "wasm")]
     let builder = core
-        .browser_store(core.client_builder(), path, passphrase)
+        .browser_store(core.client_builder()?, path, passphrase)
         .await?;
     let builder = builder
         .server_name_or_homeserver_url(homeserver)
@@ -138,6 +138,10 @@ async fn answers_unencrypted(address: Option<&ServerAddress>) -> bool {
     let Some(address) = address.filter(|address| address.encrypted && address.port != 443) else {
         return false;
     };
+    // The look would go past the proxy. Only the lookup tells then.
+    if diddy_proxy::in_use() && !address.is_loopback() {
+        return false;
+    }
     let ask = async {
         let mut stream = TcpStream::connect((address.host.as_str(), address.port)).await?;
         let request = format!(

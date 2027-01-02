@@ -18,6 +18,7 @@ use super::intro::{Intro, IntroOpen, OpenIntro};
 use super::login::{CreateAccount, ResetPassword, password_reset};
 use super::myinstants::{MyInstantsEvent, MyInstantsImport, OpenMyInstantsImport};
 use super::phone::{self, Insets};
+use super::proxy::{OpenProxy, ProxyClosed, ProxyDialog};
 use super::quick_search::ToggleQuickSearch;
 use super::register::{BackToLogin, RegisterView};
 use super::reset_password::ResetPasswordView;
@@ -67,6 +68,8 @@ pub struct DiddyRoot {
     connections: Option<Entity<ConnectionsView>>,
     /// The "Import from MyInstants" dialog, while open.
     myinstants: Option<Entity<MyInstantsImport>>,
+    /// The "Proxy" dialog, while open.
+    proxy: Option<Entity<ProxyDialog>>,
     /// [`AppState::core_generation`] the views below were made for.
     core_generation: u64,
     /// The glows and shapes of the Diddy and occasion themes.
@@ -246,6 +249,7 @@ impl DiddyRoot {
             intro,
             connections: None,
             myinstants: None,
+            proxy: None,
             core_generation,
             backdrop: cx.new(|cx| BackdropView::new(window, cx)),
             toasts: cx.new(|cx| ToastHost::new(window, cx)),
@@ -624,6 +628,33 @@ impl DiddyRoot {
         cx.notify();
     }
 
+    fn open_proxy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.proxy.is_some() {
+            return;
+        }
+        // Closing gives the keyboard back, to the settings or the sign-in.
+        let before = window.focused(cx);
+        let dialog = cx.new(|cx| ProxyDialog::new(window, cx));
+        cx.subscribe_in(
+            &dialog,
+            window,
+            move |this, _, closed: &ProxyClosed, window, cx| {
+                this.proxy = None;
+                if closed.changed && this.state.read(cx).session == SessionState::LoggedOut {
+                    // The server may answer now.
+                    this.login.update(cx, |login, cx| login.ask_again(cx));
+                }
+                if let Some(before) = &before {
+                    before.focus(window, cx);
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.proxy = Some(dialog);
+        cx.notify();
+    }
+
     fn intro(window: &mut Window, cx: &mut Context<Self>) -> Entity<Intro> {
         let before = window.focused(cx);
         let intro = cx.new(|cx| Intro::new(window, cx));
@@ -890,6 +921,9 @@ impl Render for DiddyRoot {
             .on_action(cx.listener(|this, _: &OpenMyInstantsImport, window, cx| {
                 this.open_myinstants(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &OpenProxy, window, cx| {
+                this.open_proxy(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleQuickSearch, window, cx| {
                 this.toggle_quick_search(window, cx);
             }))
@@ -917,6 +951,7 @@ impl Render for DiddyRoot {
                 el.child(connections)
             })
             .children(self.myinstants.clone())
+            .children(self.proxy.clone())
             .children(self.intro.clone())
             .children(incoming_calls)
             .children(super::settings_notice::render(cx))

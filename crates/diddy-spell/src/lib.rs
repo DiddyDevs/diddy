@@ -86,7 +86,7 @@ fn verify_text(bytes: Vec<u8>, expected: &str) -> Result<String, String> {
 
 #[cfg(not(target_family = "wasm"))]
 fn fetch_german() -> Result<(String, String), String> {
-    let client = reqwest::blocking::Client::builder()
+    let client = diddy_proxy::blocking_client()
         .user_agent(concat!("Diddy/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(30))
         .build()

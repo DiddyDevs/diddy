@@ -63,7 +63,7 @@ impl Core {
                 bail!(diddy_i18n::t!("Enter a homeserver."));
             }
             let builder = core
-                .client_builder()
+                .client_builder()?
                 .server_name_or_homeserver_url(homeserver);
             let client = super::homeserver::build(builder, homeserver).await?;
             let ids = ClientIds::load(&core.inner.paths.oauth_clients_file());

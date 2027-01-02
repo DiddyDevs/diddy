@@ -172,7 +172,7 @@ pub const INDEX: [Entry; 13] = [
     Entry {
         page: Page::Privacy,
         keywords: t_mark!(
-            "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs"
+            "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs network connection socks http vpn blocked"
         ),
         titles: &[
             t_mark!("Privacy"),
@@ -189,6 +189,7 @@ pub const INDEX: [Entry; 13] = [
             t_mark!("Diagnostics"),
             t_mark!("Local data"),
             t_mark!("Who can see your Diddy profile"),
+            t_mark!("Proxy"),
         ],
     },
     Entry {

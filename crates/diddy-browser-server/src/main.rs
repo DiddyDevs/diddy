@@ -9,6 +9,9 @@
 //! `diddy-browser-server --push-gateway` is the push gateway instead (see `push.rs`), on `PORT`
 //! (default 8081); `--vapid-keys` prints a new key pair for it.
 
+// A server has no proxy of a user's, and reqwest follows the environment by itself.
+#![allow(clippy::disallowed_methods)]
+
 mod body;
 mod files;
 mod myinstants;

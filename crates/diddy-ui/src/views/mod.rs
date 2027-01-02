@@ -43,6 +43,7 @@ mod poll_dialog;
 pub mod positioned_image;
 mod profile_card;
 pub mod profile_decor;
+mod proxy;
 mod quick_search;
 mod reaction_viewer;
 mod register;

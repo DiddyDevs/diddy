@@ -41,7 +41,7 @@ fn client() -> Result<&'static reqwest::Client> {
     if let Some(client) = CLIENT.get() {
         return Ok(client);
     }
-    let client = reqwest::Client::builder()
+    let client = diddy_proxy::client()
         .user_agent("Diddy/1.0 (plugin)")
         .timeout(TIMEOUT)
         // A listed name that resolves into the local network is refused, as for link previews.

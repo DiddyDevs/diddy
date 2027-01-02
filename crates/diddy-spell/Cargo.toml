@@ -23,6 +23,6 @@ unicode-segmentation.workspace = true
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 # The German dictionary is downloaded at runtime and checked against its SHA-256; the browser
 # build has no such files.
-reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "rustls"] }
+diddy-proxy.workspace = true
 sha2 = "0.11"
 hex = "0.4"

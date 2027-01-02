@@ -34,7 +34,7 @@ fn may_pass(status: u16) -> bool {
 
 /// Posts until there are no more events.
 pub async fn post(url: String, secret: Option<String>, mut events: mpsc::Receiver<Outcome<Event>>) {
-    let client = reqwest::Client::builder()
+    let client = diddy_proxy::client()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
         .build();
