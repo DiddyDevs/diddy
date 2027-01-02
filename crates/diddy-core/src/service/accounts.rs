@@ -359,7 +359,7 @@ impl Core {
         self.leave_timelines().await;
         self.inner.threads.close();
         self.inner.thread_watch.clear();
-        self.inner.members.close();
+        self.inner.members.clear();
         self.inner.space_listings.clear();
         self.inner.profiles.clear_cache();
     }

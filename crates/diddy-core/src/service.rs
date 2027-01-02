@@ -985,6 +985,7 @@ impl Core {
         self.inner.bots.drop_unwatched();
         self.inner.packs.drop_unwatched();
         self.inner.profiles.release_memory();
+        self.inner.members.release_memory();
         crate::media::clear_cache();
         crate::link_preview::clear_cache();
     }
@@ -1848,7 +1849,7 @@ impl Core {
         self.inner.closed_dms.clear();
         self.inner.account_lists.clear().await;
         crate::link_preview::clear_cache();
-        self.inner.members.close();
+        self.inner.members.clear();
         self.inner.space_listings.clear();
         self.inner.profiles.clear();
         self.inner.scheduled.clear();
