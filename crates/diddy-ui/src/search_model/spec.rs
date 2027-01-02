@@ -2,7 +2,8 @@
 //! which its page is created, told about it, left or in the middle of picking
 //! rooms. Filter changes also race with edits, search responses and loading
 //! older pages of an encrypted room's history. Its rounds follow one another
-//! by themselves, and race with clicks and with the search that replaces them.
+//! by themselves, and race with clicks, with the search that replaces them and
+//! with the messages stored on this device, which may be out of date.
 
 use diddy_core::HistoryPage;
 use diddy_spec::{Model, Rule, check};
@@ -409,6 +410,10 @@ const HISTORY: usize = HISTORY_ROUNDS + 2;
 struct Reading {
     list: SearchList,
     in_flight: Vec<SearchRequest>,
+    /// The searches whose stored messages are still being looked for.
+    storing: Vec<u64>,
+    /// The search shown has read the round of the message deleted since.
+    read_deleted: bool,
     /// Rounds asked for since the last click, and the messages listed at that time.
     asked: usize,
     listed: usize,
@@ -431,6 +436,8 @@ enum Round {
 enum RoundAction {
     /// To the request at this place in `in_flight`.
     Answer(usize, Round),
+    /// The stored messages of the search at this place in `storing`.
+    Stored(usize),
     Older,
     Retry,
     SearchAgain,
@@ -454,6 +461,22 @@ fn message_of(n: usize) -> SearchHit {
     tests::found_at(&format!("$r{n}"), 100 - n as u64)
 }
 
+/// The round that has the message of [`deleted`], which is not found there any more.
+const DELETED_IN: usize = 1;
+
+/// A message as it is stored: it was deleted since.
+fn deleted() -> SearchHit {
+    tests::found_at("$deleted", 100 - DELETED_IN as u64)
+}
+
+/// The round of a stored message that is as it was.
+const STORED: usize = 4;
+
+/// What this device has stored: also the newest message, and one that was deleted since.
+fn stored() -> Vec<SearchHit> {
+    vec![message_of(STORED), deleted(), message_of(0)]
+}
+
 fn answer(n: usize, round: Round) -> Result<HistoryPage, String> {
     if round == Round::Failure {
         return Err("offline".into());
@@ -462,8 +485,13 @@ fn answer(n: usize, round: Round) -> Result<HistoryPage, String> {
     if round == Round::Full {
         hits.extend((0..HISTORY_HITS).map(|i| tests::found_at(&format!("$f{i}"), 100 - n as u64)));
     }
+    let mut read: HashSet<String> = hits.iter().map(|hit| hit.event_id.clone()).collect();
+    if n == DELETED_IN {
+        read.insert(deleted().event_id);
+    }
     Ok(HistoryPage {
         hits,
+        read,
         next: token_after(n),
         searched_to_ms: Some(100 - n as u64),
         unreadable: 0,
@@ -492,6 +520,8 @@ impl Reading {
         );
         // The timeline has loaded a message of the third round, but not those before.
         self.list.preview(self.list.generation, vec![message_of(2)]);
+        self.storing.push(self.list.generation);
+        self.read_deleted = false;
         self.click(request);
     }
 
@@ -528,6 +558,8 @@ impl Model for Rounds {
         let mut s = Reading {
             list: SearchList::default(),
             in_flight: Vec::new(),
+            storing: Vec::new(),
+            read_deleted: false,
             asked: 0,
             listed: 0,
             full: false,
@@ -549,6 +581,7 @@ impl Model for Rounds {
                 actions.push(RoundAction::Answer(at, Round::Failure));
             }
         }
+        actions.extend((0..s.storing.len()).map(RoundAction::Stored));
         match s.list.status() {
             SearchStatus::More => actions.push(RoundAction::Older),
             SearchStatus::Failed(_) => actions.push(RoundAction::Retry),
@@ -561,10 +594,11 @@ impl Model for Rounds {
     }
 
     fn must_happen(&self, action: &RoundAction) -> bool {
-        matches!(action, RoundAction::Answer(..))
+        matches!(action, RoundAction::Answer(..) | RoundAction::Stored(_))
     }
 
     fn apply(&self, s: &mut Reading, action: &RoundAction) {
+        s.read_deleted |= s.read_by(action) == Some(DELETED_IN);
         match action {
             RoundAction::Answer(at, round) => {
                 let request = s.in_flight.remove(*at);
@@ -575,6 +609,10 @@ impl Model for Rounds {
                     let next = s.list.next_round();
                     s.ask(next);
                 }
+            }
+            RoundAction::Stored(at) => {
+                let generation = s.storing.remove(*at);
+                s.list.preview(generation, stored());
             }
             RoundAction::Older => {
                 let request = s.list.load_more();
@@ -631,6 +669,31 @@ impl Model for Rounds {
                 },
             ),
             Rule::step(
+                "stored messages are listed as soon as they are found",
+                "□ (stored(r) ∧ wanted(r) ⇒ messageₛ ∈ hits′)",
+                |_, s: &Reading, action, next: &Reading| {
+                    let RoundAction::Stored(at) = action else {
+                        return true;
+                    };
+                    s.storing[*at] != s.list.generation || next.lists(STORED)
+                },
+            ),
+            Rule::step(
+                "stored messages do not change where the search stands",
+                "□ (stored(r) ⇒ status′ = status ∧ from′ = from ∧ searched_to′ = searched_to)",
+                |_, s: &Reading, action, next: &Reading| {
+                    !matches!(action, RoundAction::Stored(_))
+                        || (next.list.status() == s.list.status()
+                            && next.list.query == s.list.query
+                            && next.list.searched_to_ms() == s.list.searched_to_ms())
+                },
+            ),
+            Rule::always(
+                "what the history has of a message counts",
+                "□ (read(deleted) ⇒ deleted ∉ hits)",
+                |_, s: &Reading| !s.read_deleted || !s.list.hits().contains(&deleted()),
+            ),
+            Rule::step(
                 "the next round starts where the last one ended",
                 "□ (read(n) ∧ n + 1 < HISTORY ⇒ from′ = n + 1)",
                 |_, s: &Reading, action, next: &Reading| {
@@ -659,12 +722,14 @@ impl Model for Rounds {
             ),
             Rule::step(
                 "the answer to a replaced search changes nothing",
-                "□ (answer(r) ∧ ¬wanted(r) ⇒ list′ = list ∧ asked′ = asked)",
+                "□ ((answer(r) ∨ stored(r)) ∧ ¬wanted(r) ⇒ list′ = list ∧ asked′ = asked)",
                 |_, s: &Reading, action, next: &Reading| {
-                    let RoundAction::Answer(at, _) = action else {
-                        return true;
+                    let wanted = match action {
+                        RoundAction::Answer(at, _) => s.wanted(&s.in_flight[*at]),
+                        RoundAction::Stored(at) => s.storing[*at] == s.list.generation,
+                        _ => return true,
                     };
-                    s.wanted(&s.in_flight[*at])
+                    wanted
                         || (next.list.hits() == s.list.hits()
                             && next.list.status() == s.list.status()
                             && next.list.query == s.list.query
@@ -675,6 +740,11 @@ impl Model for Rounds {
                 "a private search comes to rest",
                 "◇□ ¬loading",
                 |_, s: &Reading| *s.list.status() != SearchStatus::Loading,
+            ),
+            Rule::possible(
+                "a message deleted since is listed until the history gets there",
+                "∃◇ (deleted ∈ hits)",
+                |_, s: &Reading| s.list.hits().contains(&deleted()),
             ),
             Rule::possible(
                 "a rare word waits for a click before the beginning of the room",

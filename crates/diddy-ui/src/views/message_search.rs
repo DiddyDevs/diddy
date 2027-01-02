@@ -91,6 +91,8 @@ pub struct MessageSearchView {
     list: SearchList,
     /// The private search under way. Dropping it ends its requests.
     history: Option<Task<()>>,
+    /// Looks through the messages stored on this device for it, beside the requests.
+    stored: Option<Task<()>>,
     /// What its rounds hand on to the next, also after a click on "Search older messages".
     trail: HistoryTrail,
     /// The whole page below its header, with a row for each of `rows`.
@@ -225,6 +227,7 @@ impl MessageSearchView {
             filter,
             list: SearchList::default(),
             history: None,
+            stored: None,
             trail: HistoryTrail::default(),
             results,
             rows: vec![SearchRow::Controls],
@@ -280,10 +283,16 @@ impl MessageSearchView {
         match request {
             Some(request) => self.send(request, cx),
             None => {
-                self.history = None;
+                self.stop_history();
                 cx.notify();
             }
         }
+    }
+
+    /// Nobody waits for the private search any more.
+    fn stop_history(&mut self) {
+        self.history = None;
+        self.stored = None;
     }
 
     fn change_scope(&mut self, global: bool, cx: &mut Context<Self>) {
@@ -317,7 +326,7 @@ impl MessageSearchView {
             self.results.scroll_to(ListOffset::default());
             self.send(request, cx);
         } else {
-            self.history = None;
+            self.stop_history();
             cx.notify();
         }
     }
@@ -326,7 +335,7 @@ impl MessageSearchView {
         self.term
             .update(cx, |input, cx| input.set_value("", window, cx));
         self.list.search("", None, self.filter.order, &[]);
-        self.history = None;
+        self.stop_history();
         cx.notify();
     }
 
@@ -355,7 +364,7 @@ impl MessageSearchView {
             self.search_history(request, cx);
             return;
         }
-        self.history = None;
+        self.stop_history();
         let response = self.state.read(cx).core().search_messages(request.query);
         let generation = request.generation;
         cx.spawn(async move |this, cx| {
@@ -376,8 +385,8 @@ impl MessageSearchView {
     }
 
     /// Searches the history of an encrypted room on this device, in place of the search under
-    /// way. What the loaded messages have shows while the older ones are fetched, and then what
-    /// each round of them has.
+    /// way. What the loaded messages have shows at once, then what the stored ones have, both
+    /// while the older ones are fetched, and then what each round of them has.
     fn search_history(&mut self, request: SearchRequest, cx: &mut Context<Self>) {
         let SearchRequest {
             generation, query, ..
@@ -398,6 +407,7 @@ impl MessageSearchView {
             if self.list.preview(generation, loaded.hits) {
                 self.load_senders(cx);
             }
+            self.search_stored(generation, room.clone(), query.term.clone(), cx);
         }
         let core = self.state.read(cx).core().clone();
         let trail = self.trail.clone();
@@ -423,6 +433,31 @@ impl MessageSearchView {
             }
         }));
         cx.notify();
+    }
+
+    /// Lists what the messages stored on this device have for the private search `generation`.
+    fn search_stored(
+        &mut self,
+        generation: u64,
+        room: String,
+        term: String,
+        cx: &mut Context<Self>,
+    ) {
+        let core = self.state.read(cx).core();
+        let stored = core.search_stored_history(room, term);
+        self.stored = Some(cx.spawn(async move |this, cx| match stored.await {
+            Ok(hits) => {
+                this.update(cx, |this, cx| {
+                    if this.list.preview(generation, hits) {
+                        this.load_senders(cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+            // The rounds find the same.
+            Err(err) => tracing::warn!("searching the stored messages failed: {err:#}"),
+        }));
     }
 
     /// Asks once for the power tags of every room in the results.
