@@ -140,6 +140,15 @@ impl<T> Default for Timelines<T> {
     }
 }
 
+#[cfg(test)]
+impl Timelines {
+    /// Holds up every change of the room subscriptions, and with it an account
+    /// going to the background, for the tests of switching accounts.
+    pub(super) fn hold_subscriptions(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.subscribing.blocking_lock()
+    }
+}
+
 impl<T> TimelineCache<T> {
     /// Drops the timeline of a room that is not open.
     fn drop_timeline(&mut self, room_id: &RoomId) {

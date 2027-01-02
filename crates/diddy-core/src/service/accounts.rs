@@ -16,6 +16,7 @@ use std::fs;
 use std::sync::atomic::Ordering;
 
 use anyhow::{Context, bail};
+use tokio::sync::OwnedMutexGuard;
 use tracing::{info, warn};
 
 use super::{Core, CoreFuture};
@@ -115,12 +116,7 @@ impl Core {
             })?;
             current.show_on_screen(false);
             target.show_on_screen(true);
-            let leaving = current.clone();
-            current.spawn(async move {
-                // A switch back waits until the old watchers are closed.
-                let _session = session;
-                leaving.enter_background().await;
-            });
+            current.spawn_enter_background(session);
             Ok(SwitchedAccount {
                 core: target,
                 events: None,
@@ -140,6 +136,11 @@ impl Core {
     /// is left, it no longer checks for updates); otherwise its session stops
     /// (it stays signed in).
     ///
+    /// An account that stops is closed before this resolves. One that goes
+    /// on running is not waited for: it leaves its call and tidies up
+    /// afterwards, and holds its session lock until then, so that switching
+    /// back to it waits. If the switch fails, it has not been touched.
+    ///
     /// An added account that was never signed in to is dropped when it is
     /// left, so abandoned "separate logins" do not pile up.
     pub fn switch_account(
@@ -152,7 +153,7 @@ impl Core {
         self.run(async move {
             // Waits for a restore under way: an account left before it is
             // signed in would go on syncing with nobody to stop it.
-            let _session = core.inner.session_change.lock().await;
+            let session = core.inner.session_change.clone().lock_owned().await;
             // A second switch, asked of the account the first one has left.
             if !core.is_on_screen() {
                 bail!(diddy_i18n::t!("The account could not be opened."));
@@ -191,12 +192,11 @@ impl Core {
             }
             let signed_in = core.inner.active.lock().await.is_some();
             let left_running = keep_running && signed_in;
-            // The account leaves the screen: it shows as offline from now on
-            // (also when its session stops, so that it does not stay online
-            // until the server times it out).
+            // An account that stops is closed now, before its stores change
+            // owner, and shows as offline so that it does not stay online until
+            // the server times it out. One that goes on running is left alone
+            // until the registry has the switch.
             let was_active = if left_running {
-                core.show_on_screen(false);
-                core.enter_background().await;
                 false
             } else {
                 // While there is still a session to tell it with.
@@ -269,6 +269,11 @@ impl Core {
                     // The account now on screen shows its status again; a core
                     // that ran in the background used its idle state meanwhile.
                     switched.core.show_on_screen(true);
+                    // The account left shows as offline from now on.
+                    if switched.left_running {
+                        core.show_on_screen(false);
+                        core.spawn_enter_background(session);
+                    }
                     Ok(switched)
                 }
                 Err(err) => {
@@ -330,14 +335,27 @@ impl Core {
         })
     }
 
+    /// [`Self::enter_background`] in a task of its own, so that the account
+    /// coming on screen does not wait for it. The task keeps `session`, this
+    /// core's session lock: a switch back, or stopping the account, waits until
+    /// the call is left and the old watchers are closed.
+    fn spawn_enter_background(&self, session: OwnedMutexGuard<()>) {
+        let leaving = self.clone();
+        self.spawn(async move {
+            let _session = session;
+            leaving.enter_background().await;
+        });
+    }
+
     /// Hands this core to the background: the call is left (it belongs to
     /// the screen), no room is focused, UI-only caches are dropped, and
     /// updates are checked by the core on screen only. Sync, notifications and
     /// incoming calls go on.
     async fn enter_background(&self) {
-        self.leave_call_inner().await;
+        // First, as leaving a call waits for the server.
         self.set_focused_room(None);
         self.set_update_checks(false);
+        self.leave_call_inner().await;
         self.leave_timelines().await;
         self.inner.threads.close();
         self.inner.thread_watch.clear();
@@ -425,7 +443,10 @@ mod tests {
     use super::*;
     use crate::AppPaths;
     use crate::accounts::ORIGINAL_ID;
+    use crate::service::oauth::tests::{MockServer, quit};
+    use crate::service::test_homeserver::login_request;
     use anyhow::Result;
+    use std::time::Duration;
 
     fn wait<T>(command: CoreFuture<T>) -> Result<T> {
         tokio::runtime::Builder::new_current_thread()
@@ -509,5 +530,92 @@ mod tests {
         assert!(!added_dir.exists());
         assert!(wait(original.remove_account(added.id)).is_err());
         assert!(root.data_dir().is_dir());
+    }
+
+    /// The signed-in original account, and a second one to switch to.
+    fn signed_in_and_another(
+        server: &MockServer,
+        paths: &AppPaths,
+    ) -> (Core, async_channel::Receiver<CoreEvent>, String) {
+        let (core, events) = Core::new(paths.clone()).unwrap();
+        wait(core.login(login_request(server.url.clone()))).unwrap();
+        let added = wait(core.add_account("example.org".into())).unwrap();
+        (core, events, added.id)
+    }
+
+    /// `command`'s result, unless it is still not there after `limit`.
+    fn within<T>(limit: Duration, command: &mut CoreFuture<T>) -> Option<Result<T>> {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async { tokio::time::timeout(limit, command).await.ok() })
+    }
+
+    #[test]
+    fn a_running_account_tidies_up_after_the_switch_and_a_switch_back_waits_for_it() {
+        let server = MockServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::in_dir(dir.path());
+        let (core, _events, added) = signed_in_and_another(&server, &paths);
+        // The old account cannot finish tidying up while this is held.
+        let tidying = core.inner.timelines.hold_subscriptions();
+
+        let mut switch = core.switch_account(added.clone(), None, true);
+        let switched = within(Duration::from_secs(60), &mut switch)
+            .expect("the switch waits for the account left")
+            .unwrap();
+        assert!(switched.left_running);
+        assert!(!core.is_on_screen() && switched.core.is_on_screen());
+        assert_eq!(accounts::load(&paths.accounts_file()).active(), added);
+        assert!(core.inner.session_change.try_lock().is_err());
+
+        let mut back = switched
+            .core
+            .switch_account(ORIGINAL_ID.into(), Some(core.clone()), true);
+        assert!(within(Duration::from_millis(200), &mut back).is_none());
+        assert!(!core.is_on_screen());
+
+        drop(tidying);
+        wait(back).unwrap();
+        assert!(core.is_on_screen());
+        assert!(core.inner.session_change.try_lock().is_ok());
+        quit(core);
+    }
+
+    /// Needs a directory that cannot be written to, which Windows has no
+    /// simple way to make.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_switch_leaves_a_running_account_as_it_was() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let server = MockServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::in_dir(dir.path());
+        let (core, _events, added) = signed_in_and_another(&server, &paths);
+        let directory = paths.accounts_file().parent().unwrap().to_path_buf();
+        let set_mode = |mode| {
+            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Would block the switch, should it tidy up before it has succeeded.
+        let tidying = core.inner.timelines.hold_subscriptions();
+
+        set_mode(0o500);
+        // Root writes there all the same.
+        if std::fs::write(directory.join("probe"), "").is_err() {
+            let mut switch = core.switch_account(added, None, true);
+            let failed = within(Duration::from_secs(60), &mut switch)
+                .expect("the switch waits for the account it stays on");
+            set_mode(0o700);
+            assert!(failed.is_err());
+            assert!(core.is_on_screen());
+            assert!(core.inner.session_change.try_lock().is_ok());
+            assert_eq!(accounts::load(&paths.accounts_file()).active(), ORIGINAL_ID);
+        }
+        set_mode(0o700);
+
+        drop(tidying);
+        quit(core);
     }
 }
