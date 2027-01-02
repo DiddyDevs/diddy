@@ -52,6 +52,7 @@ impl ThreadComposer {
             event_id,
             original,
             named,
+            seen,
         } = &self.mode
         else {
             return None;
@@ -62,6 +63,7 @@ impl ThreadComposer {
             mentions: self.edit_mentions.clone(),
             original: original.clone(),
             named: named.clone(),
+            seen: seen.clone(),
         })
     }
 
@@ -150,6 +152,7 @@ mod tests {
             event_id: id.into(),
             original: "old".into(),
             named: Vec::new(),
+            seen: vec!["old".into()],
         }
     }
 
@@ -212,6 +215,7 @@ mod tests {
             mentions: named(),
             original: "old".into(),
             named: Vec::new(),
+            seen: vec!["old".into()],
         };
         assert_eq!(composer.take_edit(left.clone(), "half"), "the new text");
         assert_eq!(composer.mode(), &edit("$2"));

@@ -402,6 +402,8 @@
     "Unpin Message": "Nachricht lösen",
     "Delete": "Löschen",
     "Report": "Melden",
+    "This message has changed since you began to edit it. If you save your changes, they replace the new text:": "Diese Nachricht wurde geändert, seit du sie bearbeitest. Wenn du deine Änderungen speicherst, ersetzen sie den neuen Text:",
+    "Use new text": "Neuen Text übernehmen",
     "Could not save the edit: {{error}}": "Die Änderung konnte nicht gespeichert werden: {{error}}",
     "Reacted with a custom emoji": "Mit einem benutzerdefinierten Emoji reagiert",
     "Reacted with :{{code}}:": "Mit :{{code}}: reagiert",

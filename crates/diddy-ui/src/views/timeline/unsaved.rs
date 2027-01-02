@@ -1,13 +1,15 @@
 //! The editor of a message outlives the visit to its room: what was typed is kept (see
 //! [`crate::unsaved_edit_model`]), and the editor opens again with the room.
 
-use gpui::{App, Context, EntityId, Window};
+use diddy_core::EventItem;
+use gpui::{AnyElement, App, ClickEvent, Context, EntityId, Window};
 
 use super::edit_save::{Completion, Submission};
 use super::{InlineEdit, TimelineView, event_of};
 use crate::message_model::edit_failed_text;
 use crate::unsaved_edit_model::{EditPlace, UnsavedEdit};
 use crate::unsent_model::{Place, Unsent};
+use crate::views::newer_text::newer_text;
 
 #[cfg(test)]
 mod spec;
@@ -32,7 +34,15 @@ impl InlineEdit {
             mentions,
             original: self.original.clone(),
             named: self.named.clone(),
+            seen: self.seen.clone(),
         }
+    }
+
+    /// What is typed is a change of what `now` is one of.
+    fn follow(&mut self, now: UnsavedEdit) {
+        self.original = now.original;
+        self.named = now.named;
+        self.seen = now.seen;
     }
 }
 
@@ -109,9 +119,41 @@ impl TimelineView {
             return;
         };
         if let Some(edit) = &mut self.editing {
-            edit.original = now.original;
-            edit.named = now.named;
+            edit.follow(now);
         }
+    }
+
+    /// Says over the text in the editor that `event`, its message, was changed elsewhere. Not
+    /// during a save, which decides that.
+    pub(super) fn newer_text(
+        &self,
+        edit: &InlineEdit,
+        event: &EventItem,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if edit.saving {
+            return None;
+        }
+        let now = edit.unsaved(cx).newer(event)?;
+        let text = now.text.clone();
+        let take = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.take_newer(now.clone(), window, cx);
+        });
+        Some(newer_text(text, take, cx))
+    }
+
+    /// Goes on with the text that the message got elsewhere.
+    fn take_newer(&mut self, now: UnsavedEdit, window: &mut Window, cx: &mut Context<Self>) {
+        let edit = self.editing.as_mut();
+        let Some(edit) = edit.filter(|edit| edit.event_id == now.event_id) else {
+            return;
+        };
+        edit.field.update(cx, |field, cx| {
+            field.replace(&now.text, &now.mentions, window, cx);
+        });
+        edit.follow(now);
+        self.keep_edit(cx);
+        self.remeasure_edited(cx);
     }
 
     /// The answer to saving `sent`. The user may be in another room by now, or back from there.

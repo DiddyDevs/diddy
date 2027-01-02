@@ -17,8 +17,8 @@ rule = "what was saved or cancelled does not come back"
 [[bug]]
 name = "unsaved-edit-ignores-a-change-elsewhere"
 file = "unsaved_edit_model.rs"
-find = "Some(self.rebased(&now)).filter(Self::changes_message)"
-plant = "Some(self)"
+find = "Some(edit.rebased(&now)).filter(Self::changes_message)"
+plant = "Some(edit)"
 rule = "an edit that came back starts from what the message says"
 
 [[bug]]
@@ -27,3 +27,17 @@ file = "unsaved_edit_model.rs"
 find = "gone.contains(&kept.edit.event_id)"
 plant = "false"
 rule = "nothing of a deleted message stays once its room is open"
+
+[[bug]]
+name = "unsaved-edit-says-nothing-of-a-change-elsewhere"
+file = "unsaved_edit_model.rs"
+find = "unseen.then_some(now)"
+plant = "(unseen && self.original != now.original).then_some(now)"
+rule = "an editor says when its message was changed by something else"
+
+[[bug]]
+name = "unsaved-edit-takes-its-own-save-for-a-change-elsewhere"
+file = "unsaved_edit_model.rs"
+find = "self.seen.push(body);"
+plant = "drop(body);"
+rule = "an editor says when its message was changed by something else"

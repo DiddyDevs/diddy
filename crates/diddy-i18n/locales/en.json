@@ -2066,6 +2066,8 @@
     "Message Search": "Message Search",
     "Select none": "Select none",
     "Stop": "Stop",
+    "This message has changed since you began to edit it. If you save your changes, they replace the new text:": "This message has changed since you began to edit it. If you save your changes, they replace the new text:",
+    "Use new text": "Use new text",
     "Finish signing in in your browser. Diddy continues here when you are done.": "Finish signing in in your browser. Diddy continues here when you are done.",
     "Continue with SSO": "Continue with SSO",
     "Continue with {{name}}": "Continue with {{name}}",

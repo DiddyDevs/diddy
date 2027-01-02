@@ -13,6 +13,7 @@ use gpui::{
 
 use crate::components::{InputEvent, TextInput};
 use crate::emoji::PickedEmoji;
+use crate::message_model::named_first;
 use crate::native::FieldKind;
 use crate::state::AppState;
 use crate::theme::fs;
@@ -194,6 +195,21 @@ impl EditField {
     /// Goes on writing.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.input.focus_handle(cx).focus(window, cx);
+    }
+
+    /// Writes `text`, which names `mentions`, in the place of what is there. Undo brings that back.
+    pub fn replace(
+        &mut self,
+        text: &str,
+        mentions: &[Mention],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.mentions = named_first(mentions, &self.mentions);
+        self.input.update(cx, |input, cx| {
+            input.replace_range(0..input.value().len(), text, window, cx);
+        });
+        self.focus(window, cx);
     }
 
     /// Puts `emoji` where the cursor is.
