@@ -145,7 +145,8 @@ pub struct TimelineView {
     left_rooms: LeftRooms,
     /// Which rooms' newest messages are read ahead into `left_rooms`.
     warm: WarmRooms,
-    warm_timer: Option<Task<()>>,
+    /// When it goes off, and the timer.
+    warm_timer: Option<(web_time::Instant, Task<()>)>,
     /// What [`Self::follow_core`] has seen last.
     rooms_revision: Option<u64>,
     online: bool,
