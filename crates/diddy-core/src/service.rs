@@ -92,6 +92,7 @@ pub use devices::{DeviceAccountAction, device_account_url};
 mod homeserver;
 mod ignored_users;
 mod keep_presence;
+mod last_place;
 mod member_moderation;
 mod members;
 pub use members::RoomPerson;
@@ -260,6 +261,7 @@ struct Inner {
     browser_base: std::cell::RefCell<Option<matrix_sdk_base::BaseClient>>,
     encryption: EncryptionRuntime,
     notifications: Arc<Notifications>,
+    last_place: last_place::LastPlace,
     registration: Mutex<Option<register::PendingRegistration>>,
     /// Held while the session is opened from the stores or left for another
     /// account, so that neither overtakes the other and leaves a second client
@@ -637,6 +639,7 @@ impl Core {
                 browser_base: Default::default(),
                 encryption: EncryptionRuntime::default(),
                 notifications: Arc::new(Notifications::new()),
+                last_place: Default::default(),
                 registration: Mutex::new(None),
                 session_change: Arc::new(Mutex::new(())),
                 #[cfg(not(target_family = "wasm"))]
@@ -1530,6 +1533,10 @@ impl Core {
             self.spawn(self.clone().watch_rooms(client.clone())),
             self.spawn(
                 self.clone()
+                    .watch_rooms_listed(client.clone(), sync.clone()),
+            ),
+            self.spawn(
+                self.clone()
                     .ask_for_own_profile(stored.session.meta().user_id.to_string()),
             ),
             self.spawn(self.clone().keep_own_profile_published(client.clone())),
@@ -1797,6 +1804,8 @@ impl Core {
         self.stop_phone_worker();
         #[cfg(not(target_family = "wasm"))]
         self.discard_preload().await;
+        // While there is still a session to check it against.
+        self.write_last_place_now().await;
         let active = self.inner.active.lock().await.take()?;
         #[cfg(target_family = "wasm")]
         self.inner.browser_base.take();
@@ -1940,6 +1949,7 @@ impl Core {
             retries -= 1;
             crate::tasks::time::sleep(Duration::from_millis(100)).await;
         }
+        let _last_place = self.stop_saving_last_place().await;
         for path in self.inner.paths.personal_files() {
             match crate::tasks::fs::remove_file(&path).await {
                 Err(err) if err.kind() != std::io::ErrorKind::NotFound => {

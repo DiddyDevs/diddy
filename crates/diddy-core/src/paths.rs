@@ -104,10 +104,19 @@ impl AppPaths {
         self.data.join("drafts.json")
     }
 
+    /// Where this account opens after a restart.
+    pub fn last_place_file(&self) -> PathBuf {
+        self.data.join("last-place.json")
+    }
+
     /// Belong to who is signed in, not to the account's place in the app:
     /// whoever signs in here next has to start without them.
-    pub(crate) fn personal_files(&self) -> [PathBuf; 2] {
-        [self.drafts_file(), self.presence_file()]
+    pub(crate) fn personal_files(&self) -> [PathBuf; 3] {
+        [
+            self.drafts_file(),
+            self.presence_file(),
+            self.last_place_file(),
+        ]
     }
 
     /// User preferences, see [`crate::settings`]. App-wide: the same for
@@ -155,6 +164,14 @@ mod tests {
         assert_eq!(account.data_dir(), dir);
         assert_eq!(account.session_file(), dir.join("session.json"));
         assert_eq!(account.stores_dir(), dir.join("stores"));
+        assert_eq!(
+            account.personal_files(),
+            [
+                dir.join("drafts.json"),
+                dir.join("presence.json"),
+                dir.join("last-place.json")
+            ]
+        );
         // App-wide files stay in the root.
         assert_eq!(account.settings_file(), Path::new("/data/settings.json"));
         assert_eq!(

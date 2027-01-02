@@ -32,6 +32,8 @@ pub(super) struct Rooms {
     /// By room, the current events.
     state: Vec<(String, Value)>,
     timeline: Vec<(String, Value)>,
+    /// How many rooms sync says there are; 1 if `None`.
+    pub(super) total: Option<usize>,
     /// Comes with the first sync.
     pub(super) account_data: Vec<Value>,
     /// The next updates say that there was more than they have.
@@ -119,10 +121,11 @@ impl Homeserver {
     fn sync(&self, pos: Option<&str>, request: &Value) -> ResponseTemplate {
         let mut rooms = self.lock();
         let (first, account_data) = (pos.is_none(), rooms.account_data.clone());
+        let total = rooms.total.unwrap_or(1);
         let answer = |updates: Value, pos: usize| {
             let lists = request["lists"].as_object().into_iter().flatten();
             let lists: serde_json::Map<_, _> = lists
-                .map(|(name, _)| (name.clone(), json!({"count": 1})))
+                .map(|(name, _)| (name.clone(), json!({"count": total})))
                 .collect();
             let mut body = json!({"pos": pos.to_string(), "rooms": updates, "lists": lists});
             if request["extensions"]["account_data"]["enabled"] == true && first {
