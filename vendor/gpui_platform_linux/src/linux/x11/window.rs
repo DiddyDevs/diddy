@@ -10,7 +10,7 @@ use gpui::{
     WindowDecorations, WindowKind, WindowParams, WindowVisibility, popup::PopupNotSupportedError,
     px,
 };
-use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig};
+use gpui_renderer_wgpu::{CompositorGpuHint, WgpuRenderer, WgpuSurfaceConfig, wgpu};
 
 use gpui_util::{ResultExt, collections::FxHashSet, maybe};
 use raw_window_handle as rwh;
@@ -261,7 +261,7 @@ pub struct X11WindowState {
     client: X11ClientStatePtr,
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
-    x_root_window: xproto::Window,
+    pub(crate) x_root_window: xproto::Window,
     x_screen_index: usize,
     visual_id: u32,
     pub(crate) counter_id: sync::Counter,
@@ -778,7 +778,10 @@ impl X11WindowState {
                     // If the window appearance changes, then the renderer will get updated
                     // too
                     transparent: false,
-                    preferred_present_mode: None,
+                    // Diddy patch: as on Wayland. With FIFO a timer that runs ahead of the
+                    // display waits in `get_current_texture`, on the UI thread. Falls back to
+                    // FIFO if Mailbox is unsupported.
+                    preferred_present_mode: Some(wgpu::PresentMode::Mailbox),
                 };
                 WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
             };
