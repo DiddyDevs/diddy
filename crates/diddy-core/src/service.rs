@@ -306,6 +306,8 @@ struct Inner {
     connected: tokio::sync::watch::Sender<()>,
     /// Server counts the thread watcher found out of date.
     stale_counts: room_state::StaleServerCounts,
+    /// Rooms read here whose counts do not show it yet.
+    local_reads: std::sync::Mutex<room_state::LocalReads>,
     /// Cached DM partners and space children shared across sync and ad-hoc
     /// room-list rebuilds.
     room_reads: Mutex<room_state::RoomReads>,
@@ -690,6 +692,7 @@ impl Core {
                 reply_fetches: Arc::new(tokio::sync::Semaphore::new(4)),
                 connected: tokio::sync::watch::Sender::new(()),
                 stale_counts: Default::default(),
+                local_reads: Default::default(),
                 room_reads: Default::default(),
                 room_state_echo: Default::default(),
                 account_lists: Default::default(),
@@ -1732,7 +1735,7 @@ impl Core {
     /// [`Self::emit_room_state`], reading again only what `reads` does not
     /// hold.
     async fn emit_room_state_with(&self, client: &Client, reads: &mut room_state::RoomReads) {
-        let mut state = room_state::load(client, &self.inner.stale_counts, reads).await;
+        let mut state = room_state::load(client, reads).await;
         let closed = self.closed_dms(client).await;
         crate::closed_dms::apply_closed(&mut state.rooms, &closed);
         self.apply_notification_levels(&mut state.rooms).await;
@@ -1742,9 +1745,31 @@ impl Core {
             .room_state_echo
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Not before: see `emit_counts`.
+        self.count_unread(client, &mut state.rooms);
         for event in echo.changes(state) {
             self.emit(event);
         }
+    }
+
+    /// Sends the room list again if the unread counts changed, without loading it.
+    fn emit_counts(&self, client: &Client) {
+        let mut echo = self.room_state_echo();
+        if let Some(event) = echo.recount(|rooms| self.count_unread(client, rooms)) {
+            self.emit(event);
+        }
+    }
+
+    fn count_unread(&self, client: &Client, rooms: &mut [RoomSummary]) {
+        let (stale, local) = (&self.inner.stale_counts, &self.inner.local_reads);
+        room_state::count_unread(client, stale, local, rooms);
+    }
+
+    fn local_reads(&self) -> std::sync::MutexGuard<'_, room_state::LocalReads> {
+        self.inner
+            .local_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Sends empty room lists, on sign-out or before the caches are rebuilt.
@@ -1844,6 +1869,7 @@ impl Core {
         self.inner.packs.clear();
         self.inner.retention.clear();
         self.inner.stale_counts.clear();
+        self.local_reads().clear();
         self.inner.room_reads.lock().await.clear();
         self.inner.closed_dms.clear();
         self.inner.account_lists.clear().await;
@@ -2593,10 +2619,9 @@ mod tests {
             invited("@ann:localhost", Some("Tea"), "Ann"),
         )
         .await;
-        let stale = room_state::StaleServerCounts::default();
         let mut reads = room_state::RoomReads::default();
         let name = async |reads: &mut room_state::RoomReads| {
-            let state = room_state::load(&client, &stale, reads).await;
+            let state = room_state::load(&client, reads).await;
             state.invites[0].name.clone()
         };
         assert_eq!(name(&mut reads).await, "Tea");

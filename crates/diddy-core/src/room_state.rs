@@ -23,6 +23,9 @@ use crate::spaces::{self, RawSpace};
 use crate::trust;
 use crate::trust::refresh::{Changed, Key};
 
+mod local_reads;
+pub(crate) use local_reads::{LocalReads, RoomCounts, counts_at, newest_event};
+
 /// Everything the sidebar needs, computed from one pass over the known rooms.
 pub(crate) struct RoomState {
     pub spaces: Vec<SpaceSummary>,
@@ -62,6 +65,13 @@ impl RoomStateEcho {
             events.push(CoreEvent::Rooms(rooms));
         }
         events
+    }
+
+    /// The rooms the UI was sent last with the counts `count` gives them, if that changes any.
+    pub(crate) fn recount(&mut self, count: impl FnOnce(&mut [RoomSummary])) -> Option<CoreEvent> {
+        let mut rooms = self.rooms.clone()?;
+        count(&mut rooms);
+        changed(&mut self.rooms, rooms).map(CoreEvent::Rooms)
     }
 
     /// The rooms the UI was sent last.
@@ -106,12 +116,9 @@ pub(crate) fn is_replaced(client: &Client, room: &Room, joined_ids: &HashSet<Own
 }
 
 /// `reads` holds what earlier calls read of rooms that have not changed
-/// since; pass an empty one to read everything.
-pub(crate) async fn load(
-    client: &Client,
-    stale: &StaleServerCounts,
-    reads: &mut RoomReads,
-) -> RoomState {
+/// since; pass an empty one to read everything. The unread counts are left to
+/// [`count_unread`].
+pub(crate) async fn load(client: &Client, reads: &mut RoomReads) -> RoomState {
     let mut raw_spaces = Vec::new();
     let mut rooms = Vec::new();
     let mut successors = BTreeMap::new();
@@ -141,16 +148,6 @@ pub(crate) async fn load(
         if let Some(new) = room.successor_room() {
             successors.insert(room.room_id().to_string(), new.room_id.to_string());
         }
-        let counts = if is_replaced {
-            // Nobody finds what is unread in a room that is not listed.
-            BadgeCounts::default()
-        } else {
-            select_counts(
-                room.encryption_state().is_encrypted(),
-                stale.in_force(room.room_id(), server_counts(&room)),
-                client_counts(&room),
-            )
-        };
         let is_direct = direct::is_direct_chat(
             room.is_direct().await.unwrap_or(false),
             room.active_members_count(),
@@ -165,8 +162,9 @@ pub(crate) async fn load(
             id: room.room_id().to_string(),
             name,
             is_direct,
-            unread_notifications: counts.notifications,
-            unread_highlights: counts.highlights,
+            // Filled in when the list goes out, see `count_unread`.
+            unread_notifications: 0,
+            unread_highlights: 0,
             recency: room.recency_stamp().map(u64::from),
             parent_space_ids: Vec::new(),
             dm_user_id,
@@ -211,6 +209,32 @@ pub(crate) async fn load(
         rooms,
         invites: invites(client.invited_rooms(), reads).await,
         left_rooms: left_rooms(client).await,
+    }
+}
+
+/// Gives `rooms` the counts of this moment. Loading the list takes a while, and a room that is
+/// read meanwhile must not get its old counts back.
+pub(crate) fn count_unread(
+    client: &Client,
+    stale: &StaleServerCounts,
+    local: &Mutex<LocalReads>,
+    rooms: &mut [RoomSummary],
+) {
+    let mut local = local.lock().unwrap_or_else(PoisonError::into_inner);
+    for summary in rooms {
+        let room = RoomId::parse(&summary.id)
+            .ok()
+            .and_then(|id| client.get_room(&id))
+            // Nobody finds what is unread in a room that is not listed.
+            .filter(|_| !summary.is_replaced);
+        let counts = room.map_or_else(BadgeCounts::default, |room| {
+            let mut counts = RoomCounts::of(&room);
+            counts.server = stale.in_force(room.room_id(), counts.server);
+            let (server, client) = local.above(room.room_id(), &counts);
+            select_counts(room.encryption_state().is_encrypted(), server, client)
+        });
+        summary.unread_notifications = counts.notifications;
+        summary.unread_highlights = counts.highlights;
     }
 }
 
@@ -1197,6 +1221,23 @@ mod tests {
         // After the UI was sent empty lists, everything goes out again.
         echo.forget();
         assert_eq!(kinds(&echo.changes(state(&[("!a:x", 1)]))).len(), 4);
+    }
+
+    #[test]
+    fn new_counts_go_out_without_the_rest_of_the_list() {
+        let read = |rooms: &mut [RoomSummary]| rooms[0].unread_notifications = 0;
+        let mut echo = RoomStateEcho::default();
+        // The UI has no list yet: the first one will have the right counts.
+        assert!(echo.recount(read).is_none());
+        echo.changes(state(&[("!a:x", 2), ("!b:x", 1)]));
+        let Some(CoreEvent::Rooms(rooms)) = echo.recount(read) else {
+            panic!("the counts changed");
+        };
+        let counts: Vec<_> = rooms.iter().map(|room| room.unread_notifications).collect();
+        assert_eq!(counts, [0, 1]);
+        assert!(echo.recount(read).is_none());
+        // What is loaded next is compared with that.
+        assert!(echo.changes(state(&[("!a:x", 0), ("!b:x", 1)])).is_empty());
     }
 
     const SERVER: ServerCounts = ServerCounts {
