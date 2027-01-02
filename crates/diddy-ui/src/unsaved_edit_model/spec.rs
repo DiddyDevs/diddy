@@ -52,6 +52,7 @@ struct State {
     edited: u8,
     submits: u8,
     replied: bool,
+    elsewhere: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -238,6 +239,7 @@ impl Model for Thread {
             edited: 0,
             submits: 0,
             replied: false,
+            elsewhere: false,
         }
     }
 
@@ -246,7 +248,7 @@ impl Model for Thread {
             .flat_map(|at| [Action::Answer(at, true), Action::Answer(at, false)])
             .collect();
         // One is enough, or there would be too many states.
-        if (s.says.iter().flatten().filter(|says| *says != ELSEWHERE)).count() == 2 {
+        if s.says.iter().all(Option::is_some) && !s.elsewhere {
             actions.extend([Action::Delete(0), Action::Delete(1)]);
             // The two messages are alike.
             actions.push(Action::ChangeElsewhere(0));
@@ -408,6 +410,7 @@ impl Model for Thread {
                 }
             }
             Action::ChangeElsewhere(message) => {
+                s.elsewhere = true;
                 s.says[message] = Some(ELSEWHERE.into());
                 let edited = s.panel.as_ref().and_then(Panel::message);
                 let kept = s.edits.get(&here(), &format!("${message}"));

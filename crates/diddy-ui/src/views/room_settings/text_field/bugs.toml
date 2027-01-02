@@ -1,0 +1,15 @@
+# Bugs that `cargo xtask plant-bugs` puts into the code, and the rule that has to notice each.
+
+[[bug]]
+name = "room-setting-says-nothing-of-a-change-elsewhere"
+file = "views/room_settings/text_field.rs"
+find = "(unseen && !same(typed, now)).then_some(now)"
+plant = "(unseen && false).then_some(now)"
+rule = "a field says when its value was changed under what is typed"
+
+[[bug]]
+name = "room-setting-replaces-what-is-typed"
+file = "views/room_settings/text_field.rs"
+find = "sent.is_some_and(|sent| same(&sent, typed))"
+plant = "sent.is_some()"
+rule = "a new value leaves what is typed"

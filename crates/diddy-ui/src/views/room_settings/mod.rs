@@ -11,6 +11,7 @@ mod members;
 mod packs;
 mod pages;
 mod permissions;
+mod text_field;
 mod upgrade;
 
 use std::collections::VecDeque;
@@ -164,8 +165,7 @@ impl RoomSettingsDialog {
 
     /// Takes new values from the server.
     fn apply(&mut self, new: RoomSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let old = self.settings.take();
-        self.general.apply(old.as_ref(), &new, window, cx);
+        self.general.apply(&new, window, cx);
         self.permissions.pending.drop_applied(&new.roles);
         self.settings = Some(new);
         cx.notify();

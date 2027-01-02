@@ -1,5 +1,5 @@
-//! What an editor says when its message was changed elsewhere since, by another device or in another
-//! place of this one: saving would overwrite that text.
+//! What an editor says when its text was changed elsewhere since, by somebody else, another device
+//! or in another place of this one: saving would overwrite that.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, ClickEvent, Window, div, px};
@@ -11,13 +11,18 @@ use crate::theme::{ActiveTheme as _, font_size, fs, radius};
 /// Of a longer text the rest is reached by scrolling.
 const TEXT_HEIGHT: f32 = 90.;
 
-/// The new `text` of the message. `take` puts it into the editor.
+/// The new `text` of what is edited. `take` puts it into the editor.
 pub fn newer_text(
     text: String,
     take: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
+    let text = if text.trim().is_empty() {
+        diddy_i18n::t!("Not set").to_owned()
+    } else {
+        text
+    };
     v_flex()
         .p(px(8.))
         .gap(px(6.))
@@ -33,7 +38,7 @@ pub fn newer_text(
                 .text_size(fs(font_size::CAPTION))
                 .child(div().flex_none().pt(px(2.)).child(icon(Icon::Warning, px(14.))))
                 .child(div().flex_1().min_w_0().child(diddy_i18n::t!(
-                    "This message has changed since you began to edit it. If you save your changes, they replace the new text:"
+                    "The text has changed since you began to edit it. If you save your changes, they replace the new text:"
                 ))),
         )
         .child(
