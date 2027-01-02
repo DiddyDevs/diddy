@@ -700,49 +700,70 @@ impl Watch {
     /// Only receipts that came back from sync count here: something that is
     /// merely assumed to be read must not end up marked as read.
     async fn clear_badge(&mut self, kind: SendReceiptType) {
-        if self.read_entirely() {
+        // Without a tracked thread there is no reply to clear the badge of.
+        if self.threads.is_empty() || self.read_entirely() {
             return;
         }
-        let events = match self.room_cache.events().await {
-            Ok(events) => events,
-            Err(err) => {
-                warn!("reading the room's events failed: {err:#}");
+        let targets = self.room_receipt_targets().await;
+        let own = self.room.own_user_id();
+        // Newest first: what `catch_up_target` needs, with the id of each event
+        // and, for a reply, its thread and time.
+        let mut seen = Vec::new();
+        // Looks at the loaded events where they are: a copy of all of them is
+        // large.
+        let walked = self
+            .room_cache
+            .rfind_map_event_in_memory_by(|event| {
+                let root = extract_thread_root(event.raw());
+                let event_id = event.event_id();
+                let badge_event = BadgeEvent {
+                    is_receipt_target: event_id.is_some_and(|id| targets.contains(id)),
+                    is_own: event.sender().as_deref() == Some(own),
+                    counts: counts_towards_badge(event),
+                    // Unread until the thread's receipt says otherwise.
+                    reply_read: root.as_ref().map(|_| false),
+                };
+                if badge_event.counts || badge_event.is_read_position() {
+                    let time = event.timestamp().map(|time| u64::from(time.0));
+                    let reply = root.map(|root| (root, time));
+                    seen.push((badge_event, event_id.map(ToOwned::to_owned), reply));
+                }
+                badge_event.ends_catch_up().then_some(())
+            })
+            .await;
+        if let Err(err) = walked {
+            warn!("reading the room's events failed: {err:#}");
+            return;
+        }
+        // Something in the main timeline is unread, or the read position is not
+        // loaded: no receipt of a thread can change that.
+        if !seen
+            .last()
+            .is_some_and(|(event, ..)| event.is_read_position())
+        {
+            return;
+        }
+        let mut read_up_to = HashMap::new();
+        for (badge_event, _, reply) in &mut seen {
+            if badge_event.is_read_position() {
+                continue;
+            }
+            let Some((root, time)) = reply.as_ref() else {
+                continue;
+            };
+            if !read_up_to.contains_key(root) {
+                let receipt = self
+                    .receipt_time(&ReceiptThread::Thread(root.clone()))
+                    .await;
+                read_up_to.insert(root.clone(), receipt);
+            }
+            if time.is_none() || read_up_to[root] < *time {
                 return;
             }
-        };
-        let targets = self.room_receipt_targets().await;
-        let mut read_up_to = HashMap::new();
-        let mut seen = Vec::new();
-        let mut ids = Vec::new();
-        for event in events.iter().rev() {
-            let reply_read = match extract_thread_root(event.raw()) {
-                Some(root) => {
-                    if !read_up_to.contains_key(&root) {
-                        let time = self
-                            .receipt_time(&ReceiptThread::Thread(root.clone()))
-                            .await;
-                        read_up_to.insert(root.clone(), time);
-                    }
-                    let time = event.timestamp().map(|time| u64::from(time.0));
-                    Some(time.is_some() && read_up_to[&root] >= time)
-                }
-                None => None,
-            };
-            let event_id = event.event_id();
-            let badge_event = BadgeEvent {
-                is_receipt_target: event_id.is_some_and(|id| targets.contains(id)),
-                is_own: event.sender().as_deref() == Some(self.room.own_user_id()),
-                counts: counts_towards_badge(event),
-                reply_read,
-            };
-            ids.push(event_id.map(ToOwned::to_owned));
-            seen.push(badge_event);
-            // Nothing older matters.
-            if badge_event.is_receipt_target || badge_event.is_own {
-                break;
-            }
+            badge_event.reply_read = Some(true);
         }
-        let Some(target) = catch_up_target(seen).and_then(|position| ids[position].clone()) else {
+        let position = catch_up_target(seen.iter().map(|(event, ..)| *event));
+        let Some(target) = position.and_then(|position| seen[position].1.clone()) else {
             return;
         };
         if self.caught_up.as_ref() == Some(&target) {
