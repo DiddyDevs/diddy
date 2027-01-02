@@ -278,6 +278,7 @@ fn theme_changed(before: &Settings, after: &Settings) -> bool {
         || before.gradient_angle != after.gradient_angle
         || before.background_file != after.background_file
         || before.panel_opacity != after.panel_opacity
+        || before.blur_behind_window != after.blur_behind_window
 }
 
 /// Settings that redraw views across the app without observing `SettingsStore`.
@@ -521,6 +522,10 @@ mod tests {
         let mut accent = base.clone();
         accent.accent = diddy_core::settings::Accent::Blue;
         assert_eq!(redraw_scope(&base, &accent), RedrawScope::ReapplyTheme);
+
+        let mut blur = base.clone();
+        blur.blur_behind_window = true;
+        assert_eq!(redraw_scope(&base, &blur), RedrawScope::ReapplyTheme);
     }
 
     #[test]

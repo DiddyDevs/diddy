@@ -448,7 +448,7 @@ fn rail_tile_frame(
 /// The badge of a rail tile that sums rooms, if any of them is unread: set
 /// apart from the picture under it by a ring in the window's colour.
 pub(super) fn rail_badge(unread: rail::Unread, theme: &Theme) -> Option<AnyElement> {
-    picture_badge(unread, theme.window_bg, theme)
+    picture_badge(unread, theme.solid(theme.window_bg), theme)
 }
 
 /// The same for a picture that lies on `surface`.

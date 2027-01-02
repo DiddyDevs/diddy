@@ -43,6 +43,7 @@ use crate::theme_choice_model::{
     stop_following_system,
 };
 use crate::theme_data::ThemeDef;
+use crate::window_blur;
 
 /// A colour the page lets the user pick.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1122,14 +1123,29 @@ impl SettingsView {
                 }
             },
         );
-        let mut rows = vec![switch_row(
+        // Only where the system can do it; a compositor may start or stop to while this is open.
+        let least_opacity = window_blur::offered().then(|| window_blur::least_opacity(cx.theme()));
+        let mut rows: Vec<_> = least_opacity
+            .map(|least| {
+                switch_row(
+                    cx,
+                    "blur-behind-window",
+                    diddy_i18n::t!("Blur Behind Window"),
+                    Some(window_blur::note(settings, least)),
+                    settings.blur_behind_window,
+                    |value, _, cx| prefs::edit(cx, |s| s.blur_behind_window = value),
+                )
+            })
+            .into_iter()
+            .collect();
+        rows.push(switch_row(
             cx,
             "gradient-background",
             diddy_i18n::t!("Gradient Background"),
             None,
             settings.gradient_background,
             |value, _, cx| prefs::edit(cx, |s| s.gradient_background = value),
-        )];
+        ));
         if settings.gradient_background {
             for (target, id, title) in [
                 (
@@ -1220,19 +1236,23 @@ impl SettingsView {
                 rows.push(row(cx, diddy_i18n::t!("Volume"), None, Some(volume)));
             }
         }
-        if settings.gradient_background || file.is_some() {
+        // Over the desktop it does not go below what the text needs.
+        let least_opacity = least_opacity.filter(|_| window_blur::wanted(settings));
+        if settings.gradient_background || file.is_some() || least_opacity.is_some() {
+            let least = least_opacity.unwrap_or(PANEL_OPACITY_MIN);
+            let shown = settings.panel_opacity.max(least);
             let opacity = controls::slider(
                 cx,
                 window,
                 "panel-opacity",
                 diddy_i18n::t!("Panel Opacity"),
-                f32::from(settings.panel_opacity),
+                f32::from(shown),
                 (
-                    f32::from(PANEL_OPACITY_MIN),
+                    f32::from(least),
                     f32::from(PANEL_OPACITY_MAX),
-                    5.,
+                    f32::from(window_blur::STEP),
                 ),
-                format!("{}%", settings.panel_opacity),
+                format!("{shown}%"),
                 None,
                 |value, _, cx| {
                     prefs::edit(cx, |s| s.panel_opacity = clamp_panel_opacity(value as i32))

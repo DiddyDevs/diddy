@@ -1525,6 +1525,7 @@
     "Saturation": "Sättigung",
     "Lightness": "Helligkeit",
     "Choose File…": "Datei wählen …",
+    "Blur Behind Window": "Hintergrund des Fensters weichzeichnen",
     "Gradient Background": "Farbverlauf als Hintergrund",
     "Gradient Start": "Farbverlauf Anfang",
     "Gradient End": "Farbverlauf Ende",
@@ -2020,7 +2021,7 @@
     "No sounds yet": "Noch keine Töne",
     "Add short clips and play them for everyone from a call.": "Füge kurze Clips hinzu und spiele sie in einem Anruf für alle ab.",
     "Keys also in the background": "Tasten auch im Hintergrund",
-    "theme dark light colour color font emoji app icon dock taskbar tray wallpaper animation animated gif language sprache langue idioma translate translation startup ram memory performance": "theme thema farbschema dunkel hell dunkelmodus farbe schrift schriftart schriftgröße größe zoom emoji app icon symbol dock taskleiste tray infobereich hintergrundbild animation animiert gif rahmen effekte sprache language langue idioma übersetzen übersetzung start ram arbeitsspeicher speicher leistung",
+    "theme dark light colour color font emoji app icon dock taskbar tray wallpaper transparent transparency translucent glass animation animated gif language sprache langue idioma translate translation startup ram memory performance": "theme thema farbschema dunkel hell dunkelmodus farbe schrift schriftart schriftgröße größe zoom emoji app icon symbol dock taskleiste tray infobereich hintergrundbild durchsichtig transparent transparenz glas unscharf animation animiert gif rahmen effekte sprache language langue idioma übersetzen übersetzung start ram arbeitsspeicher speicher leistung",
     "data share storage typing read receipts link previews notification content update checks diagnostics local data cache logs": "datenschutz daten teilen speicher speicherung tippen schreibt gelesen lesebestätigung bestätigungen link vorschau benachrichtigung inhalt update prüfung diagnose lokale daten cache log protokoll",
     "sound mention keyword push alert": "ton töne klang erwähnung stichwort schlüsselwort push hinweis meldung stummschalten blockieren sperren",
     "matrix id email password contact ignored users": "matrix id e-mail mail passwort kennwort kontakt ignorierte benutzer nutzer sperren anmelden abmelden",
@@ -3322,7 +3323,10 @@
       "one": "Der Server bremst gerade Anfragen. Bitte warte {{count}} Minute.",
       "other": "Der Server bremst gerade Anfragen. Bitte warte {{count}} Minuten."
     },
-    "optional": "optional"
+    "optional": "optional",
+    "Your gradient, picture or video covers the desktop.": "Dein Farbverlauf, Bild oder Video verdeckt den Desktop.",
+    "The text of this theme is only readable on an opaque window.": "Der Text dieses Designs ist nur auf einem undurchsichtigen Fenster lesbar.",
+    "Shows the desktop behind the window, blurred.": "Zeigt den Desktop hinter dem Fenster, weichgezeichnet."
   },
   "contexts": {
     "button": {
