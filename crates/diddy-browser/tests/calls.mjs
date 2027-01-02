@@ -823,3 +823,38 @@ test("failed microphone choice restores the committed device with current proces
   await call.stop();
   assert.equal(live(), 0);
 });
+
+test("a picture is new when one arrives, not when the video's time runs on", async t => {
+  browser(t);
+  const videos = [];
+  const create = document.createElement;
+  document.createElement = tag => {
+    const video = Object.assign(create(tag), {
+      videoWidth:640, videoHeight:360, readyState:4, currentTime:1,
+      requestVideoFrameCallback(next) { this.arrive = next; },
+    });
+    videos.push(video);
+    return video;
+  };
+  const {call} = start();
+  call.player.attach({kind:"video", attach() {}, detach() {}}, "mia", "screen_share");
+  await call.camera(true);
+  const [theirs, own] = videos;
+  const seen = [];
+  for (const [video, look] of [[theirs, () => call.look(["mia"], true)], [own, () => call.look(null, false)]]) {
+    // Until the browser tells of the first one.
+    assert.deepEqual(look(), [1, 640, 360]);
+    video.getVideoPlaybackQuality = () => ({totalVideoFrames:7});
+    assert.deepEqual(look(), [7, 640, 360]);
+    video.arrive();
+    const first = look();
+    video.currentTime = 2;
+    assert.deepEqual(look(), first);
+    video.arrive();
+    assert.notDeepEqual(look(), first);
+    seen.push(first[0], look()[0]);
+  }
+  // Another video never has the number of this one.
+  assert.equal(new Set(seen).size, 4);
+  await call.stop();
+});
