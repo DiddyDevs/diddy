@@ -499,13 +499,15 @@ impl CallUiState {
                 }
                 Vec::new()
             }
-            CallEvent::RoomCallAccess { room_id, blocked } => {
-                match blocked {
-                    Some(reason) => {
-                        self.blocked.insert(room_id, reason);
-                    }
-                    None => {
-                        self.blocked.remove(&room_id);
+            CallEvent::RoomCallAccess { rooms } => {
+                for (room_id, blocked) in rooms {
+                    match blocked {
+                        Some(reason) => {
+                            self.blocked.insert(room_id, reason);
+                        }
+                        None => {
+                            self.blocked.remove(&room_id);
+                        }
                     }
                 }
                 Vec::new()
@@ -1664,8 +1666,7 @@ pub(crate) mod tests {
     fn the_call_button_says_why_it_is_blocked() {
         let mut state = CallUiState::default();
         let access = |blocked: Option<CallBlock>| CallEvent::RoomCallAccess {
-            room_id: "!a".into(),
-            blocked,
+            rooms: vec![("!a".into(), blocked)],
         };
         state.apply(access(Some(CallBlock::Start)));
         assert_eq!(
@@ -1678,6 +1679,34 @@ pub(crate) mod tests {
         assert_eq!(state.call_blocked_in("!b"), None);
         state.apply(access(None));
         assert_eq!(state.call_blocked_in("!a"), None);
+    }
+
+    #[test]
+    fn a_batch_of_call_access_is_the_same_as_one_room_at_a_time() {
+        // The later entry of a room wins, and a room not named keeps its own.
+        let changes = [
+            ("!a", Some(CallBlock::Start)),
+            ("!b", Some(CallBlock::Join)),
+            ("!c", Some(CallBlock::Start)),
+            ("!a", None),
+            ("!b", Some(CallBlock::Start)),
+        ];
+        let access = |changes: &[(&str, Option<CallBlock>)]| CallEvent::RoomCallAccess {
+            rooms: changes
+                .iter()
+                .map(|(room, blocked)| ((*room).to_owned(), *blocked))
+                .collect(),
+        };
+        let mut batched = CallUiState::default();
+        batched.apply(access(&changes));
+        let mut single = CallUiState::default();
+        for change in changes {
+            single.apply(access(&[change]));
+        }
+        assert_eq!(batched.blocked, single.blocked);
+        assert_eq!(batched.call_blocked_in("!a"), None);
+        assert_eq!(batched.call_blocked_in("!b"), batched.call_blocked_in("!c"));
+        assert!(batched.call_blocked_in("!c").is_some());
     }
 
     #[test]

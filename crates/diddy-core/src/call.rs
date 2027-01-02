@@ -586,10 +586,24 @@ impl Core {
     // Install every watcher before waiting on the store. A batch has at most
     // one entry per room and finishes before the next update (including leaves).
     async fn refresh_call_access_batch(&self, rooms: Vec<Room>) {
-        let checks = rooms
-            .into_iter()
-            .map(|room| async move { self.refresh_call_access(&room).await });
+        let changed = StdMutex::new(Vec::new());
+        let checks = rooms.into_iter().map(|room| {
+            let changed = &changed;
+            async move {
+                if self.check_call_access(&room).await {
+                    changed
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(room.room_id().to_owned());
+                }
+            }
+        });
         run_access_checks(checks).await;
+        self.publish_call_access(
+            &changed
+                .into_inner()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
     }
 
     /// Publishes who is in `room`'s call when that changes, from the format
@@ -643,7 +657,16 @@ impl Core {
     }
 
     /// Publishes why we may not call in `room`, when that changes.
+    #[cfg(any(feature = "livekit", target_family = "wasm"))]
     async fn refresh_call_access(&self, room: &Room) {
+        if self.check_call_access(room).await {
+            self.publish_call_access(&[room.room_id().to_owned()]);
+        }
+    }
+
+    /// Notes why we may not call in `room`. Returns `true` if that changed and
+    /// has to be published.
+    async fn check_call_access(&self, room: &Room) -> bool {
         let plan = self.button_join_plan(room);
         let levels = room.power_levels().await;
         {
@@ -659,23 +682,36 @@ impl Core {
             }
         }
         let denial = permission_denial(&levels, room.own_user_id(), plan);
-        {
-            let mut blocked = self
-                .calls()
-                .blocked
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if blocked.get(room.room_id()).copied() == denial {
-                return;
-            }
-            match denial {
-                Some(denial) => blocked.insert(room.room_id().to_owned(), denial),
-                None => blocked.remove(room.room_id()),
-            };
+        let mut blocked = self
+            .calls()
+            .blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if blocked.get(room.room_id()).copied() == denial {
+            return false;
         }
+        match denial {
+            Some(denial) => blocked.insert(room.room_id().to_owned(), denial),
+            None => blocked.remove(room.room_id()),
+        };
+        true
+    }
+
+    /// Publishes the access of the `changed` rooms as it is now. A call watcher
+    /// may have checked one of them again while its batch was still running, so
+    /// the lock is held until the event is queued: no event reports older access
+    /// than one queued before it.
+    fn publish_call_access(&self, changed: &[OwnedRoomId]) {
+        if changed.is_empty() {
+            return;
+        }
+        let blocked = self
+            .calls()
+            .blocked
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.emit(CoreEvent::Call(CallEvent::RoomCallAccess {
-            room_id: room.room_id().to_string(),
-            blocked: denial,
+            rooms: current_access(changed, &blocked),
         }));
     }
 
@@ -710,10 +746,7 @@ impl Core {
             .remove(room_id)
             .is_some();
         if was_blocked {
-            self.emit(CoreEvent::Call(CallEvent::RoomCallAccess {
-                room_id: room_id.to_string(),
-                blocked: None,
-            }));
+            self.publish_call_access(std::slice::from_ref(room_id));
         }
         let published = self
             .calls()
@@ -924,6 +957,17 @@ impl Core {
         self.refresh_room_call(room);
         self.refresh_call_access(room).await;
     }
+}
+
+/// What to tell about `rooms`, given the rooms where we may not call.
+fn current_access(
+    rooms: &[OwnedRoomId],
+    blocked: &HashMap<OwnedRoomId, CallBlock>,
+) -> Vec<(String, Option<CallBlock>)> {
+    rooms
+        .iter()
+        .map(|room| (room.to_string(), blocked.get(room).copied()))
+        .collect()
 }
 
 /// Bound the pressure on the SQLite pool shared with sync.
@@ -1437,6 +1481,21 @@ mod tests {
             assert_eq!(permits.available_permits(), 0);
         }
         assert_eq!(permits.available_permits(), CALL_ACCESS_CONCURRENCY);
+    }
+
+    #[test]
+    fn a_batch_tells_the_access_as_it_is_when_published() {
+        let room = |id: &str| OwnedRoomId::try_from(id).unwrap();
+        let (a, b) = (room("!a:example.org"), room("!b:example.org"));
+        // `a` was blocked when the batch checked it, and allowed again since.
+        let blocked = HashMap::from([(b.clone(), CallBlock::Join)]);
+        assert_eq!(
+            current_access(&[a.clone(), b.clone()], &blocked),
+            [
+                (a.to_string(), None),
+                (b.to_string(), Some(CallBlock::Join))
+            ]
+        );
     }
 
     #[tokio::test]
